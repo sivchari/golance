@@ -226,14 +226,14 @@ func retryWithTempModFile(cfg *packages.Config, loadErr error, patterns []string
 	}
 	env, err := loadGoEnv(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("%w (temporary go.mod fallback unavailable: %v)", origErr, err)
+		return nil, fmt.Errorf("%w (temporary go.mod fallback unavailable: %w)", origErr, err)
 	}
 	if !tempModFileAllowed(cfg.BuildFlags, env) {
 		return nil, origErr
 	}
 	roots, err := loadWithTempModFile(cfg, env.GOMOD, patterns)
 	if err != nil {
-		return nil, fmt.Errorf("%w (temporary go.mod fallback also failed: %v)", origErr, err)
+		return nil, fmt.Errorf("%w (temporary go.mod fallback also failed: %w)", origErr, err)
 	}
 	return roots, nil
 }
