@@ -78,6 +78,9 @@ type loadFailureFixture struct {
 	root    string
 	out     *lockedBuffer
 	succeed atomic.Bool
+	// untidy makes a successful graphLoad return a snapshot flagged
+	// UsedTempModFile, as graph.Load does after its untidy go.mod fallback.
+	untidy atomic.Bool
 }
 
 // newLoadFailureFixture initializes a Server whose first graphLoad fails with
@@ -89,6 +92,14 @@ type loadFailureFixture struct {
 // itself as the indexer subprocess (see
 // TestHandleInitialize_ReturnsBeforeGraphLoadCompletes).
 func newLoadFailureFixture(t *testing.T) *loadFailureFixture {
+	t.Helper()
+	return newLoadFixture(t, nil)
+}
+
+// newLoadFixture is newLoadFailureFixture with setup run on the fixture
+// before the server is initialized, for a test that needs the very first
+// graphLoad to behave differently (e.g. succeed with an untidy snapshot).
+func newLoadFixture(t *testing.T, setup func(*loadFailureFixture)) *loadFailureFixture {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	root, err := filepath.Abs(filepath.Join("testdata", "module"))
@@ -110,10 +121,18 @@ func newLoadFailureFixture(t *testing.T) *loadFailureFixture {
 	buildTestIndexDB(t, snap, dbPath, cas)
 
 	f := &loadFailureFixture{root: root, out: &lockedBuffer{}}
+	if setup != nil {
+		setup(f)
+	}
 	orig := graphLoad
 	t.Cleanup(func() { graphLoad = orig })
 	graphLoad = func(graph.Options, ...string) (*graph.Snapshot, error) {
 		if f.succeed.Load() {
+			if f.untidy.Load() {
+				flagged := *snap
+				flagged.UsedTempModFile = true
+				return &flagged, nil
+			}
 			return snap, nil
 		}
 		return nil, errTestGoModUntidy

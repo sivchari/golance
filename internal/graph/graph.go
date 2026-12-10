@@ -133,6 +133,16 @@ type Snapshot struct {
 	// packages.Load actually resolved this Snapshot's packages under (see
 	// buildFlagsFingerprint and BuildFlagsFingerprint).
 	buildFlagsFP string
+
+	// UsedTempModFile is true when Load could only produce this Snapshot by
+	// retrying against a temporary copy of go.mod/go.sum that go updated as
+	// `go mod tidy` would, because the user's own go.mod is untidy (issue
+	// #163). The user's files are untouched, so the next build still fails
+	// until they run `go mod tidy`; callers use this to say so. It is a
+	// property of one Load call, deliberately not persisted (json:"-", and
+	// the disk cache serializes Packages, not Snapshot): a snapshot served
+	// from the cache never reports it.
+	UsedTempModFile bool `json:"-"`
 }
 
 // Options configures a Load call.
@@ -163,8 +173,13 @@ func Load(opts Options, patterns ...string) (*Snapshot, error) {
 		cfg.Env = append(cfg.Env, "GOPROXY=off")
 	}
 	roots, err := packages.Load(cfg, patterns...)
+	usedTempModFile := false
 	if err != nil {
-		return nil, fmt.Errorf("graph: load packages: %w", err)
+		roots, err = retryWithTempModFile(cfg, err, patterns)
+		if err != nil {
+			return nil, err
+		}
+		usedTempModFile = true
 	}
 
 	// rootSet marks the import paths that matched a Load pattern directly
@@ -191,8 +206,36 @@ func Load(opts Options, patterns ...string) (*Snapshot, error) {
 
 	pkgs := fromPackages(all, rootSet)
 	snap := newSnapshot(pkgs, opts.Dir)
+	// opts.BuildFlags, not the temp-file flags the fallback added: those carry
+	// a per-call temp path and would change the fingerprint on every Load.
 	snap.buildFlagsFP = buildFlagsFingerprint(opts.BuildFlags, cfg.Env)
+	snap.UsedTempModFile = usedTempModFile
 	return snap, nil
+}
+
+// retryWithTempModFile handles a failed first packages.Load: when loadErr is
+// go's "go.mod needs updating" failure and the fallback is allowed (see
+// tempModFileAllowed), it reloads against a temporary go.mod copy. Every
+// other failure, and a fallback that fails too, is returned as Load's error
+// built from the ORIGINAL failure, which carries the `go mod tidy` hint the
+// user must see; the fallback's own error is appended only for the log.
+func retryWithTempModFile(cfg *packages.Config, loadErr error, patterns []string) ([]*packages.Package, error) {
+	origErr := fmt.Errorf("graph: load packages: %w", loadErr)
+	if !isUntidyGoModError(loadErr) || hasModFlag(cfg.BuildFlags) {
+		return nil, origErr
+	}
+	env, err := loadGoEnv(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("%w (temporary go.mod fallback unavailable: %v)", origErr, err)
+	}
+	if !tempModFileAllowed(cfg.BuildFlags, env) {
+		return nil, origErr
+	}
+	roots, err := loadWithTempModFile(cfg, env.GOMOD, patterns)
+	if err != nil {
+		return nil, fmt.Errorf("%w (temporary go.mod fallback also failed: %v)", origErr, err)
+	}
+	return roots, nil
 }
 
 // buildFlagsFingerprint returns a deterministic fingerprint of the build

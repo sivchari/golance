@@ -154,6 +154,7 @@ func (s *Server) loadWorkspaceAsync(ctx context.Context, root string) {
 			s.failWorkspaceLoad(root, err)
 			return
 		}
+		s.warnIfUntidyGoMod(snap)
 		if err := graph.SaveCache(root, patterns, loadOpts.BuildFlags, snap); err != nil {
 			s.logger.Printf("server: save graph cache: %v", err)
 		}
