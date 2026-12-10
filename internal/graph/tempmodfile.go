@@ -101,32 +101,41 @@ func loadWithTempModFile(cfg *packages.Config, goMod string, patterns []string) 
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 
-	tmpMod := filepath.Join(tmp, "go.mod")
-	if err := copyFile(goMod, tmpMod, true); err != nil {
-		return nil, err
-	}
 	// go derives the checksum file from the -modfile name (go.mod -> go.sum).
-	if err := copyFile(strings.TrimSuffix(goMod, ".mod")+".sum", filepath.Join(tmp, "go.sum"), false); err != nil {
-		return nil, err
+	for _, f := range []struct {
+		src, name string
+		required  bool
+	}{
+		{goMod, "go.mod", true},
+		{strings.TrimSuffix(goMod, ".mod") + ".sum", "go.sum", false},
+	} {
+		b, found, err := readModuleFile(f.src, f.required)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(tmp, f.name), b, 0o600); err != nil {
+			return nil, fmt.Errorf("write temporary %s: %w", f.name, err)
+		}
 	}
 
 	c := *cfg
-	c.BuildFlags = append(append([]string(nil), cfg.BuildFlags...), "-modfile="+tmpMod, "-mod=mod")
+	c.BuildFlags = append(append([]string(nil), cfg.BuildFlags...), "-modfile="+filepath.Join(tmp, "go.mod"), "-mod=mod")
 	return packages.Load(&c, patterns...)
 }
 
-// copyFile copies src to dst. A missing src is an error only when required:
-// a module without dependencies legitimately has no go.sum.
-func copyFile(src, dst string, required bool) error {
-	b, err := os.ReadFile(src)
+// readModuleFile reads path, reporting whether it exists. A missing file is an
+// error only when required: a module without dependencies legitimately has no
+// go.sum.
+func readModuleFile(path string, required bool) (data []byte, found bool, err error) {
+	data, err = os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		if !required && errors.Is(err, os.ErrNotExist) {
-			return nil
+			return nil, false, nil
 		}
-		return fmt.Errorf("read %s: %w", src, err)
+		return nil, false, fmt.Errorf("read %s: %w", path, err)
 	}
-	if err := os.WriteFile(dst, b, 0o600); err != nil {
-		return fmt.Errorf("write %s: %w", dst, err)
-	}
-	return nil
+	return data, true, nil
 }

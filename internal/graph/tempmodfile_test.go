@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -92,7 +93,7 @@ func (f *untidyFixture) assertUntouched(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
-		if string(got) != string(want) {
+		if !bytes.Equal(got, want) {
 			t.Errorf("%s was modified by Load:\n%s", name, got)
 		}
 	}
