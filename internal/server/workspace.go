@@ -939,11 +939,32 @@ func (s *Server) revalidateGraph(opts graph.Options, patterns []string) {
 		s.logger.Printf("server: reload import graph: %v", err)
 		return
 	}
+	s.warnIfUntidyGoMod(snap)
 	if err := graph.SaveCache(opts.Dir, patterns, opts.BuildFlags, snap); err != nil {
 		s.logger.Printf("server: save graph cache: %v", err)
 	}
 	s.setWorkspace(opts.Dir, snap)
 	s.revalidateIndex(s.rpc.Context(), opts.Dir)
+}
+
+// warnIfUntidyGoMod tells the user, once per untidy stretch, that snap was
+// loaded through graph.Load's temporary go.mod fallback: navigation works, but
+// the user's own go.mod is untouched and real builds still fail until
+// `go mod tidy`. A tidy snapshot re-arms the warning for the next time.
+//
+// Only a snapshot straight from graph.Load can say so (Snapshot.UsedTempModFile
+// is never persisted), so one served from the warm graph cache never warns; a
+// session that starts on a cache saved from an untidy load stays quiet until
+// the next real reload. That is a known limitation: the alternative, caching
+// the flag, would warn about a go.mod the user may have fixed since.
+func (s *Server) warnIfUntidyGoMod(snap *graph.Snapshot) {
+	if !snap.UsedTempModFile {
+		s.untidyWarned.Store(false)
+		return
+	}
+	if s.untidyWarned.CompareAndSwap(false, true) {
+		s.showMessage(protocol.MessageTypeWarning, "golance: go.mod is not tidy; loaded the workspace using a temporary copy updated as `go mod tidy` would. Run `go mod tidy` to fix builds.")
+	}
 }
 
 // handleDidChangeWatchedFiles keeps the workspace current when files change

@@ -297,6 +297,11 @@ type Server struct {
 	// saving go.mod and go.sum together) starts one retry, not several
 	// racing loadWorkspaceAsync runs against the same index database.
 	wsLoadRetrying atomic.Bool
+	// untidyWarned is true once the user has been told go.mod is untidy and
+	// no tidy graph load has happened since, so repeated reloads of the same
+	// untidy module (every revalidateGraph pass) warn once, not each time.
+	// See warnIfUntidyGoMod.
+	untidyWarned atomic.Bool
 
 	// pendingOpensMu guards pendingOpens.
 	pendingOpensMu sync.Mutex
