@@ -14,6 +14,30 @@ correctness. Successor to [gopls-lazy](https://github.com/sivchari/gopls-lazy).
 
 Status: under active development, not yet usable. See `plan-feat-v0.1.md`.
 
+## Nix
+
+Add golance as an input to your dotfiles flake.
+
+```nix
+inputs.golance.url = "github:sivchari/golance";
+```
+
+Add this module to your Home Manager modules list where `inputs` is in scope.
+
+```nix
+({ pkgs, ... }: {
+  home.packages = [ inputs.golance.packages.${pkgs.stdenv.hostPlatform.system}.golance ];
+})
+```
+
+Apply your Home Manager configuration as usual. Your dotfiles' `flake.lock`
+pins the golance revision. Run `nix flake update golance` from your dotfiles to
+update it. To try golance directly, run `nix run github:sivchari/golance -- -version`.
+
+The package targets x86_64 and arm64 on Linux and macOS. Intel Macs use the
+Nixpkgs 26.05 Darwin branch. Keep the Go toolchain for your projects on your
+editor's `PATH` so golance can use it for workspace analysis.
+
 ## Development
 
 ### Linting
