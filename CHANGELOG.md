@@ -1,5 +1,9 @@
 # Changelog
 
+## [v0.7.25](https://github.com/sivchari/golance/compare/v0.7.24...v0.7.25) - 2026-12-15
+
+- feat: add a Nix flake for golance by @sivchari in https://github.com/sivchari/golance/pull/167
+
 ## [v0.7.24](https://github.com/sivchari/golance/compare/v0.7.23...v0.7.24) - 2026-12-10
 
 - ci: switch read-only checks from pull_request_target to pull_request by @sivchari in https://github.com/sivchari/golance/pull/164
