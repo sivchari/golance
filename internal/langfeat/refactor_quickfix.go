@@ -1052,8 +1052,7 @@ func stubText(imports *importSet, named *types.Named, pointer bool, iface string
 	for _, m := range missing {
 		sig := m.Signature()
 		var params []genParam
-		for i := range sig.Params().Len() {
-			v := sig.Params().At(i)
+		for v := range sig.Params().Variables() {
 			p := genParam{name: v.Name(), typ: v.Type()}
 			if p.name == name {
 				p.name += "Arg"
