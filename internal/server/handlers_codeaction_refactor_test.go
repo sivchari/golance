@@ -93,7 +93,7 @@ func spanOf(t *testing.T, path, target string) protocol.Range {
 	return rng
 }
 
-func codeActions(t *testing.T, s *Server, path string, rng protocol.Range, ctx protocol.CodeActionContext) []protocol.CodeAction {
+func codeActionsAt(t *testing.T, s *Server, path string, rng protocol.Range, ctx protocol.CodeActionContext) []protocol.CodeAction {
 	t.Helper()
 	raw, err := protocol.Marshal(&protocol.CodeActionParams{
 		TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(path)},
@@ -210,7 +210,7 @@ func TestHandleCodeAction_ResolveComputesTheEdit(t *testing.T) {
 	s, root := newActionServer(t, actionFiles(), codeActionClient{resolve: true, documentChanges: true, createFile: true})
 	path := filepath.Join(root, "p", "p.go")
 
-	a := actionTitled(t, codeActions(t, s, path, spanOf(t, path, "a * 2"), protocol.CodeActionContext{}), "Extract variable")
+	a := actionTitled(t, codeActionsAt(t, s, path, spanOf(t, path, "a * 2"), protocol.CodeActionContext{}), "Extract variable")
 	if a.Edit != nil || len(a.Data) == 0 {
 		t.Fatalf("action = %+v, want data and no edit", a)
 	}
@@ -225,7 +225,7 @@ func TestHandleCodeAction_EditsWithoutResolveSupport(t *testing.T) {
 	s, root := newActionServer(t, actionFiles(), codeActionClient{})
 	path := filepath.Join(root, "p", "p.go")
 
-	a := actionTitled(t, codeActions(t, s, path, spanOf(t, path, "a * 2"), protocol.CodeActionContext{}), "Extract variable")
+	a := actionTitled(t, codeActionsAt(t, s, path, spanOf(t, path, "a * 2"), protocol.CodeActionContext{}), "Extract variable")
 	if a.Edit == nil || len(a.Edit.Changes) != 1 || len(a.Data) != 0 {
 		t.Fatalf("action = %+v, want changes and no data", a)
 	}
@@ -236,7 +236,7 @@ func TestHandleCodeAction_RemoveParameterAcrossPackages(t *testing.T) {
 	s, root := newActionServer(t, actionFiles(), codeActionClient{resolve: true, documentChanges: true})
 	path := filepath.Join(root, "p", "p.go")
 
-	a := actionTitled(t, codeActions(t, s, path, spanOf(t, path, "unused"), protocol.CodeActionContext{}), "Remove unused parameter")
+	a := actionTitled(t, codeActionsAt(t, s, path, spanOf(t, path, "unused"), protocol.CodeActionContext{}), "Remove unused parameter")
 	resolved, err := resolveAction(s, &a)
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
@@ -256,7 +256,7 @@ func TestHandleCodeAction_RemoveParameterSeesUnsavedCallers(t *testing.T) {
 	unsaved := "package s\n\nimport \"example.com/a/p\"\n\nfunc Also() { p.Show(3, \"z\") }\n"
 	openDoc(t, s, caller, unsaved)
 
-	a := actionTitled(t, codeActions(t, s, path, spanOf(t, path, "unused"), protocol.CodeActionContext{}), "Remove unused parameter")
+	a := actionTitled(t, codeActionsAt(t, s, path, spanOf(t, path, "unused"), protocol.CodeActionContext{}), "Remove unused parameter")
 	resolved, err := resolveAction(s, &a)
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
@@ -277,7 +277,7 @@ func TestHandleCodeAction_ExtractToNewFileNeedsFileCreation(t *testing.T) {
 			s, root := newActionServer(t, actionFiles(), codeActionClient{documentChanges: true, createFile: createFile})
 			path := filepath.Join(root, "p", "p.go")
 
-			actions := codeActions(t, s, path, spanOf(t, path, "Show"), protocol.CodeActionContext{})
+			actions := codeActionsAt(t, s, path, spanOf(t, path, "Show"), protocol.CodeActionContext{})
 			offered := slices.ContainsFunc(actions, func(a protocol.CodeAction) bool { return a.Title == title })
 			if offered != createFile {
 				t.Fatalf("offered = %v, want %v", offered, createFile)
@@ -299,7 +299,7 @@ func TestHandleCodeAction_Filtering(t *testing.T) {
 
 	kinds := func(ctx protocol.CodeActionContext) []protocol.CodeActionKind {
 		var out []protocol.CodeActionKind
-		actions := codeActions(t, s, path, rng, ctx)
+		actions := codeActionsAt(t, s, path, rng, ctx)
 		for i := range actions {
 			out = append(out, *actions[i].Kind)
 		}
@@ -320,7 +320,7 @@ func TestHandleCodeAction_Filtering(t *testing.T) {
 func TestHandleCodeActionResolve_RefusesAChangedFile(t *testing.T) {
 	s, root := newActionServer(t, actionFiles(), codeActionClient{resolve: true})
 	path := filepath.Join(root, "p", "p.go")
-	a := actionTitled(t, codeActions(t, s, path, spanOf(t, path, "a * 2"), protocol.CodeActionContext{}), "Extract variable")
+	a := actionTitled(t, codeActionsAt(t, s, path, spanOf(t, path, "a * 2"), protocol.CodeActionContext{}), "Extract variable")
 
 	openDoc(t, s, path, "// Edited.\n"+actionFixture)
 	if _, err := resolveAction(s, &a); err == nil || !strings.Contains(err.Error(), "changed") {
@@ -356,12 +356,12 @@ func TestHandleCodeAction_LatencyOnALargeFile(t *testing.T) {
 	s, root := newActionServer(t, files, codeActionClient{resolve: true, documentChanges: true, createFile: true})
 	path := filepath.Join(root, "p", "p.go")
 	rng := spanOf(t, path, "strings.Repeat(\"x\", i)")
-	codeActions(t, s, path, rng, protocol.CodeActionContext{}) // check the package once
+	codeActionsAt(t, s, path, rng, protocol.CodeActionContext{}) // check the package once
 	// Inlining is planned while listing, which reads the callee's package.
 	local := spanOf(t, path, "helper(q.Join(s, \"y\"))")
 	foreign := spanOf(t, path, "q.Join(s, \"y\")")
 	for _, at := range []protocol.Range{local, foreign} {
-		offered := codeActions(t, s, path, at, protocol.CodeActionContext{})
+		offered := codeActionsAt(t, s, path, at, protocol.CodeActionContext{})
 		if !slices.ContainsFunc(offered, func(a protocol.CodeAction) bool { return strings.HasPrefix(a.Title, "Inline call") }) {
 			t.Fatalf("inlining is not offered at %v", at)
 		}
@@ -388,7 +388,7 @@ func TestHandleCodeAction_LatencyOnALargeFile(t *testing.T) {
 		var took []time.Duration
 		for range 40 {
 			start := time.Now()
-			codeActions(t, s, path, tc.at, tc.ctx)
+			codeActionsAt(t, s, path, tc.at, tc.ctx)
 			took = append(took, time.Since(start))
 		}
 		slices.Sort(took)
