@@ -1,6 +1,7 @@
 package depexport
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
@@ -26,6 +27,7 @@ type node struct {
 	key     uint64
 	persist bool // whether this package's export data may be stored under key
 	stable  bool // whole closure immutable, so this node can be reused for the Cache's lifetime
+	unsaved bool // derived from editor content somewhere in the closure
 }
 
 // readFile returns the content of one of n's Go files: the very bytes key
@@ -96,12 +98,13 @@ func (w *walker) node(pkgPath string) *node {
 		}
 		n.deps[imp] = dep
 		n.stable = n.stable && dep.stable
+		n.unsaved = n.unsaved || dep.unsaved
 		_, _ = fmt.Fprintf(h, "import\x00%s\x00", imp)
 		_, _ = h.Write(binary.LittleEndian.AppendUint64(nil, dep.key))
 	}
 
 	n.key = h.Sum64()
-	n.persist = readable && (immutable || w.isDependency(pkgPath))
+	n.persist = readable && !n.unsaved && (immutable || w.isDependency(pkgPath))
 	w.nodes[pkgPath] = n
 	if n.stable {
 		w.c.putStableNode(n)
@@ -118,7 +121,7 @@ func (w *walker) hashFiles(h io.Writer, n *node, goFiles []string, immutable boo
 		if immutable {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Clean(path))
+		data, err := w.read(n, path)
 		if err != nil {
 			readable = false
 			continue
@@ -131,6 +134,19 @@ func (w *walker) hashFiles(h io.Writer, n *node, goFiles []string, immutable boo
 		_, _ = h.Write(sum[:])
 	}
 	return readable
+}
+
+// read returns the content of a mutable package's file, preferring unsaved
+// editor content and marking n when it does.
+func (w *walker) read(n *node, path string) ([]byte, error) {
+	data, err := os.ReadFile(filepath.Clean(path))
+	if w.c.unsaved != nil {
+		if buf, ok := w.c.unsaved(path); ok && (err != nil || !bytes.Equal(buf, data)) {
+			n.unsaved = true
+			data, err = slices.Clone(buf), nil
+		}
+	}
+	return data, err
 }
 
 // isDependency reports whether the MetadataSource positively identifies

@@ -206,6 +206,7 @@ type Cache struct {
 	goroot     string
 	gomodcache string
 	memoizeRun bool
+	unsaved    func(path string) ([]byte, bool)
 
 	sf    singleflight.Group
 	slots chan struct{} // bounds concurrent package checks across all resolutions
@@ -258,6 +259,14 @@ func NewCache(cas *store.CAS, meta depcheck.MetadataSource, provider *depcheck.P
 		stable:     make(map[string]*node),
 		local:      make(map[uint64][]byte),
 	}
+}
+
+// PreferUnsaved makes c derive packages in mutable directories from source's
+// content of a file, where it has one, rather than from disk; what is derived
+// from content differing from disk is not persisted. It must be called before
+// c is used.
+func (c *Cache) PreferUnsaved(source func(path string) (content []byte, ok bool)) {
+	c.unsaved = source
 }
 
 // ExportData implements typecheck.ExportSource: resolves pkgPath's export
