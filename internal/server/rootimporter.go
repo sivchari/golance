@@ -2,9 +2,19 @@ package server
 
 import (
 	"context"
+	"go/token"
 	"go/types"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/sivchari/golance/internal/check"
+	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/store"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // engineImporter adapts depCacheHolder's own dependency importer into a
@@ -54,6 +64,93 @@ type engineImporter struct {
 	graphSrc   *check.GraphSource
 	rootExport *rootExportSource
 	fallback   *check.Engine
+
+	// decoded memoizes decodeRoot's successful results, by import path.
+	mu      sync.Mutex
+	decoded map[string]rootDecode
+}
+
+// decodeTarget is the (fset, cache) pair one check decodes every import
+// into. A depCacheHolder's cache is replaced, never reused, whenever any of
+// its entries is dropped.
+type decodeTarget struct {
+	fset  *token.FileSet
+	cache *typecheck.Cache
+}
+
+// decodeTarget returns the pair export data is currently decoded into.
+func (d *depCacheHolder) decodeTarget() decodeTarget {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return decodeTarget{fset: d.fset, cache: d.cache}
+}
+
+// decodeCache returns the current pair's cache.
+func (d *depCacheHolder) decodeCache() *typecheck.Cache {
+	return d.decodeTarget().cache
+}
+
+// pinnedImporter returns d.importer's importer together with the pair it
+// decodes into, retrying if the pair is replaced in between.
+func (d *depCacheHolder) pinnedImporter() (types.ImporterFrom, decodeTarget) {
+	for {
+		before := d.decodeTarget()
+		imp := d.importer()
+		if after := d.decodeTarget(); after == before {
+			return imp, after
+		}
+	}
+}
+
+// rootDecode is one decodeRoot result together with everything it was
+// derived from: the index database, the graph snapshot, the decode cache
+// (which depCacheHolder replaces whenever an invalidation names a package)
+// and the package's files on disk.
+type rootDecode struct {
+	db     *store.DB
+	snap   *graph.Snapshot
+	cache  *typecheck.Cache
+	stamps []fileStamp
+	pkg    *types.Package
+}
+
+// fileStamp is a file's or directory's modification time and size.
+type fileStamp struct {
+	path    string
+	modTime time.Time
+	size    int64
+}
+
+// unchanged reports whether s still describes its file.
+func (s fileStamp) unchanged() bool {
+	info, err := os.Stat(s.path)
+	return err == nil && info.ModTime().Equal(s.modTime) && info.Size() == s.size
+}
+
+// packageStamps stamps dir, so that an added or removed file is noticed, and
+// every Go file in it. ok is false if any of them cannot be read.
+func packageStamps(dir string) (stamps []fileStamp, ok bool) {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return nil, false
+	}
+	stamps = []fileStamp{{path: dir, modTime: info.ModTime(), size: info.Size()}}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, false
+	}
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".go") {
+			continue
+		}
+		path := filepath.Join(dir, ent.Name())
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, false
+		}
+		stamps = append(stamps, fileStamp{path: path, modTime: info.ModTime(), size: info.Size()})
+	}
+	return stamps, true
 }
 
 // importer implements check.Importer. It only wraps depCache's own importer
@@ -70,34 +167,81 @@ type engineImporter struct {
 // the server's own Engine concurrently with the indexer doing the same
 // work.
 func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
-	base := ei.depCache.importer()
+	base, target := ei.depCache.pinnedImporter()
 	if !ei.depCache.indexReady() {
 		return base
 	}
-	return rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: ei.decodeRoot}
+	decodeRoot := func(ctx context.Context, pkgPath string) (*types.Package, bool) {
+		return ei.decodeRoot(ctx, pkgPath, target)
+	}
+	return rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: decodeRoot}
 }
 
 // decodeRoot resolves pkgPath's already-persisted export data from the
-// facts index (ei.rootExport.blob), decoding it into ei.depCache's own
-// current (fset, cache) pair — the exact same pair base (ei.depCache.
-// importer's return value) resolves every non-root import in this same
-// recheck against, so a package a root import re-exports and a non-root
-// import also reaches keeps a single, consistent *types.Package identity
-// regardless of which tier resolved it first. ok is false whenever
+// facts index (ei.rootExport.blob), decoding it into target — the pair the
+// same recheck's base importer decodes every non-root import into, so a
+// package a root import re-exports and a non-root import also reaches keeps
+// a single *types.Package identity regardless of which tier resolved it
+// first, even if ei.depCache replaces its pair meanwhile. ok is false
+// whenever
 // rootExport.blob itself reports ok=false, or the blob it did return fails
 // to decode (e.g. a schema mismatch from an index built by an older
 // golance) — either way the caller falls back to a full check via
 // fallback.GetPackage, never to an error.
-func (ei *engineImporter) decodeRoot(ctx context.Context, pkgPath string) (*types.Package, bool) {
+//
+// Every recheck of an open file asks for all of its imports again, and
+// validating a blob against the index costs far more than the recheck
+// itself, so a result is reused while everything it was derived from is
+// unchanged (see rootDecode).
+func (ei *engineImporter) decodeRoot(ctx context.Context, pkgPath string, target decodeTarget) (*types.Package, bool) {
+	idx := ei.rootExport.idx()
+	if idx == nil {
+		return nil, false
+	}
+	dir, goFiles, ok := ei.graphSrc.PackageDir(pkgPath)
+	if !ok || ei.rootExport.dirty(goFiles) {
+		return nil, false
+	}
+	now := rootDecode{db: idx.db, snap: ei.graphSrc.Snapshot(), cache: target.cache}
+	if pkg, ok := ei.decodedRoot(pkgPath, now); ok {
+		return pkg, true
+	}
+	// Stamped before the blob is validated, so that a write racing the
+	// validation is noticed by the next call.
+	stamps, stamped := packageStamps(dir)
 	data, ok := ei.rootExport.blob(ctx, pkgPath)
 	if !ok {
 		return nil, false
 	}
-	pkg, err := ei.depCache.decodeExport(pkgPath, data)
+	pkg, err := typecheck.ReadExport(data, target.fset, pkgPath, target.cache)
 	if err != nil {
 		return nil, false
 	}
+	if stamped {
+		now.stamps, now.pkg = stamps, pkg
+		ei.mu.Lock()
+		if ei.decoded == nil {
+			ei.decoded = make(map[string]rootDecode)
+		}
+		ei.decoded[pkgPath] = now
+		ei.mu.Unlock()
+	}
 	return pkg, true
+}
+
+// decodedRoot returns the memoized decode of pkgPath if it was derived from
+// now's database, snapshot and cache and the package's files are unchanged.
+func (ei *engineImporter) decodedRoot(pkgPath string, now rootDecode) (*types.Package, bool) {
+	ei.mu.Lock()
+	memo, ok := ei.decoded[pkgPath]
+	ei.mu.Unlock()
+	if !ok || memo.db != now.db || memo.snap != now.snap || memo.cache != now.cache {
+		return nil, false
+	}
+	if slices.ContainsFunc(memo.stamps, func(s fileStamp) bool { return !s.unchanged() }) {
+		return nil, false
+	}
+	return memo.pkg, true
 }
 
 // rootAwareImporter is a types.ImporterFrom that resolves a ROOT package
@@ -168,6 +312,11 @@ func (r rootAwareImporter) ImportFrom(path, dir string, mode types.ImportMode) (
 		}
 		if cp, err := r.getRoot(r.ctx, path); err == nil {
 			return cp.Package(), nil
+		}
+		// A canceled recheck must not go on to base's far slower
+		// from-source resolution of a root package.
+		if err := r.ctx.Err(); err != nil {
+			return nil, err
 		}
 	}
 	return r.base.ImportFrom(path, dir, mode)
