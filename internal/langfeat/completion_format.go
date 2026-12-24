@@ -1,0 +1,256 @@
+package langfeat
+
+import (
+	"bytes"
+	"fmt"
+	"go/types"
+	"strconv"
+	"strings"
+)
+
+// ellipsis spreads a slice into variadic parameters.
+const ellipsis = "..."
+
+// list ranks the collected candidates and formats those that are returned.
+// Formatting happens only here: rendering types is too costly to do for
+// every candidate of a large package.
+func (c *completer) list() *CompletionList {
+	out := &CompletionList{
+		Insert:     Range{StartOffset: c.identStart, EndOffset: max(c.identStart, c.offset)},
+		Replace:    Range{StartOffset: c.identStart, EndOffset: c.identEnd},
+		Unimported: c.unimported,
+	}
+	candidates := c.finish()
+	out.IsIncomplete = c.incomplete
+	out.Items = make([]CompletionItem, 0, len(candidates))
+	seen := make(map[string]bool, len(candidates))
+	for i := range candidates {
+		item := c.format(&candidates[i])
+		if seen[item.Label] {
+			continue
+		}
+		seen[item.Label] = true
+		item.SortText = fmt.Sprintf("%s%05d", rankInScope, len(out.Items))
+		// Preselecting is only worth overriding a client's memory of past
+		// choices when the type says the candidate is wanted.
+		item.Preselect = len(out.Items) == 0 && candidates[i].typed
+		out.Items = append(out.Items, item)
+	}
+	return out
+}
+
+func (c *completer) format(cand *candidate) CompletionItem {
+	item := CompletionItem{
+		Label:               cand.label,
+		Kind:                cand.kind,
+		Detail:              cand.detail,
+		InsertText:          cand.insert,
+		Snippet:             cand.snippet,
+		FilterText:          cand.filter,
+		Deprecated:          cand.deprecated,
+		AdditionalTextEdits: cand.edits,
+	}
+	if cand.obj == nil {
+		return item
+	}
+	if item.Detail == "" {
+		item.Detail = types.ObjectString(cand.obj, c.qualifier)
+	}
+	text := c.writeUse(cand, &item)
+	before, after := c.wrapping(cand, &item)
+	if before != "" {
+		// Behind a selector the operator goes before its base.
+		if start, ok := c.selectorStart(); ok && cand.member {
+			item.AdditionalTextEdits = append(item.AdditionalTextEdits, Edit{Range: Range{StartOffset: start, EndOffset: start}, NewText: before})
+			before = ""
+		}
+	}
+	if full := before + text + after; full != cand.label {
+		item.InsertText = full
+		if item.FilterText == "" {
+			item.FilterText = cand.label
+		}
+	}
+	return item
+}
+
+// writeUse returns the text that uses cand: its name, with a call or type
+// arguments where those are wanted.
+func (c *completer) writeUse(cand *candidate, item *CompletionItem) string {
+	text := cand.label
+	if cand.fit.call && c.opts.Snippets && !c.followedByParen() {
+		text, item.Snippet = c.callSnippet(cand, text), true
+	}
+	if c.exp.wantType && c.opts.Snippets && isGenericType(cand.obj) && !c.followedByBracket() {
+		text, item.Snippet = escapeSnippet(text)+"[${1:}]", true
+	}
+	if cand.fit.spread {
+		text += ellipsis
+	}
+	return text
+}
+
+// wrapping returns what goes around cand's use: a conversion, adding the
+// imports it needs to item, and an operator.
+func (c *completer) wrapping(cand *candidate, item *CompletionItem) (before, after string) {
+	if cand.fit.conv != nil {
+		if s, edits, ok := c.typeString(cand.fit.conv); ok {
+			before, after = s+"(", ")"
+			item.AdditionalTextEdits = append(edits, item.AdditionalTextEdits...)
+		}
+	}
+	op := cand.fit.prefix
+	if op != "" && c.exp.literalHead {
+		op = "&"
+	}
+	return before + op, after
+}
+
+// selectorStart returns where the selector around the cursor begins.
+func (c *completer) selectorStart() (int, bool) {
+	if c.view == nil {
+		return 0, false
+	}
+	sel, ok := selectorOf(c.view.path)
+	if !ok {
+		return 0, false
+	}
+	start, _, ok := c.view.origSpan(sel.X)
+	return start, ok
+}
+
+func (c *completer) nextByte() byte {
+	rest := bytes.TrimLeft(c.text[c.identEnd:], " \t")
+	if len(rest) == 0 {
+		return 0
+	}
+	return rest[0]
+}
+
+func (c *completer) followedByParen() bool { return c.nextByte() == '(' }
+
+func (c *completer) followedByBracket() bool { return c.nextByte() == '[' }
+
+func isGenericType(obj types.Object) bool {
+	tn, ok := obj.(*types.TypeName)
+	if !ok {
+		return false
+	}
+	named, ok := types.Unalias(tn.Type()).(*types.Named)
+	return ok && named.TypeParams().Len() > 0 && named.TypeArgs().Len() == 0
+}
+
+// callSnippet writes the call of cand, whose name is name: its arguments as
+// placeholders, or a single tab stop between the parentheses.
+func (c *completer) callSnippet(cand *candidate, name string) string {
+	var b strings.Builder
+	b.WriteString(escapeSnippet(name))
+	if _, ok := cand.obj.(*types.Builtin); ok {
+		if cand.obj.Name() == "recover" {
+			return b.String() + "()"
+		}
+		return b.String() + "(${1:})"
+	}
+	sig, ok := cand.obj.Type().Underlying().(*types.Signature)
+	if !ok {
+		return b.String()
+	}
+
+	stop := 0
+	next := func(text string) {
+		stop++
+		b.WriteString("${" + strconv.Itoa(stop) + ":" + escapeSnippet(text) + "}")
+	}
+	if explicit := c.explicitTypeArgs(sig); len(explicit) > 0 && !c.followedByBracket() {
+		b.WriteByte('[')
+		for i, tp := range explicit {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			next(tp)
+		}
+		b.WriteByte(']')
+	}
+	params := sig.Params()
+	switch {
+	case params.Len() == 0:
+		b.WriteString("()")
+	case !c.opts.Placeholders:
+		b.WriteByte('(')
+		next("")
+		b.WriteByte(')')
+	default:
+		b.WriteByte('(')
+		for i := range params.Len() {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			next(c.paramString(sig, i))
+		}
+		b.WriteByte(')')
+	}
+	return b.String()
+}
+
+func (c *completer) paramString(sig *types.Signature, i int) string {
+	p := sig.Params().At(i)
+	t := p.Type()
+	dots := ""
+	if sig.Variadic() && i == sig.Params().Len()-1 {
+		if slice, ok := t.(*types.Slice); ok {
+			t, dots = slice.Elem(), ellipsis
+		}
+	}
+	s := dots + types.TypeString(t, c.qualifier)
+	if p.Name() != "" {
+		s = p.Name() + " " + s
+	}
+	return s
+}
+
+// explicitTypeArgs returns sig's type parameter names if some of them cannot
+// be inferred from arguments and so must be written out.
+func (c *completer) explicitTypeArgs(sig *types.Signature) []string {
+	tparams := sig.TypeParams()
+	if tparams.Len() == 0 {
+		return nil
+	}
+	params := make([]*types.TypeParam, 0, tparams.Len())
+	for tp := range tparams.TypeParams() {
+		params = append(params, tp)
+	}
+	u := newUnifier(params)
+	for v := range sig.Params().Variables() {
+		u.unify(v.Type(), v.Type())
+	}
+	last := 0
+	for i, tp := range params {
+		if u.bound[tp] == nil {
+			last = i + 1
+		}
+	}
+	names := make([]string, last)
+	for i := range last {
+		names[i] = params[i].Obj().Name()
+	}
+	return names
+}
+
+// snippetEscaper escapes the characters LSP snippet syntax interprets.
+var snippetEscaper = strings.NewReplacer(`\`, `\\`, `$`, `\$`, `}`, `\}`)
+
+func escapeSnippet(s string) string { return snippetEscaper.Replace(s) }
+
+// isDeprecated reports whether obj's documentation marks it deprecated.
+func (c *completer) isDeprecated(obj types.Object) bool {
+	switch {
+	case obj.Pkg() == nil:
+		return false
+	case obj.Pkg() != c.pkg:
+		return c.opts.Deprecated != nil && c.opts.Deprecated(obj)
+	}
+	if c.deprecated == nil {
+		c.deprecated = deprecatedPositions(c.cp.Files())
+	}
+	return c.deprecated[obj.Pos()]
+}
