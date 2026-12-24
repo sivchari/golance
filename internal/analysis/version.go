@@ -35,6 +35,16 @@ type moduleEntry struct {
 	module   goanalysis.Module
 }
 
+// dependencyModule returns the module of an imported package. The standard
+// library has none: its declared version is the toolchain's, which would
+// forbid inlining any of it into older modules.
+func (d *Driver) dependencyModule(dir string) goanalysis.Module {
+	if rel, err := filepath.Rel(filepath.Join(build.Default.GOROOT, "src"), dir); err == nil && filepath.IsLocal(rel) {
+		return goanalysis.Module{}
+	}
+	return d.modules.lookup(dir)
+}
+
 // lookup returns the module dir belongs to. A directory outside any module
 // is treated as written for the toolchain's own version.
 func (m *modules) lookup(dir string) goanalysis.Module {

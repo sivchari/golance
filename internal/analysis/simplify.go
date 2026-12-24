@@ -93,11 +93,7 @@ func runSimplifyRange(pass *goanalysis.Pass) (any, error) {
 		default:
 			return
 		}
-		pos := from
-		if rs.Value != nil && from == rs.Key.End() {
-			pos = rs.Value.Pos()
-		}
-		report(pass, pos, to, "simplify range expression", "Remove the blank identifier",
+		report(pass, from, to, "simplify range expression", "Remove the blank identifier",
 			goanalysis.TextEdit{Pos: from, End: to})
 	})
 	return nil, nil
@@ -146,23 +142,23 @@ func runSimplifySlice(pass *goanalysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// literalTypes returns the key and element types of an array, slice or map
-// type. key is nil unless t is a map.
-func literalTypes(t types.Type) (key, elem types.Type) {
+// literalTypes returns the kind and the key and element types of an array,
+// slice or map type. key is nil unless t is a map.
+func literalTypes(t types.Type) (kind string, key, elem types.Type) {
 	switch u := t.Underlying().(type) {
 	case *types.Array:
-		return nil, u.Elem()
+		return "array", nil, u.Elem()
 	case *types.Slice:
-		return nil, u.Elem()
+		return "slice", nil, u.Elem()
 	case *types.Map:
-		return u.Key(), u.Elem()
+		return "map", u.Key(), u.Elem()
 	}
-	return nil, nil
+	return "", nil, nil
 }
 
 func runSimplifyCompositeLit(pass *goanalysis.Pass) (any, error) {
 	info := pass.TypesInfo
-	check := func(x ast.Expr, want types.Type) {
+	check := func(kind string, x ast.Expr, want types.Type) {
 		if want == nil {
 			return
 		}
@@ -183,7 +179,7 @@ func runSimplifyCompositeLit(pass *goanalysis.Pass) (any, error) {
 		if t := info.TypeOf(lit); t == nil || !types.Identical(t, want) {
 			return
 		}
-		report(pass, from, lit.Lbrace, "redundant type from array, slice, or map composite literal",
+		report(pass, from, lit.Lbrace, "redundant type in "+kind+" literal",
 			"Remove the redundant type", goanalysis.TextEdit{Pos: from, End: lit.Lbrace})
 	}
 	inspectSources(pass, func(_ *ast.File, n ast.Node) {
@@ -199,13 +195,13 @@ func runSimplifyCompositeLit(pass *goanalysis.Pass) (any, error) {
 		if p, ok := t.Underlying().(*types.Pointer); ok {
 			t = p.Elem()
 		}
-		key, elem := literalTypes(t)
+		kind, key, elem := literalTypes(t)
 		for _, e := range outer.Elts {
 			if kv, ok := e.(*ast.KeyValueExpr); ok {
-				check(kv.Key, key)
+				check(kind, kv.Key, key)
 				e = kv.Value
 			}
-			check(e, elem)
+			check(kind, e, elem)
 		}
 	})
 	return nil, nil

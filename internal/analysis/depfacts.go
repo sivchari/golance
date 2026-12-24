@@ -136,7 +136,7 @@ func (b *factBatch) facts(ctx context.Context, pkgPath string) (depFacts, error)
 	}
 
 	h := sha256.New()
-	writeHash(h, b.fingerprint, pkgPath, b.d.modules.lookup(dir).GoVersion)
+	writeHash(h, b.fingerprint, pkgPath, b.d.dependencyModule(dir).GoVersion)
 	complete := b.hashSources(h, dir, goFiles)
 	imports = slices.Clone(imports)
 	slices.Sort(imports)
@@ -292,7 +292,7 @@ func (b *factBatch) compute(ctx context.Context, pkgPath, dir string, goFiles []
 	}
 	run := &passRun{
 		pkg:    pkg,
-		module: b.d.modules.lookup(dir),
+		module: b.d.dependencyModule(dir),
 		facts:  newPassFacts(pkg.Types, deps),
 		report: func(*goanalysis.Analyzer, *goanalysis.Diagnostic) {},
 	}

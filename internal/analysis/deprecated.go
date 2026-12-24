@@ -16,7 +16,7 @@ type deprecationFact struct{ Notice string }
 func (*deprecationFact) AFact() {}
 
 // String implements fmt.Stringer.
-func (f *deprecationFact) String() string { return "Deprecated: " + f.Notice }
+func (f *deprecationFact) String() string { return f.Notice }
 
 var deprecatedAnalyzer = &goanalysis.Analyzer{
 	Name:             nameDeprecated,
@@ -29,16 +29,16 @@ var deprecatedAnalyzer = &goanalysis.Analyzer{
 
 const deprecationMarker = "Deprecated:"
 
-// deprecationNotice returns the notice of the first doc paragraph marked
-// deprecated, on one line.
+// deprecationNotice returns the first doc paragraph marked deprecated,
+// marker included.
 func deprecationNotice(docs ...*ast.CommentGroup) (string, bool) {
 	for _, doc := range docs {
 		if doc == nil {
 			continue
 		}
 		for paragraph := range strings.SplitSeq(doc.Text(), "\n\n") {
-			if rest, ok := strings.CutPrefix(paragraph, deprecationMarker); ok {
-				return strings.Join(strings.Fields(rest), " "), true
+			if strings.HasPrefix(paragraph, deprecationMarker) {
+				return strings.TrimSpace(paragraph), true
 			}
 		}
 	}
@@ -113,7 +113,8 @@ func runDeprecated(pass *goanalysis.Pass) (any, error) {
 		}
 		var fact deprecationFact
 		if pass.ImportObjectFact(origin(obj), &fact) {
-			pass.ReportRangef(n, "%s is deprecated: %s", name, fact.Notice)
+			reason := strings.TrimSpace(strings.TrimPrefix(fact.Notice, deprecationMarker))
+			pass.ReportRangef(n, "%s is deprecated: %s", name, reason)
 		}
 	}
 

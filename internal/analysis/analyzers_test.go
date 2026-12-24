@@ -137,10 +137,10 @@ func TestAnalyze_SimplifyCompositeLit(t *testing.T) {
 			src: "package m\n\ntype T struct{ X int }\n\nvar (\n\ta = []T{T{1}}\n\tb = []*T{&T{2}}\n" +
 				"\tc = map[T]T{T{3}: T{4}}\n)\n",
 			want: []string{
-				"6: redundant type from array, slice, or map composite literal",
-				"7: redundant type from array, slice, or map composite literal",
-				"8: redundant type from array, slice, or map composite literal",
-				"8: redundant type from array, slice, or map composite literal",
+				"6: redundant type in slice literal",
+				"7: redundant type in slice literal",
+				"8: redundant type in map literal",
+				"8: redundant type in map literal",
 			},
 			fixed: "package m\n\ntype T struct{ X int }\n\nvar (\n\ta = []T{{1}}\n\tb = []*T{{2}}\n" +
 				"\tc = map[T]T{{3}: {4}}\n)\n",
@@ -192,6 +192,33 @@ func TestAnalyze_UnusedFunc(t *testing.T) {
 			src: "package m\n\nimport _ \"unsafe\"\n\ntype i interface{ m() }\n\ntype T struct{}\n\n" +
 				"func (T) m() {}\n\nfunc F() { g(); var _ i = T{} }\n\nfunc g() {}\n\nfunc init() {}\n\n" +
 				"//go:linkname h runtime.h\nfunc h() {}\n\n//export k\nfunc k() {}\n",
+		},
+	})
+}
+
+func TestAnalyze_UnusedDeclarations(t *testing.T) {
+	t.Parallel()
+	runAnalyzerCases(t, []analyzerCase{
+		{
+			name:     "variables, constants and types",
+			analyzer: "unusedfunc",
+			src: "package m\n\nvar v = 1\n\nconst c = 2\n\n// t is dead.\ntype t struct{}\n\n" +
+				"func (t) String() string { return \"\" }\n\nvar (\n\tw int\n\tK int\n)\n",
+			want: []string{
+				`3: var "v" is unused`, `5: const "c" is unused`, `8: type "t" is unused`, `13: var "w" is unused`,
+			},
+		},
+		{
+			name:     "referenced, exported, numbered and linked stay",
+			analyzer: "unusedfunc",
+			src: "package m\n\nimport _ \"unsafe\"\n\nconst (\n\ta = iota\n\tb\n)\n\nvar V = x\n\nvar x = a\n\n" +
+				"type T t\n\ntype t int\n\nvar _ = 1\n\n//go:linkname l runtime.l\nvar l int\n",
+		},
+		{
+			name:     "a dead variable with a side effect keeps its initializer",
+			analyzer: "unusedfunc",
+			src:      "package m\n\nfunc F() int { return 1 }\n\nvar v = F()\n",
+			want:     []string{`5: var "v" is unused`},
 		},
 	})
 }
