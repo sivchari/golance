@@ -161,10 +161,8 @@ func (s *Server) handleHover(ctx context.Context, params json.RawMessage) (any, 
 	if info.Doc == "" && info.PkgPath != "" {
 		info.Doc = s.crossPackageDoc(ctx, info.PkgPath, info.ObjPath)
 	}
-	if info.Type && info.PkgPath != "" {
-		if src, ok := s.typeDeclSource(ctx, cf); ok {
-			info.Signature = src
-		}
+	if info.PkgPath != "" {
+		info.Signature = s.completeFromDecl(ctx, cf, info.Signature)
 	}
 	return &protocol.Hover{
 		Contents: &protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: hoverMarkdown(info)},

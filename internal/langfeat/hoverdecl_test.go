@@ -20,6 +20,8 @@ const Size = 2 * 8
 
 const name = "xy"
 
+const pause = 3 * Second
+
 type Holder struct {
 	*str.Builder
 	Wait  Duration ` + "`json:\"wait\"`" + ` // how long
@@ -55,6 +57,10 @@ func TestHover_Declarations(t *testing.T) {
 		{
 			name: "string constant", before: "const ", ident: "name",
 			signature: `const name untyped string = "xy"`,
+		},
+		{
+			name: "duration constant", before: "const ", ident: "pause",
+			signature: "const pause Duration = 3 * Second // 3s",
 		},
 		{
 			name: "local variable has no doc", before: "\t_ = ", ident: "local",

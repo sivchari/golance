@@ -9,8 +9,10 @@ import (
 	"go/token"
 	"go/types"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sivchari/golance/internal/check"
 )
@@ -83,13 +85,70 @@ func constSignature(cp *check.CheckedPackage, c *types.Const, q types.Qualifier)
 	if c.Val().Kind() == constant.Int {
 		value = c.Val().ExactString()
 	}
-	expr := constExpr(cp, c)
-	switch {
-	case expr == "" || expr == value || c.Val().Kind() == constant.String || strings.Contains(expr, "iota"):
-		return sig + " = " + value
-	default:
-		return sig + " = " + expr + " // " + value
+	sig += " = " + value
+	if d, ok := durationValue(c); ok {
+		sig += " // " + d
 	}
+	return withConstExpr(sig, constExpr(cp, c))
+}
+
+// durationValue spells a time.Duration constant in units.
+func durationValue(c *types.Const) (string, bool) {
+	named, ok := c.Type().(*types.Named)
+	if !ok || named.Obj().Name() != "Duration" || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "time" {
+		return "", false
+	}
+	n, exact := constant.Int64Val(c.Val())
+	return time.Duration(n).String(), exact
+}
+
+// withConstExpr rewrites sig, a constant's signature ending in its value and
+// possibly a comment on it, to show the expression expr declaring it and the
+// value in the comment. It leaves sig as it is when expr adds nothing.
+func withConstExpr(sig, expr string) string {
+	head, value, ok := strings.Cut(sig, " = ")
+	if !ok || expr == "" || strings.HasPrefix(value, `"`) || strings.Contains(expr, "iota") {
+		return sig
+	}
+	value, note, noted := strings.Cut(value, " // ")
+	if expr == value {
+		return sig
+	}
+	if !noted {
+		note = value
+	}
+	return head + " = " + expr + " // " + note
+}
+
+// DeclSignature completes signature, built from types alone, with what the
+// declaration named at line and col of file says and types do not carry: a
+// type as written, a constant's expression, a struct field's tag.
+func DeclSignature(signature string, fset *token.FileSet, file *ast.File, line, col int) string {
+	named := func(id *ast.Ident) bool {
+		p := fset.Position(id.Pos())
+		return p.Line == line && p.Column == col
+	}
+	out, found := signature, false
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch d := n.(type) {
+		case *ast.TypeSpec:
+			if named(d.Name) && strings.HasPrefix(signature, "type ") {
+				if src := TypeSpecSource(fset, file, d); src != "" {
+					out, found = src, true
+				}
+			}
+		case *ast.ValueSpec:
+			if i := slices.IndexFunc(d.Names, named); i >= 0 && i < len(d.Values) && strings.HasPrefix(signature, "const ") {
+				out, found = withConstExpr(signature, types.ExprString(d.Values[i])), true
+			}
+		case *ast.Field:
+			if slices.ContainsFunc(d.Names, named) && d.Tag != nil && strings.HasPrefix(signature, "field ") {
+				out, found = signature+" "+d.Tag.Value, true
+			}
+		}
+		return !found
+	})
+	return out
 }
 
 // constExpr returns the source of the expression c is declared with, ""

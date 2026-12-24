@@ -26,10 +26,7 @@ type HoverInfo struct {
 	Doc       string
 	// Methods lists, for a named type, the declarations of its methods.
 	Methods string
-	// Type reports that the identifier names a defined type, whose
-	// declaration reads best as written.
-	Type  bool
-	Range Range
+	Range   Range
 
 	PkgPath string
 	ObjPath string
@@ -57,9 +54,6 @@ func Hover(cp *check.CheckedPackage, file string, offset int) (*HoverInfo, error
 		Signature: hoverSignature(cp, obj, q),
 		Methods:   methodList(obj, q),
 		Range:     rangeOf(tf, id.Pos(), id.End()),
-	}
-	if t, ok := obj.(*types.TypeName); ok && t.Pkg() != nil && !t.IsAlias() {
-		_, info.Type = t.Type().(*types.Named)
 	}
 	switch {
 	case obj.Pkg() == cp.Package():

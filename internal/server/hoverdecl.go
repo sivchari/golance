@@ -2,48 +2,51 @@ package server
 
 import (
 	"context"
-	"go/ast"
 	"go/doc/comment"
 	"go/parser"
 	"go/token"
 	"strings"
 
 	"github.com/sivchari/golance/internal/langfeat"
+	"github.com/sivchari/golance/internal/xref"
 )
 
-// typeDeclSource returns the source of the declaration of the type named at
-// cf's offset, declared in another package, as hover shows it: with the
-// comments on its fields, which types alone do not carry.
-func (s *Server) typeDeclSource(ctx context.Context, cf checkedFileResult) (string, bool) {
-	resolver, ok := s.resolverOrWarn()
+// completeFromDecl completes signature, the hover signature of the object
+// named at cf's offset and declared in another package, from the source of
+// its declaration (see langfeat.DeclSignature).
+func (s *Server) completeFromDecl(ctx context.Context, cf checkedFileResult, signature string) string {
+	if !strings.HasPrefix(signature, "type ") && !strings.HasPrefix(signature, "const ") && !strings.HasPrefix(signature, "field ") {
+		return signature
+	}
+	decl, ok := s.declarationLocation(ctx, cf)
 	if !ok {
-		return "", false
+		return signature
 	}
-	line, col := lineColForByteOffset(cf.text, cf.offset)
-	decls, err := resolver.Definition(ctx, cf.path, int(line), int(col))
-	if err != nil || len(decls) != 1 {
-		return "", false
-	}
-	text, err := s.overlay.ReadFile(decls[0].File)
+	text, err := s.overlay.ReadFile(decl.File)
 	if err != nil {
-		return "", false
+		return signature
 	}
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, decls[0].File, text, parser.ParseComments|parser.SkipObjectResolution)
+	file, err := parser.ParseFile(fset, decl.File, text, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
-		return "", false
+		return signature
 	}
-	var src string
-	ast.Inspect(file, func(n ast.Node) bool {
-		if spec, ok := n.(*ast.TypeSpec); ok {
-			pos := fset.Position(spec.Name.Pos())
-			if pos.Line == int(decls[0].Line) && pos.Column == int(decls[0].Col) {
-				src = langfeat.TypeSpecSource(fset, file, spec)
-			}
+	return langfeat.DeclSignature(signature, fset, file, int(decl.Line), int(decl.Col))
+}
+
+// declarationLocation returns where the object named at cf's offset is
+// declared, in the workspace or in a dependency.
+func (s *Server) declarationLocation(ctx context.Context, cf checkedFileResult) (xref.Location, bool) {
+	if resolver, ok := s.resolverOrWarn(); ok {
+		if resolver == nil {
+			return xref.Location{}, false // nothing to look declarations up in
 		}
-		return src == ""
-	})
-	return src, src != ""
+		line, col := lineColForByteOffset(cf.text, cf.offset)
+		if decls, err := resolver.Definition(ctx, cf.path, int(line), int(col)); err == nil && len(decls) == 1 {
+			return decls[0], true
+		}
+	}
+	return s.dependencyDefinition(ctx, cf)
 }
 
 func hoverMarkdown(info *langfeat.HoverInfo) string {
