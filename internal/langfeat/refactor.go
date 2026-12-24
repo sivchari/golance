@@ -153,6 +153,9 @@ var producers = []struct {
 	run   func(*actionContext)
 }{
 	{[]string{KindQuickFix}, (*actionContext).quickFixes},
+	{[]string{KindExtractFunction, KindExtractMethod}, (*actionContext).extractFunction},
+	{[]string{KindExtractConstant, KindExtractVariable}, (*actionContext).extractVariable},
+	{[]string{KindExtractToNewFile}, (*actionContext).extractToNewFile},
 	{[]string{KindFillStruct}, (*actionContext).fillStruct},
 	{[]string{KindFillSwitch}, (*actionContext).fillSwitch},
 }
