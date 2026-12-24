@@ -74,7 +74,7 @@ func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
 	if !ei.depCache.indexReady() {
 		return base
 	}
-	return rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: ei.decodeRoot}
+	return rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: ei.decodeRoot, rootBlob: ei.rootExport.blob}
 }
 
 // decodeRoot resolves pkgPath's already-persisted export data from the
@@ -153,11 +153,32 @@ type rootAwareImporter struct {
 	isRoot     func(pkgPath string) bool
 	getRoot    func(ctx context.Context, pkgPath string) (*check.CheckedPackage, error)
 	decodeRoot func(ctx context.Context, pkgPath string) (*types.Package, bool)
+	// rootBlob returns the export data decodeRoot decodes; see With.
+	rootBlob func(ctx context.Context, pkgPath string) ([]byte, bool)
 }
 
 // Import implements types.Importer.
 func (r rootAwareImporter) Import(path string) (*types.Package, error) {
 	return r.ImportFrom(path, "", 0)
+}
+
+// Prefetch prepares the dependency imports among paths ahead of the
+// ImportFrom calls (see base's own Prefetch); root packages are resolved by
+// their own tiers.
+func (r rootAwareImporter) Prefetch(ctx context.Context, paths []string) {
+	p, ok := r.base.(interface {
+		Prefetch(ctx context.Context, paths []string)
+	})
+	if !ok {
+		return
+	}
+	var deps []string
+	for _, path := range paths {
+		if !r.isRoot(path) {
+			deps = append(deps, path)
+		}
+	}
+	p.Prefetch(ctx, deps)
 }
 
 // ImportFrom implements types.ImporterFrom.

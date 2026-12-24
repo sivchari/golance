@@ -67,6 +67,9 @@ func (r *Resolver) Definition(ctx context.Context, file string, line, col int) (
 // closures (see package doc and locationsForAll). includeDecl controls
 // whether the declaration itself is included.
 //
+// The identifier of an embedded field is both a use of the type and the
+// definition of a field; a query there is about the field, as gopls's is.
+//
 // When the symbol is a method, the result also includes references to its
 // corresponding method on "the other side" of an interface-satisfaction
 // relationship (see correspondingMethodSymbols), in both directions:
@@ -79,6 +82,10 @@ func (r *Resolver) Definition(ctx context.Context, file string, line, col int) (
 //     declares a method by this name (interfacesSatisfiedByMethod): a call
 //     through an interface-typed value resolves to the interface method's
 //     own SymbolID, not the concrete method's.
+//
+// A symbol declared in a dependency, which needs WithDependencies, is
+// searched as gopls searches it: its declaration, the uses in its own
+// package and those in the workspace, not those in other dependencies.
 //
 // Either way, exact-SymbolID matching alone would otherwise miss every such
 // call site, even though it is exactly the kind of call gopls's own
@@ -98,9 +105,12 @@ func (r *Resolver) References(ctx context.Context, file string, line, col int, i
 		return nil, err
 	}
 	enterPhase(ctx, "resolve")
-	target, err := r.resolveAt(ctx, file, l, c)
+	target, dep, err := r.resolveWithDependency(ctx, file, l, c, true)
 	if err != nil {
 		return nil, err
+	}
+	if dep != nil {
+		return r.dependencyReferences(ctx, target, dep, includeDecl)
 	}
 
 	wanted := []resolvedSymbol{target}

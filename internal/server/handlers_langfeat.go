@@ -142,7 +142,7 @@ func (s *Server) handleHover(ctx context.Context, params json.RawMessage) (any, 
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
+	cf := s.identifierAt(ctx, p.TextDocument.URI, p.Position)
 	if !cf.ok {
 		return nil, nil
 	}
@@ -161,8 +161,15 @@ func (s *Server) handleHover(ctx context.Context, params json.RawMessage) (any, 
 	if info.Doc == "" && info.PkgPath != "" {
 		info.Doc = s.crossPackageDoc(ctx, info.PkgPath, info.ObjPath)
 	}
+	if info.PkgPath != "" {
+		info.Signature = s.completeFromDecl(ctx, cf, info.Signature)
+	}
+	var doc string
+	if info.Doc != "" {
+		doc = s.docScopeOf(ctx, cf.cp, info.Object).markdown(info.Doc)
+	}
 	return &protocol.Hover{
-		Contents: &protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: hoverMarkdown(info)},
+		Contents: &protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: hoverMarkdown(info, doc)},
 		Range:    &rng,
 	}, nil
 }
@@ -196,14 +203,6 @@ func (s *Server) crossPackageDoc(ctx context.Context, pkgPath, objPath string) s
 		return ""
 	}
 	return doc
-}
-
-func hoverMarkdown(info *langfeat.HoverInfo) string {
-	md := "```go\n" + info.Signature + "\n```"
-	if info.Doc != "" {
-		md += "\n\n" + info.Doc
-	}
-	return md
 }
 
 func (s *Server) handleCompletion(ctx context.Context, params json.RawMessage) (any, error) {

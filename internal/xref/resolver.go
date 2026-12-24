@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 
 	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/index"
 	"github.com/sivchari/golance/internal/store"
 	"github.com/sivchari/golance/internal/typecheck"
 )
@@ -73,6 +74,11 @@ type Resolver struct {
 	exportCacheResets int64 // exportCache's own reset count; see exportCacheResetCount
 
 	units *unitCache
+
+	// deps and methodSets reach the packages the facts index does not cover;
+	// either may be nil (see WithDependencies and WithMethodSets).
+	deps       Dependencies
+	methodSets MethodSets
 
 	// implementingTypesMemo/embeddingInterfacesMemo/implementedInterfacesMemo/
 	// interfacesSatisfiedByMethodMemo memoize Implementation/References' own
@@ -349,6 +355,34 @@ func (r *Resolver) resolveAt(ctx context.Context, file string, line, col uint32)
 		return resolvedSymbol{PkgHash: pkgHash, IDHash: s.IDHash(), Kind: s.Kind(), Name: s.Name()}, nil
 	}
 	return resolvedSymbol{}, fmt.Errorf("xref: no symbol at %s:%d:%d: %w", file, line, col, ErrNoSymbolAt)
+}
+
+// fieldDefinedAt returns the struct field declared at (file, line, col). It
+// matters for an embedded field, whose identifier is also a reference to the
+// type, which resolveAt prefers.
+func (r *Resolver) fieldDefinedAt(ctx context.Context, file string, line, col uint32) (resolvedSymbol, bool) {
+	pkgPath, ok := r.pkgPathForFile(file)
+	if !ok {
+		return resolvedSymbol{}, false
+	}
+	pkgHash := store.Hash(pkgPath)
+	u, err := r.unitBlob(ctx, pkgHash)
+	if err != nil {
+		return resolvedSymbol{}, false
+	}
+	v, err := store.NewView(u.Facts)
+	if err != nil {
+		return resolvedSymbol{}, false
+	}
+	fileIdx, ok := r.fileIndexOf(v, file)
+	if !ok {
+		return resolvedSymbol{}, false
+	}
+	s, ok := symbolAtPosition(v, fileIdx, line, col)
+	if !ok || s.Kind() != index.KindField {
+		return resolvedSymbol{}, false
+	}
+	return resolvedSymbol{PkgHash: pkgHash, IDHash: s.IDHash(), Kind: s.Kind(), Name: s.Name()}, true
 }
 
 // resolveRefTarget looks up ref's target symbol's kind and name from its

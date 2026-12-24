@@ -44,6 +44,7 @@ import (
 // doc for why an empty result is not safe here even though $/progress (see
 // relayIndexProgress) also tells the user a build is under way.
 func (s *Server) resolverOrWarn() (*xref.Resolver, bool) {
+	s.warmOpen.wait()
 	idx := s.idx.Load()
 	if idx == nil {
 		if s.indexBuildingWarned.CompareAndSwap(false, true) {
@@ -107,17 +108,12 @@ func (s *Server) xrefPosition(path string, pos protocol.Position) (line, col int
 		s.logger.Printf("server: xref position for %s: %v", path, err)
 		return 0, 0, false
 	}
-	l, c, ok := positionToXref(text, pos)
+	offset, ok := byteOffsetForPosition(text, pos)
 	if !ok {
 		return 0, 0, false
 	}
-	if l < 0 {
-		l = 0
-	}
-	if l > math.MaxUint32 {
-		l = math.MaxUint32
-	}
-	return int(s.correctQueryLine(path, uint32(l))), c, true
+	l, c := lineColForByteOffset(text, ontoWord(text, offset))
+	return int(s.correctQueryLine(path, l)), int(c), true
 }
 
 // xrefCancelCheckInterval bounds how often toLSPLocations checks ctx.Err()
@@ -286,7 +282,7 @@ func (s *Server) handleDefinition(ctx context.Context, params json.RawMessage) (
 // doc). A different *workspace* (root) package's identifier is deliberately
 // left unanswered here — see dependencyDefinition's doc for why.
 func (s *Server) definitionFallback(ctx context.Context, u uri.URI, pos protocol.Position) protocol.LocationSlice {
-	cf := s.checkedFile(ctx, u, pos)
+	cf := s.identifierAt(ctx, u, pos)
 	if !cf.ok {
 		return nil
 	}
@@ -580,7 +576,7 @@ func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (
 		}
 	}
 	phaseTimerFrom(ctx).enter("toLSP")
-	return s.toLSPLocations(ctx, locs), nil
+	return s.withInterfaceCalls(ctx, resolver, path, line, col, s.toLSPLocations(ctx, locs)), nil
 }
 
 // packageNameReferencesFallback answers handleReferences' file-local
@@ -600,7 +596,7 @@ func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (
 // is false if offset is not on a *types.PkgName identifier, or nothing
 // resolved.
 func (s *Server) packageNameReferencesFallback(ctx context.Context, u uri.URI, pos protocol.Position, includeDecl bool) (protocol.LocationSlice, bool) {
-	cf := s.checkedFile(ctx, u, pos)
+	cf := s.identifierAt(ctx, u, pos)
 	if !cf.ok {
 		return nil, false
 	}
@@ -715,7 +711,7 @@ func (s *Server) implementationLiveFallback(ctx context.Context, u uri.URI, pos 
 	if ws == nil || idx == nil {
 		return nil, false
 	}
-	cf := s.checkedFile(ctx, u, pos)
+	cf := s.identifierAt(ctx, u, pos)
 	if !cf.ok {
 		return nil, false
 	}

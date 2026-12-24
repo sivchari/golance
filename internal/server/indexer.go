@@ -267,7 +267,7 @@ func (s *Server) switchToPrivateIndex() {
 // buildIndexLocked, workspace.go's revalidateGraph) goes through this
 // instead of calling xref.New directly, so none of them can forget it.
 func (s *Server) newResolver(db *store.DB, cas *store.CAS, snap *graph.Snapshot, relative bool) *xref.Resolver {
-	r := xref.New(db, cas, snap, relative)
+	r := xref.New(db, cas, snap, relative, s.dependencyOptions(snap)...)
 	r.SetLogger(s.logger)
 	return r
 }
@@ -277,7 +277,9 @@ func (s *Server) tryWarmOpen(root string) (*indexState, bool) {
 	if _, err := os.Stat(dbPath); err != nil {
 		return s.trySeedFromSibling(root, dbPath)
 	}
+	stop := s.warmOpen.releaseAfter(lockedOpenLimit)
 	db, err := store.Open(dbPath)
+	stop()
 	if err != nil {
 		if store.IsLocked(err) {
 			return s.cloneLockedSharedIndex(root, dbPath)

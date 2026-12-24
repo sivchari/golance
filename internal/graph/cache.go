@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // cacheVersion guards against loading a diskCache written by an older
@@ -61,7 +62,11 @@ import (
 // on that check alone; bumping the version anyway makes that one guaranteed
 // reload explicit rather than incidental, per this const's own "bump
 // whenever diskCache's shape changes" policy above.
-const cacheVersion = 6
+//
+// v7: Package gained TestGoFiles and IgnoredFiles, the go command's decision
+// on which files of a directory are part of its package; an older cache
+// would report every package as having no in-package tests.
+const cacheVersion = 7
 
 // diskCache is the on-disk JSON envelope for a persisted Snapshot. Patterns
 // and BuildFlags are folded into the cache key: LoadCache refuses to serve
@@ -82,6 +87,9 @@ type diskCache struct {
 	// existed unmarshals into, self-healing on that cache's next real Load).
 	BuildFlagsFP string              `json:"buildFlagsFP,omitempty"`
 	Packages     map[string]*Package `json:"packages"`
+	// LoadedAt is when the go command that produced Packages started (see
+	// Package.Excluded).
+	LoadedAt time.Time `json:"loadedAt"`
 	// ModuleFiles records, keyed by path RELATIVE to the saving worktree's
 	// own root (mirroring Packages' own relPath treatment — see
 	// cacheVersion's v4 note), which of moduleFiles(root) existed when this
@@ -252,6 +260,7 @@ func LoadCache(root string, patterns, buildFlags []string) (snap *Snapshot, ok b
 	}
 	snap = newSnapshot(fromDiskPackages(saved.Packages, root), root)
 	snap.buildFlagsFP = saved.BuildFlagsFP
+	snap.setBuildConfig(newBuildConfig(buildFlags, os.Environ(), saved.LoadedAt))
 	return snap, true
 }
 
@@ -285,6 +294,7 @@ func SaveCache(root string, patterns, buildFlags []string, snap *Snapshot) error
 		BuildFlags:   buildFlags,
 		BuildFlagsFP: snap.BuildFlagsFingerprint(),
 		Packages:     toDiskPackages(snap.Packages, root),
+		LoadedAt:     snap.loadedAt(),
 		ModuleFiles:  existed,
 		ModuleDigest: moduleContentDigest(root),
 	}
@@ -330,6 +340,8 @@ func toDiskPackages(pkgs map[string]*Package, root string) map[string]*Package {
 		cp := *pkg
 		cp.Dir = relPath(root, pkg.Dir)
 		cp.GoFiles = relFiles(root, pkg.GoFiles)
+		cp.TestGoFiles = relFiles(root, pkg.TestGoFiles)
+		cp.IgnoredFiles = relFiles(root, pkg.IgnoredFiles)
 		out[path] = &cp
 	}
 	return out
@@ -346,6 +358,8 @@ func fromDiskPackages(pkgs map[string]*Package, root string) map[string]*Package
 		cp := *pkg
 		cp.Dir = absPath(root, pkg.Dir)
 		cp.GoFiles = absFiles(root, pkg.GoFiles)
+		cp.TestGoFiles = absFiles(root, pkg.TestGoFiles)
+		cp.IgnoredFiles = absFiles(root, pkg.IgnoredFiles)
 		out[path] = &cp
 	}
 	return out
