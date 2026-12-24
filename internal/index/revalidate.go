@@ -245,7 +245,7 @@ func packageChanged(ctx context.Context, db *store.DB, cas *store.CAS, keys *key
 	// actually did. Always disk-based (readFileDisk): unlike Reindex,
 	// Revalidate never runs against an editor overlay.
 	testFiles := testFilesInPackage(pkg, readFileDisk)
-	effectiveFiles := effectiveGoFiles(pkg.GoFiles, testFiles)
+	effectiveFiles := keyFiles(snap, pkg, testFiles, readFileDisk)
 
 	var ownHash uint64
 	if len(old.Files) > 0 && filesStatMatch(effectiveFiles, old.Files, root, relative) {

@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/sivchari/golance/internal/overlay"
-	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // runRecheck re-type-checks key's unit: it lists and filters the
@@ -77,7 +76,7 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 	}
 
 	imp := e.newImporter(ctx)
-	pkg, info, typeErrs := typecheck.CheckPackage(fset, astFiles, pkgPath, imp)
+	pkg, info, typeErrs := e.checkUnit(key, fset, astFiles, pkgPath, imp)
 
 	if err := ctx.Err(); err != nil {
 		return nil, err

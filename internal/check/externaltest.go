@@ -1,0 +1,49 @@
+package check
+
+import (
+	"go/ast"
+	"go/token"
+	"go/types"
+	"strings"
+
+	"github.com/sivchari/golance/internal/typecheck"
+)
+
+// checkUnit type-checks files as key's unit. An external test unit also sees
+// what its subject's in-package test files declare (see
+// typecheck.CheckExternalTest).
+func (e *Engine) checkUnit(key unitKey, fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom) (*types.Package, *types.Info, []types.Error) {
+	if key.variant != variantExternalTest {
+		return typecheck.CheckPackage(fset, files, pkgPath, imp)
+	}
+	return typecheck.CheckExternalTest(fset, files, pkgPath, imp, func() (typecheck.Subject, bool) {
+		return e.subject(key.dir, fset)
+	})
+}
+
+// subject parses dir's base package, test files included, into fset.
+func (e *Engine) subject(dir string, fset *token.FileSet) (typecheck.Subject, bool) {
+	key := unitKey{dir: dir, variant: variantBase}
+	e.mu.Lock()
+	pi, ok := e.dirs[key]
+	e.mu.Unlock()
+	if !ok {
+		var err error
+		if pi, err = e.resolvePackage(key); err != nil {
+			return typecheck.Subject{}, false
+		}
+	}
+	paths, err := e.resolveFiles(pi, dir)
+	if err != nil {
+		return typecheck.Subject{}, false
+	}
+	// A parse error here is reported by the base unit's own check.
+	files, _, _ := parseFiles(fset, e.reader, paths)
+	s := typecheck.Subject{Path: pi.pkgPath, Files: files}
+	for _, f := range files {
+		if strings.HasSuffix(fset.Position(f.Package).Filename, "_test.go") {
+			s.TestFiles = append(s.TestFiles, f)
+		}
+	}
+	return s, true
+}

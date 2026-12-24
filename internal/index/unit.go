@@ -95,6 +95,7 @@ func processUnit(ctx context.Context, fset *token.FileSet, imp *typecheck.Import
 		keys.set(path, unitKeyRecord{})
 		return nil, true, false, nil
 	}
+	effectiveFiles = keyFiles(snap, pkg, testFiles, reader)
 
 	old, oldErr := db.GetUnit(ctx, pkgHash)
 	haveOld := oldErr == nil
@@ -138,7 +139,7 @@ func processUnit(ctx context.Context, fset *token.FileSet, imp *typecheck.Import
 
 	// Miss: nobody has ever built this exact combination. Actually
 	// parse/type-check it.
-	outcome, err = checkAndStoreOutcome(fset, imp, cas, exp, keys, pkgHash, path, pkg, testFiles, combined, ownHash, opts, reader, root, trustStat)
+	outcome, err = checkAndStoreOutcome(fset, imp, cas, exp, keys, pkgHash, path, pkg, testFiles, effectiveFiles, subjectLoader(fset, snap, pkg, reader), combined, ownHash, opts, reader, root, trustStat)
 	if err != nil {
 		return nil, false, false, err
 	}
@@ -207,7 +208,7 @@ func casHitOutcome(pkgHash uint64, path string, combined, ownHash uint64, blob [
 // checkAndStoreOutcome type-checks pkg (plus testFiles, pkg's in-package
 // _test.go files — see checkOnePackage's doc), writes the result to cas
 // under combined, and folds it into the outcome processUnit returns.
-func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, cas *store.CAS, exp *casExportSource, keys *keyTable, pkgHash uint64, path string, pkg *graph.Package, testFiles []string, combined, ownHash uint64, opts *Options, reader FileReader, root string, trustStat bool) (*unitOutcome, error) {
+func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, cas *store.CAS, exp *casExportSource, keys *keyTable, pkgHash uint64, path string, pkg *graph.Package, testFiles, ownFiles []string, subject func() (typecheck.Subject, bool), combined, ownHash uint64, opts *Options, reader FileReader, root string, trustStat bool) (*unitOutcome, error) {
 	// A directory holding only in-package test files is checked, exported
 	// included, as those files: nothing but its own external test package can
 	// import it, and that one sees exactly them.
@@ -215,7 +216,7 @@ func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, cas *sto
 	if len(goFiles) == 0 {
 		goFiles, extraFiles = testFiles, nil
 	}
-	result, err := checkOnePackage(fset, imp, path, goFiles, extraFiles, reader, root, opts.RelativePaths)
+	result, err := checkOnePackage(fset, imp, path, goFiles, extraFiles, reader, root, opts.RelativePaths, subject)
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +227,7 @@ func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, cas *sto
 	// content.
 	var files []store.FileStat
 	if trustStat {
-		if f, sErr := statFiles(effectiveGoFiles(pkg.GoFiles, testFiles), root, opts.RelativePaths); sErr == nil {
+		if f, sErr := statFiles(ownFiles, root, opts.RelativePaths); sErr == nil {
 			files = f
 		}
 	}
@@ -380,7 +381,7 @@ type checkResult struct {
 // referenced" from "this one specific reference was lost to error
 // recovery." Incomplete is the closest signal available short of a full
 // store-schema change to record which positions those were.
-func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath string, goFiles, testFiles []string, readFile func(string) ([]byte, error), root string, relative bool) (checkResult, error) {
+func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath string, goFiles, testFiles []string, readFile func(string) ([]byte, error), root string, relative bool, subject ...func() (typecheck.Subject, bool)) (checkResult, error) {
 	files, fileList, cgoSkipped := parseGoFiles(fset, goFiles, readFile)
 	if len(files) == 0 {
 		if cgoSkipped > 0 {
@@ -409,7 +410,14 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 		return checkResult{}, fmt.Errorf("index: no parseable files for %s", pkgPath)
 	}
 
-	tpkg, info, errs := typecheck.CheckPackage(fset, files, pkgPath, imp)
+	var tpkg *types.Package
+	var info *types.Info
+	var errs []types.Error
+	if len(subject) > 0 && subject[0] != nil {
+		tpkg, info, errs = typecheck.CheckExternalTest(fset, files, pkgPath, imp, subject[0])
+	} else {
+		tpkg, info, errs = typecheck.CheckPackage(fset, files, pkgPath, imp)
+	}
 	if tpkg == nil {
 		return checkResult{}, fmt.Errorf("index: type-check %s produced no package", pkgPath)
 	}

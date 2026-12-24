@@ -74,7 +74,7 @@ func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
 	if !ei.depCache.indexReady() {
 		return base
 	}
-	return rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: ei.decodeRoot}
+	return rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: ei.decodeRoot, rootBlob: ei.rootExport.blob}
 }
 
 // decodeRoot resolves pkgPath's already-persisted export data from the
@@ -153,6 +153,8 @@ type rootAwareImporter struct {
 	isRoot     func(pkgPath string) bool
 	getRoot    func(ctx context.Context, pkgPath string) (*check.CheckedPackage, error)
 	decodeRoot func(ctx context.Context, pkgPath string) (*types.Package, bool)
+	// rootBlob returns the export data decodeRoot decodes; see With.
+	rootBlob func(ctx context.Context, pkgPath string) ([]byte, bool)
 }
 
 // Import implements types.Importer.
