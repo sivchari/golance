@@ -25,7 +25,7 @@ func (s *Server) registerCodeActionHandlers() {
 
 // codeActionKinds lists every kind of action textDocument/codeAction offers.
 func codeActionKinds() []protocol.CodeActionKind {
-	kinds := []protocol.CodeActionKind{protocol.CodeActionKindQuickFix, protocol.CodeActionKindSourceOrganizeImports}
+	kinds := []protocol.CodeActionKind{protocol.CodeActionKindQuickFix, protocol.CodeActionKindSourceOrganizeImports, protocol.CodeActionKindSourceFixAll}
 	for _, k := range langfeat.RefactorKinds {
 		if kind := protocol.CodeActionKind(k); kind != protocol.CodeActionKindQuickFix {
 			kinds = append(kinds, kind)
@@ -73,6 +73,7 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 		out = append(out, s.quickFixActions(path, text, p.Context.Diagnostics)...)
 		out = append(out, s.analyzers.actions(path, text, p.Context.Diagnostics)...)
 	}
+	out = append(out, s.sourceActions(ctx, &p, only)...)
 	return append(out, s.refactorActions(ctx, &p, only)...), nil
 }
 

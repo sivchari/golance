@@ -231,10 +231,19 @@ func (s *Server) actionEdit(ctx context.Context, a langfeat.Refactoring) (*proto
 	if err != nil {
 		return nil, err
 	}
+	return s.workspaceEdit(changes)
+}
+
+// workspaceEdit converts changes, naming the version of each open document so
+// that the client rejects the edit if it has moved on.
+func (s *Server) workspaceEdit(changes []langfeat.FileChange) (*protocol.WorkspaceEdit, error) {
 	client := s.codeActionClient()
 	out := &protocol.WorkspaceEdit{}
 	for _, change := range changes {
 		u := uri.File(change.File)
+		// Read before the content is compared: a later edit of the document
+		// then leaves this version behind.
+		_, version, _, open := s.overlay.Get(u)
 		edits, err := s.textEdits(&change)
 		if err != nil {
 			return nil, err
@@ -251,7 +260,7 @@ func (s *Server) actionEdit(ctx context.Context, a langfeat.Refactoring) (*proto
 		}
 		doc := &protocol.TextDocumentEdit{}
 		doc.TextDocument.URI = u
-		if _, version, _, open := s.overlay.Get(u); open {
+		if open {
 			doc.TextDocument.Version = &version
 		}
 		for i := range edits {
