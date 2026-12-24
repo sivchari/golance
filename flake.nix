@@ -31,7 +31,7 @@
               nixpkgs-intel-darwin.legacyPackages.${system}
             else
               nixpkgs.legacyPackages.${system};
-          golance = pkgs.buildGo126Module {
+          golance = pkgs.buildGo127Module {
             pname = "golance";
             inherit version;
             src = self;
