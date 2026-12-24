@@ -144,6 +144,22 @@ func TestHandleCompletion_UsePlaceholdersSetting(t *testing.T) {
 	}
 }
 
+func TestHandleCompletion_ItemKinds(t *testing.T) {
+	s, _, root := newTestServer(t)
+	s.setCompletionClient(snippetClient())
+	path, pos := openScratch(t, s, root, "package greet\n\nfunc scratchUse() {\n\t<>\n}\n")
+	items, _ := completionAt(t, s, path, pos)
+	if got := itemLabeled(t, items, "return").Kind; got != protocol.CompletionItemKindKeyword {
+		t.Errorf("return: kind = %v, want keyword", got)
+	}
+
+	path, pos = openScratch(t, s, root, "package greet\n\nfunc scratchUse(xs []int) {\n\txs.for<>\n}\n")
+	items, _ = completionAt(t, s, path, pos)
+	if got := itemLabeled(t, items, "for!").Kind; got != protocol.CompletionItemKindSnippet {
+		t.Errorf("for!: kind = %v, want snippet", got)
+	}
+}
+
 func TestHandleCompletion_ImportPaths(t *testing.T) {
 	s, _, root := newTestServer(t)
 	path, pos := openScratch(t, s, root, "package greet\n\nimport \"encoding/js<>\"\n")
