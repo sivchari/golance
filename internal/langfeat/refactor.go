@@ -146,6 +146,27 @@ const (
 	identFalse = "false"
 )
 
+// enclosingPath returns the nodes around [start, end). A cursor just past an
+// identifier counts as on it.
+func enclosingPath(file *ast.File, start, end token.Pos) []ast.Node {
+	path, _ := astutil.PathEnclosingInterval(file, start, end)
+	if start != end || start <= file.FileStart {
+		return path
+	}
+	if len(path) > 0 {
+		if _, ok := path[0].(*ast.Ident); ok {
+			return path
+		}
+	}
+	before, _ := astutil.PathEnclosingInterval(file, start-1, start-1)
+	if len(before) > 0 {
+		if id, ok := before[0].(*ast.Ident); ok && id.End() == start {
+			return before
+		}
+	}
+	return path
+}
+
 // producers lists each refactoring producer with the kinds it can emit, in
 // the order the actions are returned.
 var producers = []struct {
@@ -156,8 +177,16 @@ var producers = []struct {
 	{[]string{KindExtractFunction, KindExtractMethod}, (*actionContext).extractFunction},
 	{[]string{KindExtractConstant, KindExtractVariable}, (*actionContext).extractVariable},
 	{[]string{KindExtractToNewFile}, (*actionContext).extractToNewFile},
+	{[]string{KindInlineCall}, (*actionContext).inlineCall},
+	{[]string{KindInlineVariable}, (*actionContext).inlineVariable},
+	{[]string{KindChangeQuote}, (*actionContext).changeQuote},
 	{[]string{KindFillStruct}, (*actionContext).fillStruct},
 	{[]string{KindFillSwitch}, (*actionContext).fillSwitch},
+	{[]string{KindInvertIf}, (*actionContext).invertIf},
+	{[]string{KindJoinLines, KindSplitLines}, (*actionContext).splitJoinLines},
+	{[]string{KindRemoveUnusedParam}, (*actionContext).removeUnusedParam},
+	{[]string{KindEliminateDotImport}, (*actionContext).eliminateDotImport},
+	{[]string{KindAddTags, KindRemoveTags}, (*actionContext).modifyTags},
 }
 
 // Refactorings returns the code actions available for q. It returns none for
@@ -182,7 +211,7 @@ func Refactorings(q *ActionQuery) ([]Refactoring, error) {
 	if ast.IsGenerated(file) || hasSyntaxErrors(q.File, text) {
 		return nil, nil
 	}
-	path, _ := astutil.PathEnclosingInterval(file, start, end)
+	path := enclosingPath(file, start, end)
 	c := &actionContext{
 		q: *q, cp: q.Package, info: q.Package.Info(), pkg: q.Package.Package(), fset: q.Package.FileSet(),
 		file: file, tf: tf, text: text, start: start, end: end, path: path,
