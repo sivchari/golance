@@ -161,6 +161,11 @@ func (s *Server) handleHover(ctx context.Context, params json.RawMessage) (any, 
 	if info.Doc == "" && info.PkgPath != "" {
 		info.Doc = s.crossPackageDoc(ctx, info.PkgPath, info.ObjPath)
 	}
+	if info.Type && info.PkgPath != "" {
+		if src, ok := s.typeDeclSource(ctx, cf); ok {
+			info.Signature = src
+		}
+	}
 	return &protocol.Hover{
 		Contents: &protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: hoverMarkdown(info)},
 		Range:    &rng,
@@ -196,14 +201,6 @@ func (s *Server) crossPackageDoc(ctx context.Context, pkgPath, objPath string) s
 		return ""
 	}
 	return doc
-}
-
-func hoverMarkdown(info *langfeat.HoverInfo) string {
-	md := "```go\n" + info.Signature + "\n```"
-	if info.Doc != "" {
-		md += "\n\n" + info.Doc
-	}
-	return md
 }
 
 func (s *Server) handleCompletion(ctx context.Context, params json.RawMessage) (any, error) {

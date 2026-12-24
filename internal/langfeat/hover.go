@@ -2,7 +2,9 @@ package langfeat
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
+	"slices"
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
@@ -22,7 +24,12 @@ import (
 type HoverInfo struct {
 	Signature string
 	Doc       string
-	Range     Range
+	// Methods lists, for a named type, the declarations of its methods.
+	Methods string
+	// Type reports that the identifier names a defined type, whose
+	// declaration reads best as written.
+	Type  bool
+	Range Range
 
 	PkgPath string
 	ObjPath string
@@ -45,9 +52,14 @@ func Hover(cp *check.CheckedPackage, file string, offset int) (*HoverInfo, error
 	if obj == nil {
 		return nil, nil
 	}
+	q := fileQualifier(cp.Info(), cp.Package(), astFile)
 	info := &HoverInfo{
-		Signature: types.ObjectString(obj, qualifier(cp.Package())),
+		Signature: hoverSignature(cp, obj, q),
+		Methods:   methodList(obj, q),
 		Range:     rangeOf(tf, id.Pos(), id.End()),
+	}
+	if t, ok := obj.(*types.TypeName); ok && t.Pkg() != nil && !t.IsAlias() {
+		_, info.Type = t.Type().(*types.Named)
 	}
 	switch {
 	case obj.Pkg() == cp.Package():
@@ -126,24 +138,49 @@ func docForObject(cp *check.CheckedPackage, obj types.Object) string {
 		return ""
 	}
 	path, _ := astutil.PathEnclosingInterval(declFile, pos, pos)
-	for _, n := range path {
+	return declDoc(path, pos)
+}
+
+// declDoc returns the doc comment of the declaration, along path, of the
+// name at pos. A name declared without one, a local variable say, has none,
+// whatever the declarations around it say about themselves.
+func declDoc(path []ast.Node, pos token.Pos) string {
+	for i, n := range path {
 		switch d := n.(type) {
 		case *ast.FuncDecl:
-			return d.Doc.Text()
-		case *ast.TypeSpec:
-			if d.Doc != nil {
+			if d.Name.Pos() == pos {
 				return d.Doc.Text()
+			}
+			return ""
+		case *ast.TypeSpec:
+			if d.Name.Pos() == pos {
+				return specDoc(d.Doc, path[i+1:])
 			}
 		case *ast.ValueSpec:
-			if d.Doc != nil {
-				return d.Doc.Text()
+			if slices.ContainsFunc(d.Names, func(id *ast.Ident) bool { return id.Pos() == pos }) {
+				return specDoc(d.Doc, path[i+1:])
 			}
 		case *ast.Field:
-			if d.Doc != nil {
-				return d.Doc.Text()
+			if slices.ContainsFunc(d.Names, func(id *ast.Ident) bool { return id.Pos() == pos }) || len(d.Names) == 0 {
+				if d.Doc != nil {
+					return d.Doc.Text()
+				}
+				return d.Comment.Text()
 			}
-		case *ast.GenDecl:
-			return d.Doc.Text()
+		}
+	}
+	return ""
+}
+
+// specDoc returns a spec's own doc, or else that of the declaration around
+// it, the first of outer.
+func specDoc(own *ast.CommentGroup, outer []ast.Node) string {
+	if own != nil {
+		return own.Text()
+	}
+	if len(outer) > 0 {
+		if decl, ok := outer[0].(*ast.GenDecl); ok {
+			return decl.Doc.Text()
 		}
 	}
 	return ""
