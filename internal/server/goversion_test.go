@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/rpc"
@@ -41,23 +40,8 @@ func TestNewerGo_Warning(t *testing.T) {
 	}
 }
 
-// awaitMessages waits for the server's background check to show want
-// messages.
-func awaitMessages(t *testing.T, s *Server, log *publishLog, want int) []string {
-	t.Helper()
-	deadline := time.Now().Add(publishWait)
-	for time.Now().Before(deadline) {
-		if s.goVersionChecked() && len(log.messages()) >= want {
-			break
-		}
-		<-time.After(10 * time.Millisecond)
-	}
-	return log.messages()
-}
-
-// newServingServer returns a server whose connection stays open for the
-// test, so that its background tasks run.
-func newServingServer(t *testing.T) (*Server, *publishLog) {
+// newNotifiedServer returns a server whose notifications are recorded.
+func newNotifiedServer(t *testing.T) (*Server, *publishLog) {
 	t.Helper()
 	log := &publishLog{changed: make(chan struct{}, 1)}
 	pr, pw := io.Pipe()
@@ -67,12 +51,10 @@ func newServingServer(t *testing.T) (*Server, *publishLog) {
 		_ = rpcServer.Serve(context.Background(), pr, log)
 		close(done)
 	}()
-	t.Cleanup(func() {
-		if err := pw.Close(); err != nil {
-			t.Errorf("close pipe writer: %v", err)
-		}
-		<-done
-	})
+	if err := pw.Close(); err != nil {
+		t.Fatalf("close pipe writer: %v", err)
+	}
+	<-done
 	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 	stopWorkspaceEngineOnCleanup(t, s)
 	return s, log
@@ -91,17 +73,39 @@ func TestSetWorkspace_WarnsOnceAboutNewerGo(t *testing.T) {
 		t.Fatalf("graph.Load: %v", err)
 	}
 
-	s, log := newServingServer(t)
+	s, log := newNotifiedServer(t)
 	s.setWorkspace(root, snap)
-	if got := awaitMessages(t, s, log, 0); len(got) != 0 {
+	if got := log.messages(); len(got) != 0 {
 		t.Fatalf("messages for a current binary = %q, want none", got)
 	}
 
 	s.newerGo.reset("go1.20")
 	s.setWorkspace(root, snap)
 	s.setWorkspace(root, snap)
-	got := awaitMessages(t, s, log, 1)
+	got := log.messages()
 	if len(got) != 1 || !strings.Contains(got[0], "go1.20") {
 		t.Fatalf("messages = %q, want exactly one naming go1.20", got)
+	}
+}
+
+// The standard library in use can be newer than the module asks for.
+func TestStdlibVersion(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, file, content, want string }{
+		{name: "release", file: "VERSION", content: "go1.99.1\ntime 2030-01-01T00:00:00Z\n", want: "go1.99.1"},
+		{name: "development tree", file: "VERSION.cache", content: "devel go1.99-abc Fri Dec 11\n", want: "go1.99-abc Fri Dec 11"},
+		{name: "no version file", file: "README", content: "x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			goroot := t.TempDir()
+			writeTempFile(t, goroot, tc.file, tc.content)
+			snap := &graph.Snapshot{Packages: map[string]*graph.Package{
+				"runtime": {Dir: filepath.Join(goroot, "src", "runtime")},
+			}}
+			if got := stdlibVersion(snap); got != tc.want {
+				t.Errorf("stdlibVersion() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

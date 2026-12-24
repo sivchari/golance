@@ -786,7 +786,6 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		depCache: depCache, depProvider: depProvider, pkgNameIndex: pkgNameIndex,
 	}
 	s.ws.Store(newWS)
-	s.rpc.Go(func(ctx context.Context) { s.warnNewerGo(ctx, root) })
 	// Any failure failWorkspaceLoad recorded is now moot: requests stop
 	// reporting it and go.mod changes go back to the ordinary reload path.
 	s.wsLoadErr.Store(nil)
@@ -813,6 +812,9 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	s.refreshIndexResolver(root, snap, s.idx.Load())
 
 	s.refreshOnWorkspaceReady()
+
+	// Last, as it reads files: nothing above may wait for it.
+	s.warnNewerGo(root, snap)
 }
 
 // refreshIndexResolver rebuilds cur's Resolver against root/snap and

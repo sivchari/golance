@@ -1,9 +1,9 @@
 package server
 
 import (
-	"context"
 	"fmt"
-	"os/exec"
+	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -11,6 +11,8 @@ import (
 	"sync"
 
 	"go.lsp.dev/protocol"
+
+	"github.com/sivchari/golance/internal/graph"
 )
 
 var goReleaseRE = regexp.MustCompile(`^go(\d+)\.(\d+)`)
@@ -49,7 +51,6 @@ type goVersionNotice struct {
 	mu        sync.Mutex
 	builtWith string
 	shown     bool
-	checked   bool
 }
 
 func newGoVersionNotice() *goVersionNotice {
@@ -60,34 +61,48 @@ func newGoVersionNotice() *goVersionNotice {
 func (n *goVersionNotice) reset(builtWith string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.builtWith, n.shown, n.checked = builtWith, false, false
+	n.builtWith, n.shown = builtWith, false
 }
 
-// goVersionChecked reports whether a workspace's toolchain has been looked at.
-func (s *Server) goVersionChecked() bool {
-	s.newerGo.mu.Lock()
-	defer s.newerGo.mu.Unlock()
-	return s.newerGo.checked
+// stdlibVersion returns the version of the Go whose standard library snap was
+// loaded from, "" if snap has none of it or that Go does not say.
+func stdlibVersion(snap *graph.Snapshot) string {
+	pkg, ok := snap.Package("runtime")
+	if !ok {
+		return ""
+	}
+	goroot := filepath.Dir(filepath.Dir(pkg.Dir))
+	// A release names itself in VERSION, a development tree in VERSION.cache.
+	for _, name := range []string{"VERSION", "VERSION.cache"} {
+		content, err := os.ReadFile(filepath.Clean(filepath.Join(goroot, name)))
+		if err != nil {
+			continue
+		}
+		line, _, _ := strings.Cut(string(content), "\n")
+		return strings.TrimPrefix(strings.TrimSpace(line), "devel ")
+	}
+	return ""
 }
 
-// warnNewerGo compares the toolchain the go command selects in root, which
-// follows go.mod, go.work and GOTOOLCHAIN, with the one golance was built
-// with.
-func (s *Server) warnNewerGo(ctx context.Context, root string) {
-	cmd := exec.CommandContext(ctx, "go", "env", "GOVERSION")
-	cmd.Dir = root
-	out, err := cmd.Output()
-	if err != nil {
-		s.logger.Printf("server: go env GOVERSION: %v", err)
+// warnNewerGo compares the Go the workspace uses with the one golance was
+// built with: that of the standard library snap was loaded from, which the go
+// command chose following go.mod, go.work and GOTOOLCHAIN, and the module's
+// own go line.
+func (s *Server) warnNewerGo(root string, snap *graph.Snapshot) {
+	n := s.newerGo
+	if n == nil {
 		return
 	}
-
-	n := s.newerGo
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.checked = true
-	msg := newerGoWarning(n.builtWith, strings.TrimSpace(string(out)))
-	if msg == "" || n.shown {
+	if n.shown {
+		return
+	}
+	msg := newerGoWarning(n.builtWith, stdlibVersion(snap))
+	if msg == "" {
+		msg = newerGoWarning(n.builtWith, s.moduleVersions.GoVersion(root))
+	}
+	if msg == "" {
 		return
 	}
 	n.shown = true
