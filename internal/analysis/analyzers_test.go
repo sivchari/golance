@@ -150,6 +150,14 @@ func TestAnalyze_SimplifyCompositeLit(t *testing.T) {
 			analyzer: "simplifycompositelit",
 			src:      "package m\n\ntype T struct{ X int }\n\nvar (\n\ta = []any{T{1}}\n\tb = []T{{1}}\n\tc = []*T{{2}}\n)\n",
 		},
+		{
+			// As gofmt -s and gopls, only literals that spell out their
+			// array or map type are simplified.
+			name:     "literals of named container types stay",
+			analyzer: "simplifycompositelit",
+			src: "package m\n\ntype T struct{ X int }\n\ntype List []*T\n\ntype Dict map[T]T\n\nvar (\n" +
+				"\ta = List{&T{1}}\n\tb = Dict{T{3}: T{4}}\n\tc = []List{{&T{5}}}\n)\n",
+		},
 	})
 }
 

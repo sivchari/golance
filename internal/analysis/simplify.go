@@ -142,16 +142,18 @@ func runSimplifySlice(pass *goanalysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// literalTypes returns the kind and the key and element types of an array,
-// slice or map type. key is nil unless t is a map.
-func literalTypes(t types.Type) (kind string, key, elem types.Type) {
-	switch u := t.Underlying().(type) {
-	case *types.Array:
-		return "array", nil, u.Elem()
-	case *types.Slice:
-		return "slice", nil, u.Elem()
-	case *types.Map:
-		return "map", u.Key(), u.Elem()
+// literalSyntax returns the kind and the key and element type expressions of
+// a literal that spells out an array, slice or map type. key is nil unless it
+// is a map, and elem is nil for any other literal.
+func literalSyntax(lit *ast.CompositeLit) (kind string, key, elem ast.Expr) {
+	switch t := lit.Type.(type) {
+	case *ast.ArrayType:
+		if t.Len == nil {
+			return "slice", nil, t.Elt
+		}
+		return "array", nil, t.Elt
+	case *ast.MapType:
+		return "map", t.Key, t.Value
 	}
 	return "", nil, nil
 }
@@ -187,21 +189,20 @@ func runSimplifyCompositeLit(pass *goanalysis.Pass) (any, error) {
 		if !ok {
 			return
 		}
-		t := info.TypeOf(outer)
-		if t == nil {
+		// As gofmt -s, only types written out are looked into: a named
+		// container may change its element type without its literals.
+		kind, key, elem := literalSyntax(outer)
+		if elem == nil {
 			return
 		}
-		// A literal elided inside a []*T literal has type *T.
-		if p, ok := t.Underlying().(*types.Pointer); ok {
-			t = p.Elem()
-		}
-		kind, key, elem := literalTypes(t)
 		for _, e := range outer.Elts {
 			if kv, ok := e.(*ast.KeyValueExpr); ok {
-				check(kind, kv.Key, key)
+				if key != nil {
+					check(kind, kv.Key, info.TypeOf(key))
+				}
 				e = kv.Value
 			}
-			check(kind, e, elem)
+			check(kind, e, info.TypeOf(elem))
 		}
 	})
 	return nil, nil
