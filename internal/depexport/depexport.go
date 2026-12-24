@@ -24,40 +24,30 @@
 //
 // # Cache identity
 //
-// A blob is keyed by pkgPath + its resolved directory + the running Go
-// toolchain's version + a build-flags fingerprint + schemaVersion — NOT by
-// hashing the package's own file content. This is deliberately identity-
-// based rather than content-based: a dependency's directory under GOROOT or
-// the module cache (GOMODCACHE) is itself immutable for as long as that
-// directory exists — the module cache is content-addressed by module
-// version and read-only on disk, and internal/depcheck's own existing doc
-// already relies on the identical assumption (see depcheck.Provider.check's
-// doc: "module-cache and GOROOT files are immutable") — so the directory
-// path alone already uniquely identifies whatever content will ever be
-// found there, without reading it. Reading and hashing every dependency
-// file's content on every build, merely to confirm nothing changed, would
-// reintroduce a meaningful fraction of the I/O cost this package exists to
-// remove, to guard against a case (a module-cache or GOROOT directory's
-// content changing in place) that cannot happen. A dependency resolved
-// OUTSIDE those two directories — a local `replace` directive pointing at a
-// developer's own working copy, or GOPATH-mode source — is not
-// identity-stable this way (its content genuinely can change between
-// builds without its path changing), so Cache never persists an entry for
-// one to the CAS: ExportData still resolves it correctly on every call, by
-// asking the shared depcheck.Provider to check it fresh (itself cheap in
-// practice: a `replace`-local package is a small, rare fraction of any
-// real dependency closure), just without cross-process/cross-restart
-// reuse.
+// A blob is keyed by the running Go toolchain's version, a build-flags
+// fingerprint, schemaVersion, the package's path, directory and file names,
+// and the key of every package it imports — and so, transitively, of its
+// whole closure, because export data embeds the dependency declarations it
+// references. Files under GOROOT or the module cache are not hashed: those
+// trees are immutable (the module cache is content-addressed by version and
+// read-only), so the directory already identifies the content. A dependency
+// outside them — a local replace target — has its file contents hashed as
+// well, so an edit changes its key and every dependent's. Workspace packages
+// are never persisted: they change with every edit and are served by the
+// facts index.
 //
-// A package whose own check reported an error — most commonly one of its
-// own transitive imports being momentarily unresolvable in the current
-// graph, not a real defect in immutable dependency source — gets the exact
-// same treatment regardless of directory identity (see
-// depcheck.CheckedPackage.Incomplete): ExportData still returns its
-// best-effort result for THIS call's own caller, but never persists it, so
-// a transient resolution failure elsewhere in the workspace can never poison
-// every repository on the machine with an incomplete blob for up to
-// GCMaxAge.
+// A package whose own check, or any import's, reported an error — most
+// commonly an import momentarily unresolvable in the current graph, not a
+// real defect in dependency source — is returned to the caller that asked
+// but never persisted, so a transient failure in one workspace cannot poison
+// every repository on the machine for up to GCMaxAge.
+//
+// # Production
+//
+// Missing blobs are built bottom-up: each package is type-checked
+// (declarations only) against its imports' export data, independent packages
+// in parallel, so no package is ever checked from source twice and nothing
+// but the encoded result outlives its check.
 package depexport
 
 import (
@@ -65,7 +55,6 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
-	"hash/fnv"
 	"log"
 	"os"
 	"os/exec"
@@ -89,12 +78,13 @@ import (
 // golance build produced is never misread as current by a newer one. Bumped
 // to 2 for the fix closing the decode-fast-path export corruption (see
 // internal/server.ensureDepProvider's doc): a machine whose CAS directory
-// already holds a blob checkAndPersist wrote before that fix may hold one
+// already holds a blob written before that fix may hold one
 // that gcexportdata.Write accepted but a later gcexportdata.Read cannot
 // reliably decode — this bump forces every such pre-fix entry to be treated
 // as a miss and rechecked fresh under the now-decode-disabled export
 // Provider, rather than trusting whatever content-addressed hit it finds.
-const schemaVersion = 2
+// Bumped to 3 when the key started covering the whole import closure.
+const schemaVersion = 3
 
 // GC sizing for Cache's CAS directory, passed to (*store.CAS).MaybeGCAged
 // by a caller that owns the *store.CAS itself (internal/server and
@@ -148,33 +138,21 @@ type Options struct {
 }
 
 // Cache resolves and persists export data for non-root packages, backed by
-// a machine-global store.CAS and a *depcheck.Provider for the
-// declaration-only checks a cache miss requires. Implements
-// typecheck.ExportSource. Safe for concurrent use. cas may be nil — every
-// ExportData call still resolves correctly by checking pkgPath fresh via
-// provider on every call, just without ever persisting or reusing the
-// result — the same degraded-but-correct behavior an immutable-directory
-// digest miss also falls back to when cas.Put fails; see NewCache's own
-// doc for why this matters for a caller (e.g. a test, or a machine whose
-// cache directory could not be created) that has no CAS to give it.
+// a machine-global store.CAS; a *depcheck.Provider does the declaration-only
+// checks a cache miss requires. Implements typecheck.ExportSource. Safe for
+// concurrent use. cas may be nil (e.g. a test, or a machine whose cache
+// directory could not be created): every ExportData call then still resolves
+// correctly, by having provider check pkgPath and its imports from source,
+// just without persisting or reusing anything.
 //
 // provider should not have depcheck.Provider.SetExportSource called on it:
-// checkAndPersist re-serializes provider.Package's result via
-// typecheck.WriteExport to persist it, and decode output mixed into that
-// result is one more way (on top of provider's own LRU eviction — see
-// checkAndPersist's own doc for the confirmed mechanism, independent of
-// SetExportSource either way) the resulting *types.Package graph can end up
-// inconsistent. checkAndPersist's own round-trip self-check is what
-// actually guarantees ExportData never returns or persists a blob that
-// fails to decode, regardless of provider's configuration; keeping export
-// production on its own, decode-disabled Provider (see
-// internal/server.ensureDepProvider's own doc, the only production wiring
-// where a Provider used for both navigation and export production was ever
-// a real risk) is an additional safety margin on top of that, not the
-// primary guarantee.
+// without a CAS, Cache re-serializes provider.Package's result, and decode
+// output mixed into that result is one more way the *types.Package graph can
+// end up inconsistent (see encode, whose round-trip check is what actually
+// guarantees no undecodable blob is ever returned).
 //
-// Options.MemoizeForRun closes a SEPARATE, confirmed corruption class from
-// either of the above: provider's own LRU (sized by RecommendedCap, bounded
+// Options.MemoizeForRun closes a SEPARATE, confirmed corruption class:
+// provider's own LRU (sized by RecommendedCap, bounded
 // on purpose — see its own doc) is the ONLY identity source for a pkgPath
 // this Cache is not persisting (a non-immutable directory — see the
 // package doc's "Cache identity" section — most concretely a WORKSPACE
@@ -227,7 +205,15 @@ type Cache struct {
 	gomodcache string
 	memoizeRun bool
 
-	sf singleflight.Group
+	sf    singleflight.Group
+	slots chan struct{} // bounds concurrent package checks across all resolutions
+
+	stableMu sync.Mutex
+	stable   map[string]*node // see node.stable
+
+	localMu    sync.Mutex
+	local      map[uint64][]byte // see held
+	localBytes int
 
 	memoMu sync.Mutex
 	memo   map[string]memoEntry
@@ -266,6 +252,9 @@ func NewCache(cas *store.CAS, meta depcheck.MetadataSource, provider *depcheck.P
 		goroot: goroot, gomodcache: gomodcache,
 		memoizeRun: opts.MemoizeForRun,
 		memo:       make(map[string]memoEntry),
+		slots:      make(chan struct{}, runtime.GOMAXPROCS(0)),
+		stable:     make(map[string]*node),
+		local:      make(map[uint64][]byte),
 	}
 }
 
@@ -296,8 +285,7 @@ func (c *Cache) ExportData(pkgPath string) ([]byte, bool, error) {
 
 // ExportDataComplete is ExportData's richer variant, additionally reporting
 // whether the returned bytes came from a complete check (a CAS hit is
-// always complete — checkAndPersist only ever persists a blob when its own
-// check was) — see depcheck.CheckedPackage.Incomplete's identical meaning.
+// always complete — only a complete check's blob is ever persisted) — see depcheck.CheckedPackage.Incomplete's identical meaning.
 // Implements depcheck.ExportSource (a structural interface depcheck itself
 // declares, so depcheck need not import this package — see its own doc):
 // depcheck.Provider's ctxImporter consumes this to propagate incompleteness
@@ -308,12 +296,10 @@ func (c *Cache) ExportDataComplete(pkgPath string) (data []byte, complete, ok bo
 }
 
 // ExportDataFromCache resolves pkgPath's export data ONLY from the
-// persistent CAS, never falling through to checkAndPersist's from-source
-// check on a miss — unlike ExportData/ExportDataComplete, which always do.
+// persistent CAS, never falling through to a from-source check on a miss — unlike ExportData/ExportDataComplete, which always do.
 // ok is false whenever no CAS entry already exists for pkgPath: because
-// pkgPath's directory is not one Cache ever persists to at all (see the
-// package doc's "Cache identity" section — a local `replace`-directive
-// dependency, most commonly), because the CAS itself is nil (see NewCache's
+// pkgPath is one Cache never persists at all (see the package doc's "Cache
+// identity" section), because the CAS itself is nil (see NewCache's
 // own doc), or because it is simply not there yet. Used by a caller that
 // must never let a single query trigger an unbounded, recursive from-source
 // check of pkgPath's whole transitive closure — see
@@ -327,12 +313,11 @@ func (c *Cache) ExportDataFromCache(pkgPath string) (data []byte, ok bool, err e
 	if c.cas == nil {
 		return nil, false, nil
 	}
-	dir, _, _, mok := c.meta.Package(pkgPath)
-	if !mok || !c.immutable(dir) {
+	n := c.newWalker().node(pkgPath)
+	if n == nil || !n.persist {
 		return nil, false, nil
 	}
-	key := c.digest(pkgPath, dir)
-	blob, hit, err := c.cas.Get(context.Background(), key)
+	blob, hit, err := c.cas.Get(context.Background(), n.key)
 	if err != nil {
 		return nil, false, err
 	}
@@ -354,11 +339,9 @@ func (c *Cache) resolve(pkgPath string) (data []byte, complete, ok bool, err err
 
 	data, complete, ok, err = c.resolveUnmemoized(pkgPath)
 	// A transient failure (e.g. a momentarily unresolvable transitive
-	// import — see checkAndPersist's own doc) is never memoized: the NEXT
-	// call may legitimately succeed once whatever made this one fail
-	// resolves, the same leniency checkAndPersist already extends to an
-	// Incomplete-but-otherwise-usable result (which IS memoized: Incomplete
-	// is not an error here).
+	// import) is never memoized: the NEXT call may legitimately succeed once
+	// whatever made this one fail resolves. An incomplete but usable result
+	// IS memoized: incompleteness is not an error here.
 	if c.memoizeRun && err == nil {
 		c.memoMu.Lock()
 		if e, known := c.memo[pkgPath]; known {
@@ -378,20 +361,53 @@ func (c *Cache) resolve(pkgPath string) (data []byte, complete, ok bool, err err
 
 // resolveUnmemoized is resolve's own pre-MemoizeForRun implementation.
 func (c *Cache) resolveUnmemoized(pkgPath string) (data []byte, complete, ok bool, err error) {
-	dir, _, _, ok := c.meta.Package(pkgPath)
-	if !ok {
+	if c.cas == nil {
+		return c.resolveFromSource(pkgPath)
+	}
+	ctx := context.Background()
+	n := c.newWalker().node(pkgPath)
+	if n == nil {
 		return nil, false, false, nil
 	}
-	persist := c.cas != nil && c.immutable(dir)
-	key := c.digest(pkgPath, dir)
-	if persist {
-		if blob, hit, err := c.cas.Get(context.Background(), key); hit || err != nil {
+	if n.persist {
+		if blob, hit, err := c.cas.Get(ctx, n.key); hit || err != nil {
 			return blob, true, hit, err
 		}
 	}
+	t := c.newBuilder().schedule(ctx, n)
+	<-t.done
+	blob, err := c.data(ctx, t)
+	if err != nil {
+		return nil, false, false, err
+	}
+	return blob, t.res.complete, true, nil
+}
 
+// exportResult is resolveFromSource's singleflight payload: the resolved
+// blob plus whether the check that produced it was complete (see
+// ExportDataComplete's doc).
+type exportResult struct {
+	blob     []byte
+	complete bool
+}
+
+// resolveFromSource is resolveUnmemoized without a CAS: with nowhere to keep
+// dependency export data, pkgPath is checked by c.provider, which resolves
+// and caches its imports in memory.
+func (c *Cache) resolveFromSource(pkgPath string) (data []byte, complete, ok bool, err error) {
+	if _, _, _, ok := c.meta.Package(pkgPath); !ok {
+		return nil, false, false, nil
+	}
 	v, err, _ := c.sf.Do(pkgPath, func() (any, error) {
-		return c.checkAndPersist(pkgPath, persist, key)
+		cp, err := c.provider.Package(context.Background(), pkgPath)
+		if err != nil {
+			return nil, fmt.Errorf("depexport: check %s: %w", pkgPath, err)
+		}
+		blob, err := encode(cp.Types(), c.provider.FileSet(), cp.FirstError())
+		if err != nil {
+			return nil, err
+		}
+		return exportResult{blob: blob, complete: !cp.Incomplete()}, nil
 	})
 	if err != nil {
 		return nil, false, false, err
@@ -403,90 +419,38 @@ func (c *Cache) resolveUnmemoized(pkgPath string) (data []byte, complete, ok boo
 	return res.blob, res.complete, true, nil
 }
 
-// exportResult is checkAndPersist's singleflight payload: the resolved blob
-// plus whether the check that produced it was complete (see
-// ExportDataComplete's doc).
-type exportResult struct {
-	blob     []byte
-	complete bool
-}
-
-// checkAndPersist is resolve's singleflight-guarded slow path: a CAS hit
-// that raced ahead of this call while it waited to run (persist only),
-// otherwise a fresh declaration-only check via c.provider, persisted to the
-// CAS when persist allows it and the check was not Incomplete (see the
-// field's own doc).
-func (c *Cache) checkAndPersist(pkgPath string, persist bool, key uint64) (exportResult, error) {
-	if persist {
-		if blob, ok, err := c.cas.Get(context.Background(), key); ok || err != nil {
-			return exportResult{blob: blob, complete: true}, err
-		}
+// encode writes pkg's export data, refusing to return a blob that cannot be
+// decoded again. firstErr is the check's first reported error ("" if none),
+// folded into a failure so the log says what the check itself saw.
+func encode(pkg *types.Package, fset *token.FileSet, firstErr string) ([]byte, error) {
+	if firstErr == "" {
+		firstErr = "(none)"
 	}
-	cp, err := c.provider.Package(context.Background(), pkgPath)
+	pkgPath := pkg.Path()
+	if dup := typecheck.DuplicateImportPath(pkg); dup != "" {
+		return nil, fmt.Errorf("depexport: export data for %s would reference two non-identical packages both named %q (declaration-only check reported: %s): see typecheck.DuplicateImportPath's doc", pkgPath, dup, firstErr)
+	}
+	blob, err := writeExportRecovered(pkg, fset)
 	if err != nil {
-		return exportResult{}, fmt.Errorf("depexport: check %s: %w", pkgPath, err)
-	}
-	if dup := typecheck.DuplicateImportPath(cp.Types()); dup != "" {
-		return exportResult{}, fmt.Errorf("depexport: export data for %s would reference two non-identical packages both named %q (declaration-only check reported: %s): see typecheck.DuplicateImportPath's doc", pkgPath, dup, firstErrorOrNone(cp))
-	}
-	blob, err := writeExportRecovered(cp.Types(), c.provider.FileSet())
-	if err != nil {
-		return exportResult{}, fmt.Errorf("depexport: write export data for %s (declaration-only check reported: %s): %w", pkgPath, firstErrorOrNone(cp), err)
+		return nil, fmt.Errorf("depexport: write export data for %s (declaration-only check reported: %s): %w", pkgPath, firstErr, err)
 	}
 	// gcexportdata.Write happily serializes a *types.Package graph that
 	// contains two non-identical *types.Package instances for the same
 	// import path — c.provider's own LRU eviction can produce exactly that
 	// within a single recursive check, when a widely-shared dependency gets
-	// evicted and re-checked from scratch partway through resolving cp's own
-	// transitive imports (see depcheck.DefaultCap's own doc on why a cap
-	// too small for the closure being checked thrashes; RecommendedCap
-	// narrows but does not eliminate this for a single closure larger than
-	// its own ceiling). The resulting blob writes without error but cannot
-	// be reliably read back: gcimporter panics decoding it ("internal error
-	// ... invalid memory address or nil pointer dereference", recovered
-	// into an opaque error) — confirmed reproducible with c.provider's
-	// decode fast path OFF just as readily as with it on, so this check
-	// catches the corruption regardless of which mechanism produced it,
-	// current or future. A throwaway fset/cache keeps this self-check from
-	// touching any cache a real caller shares. firstErrorOrNone(cp) is
-	// folded into the wrapped error so a caller (and this Cache's own
-	// server-side logging) can see WHAT the declaration-only check itself
-	// reported, not just that the resulting blob failed to round-trip.
+	// evicted and re-checked from scratch partway through resolving a
+	// package's transitive imports (see depcheck.DefaultCap's own doc). The
+	// resulting blob writes without error but panics on decode, so decoding
+	// it into a throwaway fset and cache is what catches the corruption,
+	// whichever mechanism produced it.
 	if _, err := typecheck.ReadExport(blob, token.NewFileSet(), pkgPath, typecheck.NewCache()); err != nil {
-		return exportResult{}, fmt.Errorf("depexport: export data for %s does not round-trip decode (declaration-only check reported: %s): %w", pkgPath, firstErrorOrNone(cp), err)
+		return nil, fmt.Errorf("depexport: export data for %s does not round-trip decode (declaration-only check reported: %s): %w", pkgPath, firstErr, err)
 	}
-	// cp.Incomplete (see its own doc) means pkgPath's check — or a
-	// transitive import's — reported at least one error, e.g. one of its
-	// own dependencies was momentarily unresolvable in the current graph:
-	// blob still reflects go/types' best-effort result (correct for THIS
-	// call's own caller, see typecheck.NewImporter's identical
-	// resolves-but-does-not-persist contract), but persisting it to the
-	// machine-global CAS would let every repository on this machine keep
-	// being served that same degraded result for up to GCMaxAge, long
-	// after the transient condition that produced it is gone.
-	complete := !cp.Incomplete()
-	if persist && complete {
-		if err := c.cas.Put(key, blob); err != nil {
-			return exportResult{}, fmt.Errorf("depexport: persist export data for %s: %w", pkgPath, err)
-		}
-	}
-	return exportResult{blob: blob, complete: complete}, nil
-}
-
-// firstErrorOrNone returns cp.FirstError(), or "(none)" when empty — a
-// declaration-only check can be Incomplete purely transitively (an import
-// it resolved was itself already Incomplete — see
-// depcheck.CheckedPackage.Incomplete's own doc), in which case cp's own
-// FirstError has nothing to report even though Incomplete is true.
-func firstErrorOrNone(cp *depcheck.CheckedPackage) string {
-	if e := cp.FirstError(); e != "" {
-		return e
-	}
-	return "(none)"
+	return blob, nil
 }
 
 // writeExportRecovered calls typecheck.WriteExport, converting a panic into
-// a returned error instead of crashing checkAndPersist's own caller: a
+// a returned error instead of crashing encode's own caller: a
 // declaration-only check's error recovery can leave a declaration reachable
 // from cp's exported API — most concretely a generic instantiation's
 // synthesized method — with an invalid or missing *types.Signature, which
@@ -532,18 +496,14 @@ func underDir(path, root string) bool {
 	return rel == "." || (!strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel))
 }
 
-// digest returns the CAS key for pkgPath's export data at dir, folding in
-// c's Go version and build-flags fingerprint plus schemaVersion — never
-// pkgPath/dir's own file content (see the package doc's "Cache identity"
-// section for why that is sound for a caller c.immutable(dir) allows to
-// persist at all; a digest is still computed and used for the in-flight
-// singleflight/CAS-hit path even when persist is false, so a concurrent
-// ExportData call for the same non-immutable pkgPath still collapses onto
-// one check via sf.Do — the key itself is simply never Put).
-func (c *Cache) digest(pkgPath, dir string) uint64 {
-	h := fnv.New64a()
-	_, _ = fmt.Fprintf(h, "%d\x00%s\x00%s\x00%s\x00%s\x00", schemaVersion, c.goVersion, c.buildFP, pkgPath, dir)
-	return h.Sum64()
+// digest returns the CAS key for pkgPath's export data (see walker.node),
+// or zero if pkgPath is not known.
+func (c *Cache) digest(pkgPath, _ string) uint64 {
+	n := c.newWalker().node(pkgPath)
+	if n == nil {
+		return 0
+	}
+	return n.key
 }
 
 // defaultGOROOT resolves the USER's actual toolchain GOROOT — deliberately

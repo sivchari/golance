@@ -12,6 +12,7 @@ package typecheck
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -154,6 +155,15 @@ func embedsAny(pkg *types.Package, stale map[string]bool) bool {
 	return false
 }
 
+// Lookup returns path's fully decoded package, if c holds one, so a caller
+// can skip even reading its export data.
+func (c *Cache) Lookup(path string) (*types.Package, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pkg, ok := c.pkgs[path]
+	return pkg, ok && pkg.Complete()
+}
+
 // Len returns the number of *types.Package values currently cached.
 func (c *Cache) Len() int {
 	c.mu.Lock()
@@ -234,6 +244,32 @@ func (imp *Importer) Import(path string) (*types.Package, error) {
 // unconditionally trying to serialize it (iexporter.pushDecl: "cannot
 // export package unsafe").
 const unsafePkgPath = "unsafe"
+
+// prefetcher is implemented by an ExportSource that can prepare several
+// packages' export data at once, in parallel.
+type prefetcher interface {
+	Prefetch(ctx context.Context, pkgPaths []string)
+}
+
+// Prefetch asks the fallback source, if it can, to prepare export data for
+// those of paths not yet decoded, ahead of the ImportFrom calls that will
+// need them one at a time. It is best effort and returns early once ctx is
+// done.
+func (imp *Importer) Prefetch(ctx context.Context, paths []string) {
+	p, ok := imp.fallback.(prefetcher)
+	if !ok {
+		return
+	}
+	var missing []string
+	for _, path := range paths {
+		if _, ok := imp.cacheGet(path); !ok {
+			missing = append(missing, path)
+		}
+	}
+	if len(missing) > 0 {
+		p.Prefetch(ctx, missing)
+	}
+}
 
 // ImportFrom implements types.ImporterFrom. dir and mode are accepted for
 // interface compliance but unused: export data resolution here is keyed
