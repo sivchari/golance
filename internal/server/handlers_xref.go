@@ -575,7 +575,7 @@ func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (
 		}
 	}
 	phaseTimerFrom(ctx).enter("toLSP")
-	return s.toLSPLocations(ctx, locs), nil
+	return s.withInterfaceCalls(ctx, resolver, path, line, col, s.toLSPLocations(ctx, locs)), nil
 }
 
 // packageNameReferencesFallback answers handleReferences' file-local
