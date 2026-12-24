@@ -135,21 +135,17 @@ func WorkspacePatterns(opts Options) []string {
 	}
 
 	patterns := make([]string, 0, len(moduleDirs))
-	belowDir := false
 	for _, m := range moduleDirs {
 		rel, err := filepath.Rel(dir, m)
 		switch {
 		case err == nil && rel == ".":
-			belowDir = true
+			// It matches no module nested below, so those keep their own.
+			patterns = append(patterns, AllPackagesPattern)
 		case Within(dir, m):
 			patterns = append(patterns, "./"+filepath.ToSlash(rel)+"/...")
 		default:
 			patterns = append(patterns, filepath.ToSlash(m)+"/...")
 		}
-	}
-	if belowDir {
-		patterns = slices.DeleteFunc(patterns, func(p string) bool { return strings.HasPrefix(p, "./") })
-		patterns = append(patterns, AllPackagesPattern)
 	}
 	slices.Sort(patterns)
 	return slices.Compact(patterns)

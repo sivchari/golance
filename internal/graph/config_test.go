@@ -165,7 +165,7 @@ func TestWorkspacePatterns(t *testing.T) {
 	}{
 		{"no go.work", Options{Dir: "plain"}, []string{"./..."}},
 		{"go.work root", Options{Dir: "ws"}, []string{"./a/...", "./b/...", out}},
-		{"use of the root itself", Options{Dir: "dot"}, []string{"./..."}},
+		{"use of the root itself", Options{Dir: "dot"}, []string{"./...", "./nested/..."}},
 		{"GOWORK=off", Options{Dir: "ws", Env: map[string]string{"GOWORK": "off"}}, []string{"./..."}},
 		{"directory go.work does not use", Options{Dir: "ws/stray"}, []string{"./..."}},
 	}
@@ -178,6 +178,28 @@ func TestWorkspacePatterns(t *testing.T) {
 				t.Errorf("WorkspacePatterns = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// "./..." matches no package of a module nested below, even one a go.work uses.
+func TestLoad_GoWorkRootUsingItselfAndNestedModule(t *testing.T) {
+	t.Setenv("GOWORK", "")
+	root := writeTree(t, map[string]string{
+		"go.work":       "go 1.26\n\nuse (\n\t.\n\t./nested\n)\n",
+		"go.mod":        "module example.com/d\n\ngo 1.26\n",
+		"d.go":          "package d\n",
+		"nested/go.mod": "module example.com/n\n\ngo 1.26\n",
+		"nested/n.go":   "package n\n",
+	})
+	opts := Options{Dir: root}
+	snap, err := Load(opts, WorkspacePatterns(opts)...)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	for _, path := range []string{"example.com/d", "example.com/n"} {
+		if p, ok := snap.Package(path); !ok || !p.Root {
+			t.Errorf("%s = %+v, want a workspace package", path, p)
+		}
 	}
 }
 
