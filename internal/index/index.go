@@ -116,7 +116,10 @@ func (o *Options) withDefaults() Options {
 // costing minutes and gigabytes of heap on every upgrade for zero semantic
 // benefit. This constant is the precise replacement: a real fact-extraction
 // change bumps it, a release that merely changes unrelated code does not.
-const factsRebuildEpoch = 0
+//
+// 1: directories holding only test files are indexed, and files build
+// constraints exclude are not.
+const factsRebuildEpoch = 1
 
 // DefaultToolchainFingerprint returns the fingerprint Build records (and
 // Revalidate/PackageChanged callers must compare against) when

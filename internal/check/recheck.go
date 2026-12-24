@@ -67,29 +67,35 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 	fset := token.NewFileSet()
 	astFiles, texts, parseErrs := parseFiles(fset, e.reader, files)
 
+	pkgPath, excludedFile := pi.pkgPath, ""
+	if base, file, ok := excludedVariant(pi.pkgPath); ok {
+		pkgPath, excludedFile = e.excludedImportPath(base, file), file
+	}
+
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
 	imp := e.newImporter(ctx)
-	pkg, info, typeErrs := typecheck.CheckPackage(fset, astFiles, pi.pkgPath, imp)
+	pkg, info, typeErrs := typecheck.CheckPackage(fset, astFiles, pkgPath, imp)
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
 	cp := &CheckedPackage{
-		pkgPath:     pi.pkgPath,
-		dir:         key.dir,
-		fset:        fset,
-		files:       astFiles,
-		pkg:         pkg,
-		info:        info,
-		parseErrs:   parseErrs,
-		typeErrs:    typeErrs,
-		texts:       texts,
-		contentHash: hash,
-		builtAt:     time.Now(),
+		pkgPath:      pkgPath,
+		excludedFile: excludedFile,
+		dir:          key.dir,
+		fset:         fset,
+		files:        astFiles,
+		pkg:          pkg,
+		info:         info,
+		parseErrs:    parseErrs,
+		typeErrs:     typeErrs,
+		texts:        texts,
+		contentHash:  hash,
+		builtAt:      time.Now(),
 	}
 
 	e.commit(key, gen, cp)
@@ -127,7 +133,9 @@ func (e *Engine) resolvePackage(key unitKey) (pkgInfo, error) {
 // those declaring pi's package: for the base variant, the non-test files
 // SnapshotSource already knows about, plus any _test.go file in the same
 // package (the external "_test"-suffixed test package is excluded — see
-// canonicalPackageName); for the external test variant (recognized from
+// canonicalPackageName); files build constraints exclude are left out. For an
+// excluded file's own unit see excludedUnitFiles; for the external test
+// variant (recognized from
 // pi.pkgPath, see externalTestVariant), the reverse — only the "_test"
 // -suffixed package's own files.
 func (e *Engine) resolveFiles(pi pkgInfo, dir string) ([]string, error) {
@@ -135,6 +143,16 @@ func (e *Engine) resolveFiles(pi pkgInfo, dir string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, file, ok := excludedVariant(pi.pkgPath); ok {
+		return e.excludedUnitFiles(file, candidates), nil
+	}
+	built := candidates[:0]
+	for _, path := range candidates {
+		if !e.fileExcluded(path) {
+			built = append(built, path)
+		}
+	}
+	candidates = built
 
 	name, err := e.canonicalPackageName(pi, candidates)
 	if err != nil {

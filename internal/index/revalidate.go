@@ -182,7 +182,7 @@ func revalidateImpl(ctx context.Context, snap *graph.Snapshot, db *store.DB, too
 	var firstErr firstErrRecorder
 	var wg sync.WaitGroup
 	for path, pkg := range snap.Packages {
-		if !schedulableRoot(snap, pkg) || len(pkg.GoFiles) == 0 {
+		if !schedulableRoot(snap, pkg) || (len(pkg.GoFiles) == 0 && len(testFilesInPackage(pkg, readFileDisk)) == 0) {
 			continue
 		}
 		wg.Add(1)
