@@ -3,9 +3,11 @@ package check
 import (
 	"context"
 	"fmt"
+	"go/ast"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -52,8 +54,14 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 		return nil, err
 	}
 
-	imp := cancelImporter{ctx: ctx, base: e.newImporter(ctx)}
-	pkg, info, typeErrs := typecheck.CheckPackage(fset, astFiles, pi.pkgPath, imp)
+	imp := e.newImporter(ctx)
+	if p, ok := imp.(prefetcher); ok {
+		p.Prefetch(ctx, importPaths(astFiles))
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	pkg, info, typeErrs := typecheck.CheckPackage(fset, astFiles, pi.pkgPath, cancelImporter{ctx: ctx, base: imp})
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -88,6 +96,30 @@ func (e *Engine) unitInfo(key unitKey) (pkgInfo, error) {
 		return pi, nil
 	}
 	return e.resolvePackage(key)
+}
+
+// prefetcher is implemented by an importer that can prepare several imports
+// at once, in parallel, before type-checking asks for them one at a time.
+type prefetcher interface {
+	Prefetch(ctx context.Context, paths []string)
+}
+
+// importPaths returns the distinct paths files import, excluding the
+// pseudo-packages "C" and "unsafe".
+func importPaths(files []*ast.File) []string {
+	seen := map[string]bool{"C": true, "unsafe": true}
+	var paths []string
+	for _, f := range files {
+		for _, spec := range f.Imports {
+			path, err := strconv.Unquote(spec.Path.Value)
+			if err != nil || seen[path] {
+				continue
+			}
+			seen[path] = true
+			paths = append(paths, path)
+		}
+	}
+	return paths
 }
 
 // resolvePackage determines key's package by probing SnapshotSource with

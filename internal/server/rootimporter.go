@@ -304,6 +304,25 @@ func (r rootAwareImporter) Import(path string) (*types.Package, error) {
 	return r.ImportFrom(path, "", 0)
 }
 
+// Prefetch prepares the dependency imports among paths ahead of the
+// ImportFrom calls (see base's own Prefetch); root packages are resolved by
+// their own tiers.
+func (r rootAwareImporter) Prefetch(ctx context.Context, paths []string) {
+	p, ok := r.base.(interface {
+		Prefetch(ctx context.Context, paths []string)
+	})
+	if !ok {
+		return
+	}
+	var deps []string
+	for _, path := range paths {
+		if !r.isRoot(path) {
+			deps = append(deps, path)
+		}
+	}
+	p.Prefetch(ctx, deps)
+}
+
 // ImportFrom implements types.ImporterFrom.
 func (r rootAwareImporter) ImportFrom(path, dir string, mode types.ImportMode) (*types.Package, error) {
 	if r.isRoot(path) {

@@ -12,6 +12,7 @@ package typecheck
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -161,6 +162,15 @@ func embedsAny(pkg *types.Package, stale map[string]bool) bool {
 	return false
 }
 
+// Lookup returns path's fully decoded package, if c holds one, so a caller
+// can skip even reading its export data.
+func (c *Cache) Lookup(path string) (*types.Package, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pkg, ok := c.pkgs[path]
+	return pkg, ok && pkg.Complete()
+}
+
 // Len returns the number of *types.Package values currently cached.
 func (c *Cache) Len() int {
 	c.mu.Lock()
@@ -241,6 +251,32 @@ func (imp *Importer) Import(path string) (*types.Package, error) {
 // unconditionally trying to serialize it (iexporter.pushDecl: "cannot
 // export package unsafe").
 const unsafePkgPath = "unsafe"
+
+// prefetcher is implemented by an ExportSource that can prepare several
+// packages' export data at once, in parallel.
+type prefetcher interface {
+	Prefetch(ctx context.Context, pkgPaths []string)
+}
+
+// Prefetch asks the fallback source, if it can, to prepare export data for
+// those of paths not yet decoded, ahead of the ImportFrom calls that will
+// need them one at a time. It is best effort and returns early once ctx is
+// done.
+func (imp *Importer) Prefetch(ctx context.Context, paths []string) {
+	p, ok := imp.fallback.(prefetcher)
+	if !ok {
+		return
+	}
+	var missing []string
+	for _, path := range paths {
+		if _, ok := imp.cacheGet(path); !ok {
+			missing = append(missing, path)
+		}
+	}
+	if len(missing) > 0 {
+		p.Prefetch(ctx, missing)
+	}
+}
 
 // ImportFrom implements types.ImporterFrom. dir and mode are accepted for
 // interface compliance but unused: export data resolution here is keyed
@@ -337,11 +373,13 @@ func (imp *Importer) decode(data []byte, path string, size int64) (*types.Packag
 // CheckPackage type-checks files as pkgPath using imp to resolve
 // dependencies, collecting every type error instead of stopping at the
 // first one. info is populated with Defs, Uses, Selections, Types, Scopes,
-// Instances, and Implicits.
+// Instances, and Implicits. Cgo files are checked without preprocessing: a
+// declaration that depends on C gets an invalid type.
 func CheckPackage(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom) (*types.Package, *types.Info, []types.Error) {
 	var errs []types.Error
 	conf := types.Config{
-		Importer: imp,
+		Importer:    imp,
+		FakeImportC: true,
 		Error: func(err error) {
 			var terr types.Error
 			if errors.As(err, &terr) {
