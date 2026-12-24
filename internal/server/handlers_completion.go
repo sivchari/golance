@@ -109,13 +109,28 @@ func (s *Server) handleCompletion(ctx context.Context, params json.RawMessage) (
 	}
 	items := list.Items
 	if list.Unimported {
+		found := len(items)
 		items = s.appendUnimportedCompletions(cf, items)
+		list.IsIncomplete = list.IsIncomplete || unimportedPackagesCapped(items[found:])
 	}
 	out := s.toProtocolCompletion(cf.text, list, items)
 	if list.IsIncomplete {
 		return &protocol.CompletionList{IsIncomplete: true, Items: out}, nil
 	}
 	return protocol.CompletionItemSlice(out), nil
+}
+
+// unimportedPackagesCapped reports whether added, the unimported candidates
+// of a response, hold as many packages as are ever offered, so that typing
+// further may reveal others.
+func unimportedPackagesCapped(added []langfeat.CompletionItem) bool {
+	packages := 0
+	for i := range added {
+		if added[i].Kind == langfeat.KindPackage {
+			packages++
+		}
+	}
+	return packages >= maxUnimportedPackages
 }
 
 // toProtocolCompletion converts items, whose text replaces list's ranges, to

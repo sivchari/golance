@@ -196,6 +196,17 @@ func TestHandleCompletion_TruncatedListIsIncomplete(t *testing.T) {
 	}
 }
 
+func TestHandleCompletion_CappedUnimportedPackagesAreIncomplete(t *testing.T) {
+	s, _, root := newTestServer(t)
+	// More packages of the standard library start with "s" than are
+	// offered without an import.
+	path, pos := openScratch(t, s, root, "package greet\n\nfunc scratchUse() {\n\ts<>\n}\n")
+
+	if _, incomplete := completionAt(t, s, path, pos); !incomplete {
+		t.Error("list leaving out unimported packages is not marked incomplete")
+	}
+}
+
 func TestHandleCompletion_Cancelled(t *testing.T) {
 	s, _, root := newTestServer(t)
 	path, pos := openScratch(t, s, root, scratchCall)
