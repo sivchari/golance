@@ -151,6 +151,22 @@ type Server struct {
 	idx   atomic.Pointer[indexState]
 	hints atomic.Pointer[map[langfeat.HintKind]bool] // enabled inlay hint kinds; nil until "initialize" or workspace/didChangeConfiguration sets it, meaning every kind enabled (see hintsEnabled)
 
+	// config is the client's configuration (see configuration.go).
+	config configState
+	// watchConfigReg is true if the client accepts a dynamic
+	// workspace/didChangeConfiguration registration.
+	watchConfigReg atomic.Bool
+
+	// loadMu serializes import graph loads (see reloadGraph).
+	loadMu sync.Mutex
+	// configSwitching is true while installSnapshot waits to replace the
+	// workspace with one of a different configuration.
+	configSwitching atomic.Bool
+	// buildCancelMu guards buildCancel, which cancels the running index
+	// build.
+	buildCancelMu sync.Mutex
+	buildCancel   context.CancelFunc
+
 	// codeLenses holds the enabled code lens sources; nil until
 	// "initialize" or workspace/didChangeConfiguration sets it, meaning
 	// golance's own defaults apply (see codeLensesEnabled/defaultCodeLenses
@@ -337,6 +353,7 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 		diagFiles: make(map[string]map[string]bool),
 		sessionID: newSessionID(),
 		wsReady:   make(chan struct{}),
+		config:    configState{ready: make(chan struct{})},
 	}
 	// depExportCAS is opened once, here, for this Server's entire lifetime
 	// (see its own doc): best-effort, since a failure here must not stop
@@ -553,11 +570,7 @@ func (s *Server) takePendingOpens() []string {
 // for every setWorkspace call after the workspace's first ever install).
 func (s *Server) drainPendingOpens(ws *workspace) {
 	for _, path := range s.takePendingOpens() {
-		if _, ok := ws.nonWorkspacePackageForFile(path); ok {
-			continue
-		}
-		ws.engine.SetFocus(path)
-		ws.engine.Invalidate(filepath.Dir(path))
+		s.focusAndCheck(ws, path)
 	}
 }
 

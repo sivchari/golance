@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -10,6 +12,8 @@ import (
 	"time"
 
 	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/server"
+	"github.com/sivchari/golance/internal/store"
 )
 
 func TestRunVersion(t *testing.T) {
@@ -284,5 +288,56 @@ func TestLoadGraph_ReusesCacheWhenNotStale(t *testing.T) {
 	}
 	if fromCache3 {
 		t.Error("loadGraph (after touching go.mod) fromCache = true, want false (cache must be stale)")
+	}
+}
+
+// TestRunIndexer_UsesLoadConfig checks that the indexer subprocess builds the
+// facts index under the configuration the server passes it, so that it covers
+// the files that configuration selects.
+func TestRunIndexer_UsesLoadConfig(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := writeTinyModule(t)
+	tagged := filepath.Join(dir, "tagged")
+	if err := os.MkdirAll(tagged, 0o750); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tagged, "t.go"), []byte("//go:build e2e\n\npackage tagged\n\nfunc E2EOnly() {}\n"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	encoded, err := server.EncodeLoadConfig(&graph.Options{BuildFlags: []string{"-tags=e2e"}})
+	if err != nil {
+		t.Fatalf("EncodeLoadConfig: %v", err)
+	}
+
+	for _, tt := range []struct {
+		name    string
+		config  string
+		indexed bool
+	}{
+		{"default", "", false},
+		{"with tags", encoded, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "index.db")
+			t.Setenv(server.EnvRoot, dir)
+			t.Setenv(server.EnvDB, dbPath)
+			t.Setenv(server.EnvCAS, filepath.Join(t.TempDir(), "cas"))
+			t.Setenv(server.EnvDepCAS, "")
+			t.Setenv(server.EnvLoadConfig, tt.config)
+			// index.Build reports progress concurrently: not into a buffer.
+			var stderr bytes.Buffer
+			if code := runIndexer(io.Discard, &stderr); code != 0 {
+				t.Fatalf("runIndexer() = %d: %s", code, stderr.String())
+			}
+			db, err := store.Open(dbPath)
+			if err != nil {
+				t.Fatalf("store.Open: %v", err)
+			}
+			defer func() { _ = db.Close() }()
+			_, err = db.GetUnit(context.Background(), store.Hash("example.com/tiny/tagged"))
+			if indexed := err == nil; indexed != tt.indexed {
+				t.Errorf("tagged package indexed = %v (%v), want %v", indexed, err, tt.indexed)
+			}
+		})
 	}
 }
