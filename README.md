@@ -65,7 +65,8 @@ go run ./internal/bench/goplsbench -compare bin/bench-gopls.json
   caches; `GOCACHE`, `GOPATH` and `GOMODCACHE` are your own.
 - The corpus is never written: edits are only sent to the server.
 - Startup times are measured from opening a file that holds a type error until
-  the first hover, that error's diagnostic and the first references arrive.
+  the first hover, that error's diagnostic and the first references arrive;
+  `first_edit_clear` is how long the diagnostic then takes to go away.
   Requests that time out or fail are counted apart from the latencies.
 - The first request in each package is reported on its own row, and the
   method that goes first rotates.

@@ -201,7 +201,7 @@ const runMetric = "run"
 
 // checkedSeries are the latency series a candidate is judged on, in table order.
 var checkedSeries = []string{
-	sInitialize, sFirstHover, sFirstDiag, sFirstRefs, sFirstInPackage,
+	sInitialize, sFirstHover, sFirstDiag, sFirstRefs, sFirstClear, sFirstInPackage,
 	mHover, mDefinition, mReferences, mImplementation, mHighlight, mCompletion,
 	mWorkspaceSymbol, mDocumentSymbol, mSemantic, mCodeAction,
 	sEditDiag, sEditClear, sComplTyped,

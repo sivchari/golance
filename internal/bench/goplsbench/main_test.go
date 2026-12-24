@@ -179,7 +179,8 @@ func runBench(t *testing.T, args ...string) (code int, report *Report, stdout st
 	out := filepath.Join(t.TempDir(), "results.json")
 	var so, se strings.Builder
 	code = run(t.Context(), append([]string{
-		"-out", out, "-positions", "6", "-per-package", "2", "-settle", "5s",
+		// A failed run keeps a temporary work directory, so tests name one.
+		"-work", t.TempDir(), "-out", out, "-positions", "6", "-per-package", "2", "-settle", "5s",
 		// Timings of a fake server under the race detector say nothing.
 		"-tolerance", "1000", "-slack-ms", "60000", "-rss-tolerance", "1000", "-rss-slack-mb", "100000",
 	}, args...), &so, &se)
@@ -193,7 +194,7 @@ func runBench(t *testing.T, args ...string) (code int, report *Report, stdout st
 func TestRun_AgainstFakeServers(t *testing.T) {
 	root := writeCorpus(t)
 	before := readTree(t, root)
-	args := append([]string{"-corpus", root, "-check", "-work", t.TempDir()}, fakeSpec("gopls", fakeGood)...)
+	args := append([]string{"-corpus", root, "-check"}, fakeSpec("gopls", fakeGood)...)
 	code, report, stdout := runBench(t, append(args, fakeSpec("golance", fakeGood)...)...)
 	if code != exitOK {
 		t.Fatalf("exit %d, want %d:\n%s", code, exitOK, stdout)
@@ -234,7 +235,7 @@ func checkFakeRun(t *testing.T, plan *Plan, r *Run) {
 func checkFakeSamples(t *testing.T, plan *Plan, r *Run) {
 	t.Helper()
 	samples := map[string]int{
-		sInitialize: 1, sFirstHover: 1, sFirstDiag: 1, sFirstRefs: 1,
+		sInitialize: 1, sFirstHover: 1, sFirstDiag: 1, sFirstRefs: 1, sFirstClear: 1,
 		sEditDiag: editRounds, sEditClear: editRounds, sComplTyped: editRounds,
 		mWorkspaceSymbol: len(plan.Symbols),
 	}

@@ -104,7 +104,7 @@ func printTable(p *printer, report *Report) {
 	row("latency ms: p50/p95/max", func(r *Run) string { return r.Server + " " + r.Mode })
 	for _, name := range checkedSeries {
 		label := name
-		if name == sInitialize || name == sFirstHover || name == sFirstDiag || name == sFirstRefs {
+		if slices.Contains([]string{sInitialize, sFirstHover, sFirstDiag, sFirstRefs, sFirstClear}, name) {
 			label += " (once)"
 		}
 		row(label, func(r *Run) string { return seriesCell(r.lookup(name)) })

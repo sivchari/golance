@@ -329,7 +329,7 @@ func (s *session) startup(ctx context.Context) error {
 	s.record(-1, mReferences, r)
 	s.run.Memory.Ready, _ = s.sampler.now(ctx)
 
-	return s.revert(ctx, path)
+	return s.timeDiagnostics(ctx, sFirstClear, path, s.open[path], isClean)
 }
 
 // poll repeats a request until ready accepts its result, and records the time
@@ -351,16 +351,6 @@ func (s *session) poll(ctx context.Context, opened, deadline time.Time, series, 
 		case <-time.After(pollInterval):
 		}
 	}
-}
-
-// revert restores an open document and waits for its injected errors to clear.
-func (s *session) revert(ctx context.Context, path string) error {
-	since := time.Now()
-	if err := s.change(ctx, path, s.open[path]); err != nil {
-		return err
-	}
-	s.client.waitDiagnostics(ctx, path, since, since.Add(s.cfg.request), func(d []diagnostic) bool { return !hasBroken(d) })
-	return nil
 }
 
 // positions sends every request at every position. The method that goes first
@@ -512,6 +502,11 @@ func hasBroken(diags []diagnostic) bool {
 	return hasMessage(diags, brokenMarker)
 }
 
+// isClean reports that no injected error is left.
+func isClean(diags []diagnostic) bool {
+	return !hasBroken(diags)
+}
+
 func hasMessage(diags []diagnostic, substr string) bool {
 	return slices.ContainsFunc(diags, func(d diagnostic) bool { return strings.Contains(d.Message, substr) })
 }
@@ -525,7 +520,7 @@ func (s *session) edits(ctx context.Context) error {
 		if err := s.timeDiagnostics(ctx, sEditDiag, path, broken(text, i), func(d []diagnostic) bool { return hasMessage(d, marker) }); err != nil {
 			return err
 		}
-		if err := s.timeDiagnostics(ctx, sEditClear, path, text, func(d []diagnostic) bool { return !hasBroken(d) }); err != nil {
+		if err := s.timeDiagnostics(ctx, sEditClear, path, text, isClean); err != nil {
 			return err
 		}
 	}

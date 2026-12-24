@@ -17,6 +17,8 @@ const (
 	sFirstHover = "first_hover"
 	sFirstDiag  = "first_diagnostics"
 	sFirstRefs  = "first_references"
+	// sFirstClear is the time until the startup error disappears after its removal.
+	sFirstClear = "first_edit_clear"
 
 	mHover           = "hover"
 	mDefinition      = "definition"
