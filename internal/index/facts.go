@@ -325,16 +325,14 @@ func fingerprintQualifier(p *types.Package) string {
 	return p.Path()
 }
 
-// MethodFingerprint returns a deterministic hash of sig's canonical,
-// fully-qualified rendering, for [store.MethodEntry.Fingerprint]. It
-// excludes the receiver — types.TypeString on a *types.Signature never
-// prints one — matching how Go itself compares method identity for
-// interface satisfaction: name plus parameter/result types, irrespective of
-// receiver. Exported for internal/xref, which computes the same fingerprint
-// for a queried interface's own (already decoded, live) methods to compare
-// against a candidate's index-recorded one.
+// MethodFingerprint returns a hash of sig's CanonicalSignature, for
+// [store.MethodEntry.Fingerprint]: equal for the signatures Go considers
+// identical when comparing method sets. Exported for internal/xref, which
+// computes the same fingerprint for a queried interface's own (already
+// decoded, live) methods to compare against a candidate's index-recorded
+// one.
 func MethodFingerprint(sig *types.Signature) uint64 {
-	return store.Hash(types.TypeString(sig, fingerprintQualifier))
+	return store.Hash(CanonicalSignature(sig))
 }
 
 // isSkippedObject reports whether obj denotes something facts extraction
