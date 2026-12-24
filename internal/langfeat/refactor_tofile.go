@@ -238,19 +238,14 @@ func (c *actionContext) newFileContent(imports []string, decls string) (string, 
 }
 
 // removalEdit deletes [from, to) along with the blank lines separating it
-// from what follows.
+// from what follows. Formatting the file then tidies what a removal at its
+// end leaves behind.
 func (c *actionContext) removalEdit(from, to token.Pos) Edit {
 	start, end := c.off(from), c.off(to)
 	for end < len(c.text) && isSpace(c.text[end]) {
 		end++
 	}
-	if end < len(c.text) {
-		return Edit{Range: Range{StartOffset: start, EndOffset: end}}
-	}
-	for start > 0 && isSpace(c.text[start-1]) {
-		start--
-	}
-	return Edit{Range: Range{StartOffset: start, EndOffset: end}, NewText: "\n"}
+	return Edit{Range: Range{StartOffset: start, EndOffset: end}}
 }
 
 // removeImport returns the edit deleting spec, along with its declaration if

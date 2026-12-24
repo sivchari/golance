@@ -187,6 +187,15 @@ func TestRefactorings_ExtractToNewFile(t *testing.T) {
 			contains: map[string][]string{"p/t.1.go": {"type T struct{}", "func (T) M() {}"}},
 		},
 		{
+			name:  "last declaration holding the only use of an import",
+			kind:  langfeat.KindExtractToNewFile,
+			files: one("package p\n\nimport \"fmt\"\n\nvar v = 1\n\nfunc ‸Show() {\n\tfmt.Println(v)\n}\n"),
+			want: map[string]string{
+				"p/p.go":    "package p\n\nvar v = 1\n",
+				"p/show.go": "package p\n\nimport (\n\t\"fmt\"\n)\n\nfunc Show() {\n\tfmt.Println(v)\n}\n",
+			},
+		},
+		{
 			name: "cursor inside a body",
 			kind: langfeat.KindExtractToNewFile, absent: true,
 			files: one("package p\n\nfunc F() {\n\t‸\n}\n"),
