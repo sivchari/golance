@@ -7,6 +7,8 @@ import (
 	"go/doc/comment"
 	"go/token"
 	"go/types"
+	"net/url"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,7 +16,6 @@ import (
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
 	"github.com/sivchari/golance/internal/langfeat"
-	"go.lsp.dev/uri"
 	"golang.org/x/tools/go/types/objectpath"
 )
 
@@ -84,9 +85,20 @@ func lookupName(pkg *types.Package, name string) types.Object {
 
 func (d *docScope) url(link *comment.DocLink) string {
 	if pos, ok := d.target(link); ok {
-		return fmt.Sprintf("%s#%d,%d", uri.File(pos.Filename), pos.Line, pos.Column)
+		return fmt.Sprintf("%s#%d,%d", linkURI(pos.Filename), pos.Line, pos.Column)
 	}
 	return link.DefaultURL(pkgGoDev)
+}
+
+// linkURI returns the file URI of path as gopls spells it in a link: the "@"
+// of a module cache directory is left unescaped, unlike in [uri.File].
+func linkURI(path string) string {
+	path = filepath.ToSlash(path)
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path // a Windows drive letter
+	}
+	u := url.URL{Scheme: "file", Path: path}
+	return u.String()
 }
 
 // target returns the declaration link names.

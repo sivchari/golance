@@ -126,7 +126,7 @@ var (
 
 	builder := filepath.Join(snap.Packages["strings"].Dir, "builder.go")
 	link := func(path, before, text string) string {
-		return "(" + string(uri.File(path)) + "#" + position(t, path, before, text) + ")"
+		return "(file://" + filepath.ToSlash(path) + "#" + position(t, path, before, text) + ")"
 	}
 	for _, tt := range []struct {
 		name  string
@@ -201,5 +201,16 @@ var (
 				}
 			}
 		})
+	}
+}
+
+func TestLinkURI_ModuleCachePath(t *testing.T) {
+	for path, want := range map[string]string{
+		"/mod/example.com/a@v1.2.3/a.go": "file:///mod/example.com/a@v1.2.3/a.go",
+		"/a dir/a#b.go":                  "file:///a%20dir/a%23b.go",
+	} {
+		if got := linkURI(path); got != want {
+			t.Errorf("linkURI(%q) = %q, want %q", path, got, want)
+		}
 	}
 }
