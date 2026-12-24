@@ -9,11 +9,14 @@ import (
 
 // Match scores, best first. A fuzzy match scores below maxFuzzyScore, so
 // that any prefix match outranks it.
+// maxFuzzyScore stays so far below the prefix scores that a scattered
+// match never outranks a name starting with the typed text, even one of the
+// expected type competing with a name that is not.
 const (
 	exactScore      = 1.1
 	prefixScore     = 1.0
 	foldPrefixScore = 0.9
-	maxFuzzyScore   = 0.6
+	maxFuzzyScore   = 0.08
 )
 
 // matchScore rates how well name matches the typed pattern, or 0 if it does

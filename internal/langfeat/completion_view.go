@@ -181,15 +181,57 @@ func repairAt(text []byte, identStart, identEnd int) string {
 			return open + ":"
 		}
 	case word == "if" || word == "for" || word == "switch" || word == "select" || strings.HasPrefix(before, "} else if "):
-		if !strings.Contains(after, "{") && !strings.HasSuffix(before, "{") {
-			return open + " {}"
-		}
+		return repairHeader(word, before, after, open)
 	case word == "go" || word == "defer":
 		if !strings.Contains(after, "(") {
 			return "()" + open
 		}
 	}
 	return open
+}
+
+// repairHeader completes the header of a statement taking a block, keyword
+// being the first word of its line.
+func repairHeader(keyword, before, after, open string) string {
+	// "if a, ok := x" is not a statement until its condition follows.
+	if keyword != "for" && keyword != "select" && lacksCondition(before+" x "+after) {
+		open += "; true"
+	}
+	if !strings.Contains(after, "{") && !strings.HasSuffix(before, "{") {
+		return open + " {}"
+	}
+	return open
+}
+
+// lacksCondition reports whether the "if" or "switch" header assigns
+// without going on to a condition. A type switch's guard needs none.
+func lacksCondition(header string) bool {
+	var sc scanner.Scanner
+	fset := token.NewFileSet()
+	sc.Init(fset.AddFile("", fset.Base(), len(header)), []byte(header), nil, 0)
+	assigns, depth := false, 0
+	var last token.Token
+	for {
+		_, tok, lit := sc.Scan()
+		switch tok {
+		case token.EOF:
+			return assigns
+		case token.LPAREN, token.LBRACK:
+			depth++
+			if last == token.PERIOD && tok == token.LPAREN {
+				return false
+			}
+		case token.RPAREN, token.RBRACK:
+			depth--
+		case token.DEFINE, token.ASSIGN:
+			assigns = assigns || depth == 0
+		case token.SEMICOLON:
+			if lit == ";" {
+				return false
+			}
+		}
+		last = tok
+	}
 }
 
 // openBrackets returns the closers for the parentheses and square brackets

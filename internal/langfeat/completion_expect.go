@@ -42,6 +42,9 @@ type expectation struct {
 	// variadic marks typ as the element of a variadic parameter, so a
 	// slice of it can be spread.
 	variadic bool
+	// condition marks the whole condition of an "if" or "for", which often
+	// starts with a value about to be compared.
+	condition bool
 	// assignees are the types wanted from one call returning several
 	// results.
 	assignees []types.Type
@@ -163,11 +166,11 @@ func (c *completer) statementExpectation(stmt ast.Stmt, child ast.Node, i int) e
 		}
 	case *ast.IfStmt:
 		if ast.Node(n.Cond) == child {
-			return expectation{typ: types.Typ[types.Bool]}
+			return expectation{typ: types.Typ[types.Bool], condition: true}
 		}
 	case *ast.ForStmt:
 		if ast.Node(n.Cond) == child {
-			return expectation{typ: types.Typ[types.Bool]}
+			return expectation{typ: types.Typ[types.Bool], condition: true}
 		}
 	case *ast.RangeStmt:
 		if ast.Node(n.X) == child {

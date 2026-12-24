@@ -268,7 +268,7 @@ func (c *completer) typeOf(e ast.Expr) types.Type {
 		}
 		return nil
 	}
-	if c.view.containsCursor(e) {
+	if c.view.containsCursor(e) || declaresScope(e) {
 		return nil
 	}
 	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}}
@@ -306,6 +306,20 @@ func (c *completer) objectOf(e ast.Expr) types.Object {
 		return c.objectOf(x.X)
 	}
 	return nil
+}
+
+// declaresScope reports whether checking e would add a scope to the
+// package's, which other requests may be reading: go/types creates one for
+// every function type.
+func declaresScope(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if _, ok := n.(*ast.FuncType); ok {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // isTypeExpr reports whether e denotes a type.

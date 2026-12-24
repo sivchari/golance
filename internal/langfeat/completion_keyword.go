@@ -43,10 +43,12 @@ func (c *completer) collectKeywords() {
 		if c.exp.constrainsTypes() {
 			return
 		}
-		structScore, otherScore := stdScore, stdScore*1.5
+		// Named types are wanted far more often than type literals, except
+		// where a type is being declared.
+		structScore, otherScore := stdScore*0.5, stdScore*0.6
 		if len(c.view.path) > 1 {
 			if _, ok := c.view.path[1].(*ast.TypeSpec); ok {
-				structScore, otherScore = otherScore, structScore
+				structScore, otherScore = stdScore*1.5, stdScore
 			}
 		}
 		c.addKeywords(structScore, "struct", "interface")

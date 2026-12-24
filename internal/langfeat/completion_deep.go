@@ -18,7 +18,7 @@ const (
 	deepDepth = 2
 	// maxDeepItems bounds the deep candidates offered: there are usually
 	// far more than anyone would scroll through.
-	maxDeepItems = 5
+	maxDeepItems = 3
 )
 
 // deepNode is a value whose members the deep search has yet to visit.
@@ -42,8 +42,8 @@ func (c *completer) collectDeep() {
 	if budget < 0 || c.exp.wantType || !c.exp.hasType() && c.exp.kinds == 0 || c.exp.kinds&kindFunc != 0 {
 		return
 	}
-	if len(c.exp.mods) > 0 {
-		return
+	if len(c.exp.mods) > 0 || isAny(c.exp.typ) {
+		return // nearly every chain would do
 	}
 	deadline := time.Now().Add(budget)
 
@@ -169,7 +169,7 @@ func (c *completer) deepCandidate(node *deepNode, obj types.Object, addressable 
 		return candidate{}, false
 	}
 	label := node.chain + obj.Name()
-	match := matchScore(c.prefix, label)
+	match := c.deepMatch(label, obj.Name())
 	if match == 0 {
 		return candidate{}, false
 	}
@@ -187,6 +187,27 @@ func (c *completer) deepCandidate(node *deepNode, obj types.Object, addressable 
 	cand := candidate{obj: obj, label: label, kind: kindForObject(obj), score: score, typed: true, fit: f, member: true}
 	c.penalizeDeprecated(&cand)
 	return cand, true
+}
+
+// deepMatch rates a deep candidate, spelled label and ending in name. The
+// typed text has to start either: scattered matches would let nearly any
+// chain in.
+func (c *completer) deepMatch(label, name string) float64 {
+	for _, s := range []string{label, name} {
+		if m := matchScore(c.prefix, s); m >= foldPrefixScore {
+			return m
+		}
+	}
+	return 0
+}
+
+// isAny reports whether t is an interface every type satisfies.
+func isAny(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	iface, ok := t.Underlying().(*types.Interface)
+	return ok && iface.Empty()
 }
 
 // takesNothing reports whether obj is a function of no arguments and one

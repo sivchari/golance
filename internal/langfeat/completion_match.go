@@ -11,6 +11,7 @@ const (
 	fitAddress  = 0.9
 	fitDeref    = 0.8
 	fitUntyped  = 0.75
+	fitCompared = 0.9 // a local about to be compared in a condition
 	fitNil      = 0.5
 	fitConverts = 0.45
 )
@@ -47,7 +48,13 @@ func (c *completer) fitValue(obj types.Object, t types.Type, addressable bool) f
 	if f := c.fitCall(obj, t); f.weight > 0 {
 		return f
 	}
-	return c.fitIndirectly(t, addressable)
+	if f := c.fitIndirectly(t, addressable); f.weight > 0 {
+		return f
+	}
+	if v, ok := obj.(*types.Var); ok && c.exp.condition && c.isLocal(v) {
+		return fit{weight: fitCompared}
+	}
+	return fit{}
 }
 
 // fitCall reports whether calling a value of type t yields what is expected.
@@ -155,12 +162,13 @@ func (c *completer) callable(obj types.Object, sig *types.Signature) bool {
 	return sig.Params().Len() == 0
 }
 
-// resultsFit reports whether calling sig yields the values assignees wants.
+// resultsFit reports whether sig's results can be assigned to assignees. A
+// nil assignee takes any type: the number of results still has to match,
+// which is all a ":=" of new names says.
 func (c *completer) resultsFit(sig *types.Signature, assignees []types.Type) bool {
 	if sig.Results().Len() != len(assignees) {
 		return false
 	}
-	matched := false
 	for i, want := range assignees {
 		if want == nil || !validType(want) {
 			continue
@@ -168,9 +176,8 @@ func (c *completer) resultsFit(sig *types.Signature, assignees []types.Type) boo
 		if !c.assignable(sig.Results().At(i).Type(), want) {
 			return false
 		}
-		matched = true
 	}
-	return matched
+	return true
 }
 
 // assignable reports whether a value of type t can be used where want is

@@ -82,6 +82,8 @@ func (c *completer) addObject(obj types.Object, label string, base float64, addr
 func (c *completer) scoreTypeName(cand *candidate) bool {
 	switch cand.obj.(type) {
 	case *types.PkgName:
+		// Only on the way to a type.
+		cand.score *= 0.8
 		return true
 	case *types.TypeName:
 	default:

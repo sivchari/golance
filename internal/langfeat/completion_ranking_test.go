@@ -1,12 +1,16 @@
 package langfeat_test
 
 import (
+	"go/types"
 	"slices"
+	"strings"
 	"testing"
 
-	"go/types"
+	"go.lsp.dev/protocol"
+	"go.lsp.dev/uri"
 
 	"github.com/sivchari/golance/internal/langfeat"
+	"github.com/sivchari/golance/internal/overlay"
 )
 
 func TestCompletion_ExpectedType(t *testing.T) {
@@ -207,4 +211,96 @@ func TestCompletion_Fuzzy(t *testing.T) {
 			want: []string{"Validate"},
 		},
 	})
+}
+
+func TestResolveCompletionDoc_Labels(t *testing.T) {
+	cases := []struct {
+		name, src, label, want string
+	}{
+		{
+			name:  "deep candidate",
+			src:   scHeader + "func f(l *Logger) {\n\tvar p string = <>\n}\n",
+			label: "l.Prefix",
+			want:  "Prefix returns the prefix.",
+		},
+		{
+			name:  "struct literal field",
+			src:   scHeader + "// documented has one field.\ntype documented struct {\n\t// Field is documented.\n\tField int\n}\n\nfunc f() {\n\t_ = documented{<>}\n}\n",
+			label: "Field",
+			want:  "Field is documented.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCompletionFixture(t, tc.src)
+			reader := overlay.New()
+			reader.DidOpen(&protocol.DidOpenTextDocumentParams{
+				TextDocument: protocol.TextDocumentItem{URI: uri.File(f.path), Text: string(f.text)},
+			})
+			info, err := langfeat.ResolveCompletionDoc(f.cp, reader, langfeat.CompletionDocKey{File: f.path, Offset: f.offset, Label: tc.label})
+			if err != nil {
+				t.Fatalf("ResolveCompletionDoc: %v", err)
+			}
+			if info == nil || !strings.Contains(info.Doc, tc.want) {
+				t.Errorf("info = %+v, want doc containing %q", info, tc.want)
+			}
+		})
+	}
+}
+
+// TestCompletion_RankingAgainstScatteredMatches holds the rankings the gopls
+// comparison showed golance had wrong.
+func TestCompletion_RankingAgainstScatteredMatches(t *testing.T) {
+	cases := []struct {
+		name, src, want string
+	}{
+		{
+			name: "nil over a scattered deep candidate",
+			src:  "import \"os\"\n\nvar _ = os.Args\n\nfunc f() (int, error) {\n\treturn 0, ni<>\n}\n",
+			want: "nil",
+		},
+		{
+			name: "error local in a condition",
+			src:  "import \"errors\"\n\nvar _ = errors.New\n\nfunc f() {\n\tvar err error\n\tif er<> {\n\t}\n\t_ = err\n}\n",
+			want: "err",
+		},
+		{
+			name: "prefix over a scattered match of the expected type",
+			src:  "func splitNames(s string) []string { return nil }\n\nfunc f(snapshot *float64) {\n\tfor range sn<> {\n\t}\n}\n",
+			want: "snapshot",
+		},
+		{
+			name: "type over keyword",
+			src:  "var x map[string]in<>\n",
+			want: "int",
+		},
+		{
+			name: "type over package",
+			src:  "import \"bytes\"\n\nvar _ = bytes.Equal\n\nvar x []by<>\n",
+			want: "byte",
+		},
+		{
+			name: "member after a comma-ok define",
+			src:  "type engine struct {\n\tcache map[string]int\n}\n\nfunc f(e engine) {\n\tif _, ok := e.ca<> {\n\t}\n}\n",
+			want: "cache",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			list := newCompletionFixture(t, "package sc\n\n"+tc.src).complete(t, langfeat.CompletionOptions{})
+			if got := completionLabels(list); len(got) == 0 || got[0] != tc.want {
+				t.Errorf("candidates = %v, want %q first", got[:min(len(got), 6)], tc.want)
+			}
+		})
+	}
+}
+
+// TestCompletion_ResultCount checks that a ":=" of new names prefers the
+// functions returning as many values.
+func TestCompletion_ResultCount(t *testing.T) {
+	src := "package sc\n\nfunc readOne() int { return 0 }\n\nfunc readThree() (int, bool, error) { return 0, false, nil }\n\nfunc f() {\n\ta, b, c := rea<>\n}\n"
+	list := newCompletionFixture(t, src).complete(t, langfeat.CompletionOptions{})
+	if got := completionLabels(list); len(got) == 0 || got[0] != "readThree" {
+		t.Errorf("candidates = %v, want readThree first", got[:min(len(got), 6)])
+	}
 }
