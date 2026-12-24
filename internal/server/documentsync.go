@@ -101,7 +101,7 @@ func (s *Server) selfHealFactsIfStale(ctx context.Context, ws *workspace, path s
 }
 
 // handleDidChange applies the content change to the document's overlay and
-// schedules a debounced recheck of its package. See handleDidOpen's doc for
+// rechecks its package at once, superseding a recheck still running for it. See handleDidOpen's doc for
 // why a graph-known non-workspace file skips ws.engine.
 func (s *Server) handleDidChange(_ context.Context, params json.RawMessage) error {
 	var p protocol.DidChangeTextDocumentParams
