@@ -4,6 +4,7 @@
 package analysis
 
 import (
+	"errors"
 	"slices"
 	"strings"
 
@@ -61,6 +62,11 @@ const goplsAnalysisDocs = "https://pkg.go.dev/golang.org/x/tools/gopls/internal/
 const (
 	nameDeprecated           = "deprecated"
 	nameEmbed                = "embed"
+	nameErrorsAsTypeShadow   = "errorsastypeshadow"
+	namePtrToError           = "ptrtoerror"
+	nameRecursiveIter        = "recursiveiter"
+	nameWriteString          = "writestring"
+	nameYield                = "yield"
 	nameInferTypeArgs        = "infertypeargs"
 	nameMapRange             = "maprange"
 	nameNoNewVars            = "nonewvars"
@@ -71,6 +77,9 @@ const (
 	nameUnusedFunc           = "unusedfunc"
 	nameUnusedParams         = "unusedparams"
 )
+
+// errNoInspector reports a pass run without the result it requires.
+var errNoInspector = errors.New("analysis: no inspector")
 
 // registry lists every analyzer golance knows, sorted by name. The severities
 // and the default set follow gopls, so switching servers changes nothing a
@@ -83,17 +92,19 @@ var registry = buildRegistry()
 var defaultNames = strings.Fields(`
 	any appends asmdecl assign atomic atomicalign atomictypes bloop bools
 	buildtag cgocall composites copylocks deepequalerrors defers deprecated
-	directive embed embedlit errorsas errorsastype fmtappendf forvar
+	directive embed embedlit errorsas errorsastype errorsastypeshadow
+	fmtappendf forvar
 	framepointer hostport httpresponse ifaceassert importcomment
 	infertypeargs inline loopclosure lostcancel maprange mapsloop minmax
 	newexpr nilfunc nilness nonewvars noresultvalues omitzero plusbuild printf
-	rangeint reflecttypeassert reflecttypefor scannererr shift sigchanyzer
+	ptrtoerror rangeint recursiveiter reflecttypeassert reflecttypefor scannererr shift sigchanyzer
 	simplifycompositelit simplifyrange simplifyslice slicesbackward slicesclip
 	slicescontains slicessort slog sortslice sqlrowserr stditerators
 	stdmethods stdversion stringintconv stringsbuilder stringscut
 	stringscutprefix stringsseq structtag testingcontext testinggoroutine
 	tests timeformat unmarshal unreachable unsafefuncs unsafeptr unusedfunc
-	unusedparams unusedresult unusedwrite waitgroup waitgroupgo
+	unusedparams unusedresult unusedwrite waitgroup waitgroupgo writestring
+	yield
 `)
 
 func buildRegistry() []*Analyzer {
@@ -114,12 +125,17 @@ func buildRegistry() []*Analyzer {
 		atomicalign.Analyzer,
 		deepequalerrors.Analyzer,
 		embedAnalyzer,
+		errorsastypeshadowAnalyzer,
 		modernize.BLoopAnalyzer,
 		modernize.FmtAppendfAnalyzer,
 		nilness.Analyzer,
 		nonewvarsAnalyzer,
 		noresultvaluesAnalyzer,
+		ptrtoerrorAnalyzer,
+		recursiveiterAnalyzer,
 		sortslice.Analyzer,
+		writestringAnalyzer,
+		yieldAnalyzer,
 	)
 	add(SeverityInformation,
 		infertypeargsAnalyzer,

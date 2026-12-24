@@ -17,17 +17,19 @@ import (
 var defaultAnalyzers = strings.Fields(`
 	any appends asmdecl assign atomic atomicalign atomictypes bloop bools
 	buildtag cgocall composites copylocks deepequalerrors defers deprecated
-	directive embed embedlit errorsas errorsastype fmtappendf forvar
+	directive embed embedlit errorsas errorsastype errorsastypeshadow
+	fmtappendf forvar
 	framepointer hostport httpresponse ifaceassert importcomment
 	infertypeargs inline loopclosure lostcancel maprange mapsloop minmax
 	newexpr nilfunc nilness nonewvars noresultvalues omitzero plusbuild printf
-	rangeint reflecttypeassert reflecttypefor scannererr shift sigchanyzer
+	ptrtoerror rangeint recursiveiter reflecttypeassert reflecttypefor scannererr shift sigchanyzer
 	simplifycompositelit simplifyrange simplifyslice slicesbackward slicesclip
 	slicescontains slicessort slog sortslice sqlrowserr stditerators
 	stdmethods stdversion stringintconv stringsbuilder stringscut
 	stringscutprefix stringsseq structtag testingcontext testinggoroutine
 	tests timeformat unmarshal unreachable unsafefuncs unsafeptr unusedfunc
-	unusedparams unusedresult unusedwrite waitgroup waitgroupgo
+	unusedparams unusedresult unusedwrite waitgroup waitgroupgo writestring
+	yield
 `)
 
 // defaultStaticcheck is the staticcheck checks golance runs unless the
@@ -61,10 +63,7 @@ var optionalAnalyzers = []string{"appendclipped", "fieldalignment", "shadow", "s
 // unimplemented is what gopls runs by default and golance does not have: its
 // analyzers that golang.org/x/tools keeps internal to gopls. fillreturns and
 // unusedvariable only attach fixes to type errors.
-var unimplemented = []string{
-	"errorsastypeshadow", "fillreturns", "ptrtoerror", "recursiveiter",
-	"unusedvariable", "writestring", "yield",
-}
+var unimplemented = []string{"fillreturns", "unusedvariable"}
 
 func TestDefaultSettings_ExplicitDefaultSet(t *testing.T) {
 	t.Parallel()
