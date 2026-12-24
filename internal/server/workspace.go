@@ -446,6 +446,7 @@ func (s *Server) ensureDepProvider(snap *graph.Snapshot) (navProvider, exportPro
 			GOROOT:                env["GOROOT"],
 			GOModCache:            env["GOMODCACHE"],
 		})
+		s.depExportsVal.PreferUnsaved(s.unsavedContent)
 		// Lets depProviderVal's own recursive import resolution (ctxImporter,
 		// walking a checked package's own transitive imports) consult
 		// depExportsVal's persistent, machine-global CAS instead of always
@@ -824,6 +825,9 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	// queues a path via markPendingOpen while s.workspace() is nil, so
 	// nothing is pending here again once it is not.
 	s.drainPendingOpens(newWS)
+	if reuse {
+		s.recheckNewlyCovered(old, newWS)
+	}
 	if replaced {
 		s.recheckOpenFiles(newWS)
 	}
@@ -903,7 +907,7 @@ func buildPkgNameIndex(snap *graph.Snapshot) map[string][]string {
 // called while holding any lock.
 func (s *Server) refreshOnWorkspaceReady() {
 	for _, refresh := range s.workspaceReadyRefreshes() {
-		s.rpc.Go(refresh)
+		s.spawn(refresh)
 	}
 }
 
@@ -917,17 +921,18 @@ func (s *Server) refreshOnWorkspaceReady() {
 // Split out from refreshOnWorkspaceReady so this gating decision can be
 // tested without needing to observe an actual s.rpc.Go dispatch.
 func (s *Server) workspaceReadyRefreshes() []func(context.Context) {
-	if !s.clientInitialized.Load() {
+	client := s.primary()
+	if !client.clientInitialized.Load() {
 		return nil
 	}
 	var refreshes []func(context.Context)
-	if s.inlayHintRefreshSupport.Load() {
+	if client.inlayHintRefreshSupport.Load() {
 		refreshes = append(refreshes, s.refreshInlayHints)
 	}
-	if s.semanticTokensRefreshSupport.Load() {
+	if client.semanticTokensRefreshSupport.Load() {
 		refreshes = append(refreshes, s.refreshSemanticTokens)
 	}
-	if s.codeLensRefreshSupport.Load() {
+	if client.codeLensRefreshSupport.Load() {
 		refreshes = append(refreshes, s.refreshCodeLens)
 	}
 	return refreshes
@@ -959,10 +964,10 @@ func (s *Server) revalidateGraph(opts graph.Options, patterns []string) {
 		return
 	}
 	if switched {
-		s.buildIndex(s.rpc.Context(), opts.Dir)
+		s.buildIndex(s.context(), opts.Dir)
 		s.refreshOnWorkspaceReady()
 	}
-	s.revalidateIndex(s.rpc.Context(), opts.Dir)
+	s.revalidateIndex(s.context(), opts.Dir)
 }
 
 // reloadGraph loads opts.Dir's import graph under the current configuration
@@ -1038,29 +1043,36 @@ func (s *Server) handleDidChangeWatchedFiles(_ context.Context, params json.RawM
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return err
 	}
+	s.watchedFilesChanged(p.Changes)
+	return nil
+}
+
+// watchedFilesChanged applies the watched-file events that concern s (see
+// handleDidChangeWatchedFiles).
+func (s *Server) watchedFilesChanged(changes []protocol.FileEvent) {
 	ws := s.workspace()
 	if ws == nil {
-		s.retryFailedWorkspaceLoad(p.Changes)
-		return nil
+		s.retryFailedWorkspaceLoad(changes)
+		return
 	}
-	for _, ch := range p.Changes {
+	for _, ch := range changes {
 		if isModuleFile(ch.URI.FsPath()) {
 			// s.rpc.Go, not a raw goroutine: tracks this reload the same way
 			// as the server's other detached background work, so Serve's
 			// shutdown-time wg.Wait (see Stop's doc) drains it instead of
 			// letting quitting the editor right after a go.mod change race
 			// an in-flight rebuild.
-			s.rpc.Go(func(context.Context) {
+			s.spawn(func(context.Context) {
 				s.revalidateGraph(graph.Options{Dir: ws.root, Offline: s.opts.Offline}, []string{allPackagesPattern})
 			})
-			return nil
+			return
 		}
 	}
 
 	sawGoFile := false
 	reload := false
 	var knownDirs map[string]bool
-	for _, ch := range p.Changes {
+	for _, ch := range changes {
 		path := ch.URI.FsPath()
 		if !strings.HasSuffix(path, ".go") {
 			continue
@@ -1084,7 +1096,6 @@ func (s *Server) handleDidChangeWatchedFiles(_ context.Context, params json.RawM
 	if sawGoFile {
 		s.watch.onEvent(ws.root, reload)
 	}
-	return nil
 }
 
 // retryFailedWorkspaceLoad re-runs the whole initial load (import graph, then
@@ -1113,7 +1124,7 @@ func (s *Server) restartFailedLoad() {
 	if failed == nil || !s.wsLoadRetrying.CompareAndSwap(false, true) {
 		return
 	}
-	s.rpc.Go(func(ctx context.Context) {
+	s.spawn(func(ctx context.Context) {
 		defer s.wsLoadRetrying.Store(false)
 		s.loadWorkspaceAsync(ctx, failed.root)
 	})
@@ -1194,5 +1205,5 @@ func (s *Server) revalidateWorkspace(root string, reload bool) {
 	// handler-scoped ctx to thread through here: s.rpc.Context() is the
 	// session-lifetime context that binds the indexer subprocess this may
 	// launch to the server's own shutdown (see revalidateIndex).
-	s.revalidateIndex(s.rpc.Context(), root)
+	s.revalidateIndex(s.context(), root)
 }

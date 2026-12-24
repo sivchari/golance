@@ -94,7 +94,7 @@ func (s *Server) setCodeLensesEnabled(enabled map[codeLensSource]bool) {
 // defaultCodeLenses()'s value for source — golance's default until a
 // client says otherwise, and in tests that never call setCodeLensesEnabled.
 func (s *Server) codeLensEnabled(source codeLensSource) bool {
-	if enabled := s.codeLenses.Load(); enabled != nil {
+	if enabled := s.primary().codeLenses.Load(); enabled != nil {
 		return (*enabled)[source]
 	}
 	return defaultCodeLenses()[source]

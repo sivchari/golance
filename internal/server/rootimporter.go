@@ -54,6 +54,7 @@ type engineImporter struct {
 	graphSrc   *check.GraphSource
 	rootExport *rootExportSource
 	fallback   *check.Engine
+	local      localDeps
 }
 
 // importer implements check.Importer. It only wraps depCache's own importer
@@ -93,6 +94,7 @@ func (ei *engineImporter) decodeRoot(ctx context.Context, pkgPath string) (*type
 	if !ok {
 		return nil, false
 	}
+	ei.preloadLocalDeps(pkgPath, ei.depCache.importer())
 	pkg, err := ei.depCache.decodeExport(pkgPath, data)
 	if err != nil {
 		return nil, false

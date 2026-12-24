@@ -38,6 +38,7 @@ type sessionClient struct {
 	pending       map[string]chan json.RawMessage
 	section       string // the "gopls" section; "" answers null
 	registrations []string
+	diagnostics   map[string][]string // uri to the last published messages
 }
 
 func newSessionClient(t *testing.T) *sessionClient {
@@ -64,6 +65,7 @@ func newSessionClient(t *testing.T) *sessionClient {
 		<-served
 		_ = outW.Close()
 		<-read
+		c.s.Stop() // releases the sessions of other modules
 		if ws := c.s.workspace(); ws != nil {
 			ws.engine.Stop()
 			ws.engine.Wait()
@@ -104,7 +106,11 @@ func (c *sessionClient) read(r *bufio.Reader) {
 			Result json.RawMessage `json:"result"`
 			Error  json.RawMessage `json:"error"`
 		}
-		if json.Unmarshal(body, &m) != nil || m.ID == nil {
+		if json.Unmarshal(body, &m) != nil {
+			continue
+		}
+		if m.ID == nil {
+			c.notified(m.Method, m.Params)
 			continue
 		}
 		if m.Method == "" {

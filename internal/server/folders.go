@@ -1,16 +1,16 @@
 package server
 
-// A golance session loads one workspace from one root directory. With several
-// workspace folders, that root has to cover all of them: a folder containing
-// the others, or the directory of a go.work using their modules. Unrelated
-// modules cannot share a root; the first folder's workspace is loaded and the
-// user is told about the rest, which still get single-file features.
+// The primary session loads one workspace from one root directory. With
+// several workspace folders, the root is chosen to cover as many as it can: a
+// folder containing the others, or the directory of a go.work using their
+// modules. Each folder left out gets a session of its own (see sessions.go).
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"go.lsp.dev/protocol"
 
@@ -101,18 +101,64 @@ func nearestDirWith(dir, name string) string {
 	}
 }
 
-// warnUncoveredFolders tells the user which workspace folders were left out
-// of the loaded workspace, and why that is not silent breakage.
-func (s *Server) warnUncoveredFolders(root string, folders []string) {
+// openRoot records what loading root covers, and loads the modules of the
+// workspace folders it does not.
+func (s *Server) openRoot(root string, folders []string) {
+	if s.set == nil {
+		return
+	}
+	s.set.setRoot(root, rootSessionKey(root, s.goworkSetting()))
 	if len(folders) < 2 {
 		return
 	}
-	left := uncoveredFolders(root, folders)
-	if len(left) == 0 {
+	for _, folder := range uncoveredFolders(root, folders) {
+		s.set.addFolder(folder)
+	}
+}
+
+// addFolder loads the module or go.work governing a workspace folder, if that
+// is not the opened root's, and keeps it loaded.
+func (set *sessionSet) addFolder(folder string) {
+	key, needed, _ := set.primary.ownerOf(folder + string(filepath.Separator))
+	if !needed {
 		return
 	}
-	msg := "golance: loaded " + root + " only; no cross-package features in " + strings.Join(left, ", ") +
-		". Add a go.work using these modules to load them together."
-	s.logger.Print(msg)
-	s.logMessage(msg)
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	if s := set.sessionLocked(key); s != nil {
+		set.folders[folder] = key
+		s.stopIdleTimerLocked()
+	}
+}
+
+// removeFolder releases what only folder kept loaded. The opened root stays
+// loaded whatever folder it came from.
+func (set *sessionSet) removeFolder(folder string) {
+	set.mu.Lock()
+	key, ok := set.folders[folder]
+	delete(set.folders, folder)
+	s := set.others[key]
+	set.mu.Unlock()
+	if ok && s != nil {
+		set.release(s)
+	}
+}
+
+// handleDidChangeWorkspaceFolders answers
+// workspace/didChangeWorkspaceFolders.
+func (s *Server) handleDidChangeWorkspaceFolders(_ context.Context, params json.RawMessage) error {
+	var p protocol.DidChangeWorkspaceFoldersParams
+	if err := protocol.Unmarshal(params, &p); err != nil {
+		return err
+	}
+	if s.set == nil {
+		return nil
+	}
+	for i := range p.Event.Removed {
+		s.set.removeFolder(p.Event.Removed[i].URI.FsPath())
+	}
+	for i := range p.Event.Added {
+		s.set.addFolder(p.Event.Added[i].URI.FsPath())
+	}
+	return nil
 }

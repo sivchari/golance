@@ -125,8 +125,20 @@ func (s *Server) loadFailed(opts graph.Options, err error) {
 // recheckOpenFiles schedules a recheck of every open workspace file against a
 // newly built check engine, which knows nothing of them yet.
 func (s *Server) recheckOpenFiles(ws *workspace) {
-	for _, path := range s.overlay.OpenFiles() {
+	for _, path := range s.openFiles() {
 		s.focusAndCheck(ws, path)
+	}
+}
+
+// recheckNewlyCovered schedules diagnostics for the open files whose package
+// ws's graph has and old's did not, such as those of a module a go.work has
+// just brought in.
+func (s *Server) recheckNewlyCovered(old, ws *workspace) {
+	for _, path := range s.openFiles() {
+		dir := filepath.Dir(path)
+		if old.dirToPkg[dir] == "" && ws.dirToPkg[dir] != "" {
+			s.focusAndCheck(ws, path)
+		}
 	}
 }
 

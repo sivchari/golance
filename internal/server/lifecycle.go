@@ -77,7 +77,7 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 	}
 	rootURI := uri.File(root)
 	s.config.rootURI.Store(&rootURI)
-	s.warnUncoveredFolders(root, workspaceFolderPaths(&p))
+	s.openRoot(root, workspaceFolderPaths(&p))
 
 	// See watchClientProcess's own doc for why this is needed at all (a
 	// dead client's own EOF may never arrive). Bound to the session's own
@@ -154,7 +154,7 @@ func (s *Server) loadWorkspaceAsync(ctx context.Context, root string) {
 	// on its own, separate from loadWorkspaceAsync's own goroutine, so an
 	// unlucky worst case (many other index databases in the cache directory,
 	// each paying otherDBOpenTimeout) cannot delay anything after this point.
-	s.rpc.Go(func(context.Context) { s.runStartupCASGC(root) })
+	s.spawn(func(context.Context) { s.runStartupCASGC(root) })
 }
 
 // loadInitialWorkspace loads root's import graph, from the graph cache if it
@@ -182,7 +182,7 @@ func (s *Server) loadInitialWorkspace(root string) bool {
 			s.logger.Printf("server: save graph cache: %v", err)
 		}
 	} else if graph.Shared(root) || graph.Stale(root) {
-		go s.revalidateGraph(loadOpts, []string{allPackagesPattern})
+		s.spawn(func(context.Context) { s.revalidateGraph(loadOpts, []string{allPackagesPattern}) })
 	}
 	s.setWorkspace(root, snap)
 	return true

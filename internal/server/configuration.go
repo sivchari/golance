@@ -7,6 +7,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -104,7 +105,13 @@ func (s *Server) applyClientSettings(ticket uint64, settings userSettings) {
 	s.config.mu.Unlock()
 
 	if loadChanged {
-		s.rpc.Go(s.reloadForConfig)
+		if s.set != nil {
+			// GOWORK decides which session a file belongs to.
+			s.set.rebalance()
+		}
+		for _, sess := range s.sessions() {
+			sess.spawn(sess.reloadForConfig)
+		}
 	}
 }
 
@@ -134,8 +141,16 @@ func (s *Server) nextTicket() uint64 {
 // configured returns opts with the configuration the client currently asks
 // for. Before any has been set, opts is returned unchanged.
 func (s *Server) configured(opts graph.Options) graph.Options {
-	if load := s.config.load.Load(); load != nil {
+	if load := s.primary().config.load.Load(); load != nil {
 		opts.BuildFlags, opts.Env, opts.DirectoryFilters = load.BuildFlags, load.Env, load.DirectoryFilters
+	}
+	if s.key.ignoreWork {
+		env := maps.Clone(opts.Env)
+		if env == nil {
+			env = make(map[string]string)
+		}
+		env[envGOWORK] = goWorkOff
+		opts.Env = env
 	}
 	return opts
 }
@@ -143,10 +158,8 @@ func (s *Server) configured(opts graph.Options) graph.Options {
 // desiredConfigKey is the Options.ConfigKey of the configuration currently
 // asked for.
 func (s *Server) desiredConfigKey() string {
-	if load := s.config.load.Load(); load != nil {
-		return load.ConfigKey()
-	}
-	return ""
+	opts := s.configured(graph.Options{})
+	return opts.ConfigKey()
 }
 
 // handleDidChangeConfiguration answers workspace/didChangeConfiguration.
@@ -217,11 +230,12 @@ func (s *Server) pullConfiguration(ctx context.Context, ticket uint64) {
 // configuration has arrived, for a client that can be asked for it (see
 // configHoldTimeout).
 func (s *Server) awaitConfiguration(ctx context.Context) {
-	if !s.config.pull.Load() || s.config.ready == nil {
+	config := &s.primary().config
+	if !config.pull.Load() || config.ready == nil {
 		return
 	}
 	select {
-	case <-s.config.ready:
+	case <-config.ready:
 	case <-time.After(configHoldTimeout):
 	case <-ctx.Done():
 	}

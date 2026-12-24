@@ -71,8 +71,8 @@ func (s *Server) publishDiagnostics(res *check.Result) {
 // awaited here): publishDiagnostics, this method's only caller, must not
 // block for long, and Request itself blocks until the client responds.
 func (s *Server) pushPullBasedRefreshes() {
-	if s.inlayHintRefreshSupport.Load() {
-		s.rpc.Go(s.refreshInlayHints)
+	if s.primary().inlayHintRefreshSupport.Load() {
+		s.spawn(s.refreshInlayHints)
 	}
 	// A code lens computed off a since-fixed cold-gate import (e.g. a
 	// _test.go file's matchTestFunc signature check, see
@@ -80,8 +80,8 @@ func (s *Server) pushPullBasedRefreshes() {
 	// unprompted nudge: codeLens is pull-based too, and a client is not
 	// expected to re-request it on its own just because an unrelated
 	// recheck happened.
-	if s.codeLensRefreshSupport.Load() {
-		s.rpc.Go(s.refreshCodeLens)
+	if s.primary().codeLensRefreshSupport.Load() {
+		s.spawn(s.refreshCodeLens)
 	}
 }
 
@@ -195,6 +195,10 @@ func (s *Server) refreshCodeLens(ctx context.Context) {
 }
 
 func (s *Server) notifyDiagnostics(file string, diags []protocol.Diagnostic) {
+	// A file's diagnostics come from the session it is open in only.
+	if s.ownedElsewhere(file) {
+		return
+	}
 	params := &protocol.PublishDiagnosticsParams{
 		URI:         uri.File(file),
 		Diagnostics: diags,

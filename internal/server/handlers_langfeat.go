@@ -369,7 +369,7 @@ func (s *Server) setHintsEnabled(enabled map[langfeat.HintKind]bool) {
 // and in tests that never call it), matching golance's default of every
 // hint kind on unless a client's "hints" settings say otherwise.
 func (s *Server) hintsEnabled() map[langfeat.HintKind]bool {
-	if enabled := s.hints.Load(); enabled != nil {
+	if enabled := s.primary().hints.Load(); enabled != nil {
 		return *enabled
 	}
 	return langfeat.ResolveHints(nil)

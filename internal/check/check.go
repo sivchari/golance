@@ -513,6 +513,18 @@ func (e *Engine) InvalidateDependency(dirs []string) {
 	}
 }
 
+// Forget drops the cached CheckedPackage for each of dirs without scheduling
+// a recheck, for an Engine whose results nobody is waiting to see.
+func (e *Engine) Forget(dirs []string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, dir := range dirs {
+		for _, v := range [...]variant{variantBase, variantExternalTest} {
+			delete(e.cache, unitKey{dir: dir, variant: v})
+		}
+	}
+}
+
 // unitKnownLocked reports whether Engine has ever resolved or cached key.
 // Callers must hold e.mu.
 func (e *Engine) unitKnownLocked(key unitKey) bool {

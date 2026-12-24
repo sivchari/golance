@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -822,6 +821,12 @@ func (s *Server) buildIndexLocked(ctx context.Context, root string, rebuild bool
 // reacts to; every other failure (reported via warnIndexUnavailable inside)
 // is left as-is; there is nothing a different path would fix.
 func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild bool) (locked bool) {
+	release, ok := s.acquireIndexSlot(ctx)
+	if !ok {
+		return false
+	}
+	defer release()
+
 	cas := casDir(root)
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
 		s.warnIndexUnavailable(fmt.Sprintf("create index directory: %v", err))
@@ -841,7 +846,7 @@ func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild
 		EnvDB+"="+dbPath,
 		EnvCAS+"="+cas,
 		EnvDepCAS+"="+depExportCASDir(),
-		fmt.Sprintf("GOMAXPROCS=%d", max(1, runtime.NumCPU()-1)),
+		fmt.Sprintf("GOMAXPROCS=%d", s.indexerProcs()),
 	)
 	if s.opts.IndexJobs > 0 {
 		cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%d", EnvIndexJobs, s.opts.IndexJobs))
@@ -1051,7 +1056,7 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 // to dirs the engine already knows about, which every currently open file
 // already is.
 func (s *Server) recheckOpenFilesAfterIndexReady(ws *workspace) {
-	dirs := openFileDirs(s.overlay.OpenFiles())
+	dirs := openFileDirs(s.openFiles())
 	if len(dirs) == 0 {
 		return
 	}
@@ -1208,7 +1213,8 @@ func progressPercent(done, total int) uint32 {
 
 // indexProgressToken is the $/progress token relayIndexProgress and
 // notifyIndexProgressEnd report the indexer subprocess's build progress
-// under.
+// under. Each module other than the opened root appends its directory, as
+// builds of different sessions may be reported at once.
 const indexProgressToken = "golance/index"
 
 // relayIndexProgress reads "PROGRESS done total" lines written by the
@@ -1257,11 +1263,15 @@ func (s *Server) relayIndexProgress(r io.Reader) (statsErrors int, began bool, s
 		if _, err := fmt.Sscanf(line, "PROGRESS %d %d", &done, &total); err == nil {
 			if !began {
 				began = true
-				s.notifyProgress(indexProgressToken, &protocol.WorkDoneProgressBegin{Kind: "begin", Title: "golance: building index"})
+				title := "golance: building index"
+				if s.key.root != "" {
+					title += " of " + s.key.root
+				}
+				s.notifyProgress(s.progressToken(), &protocol.WorkDoneProgressBegin{Kind: "begin", Title: title})
 			}
 			pct := progressPercent(done, total)
 			msg := fmt.Sprintf("%d/%d packages", done, total)
-			s.notifyProgress(indexProgressToken, &protocol.WorkDoneProgressReport{Kind: "report", Percentage: &pct, Message: &msg})
+			s.notifyProgress(s.progressToken(), &protocol.WorkDoneProgressReport{Kind: "report", Percentage: &pct, Message: &msg})
 			continue
 		}
 		if msg, errs, ok := indexStatsMessage(line); ok {
@@ -1311,7 +1321,7 @@ func (s *Server) notifyIndexProgressEnd(began bool, summary string) {
 	if summary != "" {
 		end.Message = &summary
 	}
-	s.notifyProgress(indexProgressToken, end)
+	s.notifyProgress(s.progressToken(), end)
 }
 
 // indexStatsMessage turns one "STATS processed=P skipped=S errors=E
@@ -1326,6 +1336,14 @@ func indexStatsMessage(line string) (msg string, errs int, ok bool) {
 	}
 	casHits := processed - typeChecked
 	return fmt.Sprintf("%d type-checked, %d resolved from cache, %d unchanged, %d error(s)", typeChecked, casHits, skipped, errs), errs, true
+}
+
+// progressToken is the $/progress token of s's index builds.
+func (s *Server) progressToken() string {
+	if s.key.root == "" {
+		return indexProgressToken
+	}
+	return indexProgressToken + ":" + s.key.root
 }
 
 func (s *Server) notifyProgress(token string, value any) {

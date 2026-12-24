@@ -97,7 +97,7 @@ func (s *Server) selfHealFactsIfStale(ctx context.Context, ws *workspace, path s
 	if !changed {
 		return
 	}
-	s.rpc.Go(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath) })
+	s.spawn(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath) })
 }
 
 // handleDidChange applies the content change to the document's overlay and
@@ -170,7 +170,7 @@ func (s *Server) handleDidSave(_ context.Context, params json.RawMessage) error 
 		// eventual drainDirty call picks pkgPath up as usual. Either way
 		// this is at most a harmless duplicate reindex, never a lost one.
 		if idx = s.idx.Load(); idx != nil {
-			s.rpc.Go(func(ctx context.Context) { s.drainDirty(ctx, ws) })
+			s.spawn(func(ctx context.Context) { s.drainDirty(ctx, ws) })
 		}
 		return nil
 	}
@@ -181,7 +181,7 @@ func (s *Server) handleDidSave(_ context.Context, params json.RawMessage) error 
 	// returns — and tracks it via Serve's own wg, so shutdown waits
 	// (briefly) for it to finish or notice cancellation, rather than
 	// abandoning it mid-write.
-	s.rpc.Go(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath) })
+	s.spawn(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath) })
 	return nil
 }
 

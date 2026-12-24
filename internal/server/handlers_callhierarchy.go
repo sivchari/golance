@@ -276,7 +276,7 @@ func (s *Server) handleIncomingCalls(ctx context.Context, params json.RawMessage
 	if !ok {
 		return []protocol.CallHierarchyIncomingCall(nil), nil
 	}
-	locs, err := resolver.References(ctx, path, line, col, false)
+	locs, err := s.referenceLocations(ctx, resolver, path, line, col, false)
 	if err != nil {
 		s.logger.Printf("server: call hierarchy incoming calls at %s:%d:%d: %v", path, line, col, err)
 		return []protocol.CallHierarchyIncomingCall(nil), nil
