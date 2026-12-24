@@ -25,7 +25,7 @@ import (
 )
 
 // factsFormat changes whenever the meaning of a stored fact set does.
-const factsFormat = "golance-facts-1"
+const factsFormat = "golance-facts-2"
 
 // depFacts is one dependency's fact set and the content key it is valid for.
 type depFacts struct {
@@ -325,7 +325,10 @@ func (b *factBatch) typeCheck(pkgPath, dir string, goFiles []string) (*Package, 
 		if err != nil {
 			broken = true
 		}
-		if file != nil {
+		// A file importing "C" cannot be checked from source, and checking it
+		// against a stand-in leaves expressions without types, on which
+		// analyzers panic. The rest of the package is analyzed without it.
+		if file != nil && !importsC(file) {
 			files = append(files, file)
 		}
 	}
@@ -333,9 +336,8 @@ func (b *factBatch) typeCheck(pkgPath, dir string, goFiles []string) (*Package, 
 	imp := &recordingImporter{ImporterFrom: b.imp}
 	var typeErrs []types.Error
 	conf := types.Config{
-		Importer:    imp,
-		FakeImportC: true,
-		Sizes:       b.d.sizes,
+		Importer: imp,
+		Sizes:    b.d.sizes,
 		Error: func(err error) {
 			if terr, ok := errors.AsType[types.Error](err); ok {
 				typeErrs = append(typeErrs, terr)
@@ -370,4 +372,8 @@ func (b *factBatch) typeCheck(pkgPath, dir string, goFiles []string) (*Package, 
 			return b.d.readFile(name)
 		},
 	}, clean && !imp.failed
+}
+
+func importsC(f *ast.File) bool {
+	return slices.ContainsFunc(f.Imports, func(spec *ast.ImportSpec) bool { return spec.Path.Value == `"C"` })
 }
