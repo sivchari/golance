@@ -140,56 +140,67 @@ func isGenericType(obj types.Object) bool {
 	return ok && named.TypeParams().Len() > 0 && named.TypeArgs().Len() == 0
 }
 
-// callSnippet writes the call of cand, whose name is name: its arguments as
-// placeholders, or a single tab stop between the parentheses.
+// callSnippet writes the call of cand, whose name is name.
 func (c *completer) callSnippet(cand *candidate, name string) string {
-	var b strings.Builder
-	b.WriteString(escapeSnippet(name))
 	if _, ok := cand.obj.(*types.Builtin); ok {
+		params := []string{""}
 		if cand.obj.Name() == "recover" {
-			return b.String() + "()"
+			params = nil
 		}
-		return b.String() + "(${1:})"
+		return writeCall(name, nil, params, false)
 	}
 	sig, ok := cand.obj.Type().Underlying().(*types.Signature)
 	if !ok {
-		return b.String()
+		return escapeSnippet(name)
 	}
+	var typeArgs []string
+	if !c.followedByBracket() {
+		typeArgs = c.explicitTypeArgs(sig)
+	}
+	params := make([]string, sig.Params().Len())
+	if c.opts.Placeholders {
+		for i := range params {
+			params[i] = c.paramString(sig, i)
+		}
+	}
+	return writeCall(name, typeArgs, params, c.opts.Placeholders)
+}
 
+// writeCall returns the snippet calling name with the given type arguments
+// and parameters, the way gopls writes it: a placeholder for each of them, or
+// else one empty tab stop between the brackets that need filling.
+func writeCall(name string, typeArgs, params []string, placeholders bool) string {
+	var b strings.Builder
+	b.WriteString(escapeSnippet(name))
 	stop := 0
-	next := func(text string) {
-		stop++
-		b.WriteString("${" + strconv.Itoa(stop) + ":" + escapeSnippet(text) + "}")
-	}
-	if explicit := c.explicitTypeArgs(sig); len(explicit) > 0 && !c.followedByBracket() {
-		b.WriteByte('[')
-		for i, tp := range explicit {
+	list := func(opening byte, items []string, closing byte) {
+		if !placeholders && len(items) > 0 {
+			items = []string{""}
+		}
+		b.WriteByte(opening)
+		for i, item := range items {
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			next(tp)
+			stop++
+			b.WriteString("${" + strconv.Itoa(stop) + ":" + escapeSnippet(item) + "}")
 		}
-		b.WriteByte(']')
+		b.WriteByte(closing)
 	}
-	params := sig.Params()
-	switch {
-	case params.Len() == 0:
-		b.WriteString("()")
-	case !c.opts.Placeholders:
-		b.WriteByte('(')
-		next("")
-		b.WriteByte(')')
-	default:
-		b.WriteByte('(')
-		for i := range params.Len() {
-			if i > 0 {
-				b.WriteString(", ")
-			}
-			next(c.paramString(sig, i))
-		}
-		b.WriteByte(')')
+	if len(typeArgs) > 0 {
+		list('[', typeArgs, ']')
 	}
+	list('(', params, ')')
 	return b.String()
+}
+
+// stop returns tab stop n, holding text only if the client asked for
+// placeholders.
+func (c *completer) stop(n int, text string) string {
+	if !c.opts.Placeholders {
+		text = ""
+	}
+	return "${" + strconv.Itoa(n) + ":" + text + "}"
 }
 
 func (c *completer) paramString(sig *types.Signature, i int) string {

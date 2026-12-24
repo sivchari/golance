@@ -136,7 +136,7 @@ func (p *postfix) channel(ch *types.Chan) {
 	if ch.Dir() == types.SendOnly || !p.stmt {
 		return
 	}
-	loop := "for ${1:" + p.fresh("e") + "} := range " + p.x + " {\n\t${2:}\n}"
+	loop := "for " + p.c.stop(1, p.fresh("e")) + " := range " + p.x + " {\n\t${2:}\n}"
 	p.add("range", "range over channel", loop)
 	p.add("for", "range over channel", loop)
 }
@@ -167,7 +167,7 @@ func (p *postfix) common() {
 	format := p.pkg("fmt") + "Printf(\"" + strings.ReplaceAll(p.x, "\"", "") + ": " + verb + "\\\\n\", " + p.x + ")"
 	p.add("print", "print to stdout", format, "fmt")
 	if p.stmt {
-		p.add("var", "assign to a variable", "${1:"+p.fresh(shortName(p.t))+"} := "+p.x)
+		p.add("var", "assign to a variable", p.c.stop(1, p.fresh(shortName(p.t)))+" := "+p.x)
 	}
 	if nillable(p.t) && p.stmt {
 		p.add("ifnotnil", "if not nil", "if "+p.x+" != nil {\n\t${1:}\n}")
@@ -183,7 +183,7 @@ func (p *postfix) tuple(tuple *types.Tuple) {
 	used := map[string]int{}
 	for i := range names {
 		name := shortName(tuple.At(i).Type())
-		names[i] = "${" + strconv.Itoa(i+1) + ":" + p.fresh(numbered(used, name)) + "}"
+		names[i] = p.c.stop(i+1, p.fresh(numbered(used, name)))
 	}
 	p.add("var", "assign to variables", strings.Join(names, ", ")+" := "+p.x)
 }
@@ -229,9 +229,9 @@ func (p *postfix) iterate(index, value string) {
 		return
 	}
 	i, v := p.fresh(index), p.fresh(value)
-	p.add("for", "range by index", "for ${1:"+i+"} := range "+p.x+" {\n\t${2:}\n}")
-	p.add("forr", "range by index and value", "for ${1:"+i+"}, ${2:"+v+"} := range "+p.x+" {\n\t${3:}\n}")
-	p.add("range", "range over values", "for ${1:_}, ${2:"+v+"} := range "+p.x+" {\n\t${3:}\n}")
+	p.add("for", "range by index", "for "+p.c.stop(1, i)+" := range "+p.x+" {\n\t${2:}\n}")
+	p.add("forr", "range by index and value", "for "+p.c.stop(1, i)+", "+p.c.stop(2, v)+" := range "+p.x+" {\n\t${3:}\n}")
+	p.add("range", "range over values", "for "+p.c.stop(1, "_")+", "+p.c.stop(2, v)+" := range "+p.x+" {\n\t${3:}\n}")
 }
 
 func (p *postfix) slice(s *types.Slice) {
@@ -252,7 +252,7 @@ func (p *postfix) slice(s *types.Slice) {
 		}
 		if elem, _, ok := p.c.typeString(s.Elem()); ok {
 			p.add("copy", "duplicate slice",
-				"${1:"+name+"} := make([]"+escapeSnippet(elem)+", len("+p.x+"))\ncopy(${1:"+name+"}, "+p.x+")")
+				p.c.stop(1, name)+" := make([]"+escapeSnippet(elem)+", len("+p.x+"))\ncopy("+p.c.stop(1, name)+", "+p.x+")")
 		}
 	}
 }
@@ -263,14 +263,14 @@ func (p *postfix) mapping(m *types.Map) {
 		return
 	}
 	k, v := p.fresh("k"), p.fresh("v")
-	p.add("for", "range over keys", "for ${1:"+k+"} := range "+p.x+" {\n\t${2:}\n}")
-	p.add("forr", "range over keys and values", "for ${1:"+k+"}, ${2:"+v+"} := range "+p.x+" {\n\t${3:}\n}")
-	p.add("range", "range over map", "for ${1:"+k+"}, ${2:"+v+"} := range "+p.x+" {\n\t${3:}\n}")
+	p.add("for", "range over keys", "for "+p.c.stop(1, k)+" := range "+p.x+" {\n\t${2:}\n}")
+	p.add("forr", "range over keys and values", "for "+p.c.stop(1, k)+", "+p.c.stop(2, v)+" := range "+p.x+" {\n\t${3:}\n}")
+	p.add("range", "range over map", "for "+p.c.stop(1, k)+", "+p.c.stop(2, v)+" := range "+p.x+" {\n\t${3:}\n}")
 	p.add("clear", "delete all entries", "clear("+p.x+")")
 	if key, _, ok := p.c.typeString(m.Key()); ok {
 		keys := p.fresh("keys")
 		p.add("keys", "slice of the keys",
-			"${1:"+keys+"} := make([]"+escapeSnippet(key)+", 0, len("+p.x+"))\nfor "+k+" := range "+p.x+" {\n\t${1:"+keys+"} = append(${1:"+keys+"}, "+k+")\n}")
+			p.c.stop(1, keys)+" := make([]"+escapeSnippet(key)+", 0, len("+p.x+"))\nfor "+k+" := range "+p.x+" {\n\t"+p.c.stop(1, keys)+" = append("+p.c.stop(1, keys)+", "+k+")\n}")
 	}
 }
 
@@ -279,13 +279,13 @@ func (p *postfix) basic(b *types.Basic) {
 	switch {
 	case b.Info()&types.IsString != 0:
 		p.length()
-		p.add("split", "strings.Split", p.pkg("strings")+"Split("+p.x+", \"${1:,}\")", "strings")
+		p.add("split", "strings.Split", p.pkg("strings")+"Split("+p.x+", \""+p.c.stop(1, ",")+"\")", "strings")
 		p.add("tobytes", "convert to bytes", "[]byte("+p.x+")")
 		if p.stmt {
-			p.add("for", "range over runes", "for ${1:"+p.fresh("i")+"}, ${2:"+p.fresh("r")+"} := range "+p.x+" {\n\t${3:}\n}")
+			p.add("for", "range over runes", "for "+p.c.stop(1, p.fresh("i"))+", "+p.c.stop(2, p.fresh("r"))+" := range "+p.x+" {\n\t${3:}\n}")
 		}
 	case b.Info()&types.IsInteger != 0 && p.stmt:
-		p.add("for", "count up to", "for ${1:"+p.fresh("i")+"} := range "+p.x+" {\n\t${2:}\n}")
+		p.add("for", "count up to", "for "+p.c.stop(1, p.fresh("i"))+" := range "+p.x+" {\n\t${2:}\n}")
 		p.add("tostring", "strconv.Itoa", p.pkg("strconv")+"Itoa("+p.x+")", "strconv")
 	}
 }

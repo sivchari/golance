@@ -111,7 +111,7 @@ func (c *completer) addMake(t types.Type, name string, edits []Edit) {
 	if _, ok := t.Underlying().(*types.Slice); ok {
 		cand.label = "make(" + name + ", 0)"
 		if c.opts.Snippets {
-			cand.insert, cand.snippet = "make("+escapeSnippet(name)+", ${1:0})", true
+			cand.insert, cand.snippet = "make("+escapeSnippet(name)+", "+c.stop(1, "0")+")", true
 		}
 	} else {
 		cand.label = "make(" + name + ")"

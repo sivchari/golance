@@ -147,7 +147,10 @@ func (c *completer) dispatch() {
 			return
 		}
 	}
+	// Unimported packages are looked up by what is typed, so there are none
+	// yet to filter when nothing is.
 	c.unimported = c.prefix != ""
+	c.incomplete = !c.unimported
 	c.collectLexical()
 	c.collectLiterals()
 	c.collectKeywords()
@@ -202,6 +205,8 @@ func (c *completer) definesName() bool {
 			return false
 		}
 		_, obj := c.lookup(c.prefix)
+		// "er := " offers nothing, but may yet become "err := ".
+		c.incomplete = obj == nil
 		return obj == nil
 	case *ast.RangeStmt:
 		return n.Tok == token.DEFINE && (n.Key == ast.Expr(id) || n.Value == ast.Expr(id))

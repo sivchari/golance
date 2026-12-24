@@ -256,11 +256,21 @@ func (c *completer) statementBase() (string, bool) {
 
 func (c *completer) addAppendStatement() {
 	base, ok := c.statementBase()
-	if !ok || c.prefix == "" {
+	if !ok {
 		return
 	}
 	best, ok := c.leader()
-	if !ok || !best.isSlice() || best.obj.Name() != best.label {
+	offer := ok && c.prefix != "" && best.isSlice() && best.obj.Name() == best.label
+	// Which slice leads, and so has its append offered, depends on what is
+	// typed.
+	offered := 0
+	if offer {
+		offered = 1
+	}
+	if c.countSlices() > offered {
+		c.incomplete = true
+	}
+	if !offer {
 		return
 	}
 	name, full := best.label, base+best.label
@@ -268,6 +278,17 @@ func (c *completer) addAppendStatement() {
 		label: name + " = " + builtinAppend + "(" + full + ", )", kind: KindFunc, score: best.score * 0.99,
 		insert: name + " = " + builtinAppend + "(" + escapeSnippet(full) + ", ${1:})", snippet: true, filter: name,
 	})
+}
+
+// countSlices returns how many candidates are slices named directly.
+func (c *completer) countSlices() int {
+	n := 0
+	for i := range c.candidates {
+		if cand := &c.candidates[i]; cand.isSlice() && cand.obj.Name() == cand.label {
+			n++
+		}
+	}
+	return n
 }
 
 // leader returns the candidate scoring above all others, if one does.
