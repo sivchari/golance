@@ -67,6 +67,9 @@ func (r *Resolver) Definition(ctx context.Context, file string, line, col int) (
 // closures (see package doc and locationsForAll). includeDecl controls
 // whether the declaration itself is included.
 //
+// The identifier of an embedded field is both a use of the type and the
+// definition of a field; a query there is about the field, as gopls's is.
+//
 // When the symbol is a method, the result also includes references to its
 // corresponding method on "the other side" of an interface-satisfaction
 // relationship (see correspondingMethodSymbols), in both directions:
@@ -101,6 +104,9 @@ func (r *Resolver) References(ctx context.Context, file string, line, col int, i
 	target, err := r.resolveAt(ctx, file, l, c)
 	if err != nil {
 		return nil, err
+	}
+	if field, ok := r.fieldDefinedAt(ctx, file, l, c); ok {
+		target = field
 	}
 
 	wanted := []resolvedSymbol{target}
