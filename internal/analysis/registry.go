@@ -15,7 +15,6 @@ import (
 	"golang.org/x/tools/go/analysis/passes/nilness"
 	"golang.org/x/tools/go/analysis/passes/shadow"
 	"golang.org/x/tools/go/analysis/passes/sortslice"
-	"golang.org/x/tools/go/analysis/passes/stdversion"
 	"golang.org/x/tools/go/analysis/passes/unusedwrite"
 	"golang.org/x/tools/go/analysis/suite/fix"
 	"golang.org/x/tools/go/analysis/suite/vet"
@@ -107,12 +106,7 @@ func buildRegistry() []*Analyzer {
 	// The fixers come first: some of them also belong to vet, and keep the
 	// lower severity.
 	add(SeverityHint, fix.Suite...)
-	for _, p := range vet.Suite {
-		if p == stdversion.Analyzer {
-			p = stdversionAnalyzer
-		}
-		add(SeverityWarning, p)
-	}
+	add(SeverityWarning, vet.Suite...)
 	add(SeverityWarning,
 		atomicalign.Analyzer,
 		deepequalerrors.Analyzer,

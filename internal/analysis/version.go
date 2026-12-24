@@ -3,7 +3,6 @@ package analysis
 import (
 	"go/ast"
 	"go/build"
-	"go/token"
 	"go/types"
 	"go/version"
 	"os"
@@ -15,7 +14,6 @@ import (
 
 	"golang.org/x/mod/modfile"
 	goanalysis "golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/stdversion"
 )
 
 // toolchainVersion returns the newest language version this binary's
@@ -35,6 +33,18 @@ type modules struct {
 type moduleEntry struct {
 	modified time.Time
 	module   goanalysis.Module
+}
+
+// ModuleVersions reports the Go version of the module enclosing a directory.
+// The zero value is ready to use, and safe for concurrent use.
+type ModuleVersions struct {
+	modules modules
+}
+
+// GoVersion returns the version, such as "go1.26", of the module dir belongs
+// to.
+func (v *ModuleVersions) GoVersion(dir string) string {
+	return v.modules.lookup(dir).GoVersion
 }
 
 // dependencyModule returns the module of an imported package. The standard
@@ -125,29 +135,4 @@ func withFileVersions(info *types.Info, files []*ast.File, moduleVersion string)
 		out.FileVersions[f] = v
 	}
 	return &out
-}
-
-// stdversionAnalyzer is stdversion made to see the module's Go version,
-// which the packages golance type-checks do not record.
-var stdversionAnalyzer = func() *goanalysis.Analyzer {
-	a := *stdversion.Analyzer
-	a.Run = func(pass *goanalysis.Pass) (any, error) {
-		if pass.Pkg.GoVersion() == "" && pass.Module != nil {
-			versioned, err := emptyPackage(pass.Module.GoVersion)
-			if err != nil {
-				return nil, err
-			}
-			p := *pass
-			p.Pkg = versioned
-			pass = &p
-		}
-		return stdversion.Analyzer.Run(pass)
-	}
-	return &a
-}()
-
-// emptyPackage returns a package that records goVersion and nothing else.
-func emptyPackage(goVersion string) (*types.Package, error) {
-	conf := types.Config{GoVersion: goVersion}
-	return conf.Check("p", token.NewFileSet(), nil, nil)
 }

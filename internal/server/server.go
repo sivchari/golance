@@ -18,6 +18,7 @@ import (
 	"go.lsp.dev/protocol"
 
 	golance "github.com/sivchari/golance"
+	"github.com/sivchari/golance/internal/analysis"
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
 	"github.com/sivchari/golance/internal/depexport"
@@ -222,6 +223,9 @@ type Server struct {
 
 	// newerGo warns when the workspace's Go outruns this binary's.
 	newerGo *goVersionNotice
+
+	// moduleVersions tells checked packages their module's Go version.
+	moduleVersions analysis.ModuleVersions
 
 	diagMu sync.Mutex
 	// diagFiles is keyed by check.Result.PkgPath, not directory: a directory

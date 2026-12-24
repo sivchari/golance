@@ -26,6 +26,8 @@ type Package struct {
 	Dir   string
 	Fset  *token.FileSet
 	Files []*ast.File
+	// Types must report the module's Go version from GoVersion: analyzers
+	// leave out what depends on a version they cannot see.
 	Types *types.Package
 	Info  *types.Info
 	// TypeErrors are the errors the check reported.
