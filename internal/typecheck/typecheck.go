@@ -386,7 +386,8 @@ func (imp *Importer) decode(data []byte, path string, size int64) (*types.Packag
 // dependencies, collecting every type error instead of stopping at the
 // first one. info is populated with Defs, Uses, Selections, Types, Scopes,
 // Instances, and Implicits. Cgo files are checked without preprocessing: a
-// declaration that depends on C gets an invalid type.
+// declaration that depends on C gets an invalid type, and the errors that
+// can follow from that are not returned (see dropCgoFollowUps).
 func CheckPackage(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom) (*types.Package, *types.Info, []types.Error) {
 	var errs []types.Error
 	conf := types.Config{
@@ -409,5 +410,8 @@ func CheckPackage(fset *token.FileSet, files []*ast.File, pkgPath string, imp ty
 		Implicits:  make(map[ast.Node]types.Object),
 	}
 	pkg, _ := conf.Check(pkgPath, fset, files, info)
+	if pkg != nil {
+		errs = dropCgoFollowUps(pkg, errs)
+	}
 	return pkg, info, errs
 }

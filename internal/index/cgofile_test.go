@@ -45,7 +45,7 @@ func TestCheckOnePackage_ChecksCgoFiles(t *testing.T) {
 	if len(result.Export) == 0 {
 		t.Error("result.Export is empty, want a produced export")
 	}
-	assertIndexedNames(t, result, "Plain", "FromCgo")
+	assertIndexedNames(t, &result, "Plain", "FromCgo")
 }
 
 // TestCheckOnePackage_OnlyCgoFiles pins the all-cgo edge for internal/index's
@@ -69,12 +69,12 @@ func TestCheckOnePackage_OnlyCgoFiles(t *testing.T) {
 	if len(result.Export) == 0 {
 		t.Error("result.Export is empty, want a produced export")
 	}
-	assertIndexedNames(t, result, "F")
+	assertIndexedNames(t, &result, "F")
 }
 
 // assertIndexedNames fails t unless result indexes a definition of each of
 // names.
-func assertIndexedNames(t *testing.T, result checkResult, names ...string) {
+func assertIndexedNames(t *testing.T, result *checkResult, names ...string) {
 	t.Helper()
 	for _, name := range names {
 		found := slices.ContainsFunc(result.Index.Names, func(e store.NameEntry) bool { return e.Name == name })
