@@ -234,9 +234,9 @@ func (d *depCacheHolder) decodeExport(pkgPath string, data []byte) (*types.Packa
 }
 
 // invalidate replaces d.cache with typecheck.Cache.Invalidate(pkgPaths)'s
-// result (see its own doc: this also drops any complete entry that still
-// embeds one of pkgPaths, and every incomplete placeholder, not just
-// pkgPaths themselves) and drops pkgPaths from d.provider's and
+// result (see its own doc: this also drops every entry that refers to one of
+// pkgPaths, directly or through another dropped entry, not just pkgPaths
+// themselves) and drops pkgPaths from d.provider's and
 // d.exportProvider's own LRUs (see depcheck.Provider.Delete's doc for why a
 // workspace package can be cached there too — either Provider's recursive
 // import resolution can reach one), so the next recheck that imports any of

@@ -424,10 +424,10 @@ func TestCache_Invalidate(t *testing.T) {
 			wantFailedLen: 2,
 		},
 		{
-			name:          "incomplete placeholder dropped even when unrelated to changed",
+			name:          "a changed path nothing refers to is dropped alone",
 			changed:       []string{paths.dep},
 			wantPresent:   []string{paths.unsafeuser, paths.typeuser},
-			wantAbsent:    []string{paths.dep, paths.typedep},
+			wantAbsent:    []string{paths.dep},
 			wantFailedLen: 2,
 		},
 		{
@@ -444,6 +444,15 @@ func TestCache_Invalidate(t *testing.T) {
 			assertInvalidateResult(t, fset, cache.Invalidate(tt.changed), all, tt.changed, tt.wantPresent, tt.wantAbsent, tt.wantFailedLen)
 		})
 	}
+
+	t.Run("incomplete placeholder referring to nothing changed keeps its identity", func(t *testing.T) {
+		next := cache.Invalidate([]string{paths.dep})
+		typeuser, _ := probeCache(t, fset, next, all, paths.typeuser)
+		typedep, _ := probeCache(t, fset, next, all, paths.typedep)
+		if !slices.Contains(typeuser.Imports(), typedep) {
+			t.Errorf("typedep decoded after Invalidate = %p, want the package typeuser refers to", typedep)
+		}
+	})
 
 	t.Run("unrelated complete entry survives as the identical pointer", func(t *testing.T) {
 		next := cache.Invalidate([]string{paths.typedep, paths.dep, paths.broken1})
