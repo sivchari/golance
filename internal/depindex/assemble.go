@@ -20,7 +20,7 @@ type assembler struct {
 
 func assemble(raws []*rawPackage) *Index {
 	a := &assembler{
-		x:      &Index{idOf: make(map[string]uint32)},
+		x:      &Index{idOf: make(map[string]uint32), named: make(map[typeRef]uint32)},
 		pkgs:   make(map[string]*rawPackage, len(raws)),
 		fileOf: make(map[string]uint32),
 		declOf: make(map[position]uint32),
@@ -40,6 +40,17 @@ func assemble(raws []*rawPackage) *Index {
 			a.add(p, name)
 		}
 	}
+	for _, p := range raws {
+		for name, t := range p.types {
+			if !t.alias || t.named == nil {
+				continue
+			}
+			ref, _ := a.resolve(*t.named)
+			if i, ok := a.x.named[ref]; ok {
+				a.x.named[typeRef{pkg: p.path, name: name}] = i
+			}
+		}
+	}
 	a.x.byID = make([][]uint32, len(a.x.ids))
 	for i := range a.x.types {
 		for _, e := range a.x.types[i].methods {
@@ -57,6 +68,7 @@ func (a *assembler) add(p *rawPackage, name string) {
 	}
 	slices.SortFunc(methods, func(i, j entry) int { return cmp.Compare(i.id, j.id) })
 	t := p.types[name]
+	a.x.named[typeRef{pkg: p.path, name: name}] = uint32(len(a.x.types)) //nolint:gosec // far fewer than 2^32 types
 	a.x.types = append(a.x.types, typeInfo{
 		pkg: p.path, name: name, iface: iface,
 		decl: a.decl(t.pos, name), methods: slices.Clip(methods),

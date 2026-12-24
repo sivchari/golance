@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/types/objectpath"
@@ -1821,6 +1822,36 @@ func (r *Resolver) candidatesByAnyMethod(ctx context.Context, methodNames []stri
 	return result, nil
 }
 
+// ownEntriesCache holds, for one lookup, the method entries each candidate
+// type currently records.
+type ownEntriesCache map[candidateKey][]store.MethodSymbolEntry
+
+// methodEntryIsCurrent reports whether the method e names is still part of
+// its type: the method's own definition must be in the facts, or, for one
+// promoted from a dependency, which the facts do not cover, the type must
+// still record e.
+func (r *Resolver) methodEntryIsCurrent(ctx context.Context, own ownEntriesCache, methodName string, e store.MethodEntry) (bool, error) {
+	if _, dep := r.dependencyPath(e.MethodPkgHash); !dep {
+		_, kind, _, err := r.symbolByHash(ctx, e.MethodPkgHash, e.MethodIDHash)
+		if err != nil {
+			return false, ignoreNotFound(err)
+		}
+		return kind == index.KindMethod, nil
+	}
+	key := candidateKey{PkgHash: e.PkgHash, TypeSymbolIDHash: e.TypeSymbolIDHash}
+	entries, ok := own[key]
+	if !ok {
+		var err error
+		if entries, err = r.ownMethodEntries(ctx, key.PkgHash, key.TypeSymbolIDHash); err != nil {
+			return false, err
+		}
+		own[key] = entries
+	}
+	return slices.ContainsFunc(entries, func(m store.MethodSymbolEntry) bool {
+		return m.Name == methodName && m.Entry == e
+	}), nil
+}
+
 // methodEntriesOfKind returns every store.MethodEntry [store.DB.LookupMethod]
 // records for methodName whose receiver/interface type has kind wantKind,
 // grouped by candidateKey (see its doc for why a bare MethodEntry cannot
@@ -1847,6 +1878,7 @@ func (r *Resolver) methodEntriesOfKind(ctx context.Context, methodName string, w
 	}
 	diag.recordLookup(methodName, len(entries))
 	set := make(map[candidateKey][]store.MethodEntry, len(entries))
+	own := make(ownEntriesCache)
 	for _, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -1861,14 +1893,11 @@ func (r *Resolver) methodEntriesOfKind(ctx context.Context, methodName string, w
 		if kind != wantKind {
 			continue
 		}
-		_, mKind, _, err := r.symbolByHash(ctx, e.MethodPkgHash, e.MethodIDHash)
+		live, err := r.methodEntryIsCurrent(ctx, own, methodName, e)
 		if err != nil {
-			if errors.Is(err, errSymbolNotFound) {
-				continue
-			}
 			return nil, err
 		}
-		if mKind != index.KindMethod {
+		if !live {
 			continue
 		}
 		k := candidateKey{PkgHash: e.PkgHash, TypeSymbolIDHash: e.TypeSymbolIDHash}

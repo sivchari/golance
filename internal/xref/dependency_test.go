@@ -32,6 +32,22 @@ type Runner interface{ Run(x int) }
 type Failure struct{}
 
 func (Failure) Error() string { return "" }
+
+type Request struct{}
+
+type TypedRec[R comparable] interface{ Reconcile(R) error }
+
+type TypedController[R comparable] interface {
+	TypedRec[R]
+	Watch(source string) error
+}
+
+type Controller = TypedController[Request]
+
+type Worker[R comparable] struct{}
+
+func (*Worker[R]) Reconcile(R) error { return nil }
+func (*Worker[R]) Watch(string) error { return nil }
 `,
 	"w.go": `package w
 
@@ -57,6 +73,11 @@ type Mine struct{}
 func (Mine) Name() string { return "" }
 
 type Named interface{ Name() string }
+
+type Fake struct{ dep.Controller }
+
+// Embeds has its Name method from the dependency alone.
+type Embeds struct{ *dep.Thing }
 `,
 }
 
@@ -117,13 +138,14 @@ func TestImplementation_AcrossDependencies(t *testing.T) {
 		want              []string
 		builtin           bool
 	}{
-		{"dependency interface", "w.go", "Namer", 0, []string{"dep/dep.go:7", "w.go:20", "w.go:24"}, false},
+		{"dependency interface", "w.go", "Namer", 0, []string{"dep/dep.go:7", "w.go:20", "w.go:24", "w.go:29"}, false},
 		{"dependency interface method", "w.go", "Name", 0, []string{"dep/dep.go:9", "w.go:22", "w.go:24"}, false},
 		{"dependency type", "w.go", "Thing", 0, []string{"dep/dep.go:3", "w.go:24"}, false},
-		{"workspace interface", "w.go", "Named", 0, []string{"dep/dep.go:3", "dep/dep.go:7", "w.go:20"}, false},
+		{"workspace interface", "w.go", "Named", 0, []string{"dep/dep.go:3", "dep/dep.go:7", "w.go:20", "w.go:29"}, false},
 		{"workspace type", "w.go", "Impl", 0, []string{"dep/dep.go:13"}, false},
 		{"workspace method", "w.go", "Run", 0, []string{"dep/dep.go:13"}, false},
 		{"cursor in the dependency", "dep/dep.go", "Runner", 0, []string{"w.go:7"}, false},
+		{"alias of a generic interface", "w.go", "Controller", 0, []string{"dep/dep.go:23", "dep/dep.go:30", "w.go:26"}, false},
 		{"error implementation", "dep/dep.go", "Failure", 0, nil, true},
 	}
 	for _, tt := range tests {

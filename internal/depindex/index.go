@@ -81,6 +81,7 @@ type Index struct {
 	idOf  map[string]uint32
 	decls []decl
 	files []string
+	named map[typeRef]uint32 // type or alias name -> index into types
 }
 
 // Build parses every non-root package of snap, reading files with read, and
@@ -117,6 +118,22 @@ func Build(ctx context.Context, snap *graph.Snapshot, read func(string) ([]byte,
 
 // Len returns the number of types indexed.
 func (x *Index) Len() int { return len(x.types) }
+
+// MethodSet returns the method set of the type, or alias, name declared by
+// pkgPath, or of *name when it is not an interface. ok is false if the index
+// has no such type with methods.
+func (x *Index) MethodSet(pkgPath, name string) (methods []Method, iface, ok bool) {
+	i, ok := x.named[typeRef{pkg: pkgPath, name: name}]
+	if !ok {
+		return nil, false, false
+	}
+	t := &x.types[i]
+	methods = make([]Method, len(t.methods))
+	for j, e := range t.methods {
+		methods[j] = Method{ID: x.ids[e.id], Signature: e.sig}
+	}
+	return methods, t.iface, true
+}
 
 // Subtypes returns the types whose method set includes every method of
 // methods: the implementations of an interface with that method set. It

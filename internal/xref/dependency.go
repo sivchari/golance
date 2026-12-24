@@ -7,9 +7,9 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/types/objectpath"
 
@@ -345,18 +345,19 @@ type methodSetQuery struct {
 	iface   bool     // find implementations rather than implemented interfaces
 	method  string   // the queried method's name, empty for a query on a type
 	self    Location // the queried declaration, never its own result
-	live    *types.Interface
 }
 
-// namedQuery returns the query about named's method set.
-func namedQuery(named *types.Named) methodSetQuery {
+// checkedQuery returns the query about named's method set as the type check
+// of its package sees it.
+func checkedQuery(named *types.Named) methodSetQuery {
 	q := methodSetQuery{iface: types.IsInterface(named)}
 	var typ types.Type = named
-	if q.iface {
-		q.live, _ = named.Underlying().(*types.Interface)
-	} else {
+	if !q.iface {
 		typ = types.NewPointer(named)
 	}
+	// An instantiation's signatures are concrete; a generic type's mention
+	// its type parameters, which no other signature can be compared with.
+	generic := named.TypeParams().Len() > 0 && named.TypeArgs().Len() == 0
 	for sel := range types.NewMethodSet(typ).Methods() {
 		fn, ok := sel.Obj().(*types.Func)
 		if !ok || fn.Signature().TypeParams().Len() > 0 {
@@ -367,36 +368,82 @@ func namedQuery(named *types.Named) methodSetQuery {
 			pkgPath = fn.Pkg().Path()
 		}
 		var sig uint64
-		if named.TypeParams().Len() == 0 {
+		// A type from an import the check could not load is invalid, and
+		// its signature matches any.
+		if text := index.CanonicalSignature(fn.Signature()); !generic && !strings.Contains(text, types.Typ[types.Invalid].Name()) {
 			sig = index.MethodFingerprint(fn.Signature())
 		}
-		q.methods = append(q.methods, depindex.Method{ID: depindex.MethodID(pkgPath, fn.Name()), Signature: sig})
-		q.names = append(q.names, fn.Name())
+		q.add(depindex.Method{ID: depindex.MethodID(pkgPath, fn.Name()), Signature: sig}, fn.Name())
 	}
 	return q
+}
+
+func (q *methodSetQuery) add(m depindex.Method, name string) {
+	q.methods = append(q.methods, m)
+	q.names = append(q.names, name)
+}
+
+// dependencyQuery returns the query about the method set of the dependency
+// type or alias typ, whose checked form is named, nil if the check could not
+// resolve it. The set itself is read from syntax where possible: a
+// dependency's type check may be incomplete (a cgo import, say), which would
+// silently drop methods.
+func (r *Resolver) dependencyQuery(ctx context.Context, named *types.Named, typ types.Object) (methodSetQuery, error) {
+	var checked methodSetQuery
+	if named != nil {
+		checked = checkedQuery(named)
+	}
+	if r.methodSets == nil {
+		return checked, nil
+	}
+	sets, err := r.methodSets.Get(ctx)
+	if err != nil {
+		return methodSetQuery{}, fmt.Errorf("xref: index dependency method sets: %w", err)
+	}
+	methods, iface, ok := sets.MethodSet(typ.Pkg().Path(), typ.Name())
+	if !ok {
+		return checked, nil
+	}
+	q := methodSetQuery{iface: iface}
+	for _, m := range methods {
+		name := m.ID[strings.LastIndexByte(m.ID, '.')+1:]
+		if i := slices.Index(checked.names, name); i >= 0 && checked.methods[i].Signature != 0 {
+			m.Signature = checked.methods[i].Signature
+		}
+		q.add(m, name)
+	}
+	return q, nil
 }
 
 // dependencyImplementationsOf is Implementation for a symbol declared outside
 // the workspace.
 func (r *Resolver) dependencyImplementationsOf(ctx context.Context, dep *dependencySymbol) ([]Location, error) {
 	var named *types.Named
+	var typ types.Object // the type or alias whose method set is asked about
 	method := methodOf(dep.obj)
 	switch obj := dep.obj.(type) {
 	case *types.TypeName:
 		named, _ = types.Unalias(obj.Type()).(*types.Named)
+		typ = obj
 	case *types.Func:
 		if method != nil {
-			named = receiverNamed(method)
+			if named = receiverNamed(method); named != nil {
+				typ = named.Obj()
+			}
 		}
 	}
-	if named == nil {
+	if typ == nil || typ.Pkg() == nil {
 		return nil, nil
 	}
-	q := namedQuery(named)
-	q.self, _ = r.declarationOf(named.Obj())
+	q, err := r.dependencyQuery(ctx, named, typ)
+	if err != nil {
+		return nil, err
+	}
+	// Only the declaration queried is left out: a query on an alias reports
+	// the type it names.
+	q.self, _ = r.declarationOf(dep.obj)
 	if method != nil {
 		q.method = method.Name()
-		q.self, _ = r.declarationOf(method)
 	}
 	if len(q.methods) == 0 {
 		return nil, nil
@@ -565,28 +612,37 @@ func (r *Resolver) workspaceCandidates(ctx context.Context, q *methodSetQuery) (
 // workspaceImplementers returns the workspace types and interfaces whose
 // method set includes q's.
 func (r *Resolver) workspaceImplementers(ctx context.Context, q *methodSetQuery, want map[string]depindex.Method) (candidateOccurrences, error) {
-	diag := newImplDiag(q.names)
-	entries := make([]store.MethodSymbolEntry, len(q.names))
-	for i, name := range q.names {
-		entries[i] = store.MethodSymbolEntry{Name: name, Entry: store.MethodEntry{Fingerprint: q.methods[i].Signature}}
-	}
-	live := func() (*types.Interface, bool) { return q.live, q.live != nil }
-	out, err := r.implementingTypesConfirmByFacts(ctx, entries, live, diag)
-	if err != nil {
-		return nil, err
-	}
-	embedders, err := r.embeddingInterfacesConfirmByFacts(ctx, candidateKey{}, entries, live, diag)
-	if err != nil {
-		return nil, err
-	}
-	maps.Copy(out, embedders)
-	// An unexported method is satisfied only by its own package's.
-	for key, byName := range out {
-		if !declaredAsQueried(byName, want) {
-			delete(out, key)
+	out := make(candidateOccurrences)
+	for _, kind := range []uint8{index.KindType, index.KindInterface} {
+		found, err := r.candidatesByAllMethods(ctx, q.names, kind, newImplDiag(q.names))
+		if err != nil {
+			return nil, err
+		}
+		for key, byName := range found {
+			if implementsQuery(byName, want) {
+				out[key] = byName
+			}
 		}
 	}
 	return out, nil
+}
+
+// implementsQuery reports whether byName, a candidate's entries per method
+// name, matches every method of want. A signature that is unknown on either
+// side (a generic method, or one an incomplete check left out) matches any,
+// and an unexported method is satisfied only by its own package's.
+func implementsQuery(byName map[string][]store.MethodEntry, want map[string]depindex.Method) bool {
+	for name, w := range want {
+		pkgPath := strings.TrimSuffix(strings.TrimSuffix(w.ID, name), ".")
+		matches := func(e store.MethodEntry) bool {
+			sameSignature := w.Signature == 0 || e.Fingerprint == 0 || w.Signature == e.Fingerprint
+			return sameSignature && (pkgPath == "" || e.MethodPkgHash == store.Hash(pkgPath))
+		}
+		if !slices.ContainsFunc(byName[name], matches) {
+			return false
+		}
+	}
+	return true
 }
 
 // workspaceImplemented returns the workspace interfaces whose method set is
@@ -635,22 +691,6 @@ func (r *Resolver) requiresOnly(ctx context.Context, key candidateKey, want map[
 	return true, nil
 }
 
-// declaredAsQueried reports whether every unexported method among byName is
-// declared by the package the queried one is.
-func declaredAsQueried(byName map[string][]store.MethodEntry, want map[string]depindex.Method) bool {
-	for name, entries := range byName {
-		w := want[name]
-		if w.ID == name {
-			continue
-		}
-		pkgPath := w.ID[:len(w.ID)-len(name)-1]
-		if !slices.ContainsFunc(entries, func(e store.MethodEntry) bool { return e.MethodPkgHash == store.Hash(pkgPath) }) {
-			return false
-		}
-	}
-	return true
-}
-
 // workspaceCounterparts returns the workspace methods that References on the
 // dependency method fn also covers: the implementations of an interface
 // method, or the interface methods a concrete one satisfies.
@@ -659,7 +699,7 @@ func (r *Resolver) workspaceCounterparts(ctx context.Context, fn *types.Func) ([
 	if named == nil {
 		return nil, nil
 	}
-	q := namedQuery(named)
+	q := checkedQuery(named)
 	q.method = fn.Name()
 	found, err := r.workspaceCandidates(ctx, &q)
 	if err != nil {
