@@ -106,6 +106,9 @@ type ActionQuery struct {
 	Diagnostics []ActionDiagnostic
 	// Workspace may be nil, which limits cross-package refactorings.
 	Workspace Workspace
+	// Context bounds the loading of other packages while listing; it may be
+	// nil.
+	Context context.Context
 }
 
 // Refactoring is one available code action whose edits are computed only

@@ -16,7 +16,8 @@ import (
 )
 
 // inlineCall offers to replace the call at the cursor with the body of the
-// function it calls.
+// function it calls. The inlining is planned before it is offered, so that
+// an offered action works.
 func (c *actionContext) inlineCall() {
 	if c.q.Automatic && c.start == c.end {
 		return
@@ -25,30 +26,37 @@ func (c *actionContext) inlineCall() {
 	if !ok {
 		return
 	}
-	title := "Inline call to " + fn.Name()
-	if fn.Pkg() == c.pkg {
-		text, err := c.planInline(c.cp, call, fn)
-		if err != nil {
-			return
-		}
-		c.add(KindInlineCall, title, func(context.Context) ([]FileChange, error) { return c.finishInline(call, text) })
+	cp, ok := c.calleePackage(fn)
+	if !ok {
 		return
+	}
+	in, err := c.planInline(cp, call, fn)
+	if err != nil {
+		return
+	}
+	edits := c.inlineEdits(call, in)
+	if out, err := splice(c.text, edits); err != nil || hasSyntaxErrors(c.q.File, out) {
+		return
+	}
+	c.add(KindInlineCall, "Inline call to "+fn.Name(), func(context.Context) ([]FileChange, error) { return c.change(edits...) })
+}
+
+// calleePackage returns the checked package declaring fn, if it is one the
+// user may be expected to copy code from.
+func (c *actionContext) calleePackage(fn *types.Func) (*check.CheckedPackage, bool) {
+	if fn.Pkg() == c.pkg {
+		return c.cp, true
 	}
 	ws := c.q.Workspace
 	if ws == nil || !ws.Contains(fn.Pkg().Path()) {
-		return
+		return nil, false
 	}
-	c.add(KindInlineCall, title, func(ctx context.Context) ([]FileChange, error) {
-		cp, err := ws.Package(ctx, fn.Pkg().Path())
-		if err != nil {
-			return nil, err
-		}
-		text, err := c.planInline(cp, call, fn)
-		if err != nil {
-			return nil, err
-		}
-		return c.finishInline(call, text)
-	})
+	ctx := c.q.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cp, err := ws.Package(ctx, fn.Pkg().Path())
+	return cp, err == nil
 }
 
 // staticCall returns the innermost call around the selection whose opening
@@ -81,14 +89,16 @@ type inlined struct {
 	imports   *importSet
 }
 
-func (c *actionContext) finishInline(call *ast.CallExpr, in *inlined) ([]FileChange, error) {
+// inlineEdits returns the edits to the queried file that put in in place of
+// call.
+func (c *actionContext) inlineEdits(call *ast.CallExpr, in *inlined) []Edit {
 	from, to := call.Pos(), call.End()
 	if in.statement != nil {
 		from, to = in.statement.Pos(), in.statement.End()
 	}
 	edits := []Edit{c.edit(from, to, in.text)}
 	edits = append(edits, orphanedImports(c.info, c.file, c.tf, c.text, edits)...)
-	return c.change(append(edits, in.imports.edits(c.tf, c.text)...)...)
+	return append(edits, in.imports.edits(c.tf, c.text)...)
 }
 
 // inliner carries what is needed to move one function body to a call site.

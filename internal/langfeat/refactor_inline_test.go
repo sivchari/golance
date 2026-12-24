@@ -135,11 +135,19 @@ func TestRefactorings_InlineCall(t *testing.T) {
 			want: map[string]string{"p/p.go": "package p\n\nfunc f() int {\n\treturn 1\n}\n"},
 		},
 		{
-			name: "unexported name of another package",
-			kind: langfeat.KindInlineCall, unsafe: true,
+			name: "unexported name of another package is not offered",
+			kind: langfeat.KindInlineCall, absent: true,
 			files: map[string]string{
 				"q/q.go": "package q\n\nvar hidden = 1\n\nfunc Get() int { return hidden }\n",
 				"p/p.go": "package p\n\nimport \"example.com/m/q\"\n\nvar v = q.⟪Get⟫()\n",
+			},
+		},
+		{
+			name: "unexported field of another package is not offered",
+			kind: langfeat.KindInlineCall, absent: true,
+			files: map[string]string{
+				"q/q.go": "package q\n\ntype T struct{ n int }\n\nfunc New() T { return T{n: 1} }\n",
+				"p/p.go": "package p\n\nimport \"example.com/m/q\"\n\nvar v = q.⟪New⟫()\n",
 			},
 		},
 		{

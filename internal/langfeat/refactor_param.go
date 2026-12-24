@@ -379,24 +379,30 @@ func (p pendingEdits) changes() ([]FileChange, error) {
 // orphanedImports returns the edits removing the imports of file whose every
 // use the edits delete.
 func orphanedImports(info *types.Info, file *ast.File, tf *token.File, text []byte, edits []Edit) []Edit {
+	used, survives := map[*types.PkgName]bool{}, map[*types.PkgName]bool{}
+	// Walking the file is much cheaper than walking every use in the package.
+	ast.Inspect(file, func(n ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		if pn, ok := info.Uses[id].(*types.PkgName); ok {
+			used[pn] = true
+			at := tf.Offset(id.Pos())
+			if !slices.ContainsFunc(edits, func(e Edit) bool { return e.Range.StartOffset <= at && at < e.Range.EndOffset }) {
+				survives[pn] = true
+			}
+		}
+		return true
+	})
+
 	var out []Edit
 	for _, spec := range file.Imports {
 		pn := info.PkgNameOf(spec)
-		if pn == nil || pn.Name() == "." || pn.Name() == "_" {
+		if pn == nil || pn.Name() == "." || pn.Name() == "_" || !used[pn] || survives[pn] {
 			continue
 		}
-		used, survives := false, false
-		for id, obj := range info.Uses {
-			if obj != pn || id.Pos() < file.FileStart || id.Pos() >= file.FileEnd {
-				continue
-			}
-			used = true
-			at := tf.Offset(id.Pos())
-			if !slices.ContainsFunc(edits, func(e Edit) bool { return e.Range.StartOffset <= at && at < e.Range.EndOffset }) {
-				survives = true
-			}
-		}
-		if used && !survives && !slices.ContainsFunc(edits, func(e Edit) bool { return qualifies(e.NewText, pn.Name()) }) {
+		if !slices.ContainsFunc(edits, func(e Edit) bool { return qualifies(e.NewText, pn.Name()) }) {
 			out = append(out, removeImportEdit(file, tf, text, spec))
 		}
 	}

@@ -93,8 +93,8 @@ func (s *Server) actionSite(ctx context.Context, ws *workspace, path string) (ac
 	return actionSite{ws: ws, cp: cp, path: path, text: text}, ok
 }
 
-func (s *Server) refactorings(site *actionSite, q *langfeat.ActionQuery) []langfeat.Refactoring {
-	q.Package, q.File = site.cp, site.path
+func (s *Server) refactorings(ctx context.Context, site *actionSite, q *langfeat.ActionQuery) []langfeat.Refactoring {
+	q.Package, q.File, q.Context = site.cp, site.path, ctx
 	q.Workspace = &actionWorkspace{s: s, ws: site.ws}
 	out, err := langfeat.Refactorings(q)
 	if err != nil {
@@ -135,7 +135,7 @@ func (s *Server) refactorActions(ctx context.Context, p *protocol.CodeActionPara
 		return nil
 	}
 	diags, origin := actionDiagnosticsFor(site.text, p.Context.Diagnostics)
-	actions := s.refactorings(&site, &langfeat.ActionQuery{
+	actions := s.refactorings(ctx, &site, &langfeat.ActionQuery{
 		Start: start, End: end, Wants: wants, Diagnostics: diags,
 		Automatic: automatic,
 	})
@@ -208,7 +208,7 @@ func (s *Server) handleCodeActionResolve(ctx context.Context, params json.RawMes
 	if !ok || contentHash(site.text) != data.Hash {
 		return nil, failed("the file has changed")
 	}
-	actions := s.refactorings(&site, &langfeat.ActionQuery{
+	actions := s.refactorings(ctx, &site, &langfeat.ActionQuery{
 		Start: data.Start, End: data.End, Diagnostics: data.Diagnostics,
 		Wants: func(kind string) bool { return kind == data.Kind },
 	})
