@@ -160,6 +160,10 @@ func (s *Server) handleDidSave(_ context.Context, params json.RawMessage) error 
 	idx := s.idx.Load()
 	if idx == nil {
 		s.markDirty(pkgPath)
+		if s.indexGivenUp.Load() {
+			// No reindex is going to tell the importers.
+			s.discardDerived(ws, ws.snap.ClosureUnits(pkgPath))
+		}
 		// Re-read s.idx: openIndexAfterBuild may have installed it and
 		// already drained the dirty set in the window between our own Load
 		// above and markDirty just now, in which case this save's pkgPath
@@ -267,6 +271,7 @@ func (s *Server) clearDiagnosticsForClosedFile(path string) {
 		}
 		found = true
 		delete(files, path)
+		delete(s.syntaxOnly, path)
 		if len(files) == 0 {
 			delete(s.diagFiles, pkgPath)
 		}

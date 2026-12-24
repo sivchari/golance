@@ -172,6 +172,7 @@ func (s *Server) clearDiagnostics() {
 	s.diagMu.Lock()
 	published := s.diagFiles
 	s.diagFiles = make(map[string]map[string]bool)
+	s.syntaxOnly = nil
 	s.diagMu.Unlock()
 	for _, files := range published {
 		for path := range files {

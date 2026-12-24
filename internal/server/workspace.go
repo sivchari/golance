@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/token"
 	"go/types"
@@ -79,6 +80,9 @@ type depCacheHolder struct {
 	// a nil value would panic on the first importer() call, exactly like any
 	// other unset required constructor argument.
 	indexReady func() bool
+	// gaveUp, if set, reports that no index is going to be ready, which lifts
+	// the gate (see importer).
+	gaveUp func() bool
 
 	mu    sync.Mutex
 	fset  *token.FileSet
@@ -117,27 +121,43 @@ func (g coldGateSource) ExportData(pkgPath string) ([]byte, bool, error) {
 	if err != nil || ok {
 		return data, ok, err
 	}
-	// A plain ok=false here means pkgPath's export data is not (yet)
-	// persisted -- expected and routine while a cold index build is still
-	// running, not a genuine failure (see this type's own doc). Wrapping
-	// it with coldGateMissMarker lets publishDiagnostics
-	// (internal/server/diagnostics.go) tell this specific "not resolvable
-	// yet" case apart from a package that is still unresolvable once the
-	// index IS ready, entirely by this error's own text: go/types folds
-	// whatever ImportFrom returns into "could not import %s (%s)"
-	// (go/types/resolver.go), keeping only that string in the *types.Error
-	// it hands back, so a marker embedded in the string is the only signal
-	// that survives this far -- see isColdGateImportDiag's own doc for why
-	// go/types' unexported error Code cannot be read back instead.
-	return nil, false, fmt.Errorf("%s: %s", coldGateMissMarker, pkgPath)
+	// Not a failure: the build still running will persist it.
+	return nil, false, fmt.Errorf("%w: %s", errColdGate, pkgPath)
 }
 
-// coldGateMissMarker is embedded, verbatim, in coldGateSource.ExportData's
-// error text for an import the cold-build gate could not resolve purely
-// because the facts index has not finished its first build yet -- see
-// isColdGateImportDiag (internal/server/diagnostics.go), its one intended
-// reader.
+// coldGateMissMarker is the text of errColdGate.
 const coldGateMissMarker = "golance: dependency export data not indexed yet (cold build in progress)"
+
+// errColdGate marks an import left unresolved only because there is no index
+// yet.
+var errColdGate = errors.New(coldGateMissMarker)
+
+// gatedImporter is the importer of the time without an index. It records
+// whether the gate left an import unresolved, which makes the check partial
+// (see check.CheckedPackage.Partial).
+type gatedImporter struct {
+	*typecheck.Importer
+	partial bool
+}
+
+// Import implements types.Importer.
+func (g *gatedImporter) Import(path string) (*types.Package, error) { return g.ImportFrom(path, "", 0) }
+
+// ImportFrom implements types.ImporterFrom.
+func (g *gatedImporter) ImportFrom(path, dir string, mode types.ImportMode) (*types.Package, error) {
+	pkg, err := g.Importer.ImportFrom(path, dir, mode)
+	g.partial = g.partial || errors.Is(err, errColdGate)
+	return pkg, err
+}
+
+// Partial reports whether the gate left an import unresolved.
+func (g *gatedImporter) Partial() bool { return g.partial }
+
+// isPartial reports whether imp left an import unresolved for now.
+func isPartial(imp types.ImporterFrom) bool {
+	p, ok := imp.(interface{ Partial() bool })
+	return ok && p.Partial()
+}
 
 // importer returns a types.ImporterFrom decoding into d's current
 // (fset, cache) pair, first swapping in a fresh, empty pair if the current
@@ -160,7 +180,9 @@ const coldGateMissMarker = "golance: dependency export data not indexed yet (col
 // during a cold build still gets a usable (if partial) CheckedPackage —
 // same-package/local definitions are unaffected. Once d.indexReady()
 // reports true, the very next importer() call (the next recheck) resolves
-// every import fully again, exactly as before this gate existed.
+// every import fully again. So it does once d.gaveUp reports that no index is
+// coming: nothing duplicates the work then, and a check must not stay partial
+// for good.
 func (d *depCacheHolder) importer() types.ImporterFrom {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -168,13 +190,12 @@ func (d *depCacheHolder) importer() types.ImporterFrom {
 		d.fset = token.NewFileSet()
 		d.cache = typecheck.NewCache()
 	}
-	exports := d.exports
-	if !d.indexReady() {
-		if cold, ok := exports.(coldExportSource); ok {
-			exports = coldGateSource{cold}
+	if !d.indexReady() && (d.gaveUp == nil || !d.gaveUp()) {
+		if cold, ok := d.exports.(coldExportSource); ok {
+			return &gatedImporter{Importer: typecheck.NewImporter(d.fset, nil, coldGateSource{cold}, d.cache)}
 		}
 	}
-	return typecheck.NewImporter(d.fset, nil, exports, d.cache)
+	return typecheck.NewImporter(d.fset, nil, d.exports, d.cache)
 }
 
 // reset unconditionally swaps in a fresh, empty (fset, cache) pair, the same
@@ -686,6 +707,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	} else {
 		graphSrc = check.NewGraphSource(snap, s.overlay)
 		depCache = newDepCacheHolder(depExports, depProvider, depExportProvider, func() bool { return s.idx.Load() != nil })
+		depCache.gaveUp = s.indexGivenUp.Load
 		// rootExport resolves a ROOT package's already-persisted export data
 		// straight from the facts index (see its own doc): built once here,
 		// bound to graphSrc and to a closure reading s.idx live, so it stays
@@ -706,7 +728,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// two-phase ordering is safe — mirrors engine's own identical
 		// bootstrap just below.
 		ei := &engineImporter{depCache: depCache, graphSrc: graphSrc, rootExport: rootExport}
-		engine = check.New(graphSrc, s.overlay, ei.importer, check.Options{OnResult: s.publishDiagnostics})
+		engine = check.New(graphSrc, s.overlay, ei.importer, check.Options{OnResult: s.publishDiagnostics, PartialExpired: s.gateLifted})
 		// rootFallback is a SEPARATE, small Engine dedicated to resolving a
 		// root import decodeRoot could not answer (no index yet for it, an
 		// open/dirty file, or a stale blob) — deliberately never engine
@@ -739,7 +761,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// back into rootFallback (see check.Engine.GetPackage's own doc for
 		// why that recursion is safe) rather than into engine or into
 		// depCache's non-persistent depexport path.
-		rootFallback = check.New(graphSrc, s.overlay, ei.importer, check.Options{})
+		rootFallback = check.New(graphSrc, s.overlay, ei.importer, check.Options{PartialExpired: s.gateLifted})
 		ei.fallback = rootFallback
 		// Retire, not Stop, the outgoing engine: a debounce timer already
 		// scheduled on it (e.g. by a handleDidChange that captured the old

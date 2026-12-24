@@ -56,13 +56,19 @@ func (s *Server) dependencyChanged(dir string) {
 		return
 	}
 	paths := ws.snap.ClosureUnits(pkgPath)
+	s.discardDerived(ws, paths)
+	if idx := s.idx.Load(); idx != nil {
+		idx.resolver.Invalidate(paths)
+	}
+}
+
+// discardDerived discards what was type-checked from paths, a changed package
+// and its importers, and rechecks the open files among them.
+func (s *Server) discardDerived(ws *workspace, paths []string) {
 	ws.depCache.invalidate(paths)
 	dirs := closureDirs(ws, paths)
 	ws.rootFallback.Forget(dirs)
 	ws.engine.InvalidateDependency(dirs)
-	if idx := s.idx.Load(); idx != nil {
-		idx.resolver.Invalidate(paths)
-	}
 }
 
 // preloadLocalDeps loads the current form of every dependency in pkgPath's

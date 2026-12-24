@@ -58,6 +58,8 @@ func (s *Server) installSnapshot(root string, snap *graph.Snapshot) (switched bo
 	defer s.idxMu.Unlock()
 	s.configSwitching.Store(false)
 	s.dropIndexLocked()
+	// An index is about to be built for the new configuration.
+	s.indexGivenUp.Store(false)
 	s.setWorkspace(root, snap)
 	return true
 }
