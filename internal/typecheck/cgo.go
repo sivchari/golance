@@ -1,6 +1,7 @@
 package typecheck
 
 import (
+	"go/token"
 	"go/types"
 	"regexp"
 	"slices"
@@ -47,15 +48,8 @@ var typeInMessage = regexp.MustCompile(`\b(?:type|types|and|as) (?:type )?(\S+)`
 // is wrong; that declaration's own error is kept, so dropping the errors at
 // its uses hides nothing.
 func dropCgoFollowUps(pkg *types.Package, errs []types.Error) []types.Error {
-	if !slices.ContainsFunc(errs, isCgoFollowUpShape) {
-		return errs
-	}
-	opaque := opaqueTypeNames(pkg)
-	if len(opaque) == 0 {
-		return errs
-	}
 	return slices.DeleteFunc(errs, func(e types.Error) bool {
-		return isCgoFollowUpShape(e) && namesAny(e.Msg, opaque)
+		return isCgoFollowUpShape(e) && namesOpaqueType(pkg, e)
 	})
 }
 
@@ -68,56 +62,82 @@ func isCgoFollowUpShape(e types.Error) bool {
 	return slices.ContainsFunc(cgoFollowUps, func(shape string) bool { return strings.Contains(e.Msg, shape) })
 }
 
-// namesAny reports whether msg names one of types in type position.
-func namesAny(msg string, names map[string]bool) bool {
-	for _, m := range typeInMessage.FindAllStringSubmatch(msg, -1) {
+// namesOpaqueType reports whether e, an error of checking pkg, names an
+// opaque type in type position. It looks up only the types e names, so its
+// cost does not grow with the declarations of pkg's dependencies.
+func namesOpaqueType(pkg *types.Package, e types.Error) bool {
+	for _, m := range typeInMessage.FindAllStringSubmatch(e.Msg, -1) {
 		// The printed type may be composite (*T, []T, map[T]U, func(T)).
 		parts := strings.FieldsFunc(m[1], func(r rune) bool { return strings.ContainsRune("*[](){},;:", r) })
-		if slices.ContainsFunc(parts, func(part string) bool { return names[part] }) {
+		if slices.ContainsFunc(parts, func(name string) bool { return isOpaque(lookupType(pkg, e.Pos, name)) }) {
 			return true
 		}
 	}
 	return false
 }
 
-// opaqueTypeNames returns the names, as go/types prints them in an error
-// about pkg, of the types whose underlying type, or an embedded field of it,
-// is invalid.
-func opaqueTypeNames(pkg *types.Package) map[string]bool {
-	names := make(map[string]bool)
-	seen := map[*types.Package]bool{pkg: true}
-
-	var walk func(scope *types.Scope, qualifiers []string)
-	walk = func(scope *types.Scope, qualifiers []string) {
-		for _, name := range scope.Names() {
-			tn, ok := scope.Lookup(name).(*types.TypeName)
-			if !ok || !isOpaque(tn.Type()) {
-				continue
-			}
-			for _, q := range qualifiers {
-				names[q+name] = true
-			}
+// lookupType returns the type that go/types prints as name in an error about
+// pkg at pos, or nil if there is none.
+func lookupType(pkg *types.Package, pos token.Pos, name string) types.Type {
+	var obj types.Object
+	if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
+		if imp := findImport(pkg, name[:dot]); imp != nil {
+			obj = imp.Scope().Lookup(name[dot+1:])
 		}
-		for child := range scope.Children() {
-			walk(child, qualifiers)
+	} else {
+		scope := pkg.Scope().Innermost(pos)
+		if scope == nil {
+			scope = pkg.Scope()
+		}
+		// Pass over a variable that shadows the type it is named after.
+		for ; scope != nil; scope = scope.Parent() {
+			if tn, ok := scope.Lookup(name).(*types.TypeName); ok {
+				obj = tn
+				break
+			}
 		}
 	}
-	walk(pkg.Scope(), []string{""})
-
-	queue := slices.Clone(pkg.Imports())
-	for len(queue) > 0 {
-		imp := queue[0]
-		queue = queue[1:]
-		if seen[imp] {
-			continue
-		}
-		seen[imp] = true
-		queue = append(queue, imp.Imports()...)
-		walk(imp.Scope(), []string{imp.Name() + ".", strconv.Quote(imp.Path()) + "."})
+	if tn, ok := obj.(*types.TypeName); ok {
+		return tn.Type()
 	}
-	return names
+	return nil
 }
 
+// findImport returns the package that go/types refers to as qualifier in an
+// error about pkg: by name, or by quoted path where the name is ambiguous. It
+// is imported by pkg directly or indirectly, and nil if there is none.
+func findImport(pkg *types.Package, qualifier string) *types.Package {
+	path, err := strconv.Unquote(qualifier)
+	quoted := err == nil
+	matches := func(p *types.Package) bool {
+		if quoted {
+			return p.Path() == path
+		}
+		return p.Name() == qualifier
+	}
+	// Direct imports first: they are nearly always the answer.
+	if i := slices.IndexFunc(pkg.Imports(), matches); i >= 0 {
+		return pkg.Imports()[i]
+	}
+	seen := map[*types.Package]bool{pkg: true}
+	queue := slices.Clone(pkg.Imports())
+	for len(queue) > 0 {
+		p := queue[0]
+		queue = queue[1:]
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		if matches(p) {
+			return p
+		}
+		queue = append(queue, p.Imports()...)
+	}
+	return nil
+}
+
+// isOpaque reports whether t is a named type whose underlying type, or an
+// embedded field of it, is invalid.
 func isOpaque(t types.Type) bool {
 	named, ok := t.(*types.Named)
 	if !ok {
