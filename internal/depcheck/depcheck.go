@@ -817,6 +817,7 @@ func (p *Provider) check(ctx context.Context, pkgPath string, withBodies bool, s
 	conf := types.Config{
 		Importer:         imp,
 		IgnoreFuncBodies: !withBodies,
+		FakeImportC:      true,
 		// best-effort: a dependency's own source is immutable and assumed to
 		// compile; a type error here (including an unresolved transitive
 		// import) degrades to a possibly-incomplete pkg rather than failing
@@ -842,6 +843,10 @@ func (p *Provider) check(ctx context.Context, pkgPath string, withBodies bool, s
 		// import" report — sample the importer's failure instead so
 		// FirstError still names what degraded this check.
 		firstErr = imp.failedImportErr
+	}
+	if usesCgo(files) {
+		// See CheckDecls on why a cgo package's own type errors do not count.
+		hadErr, firstErr = false, imp.failedImportErr
 	}
 	return &CheckedPackage{
 		pkgPath: pkgPath, dir: dir, files: files, pkg: pkg, info: info,
@@ -1453,16 +1458,4 @@ func declIdent(files []*ast.File, fset *token.FileSet, pos token.Pos) *ast.Ident
 		}
 	}
 	return nil
-}
-
-// importsCgo reports whether f imports the pseudo-package "C" — the marker
-// of a cgo file, which a raw-source declaration-only check must skip (see
-// the parse loop in check).
-func importsCgo(f *ast.File) bool {
-	for _, imp := range f.Imports {
-		if imp.Path != nil && imp.Path.Value == `"C"` {
-			return true
-		}
-	}
-	return false
 }

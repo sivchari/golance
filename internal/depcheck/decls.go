@@ -7,11 +7,18 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"slices"
 )
 
 // CheckDecls type-checks pkgPath's declarations into fset, resolving every
 // import through imp, and returns the resulting package together with the
 // first type error reported ("" if none).
+//
+// Cgo files are checked without preprocessing (types.Config.FakeImportC): a
+// declaration that depends on C gets an invalid type. Type errors in a
+// package with such files are not reported: they follow from those invalid
+// types, the same sources always produce them, and an import imp could not
+// resolve is imp's to report.
 //
 // Unlike Package, the result is not cached and shares nothing with p's own
 // FileSet or LRU: it exists for export-data production, where the caller
@@ -32,6 +39,7 @@ func (p *Provider) CheckDecls(ctx context.Context, pkgPath string, fset *token.F
 	conf := types.Config{
 		Importer:         imp,
 		IgnoreFuncBodies: true,
+		FakeImportC:      true,
 		Error: func(err error) {
 			if firstErr == "" {
 				firstErr = err.Error()
@@ -42,6 +50,9 @@ func (p *Provider) CheckDecls(ctx context.Context, pkgPath string, fset *token.F
 	p.mu.Lock()
 	p.checked++
 	p.mu.Unlock()
+	if usesCgo(files) {
+		firstErr = ""
+	}
 	return pkg, firstErr, nil
 }
 
@@ -71,24 +82,18 @@ func (p *Provider) parsePackage(pkgPath string, fset *token.FileSet, mode parser
 		if err != nil {
 			return "", nil, fmt.Errorf("depcheck: parse %s: %w", path, err)
 		}
-		// A cgo file (one importing the pseudo-package "C") cannot be
-		// declaration-checked from raw source: "C" resolves to nothing the
-		// import graph can name, and the file's declarations lean on cgo
-		// preprocessing this checker never runs. Skipping the file loses its
-		// declarations from the checked package — the same bounded
-		// degradation any raw-source check of a cgo package has — instead
-		// of failing the whole package (observed: net/cgo_linux.go marking
-		// net, and transitively net/http and crypto/tls, Incomplete on
-		// GOOS=linux).
-		if importsCgo(f) {
-			continue
-		}
 		files = append(files, f)
 	}
-	if len(files) == 0 {
-		return "", nil, fmt.Errorf("depcheck: %s (%s) has only cgo files; cannot declaration-check", pkgPath, dir)
-	}
 	return dir, files, nil
+}
+
+// usesCgo reports whether any of files imports the pseudo-package "C".
+func usesCgo(files []*ast.File) bool {
+	return slices.ContainsFunc(files, func(f *ast.File) bool {
+		return slices.ContainsFunc(f.Imports, func(spec *ast.ImportSpec) bool {
+			return spec.Path.Value == `"C"`
+		})
+	})
 }
 
 // NewPlaceholder returns an empty, complete package standing in for an

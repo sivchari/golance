@@ -84,7 +84,9 @@ import (
 // as a miss and rechecked fresh under the now-decode-disabled export
 // Provider, rather than trusting whatever content-addressed hit it finds.
 // Bumped to 3 when the key started covering the whole import closure.
-const schemaVersion = 3
+// Bumped to 4 when cgo files started being checked rather than skipped,
+// which changes the declarations a cgo package exports.
+const schemaVersion = 4
 
 // GC sizing for Cache's CAS directory, passed to (*store.CAS).MaybeGCAged
 // by a caller that owns the *store.CAS itself (internal/server and
@@ -285,8 +287,8 @@ func (c *Cache) ExportData(pkgPath string) ([]byte, bool, error) {
 
 // ExportDataComplete is ExportData's richer variant, additionally reporting
 // whether the returned bytes came from a complete check (a CAS hit is
-// always complete — only a complete check's blob is ever persisted) — see depcheck.CheckedPackage.Incomplete's identical meaning.
-// Implements depcheck.ExportSource (a structural interface depcheck itself
+// always complete — only a complete check's blob is ever persisted) — see
+// depcheck.CheckedPackage.Incomplete's identical meaning. Implements depcheck.ExportSource (a structural interface depcheck itself
 // declares, so depcheck need not import this package — see its own doc):
 // depcheck.Provider's ctxImporter consumes this to propagate incompleteness
 // through its decode fast path for a TRANSITIVE import exactly the way a
@@ -296,7 +298,8 @@ func (c *Cache) ExportDataComplete(pkgPath string) (data []byte, complete, ok bo
 }
 
 // ExportDataFromCache resolves pkgPath's export data ONLY from the
-// persistent CAS, never falling through to a from-source check on a miss — unlike ExportData/ExportDataComplete, which always do.
+// persistent CAS, never falling through to a from-source check on a miss —
+// unlike ExportData/ExportDataComplete, which always do.
 // ok is false whenever no CAS entry already exists for pkgPath: because
 // pkgPath is one Cache never persists at all (see the package doc's "Cache
 // identity" section), because the CAS itself is nil (see NewCache's
