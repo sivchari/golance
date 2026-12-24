@@ -1,6 +1,10 @@
 package langfeat_test
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/sivchari/golance/internal/langfeat"
+)
 
 const scHeader = "package sc\n\nimport (\n\t\"context\"\n\t\"strings\"\n\t\"time\"\n\n\t\"example.com/completionmod/dep\"\n)\n\nvar (\n\t_ context.Context\n\t_ = strings.ToUpper\n\t_ time.Duration\n\t_ dep.Color\n)\n\n"
 
@@ -143,4 +147,25 @@ func TestCompletion_CandidateSets(t *testing.T) {
 			first: []string{"Level"},
 		},
 	})
+}
+
+// TestUnimported_UndeclaredSelectorBase checks that only a selector base
+// naming nothing is looked up as an unimported package, whatever type the
+// Go release records for it.
+func TestUnimported_UndeclaredSelectorBase(t *testing.T) {
+	cases := []struct {
+		name, src, want string
+	}{
+		{"undeclared", "package sc\n\nfunc f() {\n\tstrconv.It<>\n}\n", "strconv"},
+		{"variable of an undefined type", "package sc\n\nfunc f() {\n\tvar strconv Undefined\n\tstrconv.It<>\n}\n", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCompletionFixture(t, tc.src)
+			uctx, ok := langfeat.Unimported(f.cp, f.text, f.path, f.offset)
+			if ok != (tc.want != "") || uctx.Selector != tc.want {
+				t.Errorf("Unimported = %+v, %v; want selector %q", uctx, ok, tc.want)
+			}
+		})
+	}
 }
