@@ -32,8 +32,10 @@ var cgoFollowUps = []string{
 	"has no field or method ",
 }
 
-// typeInMessage matches the text go/types prints where it names a type.
-var typeInMessage = regexp.MustCompile(`\b(?:type|types|and|as) (\S+)`)
+// typeInMessage matches the text go/types prints where it names a type. For
+// an operand of a type with no underlying type it prints "of invalid type
+// type T", hence the optional second word.
+var typeInMessage = regexp.MustCompile(`\b(?:type|types|and|as) (?:type )?(\S+)`)
 
 // dropCgoFollowUps removes from errs, the errors of checking pkg, those that
 // can follow from C's types being invalid without cgo preprocessing: a
