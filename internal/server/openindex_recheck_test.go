@@ -304,6 +304,63 @@ func TestOpenIndexAfterBuild_RechecksOpenFilesWithoutEditOrSave(t *testing.T) {
 	})
 }
 
+// TestTryWarmOpen_RechecksOpenFiles asserts that a file opened before the
+// index already on disk was opened is checked again once it is: its first
+// check ran with workspace imports unresolved, and nothing else would replace
+// that result before the next edit.
+func TestTryWarmOpen_RechecksOpenFiles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		s, snap := newTestServerNoIndex(t)
+		root := s.workspace().root
+		file := snap.Packages["example.com/servermod/depuse"].GoFiles[0]
+		text, err := os.ReadFile(filepath.Clean(file))
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		// The real handler, unlike openDoc, also requests a check.
+		if err := s.handleDidOpen(context.Background(), mustMarshal(t, &protocol.DidOpenTextDocumentParams{
+			TextDocument: protocol.TextDocumentItem{URI: uri.File(file), Version: 1, Text: string(text)},
+		})); err != nil {
+			t.Fatalf("handleDidOpen: %v", err)
+		}
+		synctest.Wait() // let the check without an index complete
+
+		// Written only now so that the check above could resolve nothing from
+		// it, as with whatever a real session can only resolve through the
+		// open index.
+		dbPath := indexDBFile(root)
+		if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
+			t.Fatalf("mkdir index dir: %v", err)
+		}
+		cas, err := store.OpenCAS(casDir(root))
+		if err != nil {
+			t.Fatalf("store.OpenCAS: %v", err)
+		}
+		buildTestIndexDB(t, snap, dbPath, cas)
+
+		idx, ok := s.tryWarmOpen(root)
+		if !ok {
+			t.Fatal("tryWarmOpen() = not ok, want ok")
+		}
+		t.Cleanup(func() { _ = idx.db.Close() })
+		synctest.Wait()
+
+		got, err := s.handleHover(context.Background(), mustMarshal(t, &protocol.HoverParams{
+			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
+				Position:     identPositionIn(t, file, text, "Text", 1), // g.Text in UseGreet
+			},
+		}))
+		if err != nil {
+			t.Fatalf("handleHover: %v", err)
+		}
+		if hover, ok := got.(*protocol.Hover); !ok || hover == nil {
+			t.Fatalf("handleHover after tryWarmOpen = %#v, want a hover for Text without any edit or save", got)
+		}
+	})
+}
+
 // TestOpenIndexAfterBuild_RechecksCodeLensOnTestFile is
 // TestOpenIndexAfterBuild_RechecksOpenFilesWithoutEditOrSave's own scenario
 // for a _test.go file's own code lens rather than a hover on a
@@ -375,18 +432,13 @@ func TestOpenIndexAfterBuild_RechecksCodeLensOnTestFile(t *testing.T) {
 // workspace.inlayHint.refreshSupport) must not be left to poll for the
 // self-healed "run test" lens -- publishDiagnostics (see diagnostics.go)
 // must push workspace/codeLens/refresh (and workspace/inlayHint/refresh)
-// once recheckOpenFilesAfterIndexReady's own debounce-armed recheck fires,
+// once recheckOpenFilesAfterIndexReady's own background recheck completes,
 // entirely on its own, with no client interaction forcing a fresh check in
-// between (see check.Engine.InvalidateDependency's own doc: it arms the
-// same debounce-triggered recheck+publish path every ordinary edit already
-// goes through).
+// between (see check.Engine.InvalidateDependency's own doc).
 //
 // Deliberately not synctest-based, unlike this file's other tests: the
-// debounce timer this exercises is check.Engine's own time.AfterFunc, and
-// under synctest's fake clock it only fires once something else (a second
-// Get, e.g. requestCodeLens) forces a recheck first -- proven against real
-// time instead, so this test's "self-heal" claim is not an artifact of
-// synctest's own scheduling.
+// pushes are observed over a live rpc session, against real time, so this
+// test's "self-heal" claim is not an artifact of synctest's own scheduling.
 func TestOpenIndexAfterBuild_PushesCodeLensAndInlayHintRefreshOnSelfHeal(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	s, snap, obs := newCodeLensRefreshCaptureServer(t)
@@ -406,8 +458,8 @@ func TestOpenIndexAfterBuild_PushesCodeLensAndInlayHintRefreshOnSelfHeal(t *test
 
 	// Registers testFile's directory with the engine (see
 	// check.Engine.getUnit), so InvalidateDependency below -- which only
-	// arms a debounce for a directory the engine already knows about -- has
-	// something to invalidate.
+	// rechecks a directory the engine already knows about -- has something
+	// to invalidate.
 	requestCodeLens(t, s, testFile)
 	obs.wait(t, protocol.MethodWorkspaceCodeLensRefresh, waitTimeout)
 	// Discard the pushes above; only the self-heal ones below are this

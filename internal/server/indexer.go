@@ -272,7 +272,20 @@ func (s *Server) newResolver(db *store.DB, cas *store.CAS, snap *graph.Snapshot,
 	return r
 }
 
-func (s *Server) tryWarmOpen(root string) (*indexState, bool) {
+// tryWarmOpen opens the index already on disk for root, installs it and
+// rechecks the open files: one opened before this point may have been checked
+// while its imports could not be resolved yet.
+func (s *Server) tryWarmOpen(root string) (idx *indexState, ok bool) {
+	defer func() {
+		if !ok {
+			return
+		}
+		s.idx.Store(idx)
+		if ws := s.workspace(); ws != nil {
+			s.recheckOpenFilesAfterIndexReady(ws)
+		}
+	}()
+
 	dbPath := s.dbPath(root)
 	if _, err := os.Stat(dbPath); err != nil {
 		return s.trySeedFromSibling(root, dbPath)
