@@ -121,6 +121,7 @@ func (s *Server) applySettingsLocked() (loadChanged bool) {
 	effective := s.config.init.overlay(s.config.client)
 	s.setHintsEnabled(effective.hintSet())
 	s.setCodeLensesEnabled(effective.codeLensSet())
+	s.templateExts.Store(effective.templateExtensions)
 	next := effective.loadOptions()
 	previous := s.config.load.Swap(&next)
 	var previousKey string

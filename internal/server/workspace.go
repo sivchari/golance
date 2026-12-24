@@ -1051,6 +1051,9 @@ func (s *Server) handleDidChangeWatchedFiles(_ context.Context, params json.RawM
 // watchedFilesChanged applies the watched-file events that concern s (see
 // handleDidChangeWatchedFiles).
 func (s *Server) watchedFilesChanged(changes []protocol.FileEvent) {
+	if slices.ContainsFunc(changes, func(ch protocol.FileEvent) bool { return s.hasTemplateExtension(ch.URI.FsPath()) }) {
+		s.forgetTemplates()
+	}
 	ws := s.workspace()
 	if ws == nil {
 		s.retryFailedWorkspaceLoad(changes)

@@ -178,6 +178,8 @@ func (s *Server) moduleDiagnostics(path string) (text []byte, diags []modfeat.Di
 		return text, s.modDiagnostics(path, text)
 	case kindWork:
 		return text, s.workDiagnostics(path, text)
+	case kindTmpl:
+		return text, templateDiagnostics(text)
 	case kindGo:
 		return text, s.importDiagnostics(path, text)
 	}

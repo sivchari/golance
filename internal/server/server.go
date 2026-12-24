@@ -319,6 +319,10 @@ type Server struct {
 
 	// modules holds the diagnostics the check engine does not produce.
 	modules moduleState
+	// templates caches the workspace's template files.
+	templates templateState
+	// templateExts is the templateExtensions setting, kept on the primary.
+	templateExts atomic.Pointer[[]string]
 
 	// wsLoadErr records why the initial workspace load failed (e.g. an untidy
 	// go.mod: `go: updates to go.mod needed`) while s.workspace() is still

@@ -70,6 +70,9 @@ func (s *Server) kindOf(path string) fileKind {
 	if s.overlay != nil {
 		languageID = s.overlay.LanguageID(path)
 	}
+	if _, known := languageKinds[languageID]; !known && s.hasTemplateExtension(path) {
+		return kindTmpl
+	}
 	return classifyDocument(languageID, path)
 }
 
@@ -90,18 +93,22 @@ func (s *Server) forDocument(method string, h sessionRequest) rpc.RequestHandler
 // answerOtherDocument answers method for the document at path, of kind,
 // which is not Go source.
 func (s *Server) answerOtherDocument(ctx context.Context, kind fileKind, method, path string, params json.RawMessage) (any, error) {
-	if kind != kindMod && kind != kindWork {
+	if kind == kindSum || kind == kindOther {
 		return noResult(method), nil
 	}
 	text, err := s.overlay.ReadFile(path)
 	if err != nil {
 		return noResult(method), nil //nolint:nilerr // a document that cannot be read has no answer
 	}
-	r := &modRequest{path: path, text: text, params: params}
-	if kind == kindWork {
-		return s.answerWork(method, r)
+	switch kind {
+	case kindMod:
+		return s.answerMod(ctx, method, &modRequest{path: path, text: text, params: params})
+	case kindWork:
+		return s.answerWork(method, &modRequest{path: path, text: text, params: params})
+	case kindTmpl:
+		return s.answerTemplate(ctx, method, path, text, params)
 	}
-	return s.answerMod(ctx, method, r)
+	return noResult(method), nil
 }
 
 // noResult is the answer of a request with nothing to report.
