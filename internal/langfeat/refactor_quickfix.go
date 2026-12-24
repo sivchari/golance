@@ -42,7 +42,7 @@ func (c *actionContext) quickFixes() {
 			c.noNewVars(site)
 		case strings.HasPrefix(msg, "assignment mismatch:"):
 			c.assignmentMismatch(site)
-		case strings.HasPrefix(msg, "declared and not used: "):
+		case strings.HasPrefix(msg, "declared and not used: "), strings.HasSuffix(msg, " declared and not used"):
 			c.removeVariable(site)
 		case strings.Contains(msg, "has no field or method"):
 			c.declareCalledMethod(site)
@@ -368,8 +368,16 @@ func (c *actionContext) removeVariable(site diagnosticSite) {
 	if !ok {
 		return
 	}
+	if guard, ok := typeSwitchGuard(site.path); ok {
+		c.fixNow(site, "Remove unused variable "+id.Name, c.edit(id.Pos(), guard.Rhs[0].Pos(), ""))
+		return
+	}
 	v, ok := c.info.Defs[id].(*types.Var)
-	if !ok || c.writeCount(v) > 0 {
+	if !ok {
+		return
+	}
+	if c.writeCount(v) > 0 {
+		c.blankVariable(site, id, v)
 		return
 	}
 	stmt := c.soleDeclaration(site.path)
