@@ -254,21 +254,18 @@ func (d *depCacheHolder) decodeExport(pkgPath string, data []byte) (*types.Packa
 	return typecheck.ReadExport(data, fset, pkgPath, cache)
 }
 
-// invalidate replaces d.cache with typecheck.Cache.Invalidate(pkgPaths)'s
-// result (see its own doc: this also drops any complete entry that still
-// embeds one of pkgPaths, and every incomplete placeholder, not just
-// pkgPaths themselves) and drops pkgPaths from d.provider's and
-// d.exportProvider's own LRUs (see depcheck.Provider.Delete's doc for why a
-// workspace package can be cached there too — either Provider's recursive
-// import resolution can reach one), so the next recheck that imports any of
-// them re-decodes fresh export data instead of reusing a now-possibly-stale
-// *types.Package. Callers use this after a workspace package's on-disk
-// export data changes (didSave's background reindex). d.fset is left as is:
-// Invalidate's result stays paired with it, and every surviving entry's
-// positions already live there.
+// invalidate replaces d.cache with typecheck.Cache.InvalidateClosed(pkgPaths)'s
+// result and drops pkgPaths from d.provider's and d.exportProvider's own LRUs
+// (see depcheck.Provider.Delete's doc for why a workspace package can be
+// cached there too — either Provider's recursive import resolution can reach
+// one), so the next recheck that imports any of them re-decodes fresh export
+// data instead of reusing a now-possibly-stale *types.Package. pkgPaths must
+// hold, with each changed package, every package importing it (see
+// withImporters). d.fset is left as is: the result stays paired with it, and
+// every surviving entry's positions already live there.
 func (d *depCacheHolder) invalidate(pkgPaths []string) {
 	d.mu.Lock()
-	d.cache = d.cache.Invalidate(pkgPaths)
+	d.cache = d.cache.InvalidateClosed(pkgPaths)
 	d.mu.Unlock()
 	d.provider.Delete(pkgPaths...)
 	d.exportProvider.Delete(pkgPaths...)

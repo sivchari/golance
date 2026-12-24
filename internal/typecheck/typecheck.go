@@ -110,6 +110,20 @@ func NewCache() *Cache {
 // which discards every entry, Invalidate keeps every entry changed does
 // not implicate.
 func (c *Cache) Invalidate(changed []string) *Cache {
+	return c.invalidate(changed, false)
+}
+
+// InvalidateClosed is Invalidate for a set closed under importers: changed
+// holds, with each of its packages, every package importing it. Nothing
+// outside such a set can refer to anything in it, so incomplete entries
+// outside it are kept. Dropping them, as Invalidate does, would give what
+// they declare a second identity for every later decode, unequal to the one
+// the surviving entries refer to.
+func (c *Cache) InvalidateClosed(changed []string) *Cache {
+	return c.invalidate(changed, true)
+}
+
+func (c *Cache) invalidate(changed []string, keepIncomplete bool) *Cache {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -124,7 +138,7 @@ func (c *Cache) Invalidate(changed []string) *Cache {
 		failed: make(map[string]error, len(c.failed)),
 	}
 	for path, pkg := range c.pkgs {
-		if stale[path] || !pkg.Complete() || embedsAny(pkg, stale) {
+		if stale[path] || !pkg.Complete() && !keepIncomplete || embedsAny(pkg, stale) {
 			continue
 		}
 		next.pkgs[path] = pkg
