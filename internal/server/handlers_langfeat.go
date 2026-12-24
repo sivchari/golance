@@ -164,8 +164,12 @@ func (s *Server) handleHover(ctx context.Context, params json.RawMessage) (any, 
 	if info.PkgPath != "" {
 		info.Signature = s.completeFromDecl(ctx, cf, info.Signature)
 	}
+	var doc string
+	if info.Doc != "" {
+		doc = s.docScopeOf(ctx, cf.cp, info.Object).markdown(info.Doc)
+	}
 	return &protocol.Hover{
-		Contents: &protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: hoverMarkdown(info)},
+		Contents: &protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: hoverMarkdown(info, doc)},
 		Range:    &rng,
 	}, nil
 }

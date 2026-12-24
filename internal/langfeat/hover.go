@@ -30,6 +30,9 @@ type HoverInfo struct {
 
 	PkgPath string
 	ObjPath string
+
+	// Object is what the identifier resolves to.
+	Object types.Object
 }
 
 // Hover resolves the identifier at offset (a byte offset from the start of
@@ -54,6 +57,7 @@ func Hover(cp *check.CheckedPackage, file string, offset int) (*HoverInfo, error
 		Signature: hoverSignature(cp, obj, q),
 		Methods:   methodList(obj, q),
 		Range:     rangeOf(tf, id.Pos(), id.End()),
+		Object:    obj,
 	}
 	switch {
 	case obj.Pkg() == cp.Package():

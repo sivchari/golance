@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"go/doc/comment"
 	"go/parser"
 	"go/token"
 	"strings"
@@ -49,20 +48,14 @@ func (s *Server) declarationLocation(ctx context.Context, cf checkedFileResult) 
 	return s.dependencyDefinition(ctx, cf)
 }
 
-func hoverMarkdown(info *langfeat.HoverInfo) string {
+// hoverMarkdown assembles info with doc, its documentation as markdown.
+func hoverMarkdown(info *langfeat.HoverInfo, doc string) string {
 	parts := []string{"```go\n" + info.Signature + "\n```"}
-	if info.Doc != "" {
-		parts = append(parts, strings.TrimSuffix(docMarkdown(info.Doc), "\n"))
+	if doc != "" {
+		parts = append(parts, strings.TrimSuffix(doc, "\n"))
 	}
 	if info.Methods != "" {
 		parts = append(parts, "```go\n"+info.Methods+"\n```")
 	}
 	return strings.Join(parts, "\n\n")
-}
-
-// docMarkdown renders a doc comment's text as markdown.
-func docMarkdown(text string) string {
-	var p comment.Parser
-	var pr comment.Printer
-	return string(pr.Markdown(p.Parse(text)))
 }

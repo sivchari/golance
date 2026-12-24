@@ -145,6 +145,16 @@ func resolveBuiltinIdent(obj types.Object) (id *ast.Ident, file *ast.File, fset 
 	return id, file, fset, true
 }
 
+// BuiltinPosition returns where obj, a predeclared object or the error
+// interface's Error method, is declared in the toolchain's builtin.go.
+func BuiltinPosition(obj types.Object) (token.Position, bool) {
+	id, _, fset, ok := resolveBuiltinIdent(obj)
+	if !ok {
+		return token.Position{}, false
+	}
+	return fset.Position(id.Pos()), true
+}
+
 // topLevelBuiltinIdent returns the declaring identifier named name among
 // file's top-level declarations (a *ast.FuncDecl's name, or a
 // *ast.TypeSpec's/*ast.ValueSpec's, inside a *ast.GenDecl) — a manual walk
