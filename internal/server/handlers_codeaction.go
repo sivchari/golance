@@ -18,7 +18,7 @@ import (
 
 // registerCodeActionHandlers registers textDocument/codeAction on s.rpc.
 func (s *Server) registerCodeActionHandlers() {
-	s.rpc.Handle(protocol.MethodTextDocumentCodeAction, rpc.Interactive, s.routed((*Server).handleCodeAction))
+	s.rpc.Handle(protocol.MethodTextDocumentCodeAction, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentCodeAction, (*Server).handleCodeAction))
 }
 
 // handleCodeAction answers textDocument/codeAction: the

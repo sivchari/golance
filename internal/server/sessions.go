@@ -268,7 +268,7 @@ func (set *sessionSet) open(path string) *Server {
 // toolchain or module cache, and neither means the primary.
 func (s *Server) ownerOf(path string) (key sessionKey, needed bool, dependency string) {
 	dir := filepath.Dir(path)
-	key, ok := moduleKey(dir, s.goworkSetting())
+	key, ok := documentKey(path, s.goworkSetting())
 	if !ok {
 		return sessionKey{}, false, ""
 	}
