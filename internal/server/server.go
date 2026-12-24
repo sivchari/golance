@@ -317,6 +317,9 @@ type Server struct {
 	wsReady     chan struct{}
 	wsReadyOnce sync.Once
 
+	// modules holds the diagnostics the check engine does not produce.
+	modules moduleState
+
 	// wsLoadErr records why the initial workspace load failed (e.g. an untidy
 	// go.mod: `go: updates to go.mod needed`) while s.workspace() is still
 	// nil, or nil when no failure is outstanding. Set by failWorkspaceLoad,
@@ -498,6 +501,7 @@ func (s *Server) Stop() {
 		s.set.shutdownAll()
 	}
 	s.watch.Stop()
+	s.stopModuleDiagnostics()
 	s.closePrivateIndex()
 }
 

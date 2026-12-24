@@ -42,7 +42,10 @@ func (s *Server) handleDidOpen(ctx context.Context, params json.RawMessage) erro
 	}
 	s.overlay.DidOpen(&p)
 	path := p.TextDocument.URI.FsPath()
+	s.scheduleModuleDiagnostics()
 	if s.kindOf(path) != kindGo {
+		// Syntax errors show at once, without a workspace.
+		s.republishDiagnostics(path)
 		return nil
 	}
 	ws := s.workspace()
@@ -115,8 +118,13 @@ func (s *Server) handleDidChange(_ context.Context, params json.RawMessage) erro
 		return err
 	}
 	path := p.TextDocument.URI.FsPath()
+	s.scheduleModuleDiagnostics()
+	if s.kindOf(path) != kindGo {
+		s.republishDiagnostics(path)
+		return nil
+	}
 	ws := s.workspace()
-	if ws == nil || s.kindOf(path) != kindGo {
+	if ws == nil {
 		return nil
 	}
 	if _, ok := ws.nonWorkspacePackageForFile(path); ok {
@@ -142,8 +150,17 @@ func (s *Server) handleDidSave(_ context.Context, params json.RawMessage) error 
 		return err
 	}
 	path := p.TextDocument.URI.FsPath()
+	if s.kindOf(path) != kindGo {
+		s.scheduleModuleDiagnostics()
+		s.republishDiagnostics(path)
+		return nil
+	}
+	s.modules.mu.Lock()
+	s.modules.saves++
+	s.modules.mu.Unlock()
+	s.scheduleModuleDiagnostics()
 	ws := s.workspace()
-	if ws == nil || s.kindOf(path) != kindGo {
+	if ws == nil {
 		return nil
 	}
 	// A save inside a graph-known non-workspace package (GOROOT/module-cache
@@ -255,6 +272,8 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	path := p.TextDocument.URI.FsPath()
 	s.overlay.DidClose(&p)
 	s.clearDiagnosticsForClosedFile(path)
+	// Withdraws what only the module diagnostics published.
+	s.republishDiagnostics(path)
 	return nil
 }
 

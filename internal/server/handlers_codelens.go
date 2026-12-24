@@ -16,11 +16,7 @@ package server
 // (see doc/codelenses.md's "test" entry — off because a streamed-output
 // UX is a poor fit for window/logMessage, mirrored below in execRunTests).
 // gopls's go.mod-file lens sources (tidy, vendor, upgrade_dependency,
-// run_govulncheck — all default-on) are NOT implemented here: golance has
-// no go.mod-file LSP support at all yet (no modfile parsing, no go.mod
-// position mapper, no didOpen/didChange handling beyond the generic
-// overlay tracking every URI already gets), so building that from scratch
-// is out of proportion for this change; left as a documented follow-up.
+// run_govulncheck — all default-on) are answered by handlers_modfile.go.
 //
 // Every command a lens emits is dispatched through workspace/executeCommand
 // (handleExecuteCommand), in golance's own "golance." namespace but with
@@ -52,6 +48,7 @@ import (
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
+	"github.com/sivchari/golance/internal/modfeat"
 	"github.com/sivchari/golance/internal/rpc"
 )
 
@@ -66,18 +63,27 @@ const (
 	codeLensGenerate      codeLensSource = "generate"
 	codeLensRegenerateCgo codeLensSource = "regenerate_cgo"
 	codeLensTest          codeLensSource = "test"
+
+	// The go.mod sources.
+	codeLensTidy              codeLensSource = "tidy"
+	codeLensUpgradeDependency codeLensSource = "upgrade_dependency"
+	codeLensVendor            codeLensSource = "vendor"
+	codeLensRunGovulncheck    codeLensSource = "run_govulncheck"
 )
 
 // defaultCodeLenses is golance's default enabled-source set: an exact copy
 // of gopls's own settings.DefaultOptions().Codelenses restricted to the
-// three sources golance implements (see this file's own top-of-file doc
-// for why go.mod's four default-on sources are absent rather than
-// defaulted to false here — they simply do not exist as a source at all).
+// sources golance implements.
 func defaultCodeLenses() map[codeLensSource]bool {
 	return map[codeLensSource]bool{
 		codeLensGenerate:      true,
 		codeLensRegenerateCgo: true,
 		codeLensTest:          false,
+
+		codeLensTidy:              true,
+		codeLensUpgradeDependency: true,
+		codeLensVendor:            true,
+		codeLensRunGovulncheck:    true,
 	}
 }
 
@@ -344,9 +350,9 @@ func decodeCommandArg(args []protocol.LSPAny, v any) error {
 }
 
 // handleExecuteCommand answers workspace/executeCommand: dispatches
-// params.Command to the exec* method for one of this file's own three
-// commands, or fails the request for any other command ID (there being
-// nothing else golance's ExecuteCommandProvider advertises).
+// params.Command to the exec* method for one of this file's commands or a
+// module command (see modcommands.go), or fails the request for any other
+// command ID.
 func (s *Server) handleExecuteCommand(ctx context.Context, params json.RawMessage) (any, error) {
 	var p protocol.ExecuteCommandParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
@@ -359,9 +365,12 @@ func (s *Server) handleExecuteCommand(ctx context.Context, params json.RawMessag
 		return nil, s.execRegenerateCgo(p.Arguments)
 	case commandRunTests:
 		return nil, s.execRunTests(ctx, p.Arguments)
-	default:
-		return nil, fmt.Errorf("server: unknown command %q", p.Command)
 	}
+	action := modfeat.Action(strings.TrimPrefix(p.Command, commandPrefix))
+	if _, ok := moduleCommands[action]; ok && strings.HasPrefix(p.Command, commandPrefix) {
+		return nil, s.execModuleCommand(ctx, action, &p)
+	}
+	return nil, fmt.Errorf("server: unknown command %q", p.Command)
 }
 
 // resolveWorkspaceDir resolves u — a file:// URI naming a directory

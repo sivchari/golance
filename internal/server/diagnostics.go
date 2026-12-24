@@ -194,11 +194,8 @@ func (s *Server) refreshCodeLens(ctx context.Context) {
 	}
 }
 
-func (s *Server) notifyDiagnostics(file string, diags []protocol.Diagnostic) {
-	// A file's diagnostics come from the session it is open in only.
-	if s.ownedElsewhere(file) {
-		return
-	}
+// sendDiagnostics publishes diags as the whole list of file.
+func (s *Server) sendDiagnostics(file string, diags []protocol.Diagnostic) {
 	params := &protocol.PublishDiagnosticsParams{
 		URI:         uri.File(file),
 		Diagnostics: diags,

@@ -835,6 +835,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	s.refreshIndexResolver(root, snap, s.idx.Load())
 
 	s.refreshOnWorkspaceReady()
+	s.scheduleModuleDiagnostics()
 }
 
 // refreshIndexResolver rebuilds cur's Resolver against root/snap and
@@ -1134,7 +1135,7 @@ func (s *Server) restartFailedLoad() {
 // whose change can alter the import graph.
 func isModuleFile(path string) bool {
 	switch filepath.Base(path) {
-	case goModFile, "go.sum", goWorkFile, "go.work.sum":
+	case goModFile, goSumFile, goWorkFile, "go.work.sum":
 		return true
 	default:
 		return false

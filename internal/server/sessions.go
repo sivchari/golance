@@ -152,6 +152,7 @@ func (s *Server) shutdown() {
 	s.released = true
 	s.bgMu.Unlock()
 	s.cancel()
+	s.stopModuleDiagnostics()
 	s.watch.Stop()
 	s.cancelIndexBuild()
 	s.bg.Wait()
@@ -177,6 +178,14 @@ func (s *Server) clearDiagnostics() {
 		for path := range files {
 			s.notifyDiagnostics(path, nil)
 		}
+	}
+	s.modules.mu.Lock()
+	clear(s.modules.tidy)
+	clear(s.modules.upgrades)
+	clear(s.modules.vulns)
+	s.modules.mu.Unlock()
+	for _, path := range s.reportedFiles() {
+		s.republishDiagnostics(path)
 	}
 }
 

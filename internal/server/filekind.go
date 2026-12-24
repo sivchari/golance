@@ -32,15 +32,15 @@ const goSumFile = "go.sum"
 // languageKinds are the language ids editors send, gopls's plus the Neovim
 // and Vim file type names.
 var languageKinds = map[string]fileKind{
-	"go":      kindGo,
-	"go.mod":  kindMod,
-	"gomod":   kindMod,
-	"go.work": kindWork,
-	"gowork":  kindWork,
-	"go.sum":  kindSum,
-	"gosum":   kindSum,
-	"gotmpl":  kindTmpl,
-	"tmpl":    kindTmpl,
+	"go":       kindGo,
+	goModFile:  kindMod,
+	"gomod":    kindMod,
+	goWorkFile: kindWork,
+	"gowork":   kindWork,
+	goSumFile:  kindSum,
+	"gosum":    kindSum,
+	"gotmpl":   kindTmpl,
+	"tmpl":     kindTmpl,
 }
 
 // classifyDocument returns the kind of the document at path opened as
@@ -80,17 +80,24 @@ func (s *Server) forDocument(method string, h sessionRequest) rpc.RequestHandler
 		sess := s.route(params)
 		if path := documentPath(params); path != "" {
 			if kind := sess.kindOf(path); kind != kindGo {
-				return sess.answerOtherDocument(ctx, kind, method, params)
+				return sess.answerOtherDocument(ctx, kind, method, path, params)
 			}
 		}
 		return h(sess, ctx, params)
 	}
 }
 
-// answerOtherDocument answers method for a document of kind, which is not Go
-// source.
-func (s *Server) answerOtherDocument(_ context.Context, _ fileKind, method string, _ json.RawMessage) (any, error) {
-	return noResult(method), nil
+// answerOtherDocument answers method for the document at path, of kind,
+// which is not Go source.
+func (s *Server) answerOtherDocument(ctx context.Context, kind fileKind, method, path string, params json.RawMessage) (any, error) {
+	if kind != kindMod {
+		return noResult(method), nil
+	}
+	text, err := s.overlay.ReadFile(path)
+	if err != nil {
+		return noResult(method), nil //nolint:nilerr // a document that cannot be read has no answer
+	}
+	return s.answerMod(ctx, method, &modRequest{path: path, text: text, params: params})
 }
 
 // noResult is the answer of a request with nothing to report.
