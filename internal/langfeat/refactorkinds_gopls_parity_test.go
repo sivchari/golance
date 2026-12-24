@@ -107,6 +107,7 @@ func TestRefactorings_GoplsKindParity(t *testing.T) {
 	}
 	for _, tc := range kindCases() {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			content, start, end := selection(t, tc.src)
 			root := writeModule(t, map[string]string{"p/p.go": content})
 			path := filepath.Join(root, "p", "p.go")

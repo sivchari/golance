@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,7 +15,6 @@ import (
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
-	"golang.org/x/tools/go/packages"
 
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/index"
@@ -179,15 +179,11 @@ func applyWorkspaceEdit(t *testing.T, root string, edit *protocol.WorkspaceEdit)
 		}
 		applyFileEdits(t, doc.TextDocument.URI.FsPath(), edits)
 	}
-	pkgs, err := packages.Load(&packages.Config{Mode: packages.NeedName | packages.NeedTypes | packages.NeedSyntax | packages.NeedImports | packages.NeedDeps, Dir: root, Tests: true}, "./...")
-	if err != nil {
-		t.Fatalf("packages.Load: %v", err)
+	cmd := exec.Command("go", "test", "-count=1", "-vet=off", "-run=^$", "./...")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("result does not build: %v\n%s", err, out)
 	}
-	packages.Visit(pkgs, nil, func(p *packages.Package) {
-		for _, e := range p.Errors {
-			t.Errorf("result does not build: %v", e)
-		}
-	})
 }
 
 const actionFixture = `package p

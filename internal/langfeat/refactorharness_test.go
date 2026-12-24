@@ -11,8 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/tools/go/packages"
-
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/langfeat"
 )
@@ -111,25 +109,18 @@ func (r contentReader) ReadFile(path string) ([]byte, error) {
 	return text, nil
 }
 
-// buildErrors type-checks every package of the module at root, tests
-// included.
+// buildErrors compiles every package of the module at root, tests included,
+// and returns what the compiler reported. It compiles in a subprocess, which
+// unlike loading the packages here runs without the race detector and reuses
+// the build cache for the dependencies.
 func buildErrors(t *testing.T, root string) []string {
 	t.Helper()
-	pkgs, err := packages.Load(&packages.Config{
-		Mode:  packages.NeedName | packages.NeedTypes | packages.NeedSyntax | packages.NeedImports | packages.NeedDeps,
-		Dir:   root,
-		Tests: true,
-	}, "./...")
-	if err != nil {
-		t.Fatalf("packages.Load: %v", err)
+	cmd := exec.Command("go", "test", "-count=1", "-vet=off", "-run=^$", "./...")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return []string{string(out)}
 	}
-	var out []string
-	packages.Visit(pkgs, nil, func(p *packages.Package) {
-		for _, e := range p.Errors {
-			out = append(out, e.Error())
-		}
-	})
-	return out
+	return nil
 }
 
 func goRun(t *testing.T, root string) string {
@@ -213,7 +204,12 @@ func runActionCases(t *testing.T, cases []actionCase) {
 	t.Helper()
 	for i := range cases {
 		tc := &cases[i]
-		t.Run(tc.name, func(t *testing.T) { runActionCase(t, tc) })
+		t.Run(tc.name, func(t *testing.T) {
+			// Each case has its own module, and most of its time goes to
+			// type-checking the module's dependencies.
+			t.Parallel()
+			runActionCase(t, tc)
+		})
 	}
 }
 
