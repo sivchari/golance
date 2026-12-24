@@ -198,14 +198,14 @@ func (s *setBuilder) declared(pkgPath string, methods []rawMethod) {
 				sig = hashSignature(text)
 			}
 		}
-		s.level = append(s.level, entry{id: s.a.id(MethodID(pkgPath, m.name)), sig: sig, decl: s.a.decl(m.pos, m.name)})
+		s.level = append(s.level, entry{id: s.a.id(MethodID(pkgPath, m.name)), arity: m.arity, sig: sig, decl: s.a.decl(m.pos, m.name)})
 	}
 }
 
 // builtinError adds the predeclared error interface's method, which has no
 // declaration to point at.
 func (s *setBuilder) builtinError() {
-	s.level = append(s.level, entry{id: s.a.id("Error"), sig: hashSignature("()(string)"), decl: s.a.decl(position{}, "Error")})
+	s.level = append(s.level, entry{id: s.a.id("Error"), arity: Arity(0, 1, false), sig: hashSignature("()(string)"), decl: s.a.decl(position{}, "Error")})
 }
 
 // shadow records the field names of t, declared in pkgPath: they hide the

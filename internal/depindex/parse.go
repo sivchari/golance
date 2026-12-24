@@ -31,6 +31,7 @@ type rawMethod struct {
 	name   string
 	sig    string // canonical rendering with refMark-delimited references
 	tricky bool   // syntax does not determine sig
+	arity  uint32
 	pos    position
 }
 
@@ -291,7 +292,7 @@ func (s *fileScope) method(decl *ast.FuncDecl) {
 func (s *fileScope) rawMethod(name *ast.Ident, ft *ast.FuncType) rawMethod {
 	var b strings.Builder
 	ok := s.signature(&b, ft)
-	return rawMethod{name: name.Name, sig: b.String(), tricky: !ok, pos: positionOf(s.fset, name)}
+	return rawMethod{name: name.Name, sig: b.String(), tricky: !ok, arity: FuncArity(ft), pos: positionOf(s.fset, name)}
 }
 
 func fieldNames(list *ast.FieldList) []string {
@@ -305,4 +306,21 @@ func fieldNames(list *ast.FieldList) []string {
 		}
 	}
 	return out
+}
+
+// FuncArity returns the Arity of the signature written as ft.
+func FuncArity(ft *ast.FuncType) uint32 {
+	count := func(list *ast.FieldList) (n int, variadic bool) {
+		if list == nil {
+			return 0, false
+		}
+		for _, f := range list.List {
+			n += max(1, len(f.Names))
+			_, variadic = f.Type.(*ast.Ellipsis)
+		}
+		return n, variadic
+	}
+	params, variadic := count(ft.Params)
+	results, _ := count(ft.Results)
+	return Arity(params, results, variadic)
 }

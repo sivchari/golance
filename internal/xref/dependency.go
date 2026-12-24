@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"path/filepath"
@@ -373,7 +374,9 @@ func checkedQuery(named *types.Named) methodSetQuery {
 		if text := index.CanonicalSignature(fn.Signature()); !generic && !strings.Contains(text, types.Typ[types.Invalid].Name()) {
 			sig = index.MethodFingerprint(fn.Signature())
 		}
-		q.add(depindex.Method{ID: depindex.MethodID(pkgPath, fn.Name()), Signature: sig}, fn.Name())
+		s := fn.Signature()
+		arity := depindex.Arity(s.Params().Len(), s.Results().Len(), s.Variadic())
+		q.add(depindex.Method{ID: depindex.MethodID(pkgPath, fn.Name()), Signature: sig, Arity: arity}, fn.Name())
 	}
 	return q
 }
@@ -517,9 +520,16 @@ func (r *Resolver) factsQuery(ctx context.Context, target resolvedSymbol) (metho
 	if err != nil {
 		return q, false, err
 	}
+	arities := arityReader{}
 	for _, e := range entries {
 		id := depindex.MethodID(r.pkgPathForHash(e.Entry.MethodPkgHash), e.Name)
-		q.methods = append(q.methods, depindex.Method{ID: id, Signature: e.Entry.Fingerprint})
+		var arity uint32
+		if _, _, loc, err := r.symbolByHash(ctx, e.Entry.MethodPkgHash, e.Entry.MethodIDHash); err == nil {
+			arity = arities.at(loc)
+		} else if err := ignoreNotFound(err); err != nil {
+			return q, false, err
+		}
+		q.methods = append(q.methods, depindex.Method{ID: id, Signature: e.Entry.Fingerprint, Arity: arity})
 		q.names = append(q.names, e.Name)
 	}
 	return q, len(q.methods) > 0, nil
@@ -712,4 +722,47 @@ func (r *Resolver) workspaceCounterparts(ctx context.Context, fn *types.Func) ([
 		}
 	}
 	return out, nil
+}
+
+// arityReader reads the shapes of method declarations, which the facts index
+// does not record, parsing each file once.
+type arityReader map[string]map[[2]int]uint32
+
+// at returns the arity of the method declared at loc, 0 if it cannot be read.
+func (a arityReader) at(loc Location) uint32 {
+	methods, ok := a[loc.File]
+	if !ok {
+		methods = methodArities(loc.File)
+		a[loc.File] = methods
+	}
+	return methods[[2]int{int(loc.Line), int(loc.Col)}]
+}
+
+// methodArities returns the arity of each method declared in the file at
+// path, keyed by the line and column of its name.
+func methodArities(path string) map[[2]int]uint32 {
+	out := make(map[[2]int]uint32)
+	fset := token.NewFileSet()
+	file, _ := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+	if file == nil {
+		return out
+	}
+	record := func(name *ast.Ident, ft *ast.FuncType) {
+		p := fset.Position(name.Pos())
+		out[[2]int{p.Line, p.Column}] = depindex.FuncArity(ft)
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch d := n.(type) {
+		case *ast.FuncDecl:
+			record(d.Name, d.Type)
+		case *ast.InterfaceType:
+			for _, f := range d.Methods.List {
+				if ft, ok := f.Type.(*ast.FuncType); ok && len(f.Names) == 1 {
+					record(f.Names[0], ft)
+				}
+			}
+		}
+		return true
+	})
+	return out
 }

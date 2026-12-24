@@ -48,6 +48,8 @@ type Worker[R comparable] struct{}
 
 func (*Worker[R]) Reconcile(R) error { return nil }
 func (*Worker[R]) Watch(string) error { return nil }
+
+type Value[T any] interface{ Get() (T, string, error) }
 `,
 	"w.go": `package w
 
@@ -78,6 +80,14 @@ type Fake struct{ dep.Controller }
 
 // Embeds has its Name method from the dependency alone.
 type Embeds struct{ *dep.Thing }
+
+type Lister struct{}
+
+func (Lister) Get(limit int) []string { return nil }
+
+type Store struct{}
+
+func (Store) Get() (int, string, error) { return 0, "", nil }
 `,
 }
 
@@ -147,6 +157,9 @@ func TestImplementation_AcrossDependencies(t *testing.T) {
 		{"cursor in the dependency", "dep/dep.go", "Runner", 0, []string{"w.go:7"}, false},
 		{"alias of a generic interface", "w.go", "Controller", 0, []string{"dep/dep.go:23", "dep/dep.go:30", "w.go:26"}, false},
 		{"error implementation", "dep/dep.go", "Failure", 0, nil, true},
+		// A generic method's types may be anything, but not their number.
+		{"shape of a generic interface", "w.go", "Store", 0, []string{"dep/dep.go:35"}, false},
+		{"other shape than a generic interface", "w.go", "Lister", 0, nil, false},
 	}
 	for _, tt := range tests {
 		path, line, col := at(t, root, tt.file, tt.name, tt.nth)
