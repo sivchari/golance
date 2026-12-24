@@ -90,14 +90,18 @@ func (s *Server) forDocument(method string, h sessionRequest) rpc.RequestHandler
 // answerOtherDocument answers method for the document at path, of kind,
 // which is not Go source.
 func (s *Server) answerOtherDocument(ctx context.Context, kind fileKind, method, path string, params json.RawMessage) (any, error) {
-	if kind != kindMod {
+	if kind != kindMod && kind != kindWork {
 		return noResult(method), nil
 	}
 	text, err := s.overlay.ReadFile(path)
 	if err != nil {
 		return noResult(method), nil //nolint:nilerr // a document that cannot be read has no answer
 	}
-	return s.answerMod(ctx, method, &modRequest{path: path, text: text, params: params})
+	r := &modRequest{path: path, text: text, params: params}
+	if kind == kindWork {
+		return s.answerWork(method, r)
+	}
+	return s.answerMod(ctx, method, r)
 }
 
 // noResult is the answer of a request with nothing to report.
