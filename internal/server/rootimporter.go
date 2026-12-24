@@ -4,6 +4,7 @@ import (
 	"context"
 	"go/token"
 	"go/types"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,7 +21,9 @@ import (
 // engineImporter adapts depCacheHolder's own dependency importer into a
 // check.Importer for check.Engine's own dependency resolution: while the
 // facts index is ready (see importer's own doc for the cold-build
-// exception), every import it resolves for a ROOT (workspace) package tries
+// exception), a ROOT (workspace) package that unsaved edits have made the
+// index's export data wrong about is type-checked from the editor's content
+// (see affected). Every other ROOT package import tries
 // two tiers, in order, before ever falling through to depCache's ordinary
 // export-data path (which has no persistent cache at all for a root
 // package — internal/depexport.Cache only ever persists GOROOT/GOMODCACHE
@@ -39,9 +42,8 @@ import (
 //     checked once, during the cold build, is reused here instead of
 //     rechecked.
 //  2. fallback's own Get/commit cache (check.Engine.GetPackage), for
-//     whatever decodeRoot could not answer (no index yet, an open/dirty
-//     file, or a package the index's own content-hash comparison reports
-//     stale) — a full, overlay-aware, content-hash-validated recheck of
+//     whatever decodeRoot could not answer (no index yet, or a package the
+//     index's own content-hash comparison reports stale) — a full, overlay-aware, content-hash-validated recheck of
 //     THAT ONE package, its own imports resolved through this identical
 //     importer (so a further-stale import recurses into fallback again,
 //     never into a full recursive re-check of the whole closure). fallback
@@ -65,9 +67,17 @@ type engineImporter struct {
 	rootExport *rootExportSource
 	fallback   *check.Engine
 
-	// decoded memoizes decodeRoot's successful results, by import path.
-	mu      sync.Mutex
-	decoded map[string]rootDecode
+	// unsaved names the open files whose declarations the index does not
+	// hold, see affected.
+	unsaved *unsavedAPI
+
+	// mu guards the memos below: decodeRoot's successful results and
+	// source's by import path, and closure's by import path for closureSnap.
+	mu          sync.Mutex
+	decoded     map[string]rootDecode
+	sourced     map[string]sourcedPackage
+	closureSnap *graph.Snapshot
+	closures    map[string]map[string]bool
 }
 
 // decodeTarget is the (fset, cache) pair one check decodes every import
@@ -174,7 +184,17 @@ func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
 	decodeRoot := func(ctx context.Context, pkgPath string) (*types.Package, bool) {
 		return ei.decodeRoot(ctx, pkgPath, target)
 	}
-	return rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: decodeRoot}
+	var imp rootAwareImporter
+	sourceRoot := func(ctx context.Context, pkgPath string) (*types.Package, bool, error) {
+		sig, ok := ei.affected(pkgPath)
+		if !ok {
+			return nil, false, nil
+		}
+		pkg, err := ei.source(ctx, pkgPath, sig, imp, target)
+		return pkg, true, err
+	}
+	imp = rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: decodeRoot, sourceRoot: sourceRoot}
+	return imp
 }
 
 // decodeRoot resolves pkgPath's already-persisted export data from the
@@ -198,8 +218,11 @@ func (ei *engineImporter) decodeRoot(ctx context.Context, pkgPath string, target
 	if idx == nil {
 		return nil, false
 	}
-	dir, goFiles, ok := ei.graphSrc.PackageDir(pkgPath)
-	if !ok || ei.rootExport.dirty(goFiles) {
+	dir, _, ok := ei.graphSrc.PackageDir(pkgPath)
+	if !ok {
+		return nil, false
+	}
+	if _, stale := ei.affected(pkgPath); stale {
 		return nil, false
 	}
 	now := rootDecode{db: idx.db, snap: ei.graphSrc.Snapshot(), cache: target.cache}
@@ -223,6 +246,9 @@ func (ei *engineImporter) decodeRoot(ctx context.Context, pkgPath string, target
 		if ei.decoded == nil {
 			ei.decoded = make(map[string]rootDecode)
 		}
+		// An entry of another cache cannot be reused and would keep that
+		// cache alive.
+		maps.DeleteFunc(ei.decoded, func(_ string, memo rootDecode) bool { return memo.cache != now.cache })
 		ei.decoded[pkgPath] = now
 		ei.mu.Unlock()
 	}
@@ -297,6 +323,9 @@ type rootAwareImporter struct {
 	isRoot     func(pkgPath string) bool
 	getRoot    func(ctx context.Context, pkgPath string) (*check.CheckedPackage, error)
 	decodeRoot func(ctx context.Context, pkgPath string) (*types.Package, bool)
+	// sourceRoot, if set, answers for a root package whose export data
+	// unsaved edits have made out of date, see engineImporter.affected.
+	sourceRoot func(ctx context.Context, pkgPath string) (pkg *types.Package, handled bool, err error)
 }
 
 // Import implements types.Importer.
@@ -326,17 +355,31 @@ func (r rootAwareImporter) Prefetch(ctx context.Context, paths []string) {
 // ImportFrom implements types.ImporterFrom.
 func (r rootAwareImporter) ImportFrom(path, dir string, mode types.ImportMode) (*types.Package, error) {
 	if r.isRoot(path) {
-		if pkg, ok := r.decodeRoot(r.ctx, path); ok {
-			return pkg, nil
-		}
-		if cp, err := r.getRoot(r.ctx, path); err == nil {
-			return cp.Package(), nil
-		}
-		// A canceled recheck must not go on to base's far slower
-		// from-source resolution of a root package.
-		if err := r.ctx.Err(); err != nil {
-			return nil, err
+		if pkg, resolved, err := r.importRoot(path); resolved {
+			return pkg, err
 		}
 	}
 	return r.base.ImportFrom(path, dir, mode)
+}
+
+// importRoot resolves the root package path through the tiers above base.
+// resolved is false if none of them could, leaving it to base.
+func (r rootAwareImporter) importRoot(path string) (pkg *types.Package, resolved bool, err error) {
+	if r.sourceRoot != nil {
+		if pkg, handled, err := r.sourceRoot(r.ctx, path); handled {
+			return pkg, true, err
+		}
+	}
+	if pkg, ok := r.decodeRoot(r.ctx, path); ok {
+		return pkg, true, nil
+	}
+	if cp, err := r.getRoot(r.ctx, path); err == nil {
+		return cp.Package(), true, nil
+	}
+	// A canceled recheck must not go on to base's far slower from-source
+	// resolution of a root package.
+	if err := r.ctx.Err(); err != nil {
+		return nil, true, err
+	}
+	return nil, false, nil
 }

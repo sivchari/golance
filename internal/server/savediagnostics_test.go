@@ -18,16 +18,17 @@ import (
 	"github.com/sivchari/golance/internal/xref"
 )
 
-// saveModule is a module of four packages in which dep passes a value from
+// saveModule is a module of five packages in which dep passes a value from
 // one import, b, to a function of another, a, both typed by time.Duration.
 // a also refers to s, the package the tests edit; b does not, and dep never
-// imports time itself.
+// imports time itself. e imports only a.
 var saveModule = map[string]string{
 	goModName:  "module example.com/savemod\n\ngo 1.26\n",
-	"s/s.go":   "package s\n\n// U is edited by the tests.\ntype U struct{ X int }\n",
+	"s/s.go":   "package s\n\n// U is edited by the tests.\ntype U struct{ X int }\n\n// Zero returns the zero U.\nfunc Zero() U { return U{} }\n",
 	"a/a.go":   "package a\n\nimport (\n\t\"time\"\n\n\t\"example.com/savemod/s\"\n)\n\n// Use takes both.\nfunc Use(s.U, time.Duration) {}\n",
 	"b/b.go":   "package b\n\nimport \"time\"\n\n// Wait returns a duration.\nfunc Wait() time.Duration { return 0 }\n",
 	"dep/d.go": "package dep\n\nimport (\n\t\"example.com/savemod/a\"\n\t\"example.com/savemod/b\"\n\t\"example.com/savemod/s\"\n)\n\n// F uses all three.\nfunc F() { a.Use(s.U{}, b.Wait()) }\n",
+	"e/e.go":   "package e\n\nimport \"example.com/savemod/a\"\n\n// F passes a literal that only matches the unedited U.\nfunc F() { a.Use(struct{ X int }{}, 0) }\n",
 }
 
 // newIndexedServer returns a Server over saveModule with its facts index
@@ -126,6 +127,9 @@ func TestHandleDidSave_DependentKeepsOneIdentityPerDependency(t *testing.T) {
 
 		if got := messages(t, s, dep); len(got) != 0 {
 			t.Errorf("dependent after the save reports %q, want none", got)
+		}
+		if paths, _ := s.unsaved.changed(); len(paths) != 0 {
+			t.Errorf("files still differing from the index after the save = %q, want none", paths)
 		}
 	})
 }

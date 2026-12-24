@@ -267,6 +267,7 @@ func (d *depCacheHolder) invalidate(pkgPaths []string) {
 // no-op if no workspace is installed (Stop raced this, or this session
 // never got past its initial graph load).
 func (s *Server) discardStaleDepCache() {
+	s.unsaved.reset()
 	if ws := s.workspace(); ws != nil {
 		ws.depCache.reset()
 	}
@@ -695,7 +696,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// synchronously, only later during an actual recheck, so this
 		// two-phase ordering is safe — mirrors engine's own identical
 		// bootstrap just below.
-		ei := &engineImporter{depCache: depCache, graphSrc: graphSrc, rootExport: rootExport}
+		ei := &engineImporter{depCache: depCache, graphSrc: graphSrc, rootExport: rootExport, unsaved: s.unsaved}
 		engine = check.New(graphSrc, s.overlay, ei.importer, check.Options{OnResult: s.publishDiagnostics})
 		// rootFallback is a SEPARATE, small Engine dedicated to resolving a
 		// root import decodeRoot could not answer (no index yet for it, an

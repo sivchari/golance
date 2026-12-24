@@ -26,6 +26,7 @@ func newRootDecodeFixture(t *testing.T) (s *Server, ei *engineImporter, root str
 	s, casDir := newRootExportTestServerAt(t, root)
 	ws := s.workspace()
 	ei = &engineImporter{
+		unsaved:    s.unsaved,
 		depCache:   ws.depCache,
 		graphSrc:   ws.graphSrc,
 		rootExport: newRootExportSource(ws.graphSrc, s.overlay, func() *indexState { return s.idx.Load() }, RelativeIndexPaths(root)),
@@ -158,5 +159,26 @@ func TestEngineImporter_Importer_DecodesIntoItsOwnCache(t *testing.T) {
 	}
 	if got := replaced.Len(); got != 0 {
 		t.Errorf("%d packages decoded into the cache that replaced the check's own, want 0", got)
+	}
+}
+
+// TestEngineImporter_DecodeRoot_DropsEntriesOfEarlierCaches asserts that a
+// memo entry that can no longer be reused does not keep the decode cache it
+// belongs to alive.
+func TestEngineImporter_DecodeRoot_DropsEntriesOfEarlierCaches(t *testing.T) {
+	s, ei, _, _ := newRootDecodeFixture(t)
+	if _, ok := decodeNow(ei); !ok {
+		t.Fatal("first decodeRoot failed")
+	}
+	s.workspace().depCache.invalidate([]string{rootDecodePkg})
+	if _, ok := ei.decodeRoot(context.Background(), "example.com/rootexport/c", ei.depCache.decodeTarget()); !ok {
+		t.Fatal("decodeRoot of c failed")
+	}
+
+	current := ei.depCache.decodeCache()
+	for pkgPath, memo := range ei.decoded {
+		if memo.cache != current {
+			t.Errorf("memo of %s still holds an earlier decode cache", pkgPath)
+		}
 	}
 }

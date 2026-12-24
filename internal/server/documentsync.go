@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 
 	bolterrors "go.etcd.io/bbolt/errors"
 	"go.lsp.dev/protocol"
@@ -59,7 +60,7 @@ func (s *Server) handleDidOpen(ctx context.Context, params json.RawMessage) erro
 		return nil
 	}
 	ws.engine.SetFocus(path)
-	ws.engine.Invalidate(filepath.Dir(path))
+	s.recheckChanged(ws, path)
 	s.selfHealFactsIfStale(ctx, ws, path)
 	return nil
 }
@@ -101,8 +102,10 @@ func (s *Server) selfHealFactsIfStale(ctx context.Context, ws *workspace, path s
 }
 
 // handleDidChange applies the content change to the document's overlay and
-// rechecks its package at once, superseding a recheck still running for it. See handleDidOpen's doc for
-// why a graph-known non-workspace file skips ws.engine.
+// rechecks its package at once, superseding a recheck still running for it,
+// and its importers if what it declares changed (see recheckChanged). See
+// handleDidOpen's doc for why a graph-known non-workspace file skips
+// ws.engine.
 func (s *Server) handleDidChange(_ context.Context, params json.RawMessage) error {
 	var p protocol.DidChangeTextDocumentParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
@@ -119,8 +122,47 @@ func (s *Server) handleDidChange(_ context.Context, params json.RawMessage) erro
 	if _, ok := ws.nonWorkspacePackageForFile(path); ok {
 		return nil
 	}
-	ws.engine.Invalidate(filepath.Dir(path))
+	s.recheckChanged(ws, path)
 	return nil
+}
+
+// recheckChanged rechecks the package of path, whose content in the editor
+// changed, and, if what path declares to its importers changed with it, the
+// open packages that import it, directly or not.
+func (s *Server) recheckChanged(ws *workspace, path string) {
+	// Recorded first, so that every check scheduled below sees it.
+	declarations := s.unsaved.update(path)
+	// The edited package goes first: the engine holds dependency rechecks
+	// back only while an edited one is outstanding.
+	ws.engine.Invalidate(filepath.Dir(path))
+	if declarations {
+		s.recheckImporters(ws, path)
+	}
+}
+
+// recheckImporters drops the engine's checks of every package importing
+// path's package, directly or not, and schedules a recheck of those with
+// open files.
+func (s *Server) recheckImporters(ws *workspace, path string) {
+	pkgPath, _, goFiles, ok := ws.graphSrc.PackageForFile(path)
+	if !ok || !ws.graphSrc.IsRoot(pkgPath) || !slices.Contains(goFiles, path) {
+		return
+	}
+	var open, closed []string
+	for _, importer := range ws.snap.ClosureUnits(pkgPath) {
+		pkg, ok := ws.snap.Package(importer)
+		// The edited directory's units are the caller's to recheck.
+		if !ok || pkg.Dir == filepath.Dir(path) {
+			continue
+		}
+		if len(s.overlay.OpenFilesInDir(pkg.Dir)) > 0 {
+			open = append(open, pkg.Dir)
+		} else {
+			closed = append(closed, pkg.Dir)
+		}
+	}
+	ws.engine.Forget(closed)
+	ws.engine.InvalidateDependency(open)
 }
 
 // handleDidSave refreshes the document's overlay with the saved text (if
@@ -251,6 +293,14 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	}
 	path := p.TextDocument.URI.FsPath()
 	s.overlay.DidClose(&p)
+	// Discarding unsaved declarations restores what the package's other
+	// open files and its importers are checked against.
+	if ws := s.workspace(); s.unsaved.update(path) && ws != nil {
+		if dir := filepath.Dir(path); len(s.overlay.OpenFilesInDir(dir)) > 0 {
+			ws.engine.Invalidate(dir)
+		}
+		s.recheckImporters(ws, path)
+	}
 	s.clearDiagnosticsForClosedFile(path)
 	return nil
 }
@@ -396,6 +446,11 @@ func (s *Server) reindex(ctx context.Context, ws *workspace, idx *indexState, pk
 		changed = []string{pkgPath}
 	}
 	ws.depCache.invalidate(changed)
+	for _, path := range s.overlay.OpenFiles() {
+		if pkg, ok := s.pkgPathForFile(path); ok && slices.Contains(changed, pkg) {
+			s.unsaved.reindexed(path)
+		}
+	}
 	ws.engine.InvalidateDependency(closureDirs(ws, changed))
 	idx.resolver.Invalidate(changed)
 	return nil

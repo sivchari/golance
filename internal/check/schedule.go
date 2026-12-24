@@ -58,6 +58,26 @@ func (e *Engine) InvalidateDependency(dirs []string) {
 	}
 }
 
+// Forget drops the cached CheckedPackage for each of dirs (both variants)
+// without rechecking it, for a change to a dependency of packages nothing is
+// showing: the next request checks them again.
+func (e *Engine) Forget(dirs []string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, dir := range dirs {
+		for _, v := range [...]variant{variantBase, variantExternalTest} {
+			key := unitKey{dir: dir, variant: v}
+			if !e.unitKnownLocked(key) {
+				continue
+			}
+			delete(e.cache, key)
+			st := e.jobStateLocked(key)
+			st.depSeq++
+			st.depInvalGen = st.gen
+		}
+	}
+}
+
 // unitKnownLocked reports whether Engine has ever resolved or cached key.
 // Callers must hold e.mu.
 func (e *Engine) unitKnownLocked(key unitKey) bool {
