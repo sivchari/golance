@@ -66,6 +66,7 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 	}
 	s.setHintsEnabled(parseHintsSettings(p.InitializationOptions))
 	s.setCodeLensesEnabled(parseCodeLensSettings(p.InitializationOptions))
+	s.setCompletionClient(&p)
 	s.watchDynamicReg.Store(clientSupportsWatchedFilesRegistration(&p))
 	s.inlayHintRefreshSupport.Store(clientSupportsInlayHintRefresh(&p))
 	s.semanticTokensRefreshSupport.Store(clientSupportsSemanticTokensRefresh(&p))
@@ -162,6 +163,7 @@ func (s *Server) loadWorkspaceAsync(ctx context.Context, root string) {
 		go s.revalidateGraph(loadOpts, patterns)
 	}
 	s.setWorkspace(root, snap)
+	s.warmStdIndex(ctx)
 
 	if idx, ok := s.tryWarmOpen(root); ok {
 		s.idx.Store(idx)
