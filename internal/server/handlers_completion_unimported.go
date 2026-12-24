@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"fmt"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sivchari/golance/internal/check"
@@ -19,121 +21,134 @@ import (
 // anyway.
 const maxUnimportedPackages = 5
 
-// appendUnimportedCompletions extends items (already-computed in-scope
-// completions for cf's cursor) with unimported-package candidates, if any
-// apply there — see langfeat.Unimported for how the cursor position
-// decides between shape 1 (a bare package-name prefix) and shape 2 (a
-// qualified "pkg.Member" selector whose pkg is not yet imported). Returns
-// items unchanged if the workspace is not ready or no unimported lookup
-// applies at cf's cursor.
-func (s *Server) appendUnimportedCompletions(cf checkedFileResult, items []langfeat.CompletionItem) []langfeat.CompletionItem {
+// appendUnimported extends list with candidates from packages the file does
+// not import, if any apply at cf's cursor — see langfeat.Unimported for how
+// the position decides between shape 1 (a bare package-name prefix) and
+// shape 2 (a qualified "pkg.Member" selector whose pkg is not imported). It
+// marks list incomplete if it leaves out some that a later request, or a
+// longer prefix, would offer.
+func (s *Server) appendUnimported(ctx context.Context, cf checkedFileResult, list *langfeat.CompletionList) {
 	ws := s.workspace()
 	if ws == nil {
-		return items
+		list.IsIncomplete = true
+		return
 	}
 	uctx, ok := langfeat.Unimported(cf.cp, cf.text, cf.path, cf.offset)
 	if !ok {
-		return items
+		return
 	}
+	var items []langfeat.CompletionItem
+	var incomplete bool
 	if uctx.Selector == "" {
-		candidates := unimportedPackageCandidates(ws, cf.cp, uctx.Prefix)
-		if len(candidates) == 0 {
-			return items
-		}
-		return langfeat.MergeUnimported(items, langfeat.UnimportedPackageItems(cf.path, cf.text, uctx.Prefix, candidates))
+		items, incomplete = s.unimportedPackages(ctx, ws, cf, uctx.Prefix)
+	} else {
+		items, incomplete = s.unimportedMembers(ctx, ws, cf, uctx)
 	}
-	memberItems := s.unimportedMemberItems(ws, cf, uctx)
-	if len(memberItems) == 0 {
-		return items
+	list.IsIncomplete = list.IsIncomplete || incomplete
+	if len(items) > 0 {
+		list.Items = langfeat.MergeUnimported(list.Items, items)
 	}
-	return langfeat.MergeUnimported(items, memberItems)
 }
 
-// unimportedPackageCandidates returns, for a shape-1 lookup, one
-// UnimportedPackageCandidate per graph-known package whose declared name
-// has prefix as a prefix — excluding cp's own package and any package
-// already imported into it (both would otherwise duplicate what ordinary
-// lexical completion already offers as a resolved *types.PkgName) —
-// ordered by name then import path for determinism, capped at
-// maxUnimportedPackages.
+// unimportedPackages returns, for a shape-1 lookup, the packages whose name
+// starts with prefix.
+func (s *Server) unimportedPackages(ctx context.Context, ws *workspace, cf checkedFileResult, prefix string) (items []langfeat.CompletionItem, incomplete bool) {
+	l := s.newUnimportedLookup(ctx, ws, cf)
+	candidates, more := l.packagesStartingWith(prefix)
+	incomplete = l.std == nil || more
+	if len(candidates) == 0 {
+		return nil, incomplete
+	}
+	return langfeat.UnimportedPackageItems(cf.path, cf.text, prefix, candidates), incomplete
+}
+
+// unimportedPackageCandidates returns the packages of ws's import graph to
+// offer for a bare name starting with prefix, in cp.
 func unimportedPackageCandidates(ws *workspace, cp *check.CheckedPackage, prefix string) []langfeat.UnimportedPackageCandidate {
-	alreadyImported := importedPackagePaths(cp)
-	ownPath := cp.PkgPath()
-
-	names := make([]string, 0, len(ws.pkgNameIndex))
-	for name := range ws.pkgNameIndex {
-		if strings.HasPrefix(name, prefix) {
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-
-	var out []langfeat.UnimportedPackageCandidate
-	for _, name := range names {
-		for _, path := range ws.pkgNameIndex[name] {
-			if path == ownPath || alreadyImported[path] {
-				continue
-			}
-			if len(out) >= maxUnimportedPackages {
-				return out
-			}
-			out = append(out, langfeat.UnimportedPackageCandidate{Name: name, ImportPath: path})
-		}
-	}
-	return out
+	candidates, _ := graphLookup(ws, cp).packagesStartingWith(prefix)
+	return candidates
 }
 
-// unimportedMemberItems resolves a shape-2 "pkg.Prefix" lookup: it tries
-// every graph-known package sharing uctx.Selector's declared name, in
-// sorted import-path order (ws.pkgNameIndex is already sorted; ties are
-// broken lexically — golance's graph-only v1 candidate source has no
-// stdlib/module-cache distinction to prefer between them the way gopls's
-// fuller priority list does, a documented simplification), decoding each
-// candidate's export data on demand via ws.depCache and stopping at the
-// first one whose exported members actually match uctx.Prefix — mirroring
-// gopls's own "stop at first success" behavior.
+// unimportedMemberItems returns the candidates of a shape-2 "pkg.Prefix"
+// lookup.
 func (s *Server) unimportedMemberItems(ws *workspace, cf checkedFileResult, uctx langfeat.UnimportedContext) []langfeat.CompletionItem {
-	paths := ws.pkgNameIndex[uctx.Selector]
-	if len(paths) == 0 {
-		return nil
-	}
-	ownPath := cf.cp.PkgPath()
-	imp := ws.depCache.importer()
+	items, _ := s.unimportedMembers(context.Background(), ws, cf, uctx)
+	return items
+}
+
+// unimportedMembers resolves a shape-2 "pkg.Prefix" lookup: among the
+// packages called uctx.Selector, it offers the matching members of every one
+// of the first tier having any, as gopls does.
+func (s *Server) unimportedMembers(ctx context.Context, ws *workspace, cf checkedFileResult, uctx langfeat.UnimportedContext) (items []langfeat.CompletionItem, incomplete bool) {
+	l := s.newUnimportedLookup(ctx, ws, cf)
+	choices := l.named(uctx.Selector)
+	incomplete = l.std == nil
+
 	var importErrs []string
-	for _, path := range paths {
-		if path == ownPath {
-			continue // never suggest importing the package being edited
+	var found []string // the paths whose members matched
+	var groups [][]langfeat.CompletionItem
+	for i, c := range choices {
+		if len(found) > 0 && c.tier != choices[i-1].tier {
+			// A longer prefix may match none of these and some of those.
+			incomplete = true
+			break
 		}
-		pkg, err := imp.ImportFrom(path, "", 0)
+		members, pending, err := l.members(c, uctx.Prefix)
 		if err != nil {
-			importErrs = append(importErrs, fmt.Sprintf("%s: %v", path, err))
-			continue
+			importErrs = append(importErrs, fmt.Sprintf("%s: %v", c.path, err))
 		}
-		candidate := langfeat.UnimportedPackageCandidate{Name: uctx.Selector, ImportPath: path}
-		if items := langfeat.UnimportedMemberItems(cf.path, cf.text, uctx.Prefix, candidate, pkg); len(items) > 0 {
-			langfeat.SnippetUnimportedCalls(items, pkg, cf.text, cf.offset, s.completionSnippetOptions())
-			return items
+		incomplete = incomplete || pending
+		if len(members) > 0 {
+			groups = append(groups, members)
+			found = append(found, c.path)
 		}
 	}
-	// Logged only now that every candidate package sharing uctx.Selector's
-	// name has been tried and none produced a result: a candidate ImportFrom
-	// failure alongside another candidate's success is the ordinary "several
-	// packages share this name, only one is actually usable here" case
-	// (see this function's own doc) and stays silent, matching
-	// implementation.go's logImplDiag precedent of reporting only when a
-	// query's final result is empty. Once it is, this is what tells a real
-	// depcheck/depexport failure (e.g. an unresolvable transitive import)
-	// apart from every candidate genuinely lacking the typed member.
-	if len(importErrs) > 0 {
+	for i, group := range groups {
+		// Members of packages sharing a name are told apart by their path.
+		if len(groups) > 1 {
+			for j := range group {
+				group[j].Detail += " (from " + strconv.Quote(found[i]) + ")"
+			}
+		}
+		items = append(items, group...)
+	}
+	// Logged only when nothing was found: one unusable package among several
+	// of a name is ordinary.
+	if len(items) == 0 && len(importErrs) > 0 {
 		s.logger.Printf("server: unimported-member completion for %s.%s: %d candidate package(s) failed to import: %s",
 			uctx.Selector, uctx.Prefix, len(importErrs), strings.Join(importErrs, "; "))
 	}
-	return nil
+	slices.SortStableFunc(items, func(a, b langfeat.CompletionItem) int { return strings.Compare(a.SortText, b.SortText) })
+	return items, incomplete
 }
 
-// importedPackagePaths returns the import path of every package cp's
-// package already imports, so unimportedPackageCandidates can skip
-// suggesting one a second time as unimported.
+// members returns the members of c matching prefix: from its types if the
+// import graph has it and they can be loaded, and from its source if it is
+// of the standard library. pending is true if a later request may find more.
+func (l *unimportedLookup) members(c packageChoice, prefix string) (items []langfeat.CompletionItem, pending bool, err error) {
+	candidate := langfeat.UnimportedPackageCandidate{Name: c.name, ImportPath: c.path}
+	opts := l.s.completionSnippetOptions()
+	if c.inGraph {
+		pkg, err := l.ws.depCache.importer().ImportFrom(c.path, "", 0)
+		if err == nil {
+			items = langfeat.UnimportedMemberItems(l.cf.path, l.cf.text, prefix, candidate, pkg)
+			langfeat.SnippetUnimportedCalls(items, pkg, l.cf.text, l.cf.offset, opts)
+			return items, false, nil
+		}
+		// Export data is missing while the workspace is first indexed.
+		if l.std == nil || !l.std.has[c.path] {
+			return nil, true, err
+		}
+	}
+	source, ok := l.s.stdPackageOf(l.ctx, l.std, c.path, l.deadline)
+	if !ok {
+		return nil, true, nil
+	}
+	return langfeat.UnimportedSymbolItems(l.cf.path, l.cf.text, l.cf.offset, prefix, candidate, source.symbols, opts), false, nil
+}
+
+// importedPackagePaths returns the import path of every package any file of
+// cp's package imports.
 func importedPackagePaths(cp *check.CheckedPackage) map[string]bool {
 	imports := cp.Package().Imports()
 	out := make(map[string]bool, len(imports))

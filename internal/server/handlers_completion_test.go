@@ -18,12 +18,19 @@ import (
 // position.
 func openScratch(t *testing.T, s *Server, root, src string) (string, protocol.Position) {
 	t.Helper()
+	path := filepath.Join(root, "greet", "zz_scratch.go")
+	return path, openSource(t, s, path, src)
+}
+
+// openSource opens src, without its "<>" marker, as the unsaved content of
+// path and returns the marker's position.
+func openSource(t *testing.T, s *Server, path, src string) protocol.Position {
+	t.Helper()
 	offset := strings.Index(src, "<>")
 	if offset < 0 {
 		t.Fatal("source has no <> marker")
 	}
 	src = src[:offset] + src[offset+2:]
-	path := filepath.Join(root, "greet", "zz_scratch.go")
 	if err := s.handleDidOpen(context.Background(), mustMarshal(t, &protocol.DidOpenTextDocumentParams{
 		TextDocument: protocol.TextDocumentItem{URI: uri.File(path), Text: src},
 	})); err != nil {
@@ -33,7 +40,7 @@ func openScratch(t *testing.T, s *Server, root, src string) (string, protocol.Po
 	if !ok {
 		t.Fatalf("no position for offset %d", offset)
 	}
-	return path, pos
+	return pos
 }
 
 func completionAt(t *testing.T, s *Server, path string, pos protocol.Position) (items []protocol.CompletionItem, incomplete bool) {
@@ -97,7 +104,8 @@ func TestHandleCompletion_SnippetClient(t *testing.T) {
 	if !ok {
 		t.Fatalf("TextEdit = %#v, want an insert/replace edit", item.TextEdit)
 	}
-	if want := "scratchTake(${1:n int}, ${2:name string})"; edit.NewText != want {
+	// Without the usePlaceholders setting, as in gopls.
+	if want := "scratchTake(${1:})"; edit.NewText != want {
 		t.Errorf("NewText = %q, want %q", edit.NewText, want)
 	}
 	if edit.Insert.End != pos || edit.Replace.End.Character != pos.Character+2 {
@@ -131,17 +139,50 @@ func TestHandleCompletion_PlainClient(t *testing.T) {
 }
 
 func TestHandleCompletion_UsePlaceholdersSetting(t *testing.T) {
-	s, _, root := newTestServer(t)
-	params := snippetClient()
-	params.InitializationOptions = protocol.LSPAny(`{"usePlaceholders": false}`)
-	s.setCompletionClient(params)
-	path, pos := openScratch(t, s, root, scratchCall)
-
-	items, _ := completionAt(t, s, path, pos)
-	edit, ok := itemLabeled(t, items, "scratchTake").TextEdit.(*protocol.InsertReplaceEdit)
-	if !ok || edit.NewText != "scratchTake(${1:})" {
-		t.Errorf("TextEdit = %#v, want one tab stop between the parentheses", edit)
+	const named, empty = "scratchTake(${1:n int}, ${2:name string})", "scratchTake(${1:})"
+	cases := []struct {
+		name, options, want string
+	}{
+		{"unset", "", empty},
+		{"flat", `{"usePlaceholders": true}`, named},
+		{"under gopls", `{"gopls": {"usePlaceholders": true}}`, named},
+		{"hierarchical name", `{"ui.completion.usePlaceholders": true}`, named},
+		{"gopls section wins", `{"usePlaceholders": true, "gopls": {"usePlaceholders": false}}`, empty},
 	}
+	s, _, root := newTestServer(t)
+	path, pos := openScratch(t, s, root, scratchCall)
+	newText := func(t *testing.T) string {
+		t.Helper()
+		items, _ := completionAt(t, s, path, pos)
+		edit, ok := itemLabeled(t, items, "scratchTake").TextEdit.(*protocol.InsertReplaceEdit)
+		if !ok {
+			t.Fatal("no insert/replace edit")
+		}
+		return edit.NewText
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			params := snippetClient()
+			params.InitializationOptions = protocol.LSPAny(tc.options)
+			s.setCompletionClient(params)
+			if got := newText(t); got != tc.want {
+				t.Errorf("NewText = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// What a later configuration change applies.
+	t.Run("changed afterwards", func(t *testing.T) {
+		yes := true
+		s.setCompletionPreferences(&yes, nil)
+		if got := newText(t); got != named {
+			t.Errorf("after setting it: NewText = %q, want %q", got, named)
+		}
+		s.setCompletionPreferences(nil, nil)
+		if got := newText(t); got != empty {
+			t.Errorf("after unsetting it: NewText = %q, want %q", got, empty)
+		}
+	})
 }
 
 func TestHandleCompletion_ItemKinds(t *testing.T) {

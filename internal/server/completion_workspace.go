@@ -7,12 +7,9 @@ import (
 	"go/token"
 	"go/types"
 	"hash/maphash"
-	"io/fs"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -22,10 +19,10 @@ import (
 // completionCache holds what completion derives from the workspace and
 // keeps between requests.
 type completionCache struct {
+	std     stdLibrary
+	stdWait time.Duration // if not 0, overrides how long requests wait for std
+
 	mu sync.Mutex
-	// stdlib lists the standard library's packages, found under goroot.
-	goroot string
-	stdlib []string
 	// deprecated holds, per source file, the deprecated names it declares.
 	deprecated map[string]deprecatedFile
 }
@@ -51,14 +48,14 @@ const deprecationBudget = 5 * time.Millisecond
 var deprecationSeed = maphash.MakeSeed()
 
 // importablePaths returns the packages an import spec can name: those of the
-// import graph and the whole standard library.
-func (s *Server) importablePaths(ws *workspace) []string {
+// import graph and the whole standard library. ok is false while the latter
+// is still being listed.
+func (s *Server) importablePaths(ctx context.Context, ws *workspace) (paths []string, ok bool) {
 	seen := map[string]bool{}
-	var out []string
 	add := func(path string) {
 		if !seen[path] {
 			seen[path] = true
-			out = append(out, path)
+			paths = append(paths, path)
 		}
 	}
 	for path, pkg := range ws.snap.Packages {
@@ -66,62 +63,14 @@ func (s *Server) importablePaths(ws *workspace) []string {
 			add(path)
 		}
 	}
-	for _, path := range s.completions.standardPackages(ws) {
-		add(path)
-	}
-	slices.Sort(out)
-	return out
-}
-
-// standardPackages lists the standard library, locating it through a package
-// of it that the import graph holds: every program depends on "runtime".
-func (cc *completionCache) standardPackages(ws *workspace) []string {
-	pkg, ok := ws.snap.Packages["runtime"]
-	if !ok || pkg.Dir == "" {
-		return nil
-	}
-	root := filepath.Dir(pkg.Dir)
-
-	cc.mu.Lock()
-	defer cc.mu.Unlock()
-	if cc.goroot == root {
-		return cc.stdlib
-	}
-	cc.goroot, cc.stdlib = root, packagesUnder(root)
-	return cc.stdlib
-}
-
-// packagesUnder returns the importable package paths of the source tree at
-// root, a GOROOT's "src". An unreadable directory only leaves its packages
-// out.
-func packagesUnder(root string) []string {
-	found := map[string]bool{}
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		switch {
-		case err != nil:
-			return nil //nolint:nilerr // keep walking past what cannot be read
-		case d.IsDir():
-			if path != root && unimportableDir(d.Name()) {
-				return filepath.SkipDir
-			}
-		case strings.HasSuffix(d.Name(), ".go") && !strings.HasSuffix(d.Name(), "_test.go"):
-			if rel, err := filepath.Rel(root, filepath.Dir(path)); err == nil && rel != "." && rel != "builtin" {
-				found[filepath.ToSlash(rel)] = true
-			}
+	index, ok := s.stdIndexOf(ctx, ws, s.stdDeadline(stdIndexWait))
+	if ok {
+		for _, path := range index.paths {
+			add(path)
 		}
-		return nil
-	})
-	return slices.Sorted(maps.Keys(found))
-}
-
-// unimportableDir reports whether a GOROOT directory of this name holds
-// nothing a program outside GOROOT can import.
-func unimportableDir(name string) bool {
-	switch name {
-	case "testdata", "vendor", "internal", "cmd":
-		return true
 	}
-	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")
+	slices.Sort(paths)
+	return paths, ok
 }
 
 // deprecatedLookup returns the test completion applies to objects of other

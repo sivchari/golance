@@ -163,6 +163,7 @@ func (s *Server) loadWorkspaceAsync(ctx context.Context, root string) {
 		go s.revalidateGraph(loadOpts, patterns)
 	}
 	s.setWorkspace(root, snap)
+	s.warmStdIndex(ctx)
 
 	if idx, ok := s.tryWarmOpen(root); ok {
 		s.idx.Store(idx)

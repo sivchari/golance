@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"go.lsp.dev/protocol"
 
@@ -14,36 +15,67 @@ import (
 // initialize.
 type completionClient struct {
 	snippets      bool
-	placeholders  bool
-	noPostfix     bool
 	insertReplace bool
 	deprecatedTag bool
 	deprecated    bool
 	preselect     bool
 }
 
-// completionSettings is the completion part of the initializationOptions
-// golance reads, under gopls's setting names.
-type completionSettings struct {
-	UsePlaceholders            *bool `json:"usePlaceholders"`
-	ExperimentalPostfixEnabled *bool `json:"experimentalPostfixCompletions"`
+// completionPreferences is what the user's settings say about completion,
+// under gopls's names. A nil field is unset.
+type completionPreferences struct {
+	usePlaceholders *bool
+	postfix         *bool // "experimentalPostfixCompletions"
+}
+
+// setCompletionPreferences replaces the completion settings; nil restores a
+// setting's default. Whatever reads configuration, at any time, applies it
+// here.
+func (s *Server) setCompletionPreferences(usePlaceholders, postfix *bool) {
+	s.completionPrefs.Store(&completionPreferences{usePlaceholders: usePlaceholders, postfix: postfix})
+}
+
+// read takes the settings of one object of a configuration, leaving alone
+// what it does not mention.
+func (p *completionPreferences) read(section map[string]json.RawMessage) {
+	for key, raw := range section {
+		var value bool
+		if json.Unmarshal(raw, &value) != nil {
+			continue
+		}
+		// gopls also accepts hierarchical names such as "ui.completion.usePlaceholders".
+		switch key[strings.LastIndex(key, ".")+1:] {
+		case "usePlaceholders":
+			p.usePlaceholders = &value
+		case "experimentalPostfixCompletions":
+			p.postfix = &value
+		}
+	}
+}
+
+// initialCompletionPreferences reads initializationOptions, in either the
+// flat form or the {"gopls": {...}} one, whose keys win.
+func initialCompletionPreferences(options protocol.LSPAny) completionPreferences {
+	var prefs completionPreferences
+	var top, section map[string]json.RawMessage
+	// Anything but an object holds no setting.
+	if json.Unmarshal(options, &top) != nil {
+		return prefs
+	}
+	prefs.read(top)
+	if json.Unmarshal(top["gopls"], &section) == nil {
+		prefs.read(section)
+	}
+	return prefs
 }
 
 // setCompletionClient records from an initialize request how completion
 // items must be shaped for this client.
 func (s *Server) setCompletionClient(p *protocol.InitializeParams) {
-	client := completionClient{placeholders: true}
-	var settings completionSettings
-	if len(p.InitializationOptions) > 0 {
-		if err := protocol.Unmarshal(p.InitializationOptions, &settings); err != nil {
-			s.logger.Printf("server: completion settings: %v", err)
-		}
-	}
-	if settings.UsePlaceholders != nil {
-		client.placeholders = *settings.UsePlaceholders
-	}
-	client.noPostfix = settings.ExperimentalPostfixEnabled != nil && !*settings.ExperimentalPostfixEnabled
+	prefs := initialCompletionPreferences(p.InitializationOptions)
+	s.setCompletionPreferences(prefs.usePlaceholders, prefs.postfix)
 
+	var client completionClient
 	if td := p.Capabilities.TextDocument; td != nil && td.Completion != nil && td.Completion.CompletionItem != nil {
 		item := td.Completion.CompletionItem
 		client.snippets = isTrue(item.SnippetSupport)
@@ -67,21 +99,13 @@ func (s *Server) completionClientOf() completionClient {
 }
 
 // completionSnippetOptions returns the options the client's capabilities
-// alone determine.
+// and the user's settings determine. Placeholders are off and postfix
+// snippets on by default, as in gopls.
 func (s *Server) completionSnippetOptions() langfeat.CompletionOptions {
-	client := s.completionClientOf()
-	return langfeat.CompletionOptions{
-		Snippets:     client.snippets,
-		Placeholders: client.placeholders,
-		Postfix:      !client.noPostfix,
-	}
-}
-
-func (s *Server) completionOptions(ctx context.Context) langfeat.CompletionOptions {
-	opts := s.completionSnippetOptions()
-	if ws := s.workspace(); ws != nil {
-		opts.ImportPaths = func() []string { return s.importablePaths(ws) }
-		opts.Deprecated = s.deprecatedLookup(ctx, ws)
+	opts := langfeat.CompletionOptions{Snippets: s.completionClientOf().snippets, Postfix: true}
+	if prefs := s.completionPrefs.Load(); prefs != nil {
+		opts.Placeholders = isTrue(prefs.usePlaceholders)
+		opts.Postfix = prefs.postfix == nil || *prefs.postfix
 	}
 	return opts
 }
@@ -98,7 +122,16 @@ func (s *Server) handleCompletion(ctx context.Context, params json.RawMessage) (
 	if !cf.ok {
 		return protocol.CompletionItemSlice(nil), nil
 	}
-	opts := s.completionOptions(ctx)
+	opts := s.completionSnippetOptions()
+	pathsCut := false
+	if ws := s.workspace(); ws != nil {
+		opts.ImportPaths = func() []string {
+			paths, ok := s.importablePaths(ctx, ws)
+			pathsCut = !ok
+			return paths
+		}
+		opts.Deprecated = s.deprecatedLookup(ctx, ws)
+	}
 	list, err := langfeat.CompletionWithOptions(ctx, cf.cp, cf.text, cf.path, cf.offset, opts)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -107,30 +140,15 @@ func (s *Server) handleCompletion(ctx context.Context, params json.RawMessage) (
 		s.logger.Printf("server: completion %s: %v", cf.path, err)
 		return protocol.CompletionItemSlice(nil), nil
 	}
-	items := list.Items
+	list.IsIncomplete = list.IsIncomplete || pathsCut
 	if list.Unimported {
-		found := len(items)
-		items = s.appendUnimportedCompletions(cf, items)
-		list.IsIncomplete = list.IsIncomplete || unimportedPackagesCapped(items[found:])
+		s.appendUnimported(ctx, cf, list)
 	}
-	out := s.toProtocolCompletion(cf.text, list, items)
+	out := s.toProtocolCompletion(cf.text, list, list.Items)
 	if list.IsIncomplete {
 		return &protocol.CompletionList{IsIncomplete: true, Items: out}, nil
 	}
 	return protocol.CompletionItemSlice(out), nil
-}
-
-// unimportedPackagesCapped reports whether added, the unimported candidates
-// of a response, hold as many packages as are ever offered, so that typing
-// further may reveal others.
-func unimportedPackagesCapped(added []langfeat.CompletionItem) bool {
-	packages := 0
-	for i := range added {
-		if added[i].Kind == langfeat.KindPackage {
-			packages++
-		}
-	}
-	return packages >= maxUnimportedPackages
 }
 
 // toProtocolCompletion converts items, whose text replaces list's ranges, to
