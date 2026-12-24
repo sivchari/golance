@@ -76,10 +76,13 @@ func NewCache() *Cache {
 	}
 }
 
-// Invalidate returns a new Cache for callers that must treat changed's
+// Invalidate returns a Cache for callers that must treat changed's
 // paths as stale (e.g. Resolver.Invalidate, depCacheHolder.invalidate,
 // after a reindex changes their export data), sharing every surviving
-// entry — not the underlying map — with c. It drops:
+// entry — not the underlying map — with c. With nothing in changed it returns
+// c itself: no entry is stale, and dropping a placeholder that a surviving
+// entry refers to would give that dependency a second identity on its next
+// decode. Otherwise the result is a new Cache, which drops:
 //
 //   - every path in changed itself, and any cached ReadExport failure for
 //     it, so a later decode re-reads fresh export data instead of serving
@@ -109,6 +112,10 @@ func NewCache() *Cache {
 // which discards every entry, Invalidate keeps every entry changed does
 // not implicate.
 func (c *Cache) Invalidate(changed []string) *Cache {
+	if len(changed) == 0 {
+		return c
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 

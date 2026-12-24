@@ -17,6 +17,7 @@ import (
 	"go/token"
 	"go/types"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/sivchari/golance/internal/depcheck"
@@ -463,6 +464,29 @@ func TestCache_Invalidate(t *testing.T) {
 	}
 	if got := cache.Bytes(); got != baseBytes {
 		t.Errorf("cache.Bytes() after Invalidate calls = %d, want unchanged %d (Invalidate must not mutate its receiver)", got, baseBytes)
+	}
+}
+
+// TestCache_Invalidate_NothingChanged asserts that an invalidation naming no
+// path leaves a dependency with the identity the surviving entries already
+// refer to, rather than letting its next decode create a second one.
+func TestCache_Invalidate_NothingChanged(t *testing.T) {
+	fset, cache, all, _, paths := newInvalidateFixture(t)
+	typeuser, ok := probeCache(t, fset, cache, all, paths.typeuser)
+	if !ok {
+		t.Fatal("typeuser: want a cache hit before Invalidate")
+	}
+	i := slices.IndexFunc(typeuser.Imports(), func(p *types.Package) bool { return p.Path() == paths.typedep })
+	if i < 0 {
+		t.Fatalf("typeuser.Imports() does not contain %s", paths.typedep)
+	}
+	referred := typeuser.Imports()[i]
+
+	next := cache.Invalidate(nil)
+
+	typedep, _ := probeCache(t, fset, next, all, paths.typedep)
+	if typedep != referred {
+		t.Errorf("typedep decoded after Invalidate(nil) = %p, want the package typeuser refers to (%p)", typedep, referred)
 	}
 }
 
