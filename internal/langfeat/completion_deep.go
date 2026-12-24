@@ -12,7 +12,7 @@ import (
 const (
 	// defaultDeepBudget bounds the deep search, which is a convenience that
 	// must not be what a completion request waits on.
-	defaultDeepBudget = 8 * time.Millisecond
+	defaultDeepBudget = 5 * time.Millisecond
 	// deepDepth is the number of selectors a deep candidate may add, so
 	// "a.b.c" is the longest.
 	deepDepth = 2
