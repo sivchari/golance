@@ -237,6 +237,8 @@ type Server struct {
 	semanticTokensRefreshSupport atomic.Bool // client declared workspace.semanticTokens.refreshSupport at initialize (see refreshSemanticTokens)
 	codeLensRefreshSupport       atomic.Bool // client declared workspace.codeLens.refreshSupport at initialize (see refreshCodeLens)
 
+	actionClient atomic.Pointer[codeActionClient] // what the client takes back from a code action, set at initialize
+
 	// clientInitialized reports whether the client's "initialized"
 	// notification has been received (set by handleInitialized). The LSP
 	// spec forbids any server-initiated request before that point.

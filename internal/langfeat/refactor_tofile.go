@@ -183,7 +183,7 @@ func (c *actionContext) applyExtractToNewFile(from, to token.Pos, name string) (
 	}
 	return []FileChange{
 		{File: path, Create: true, Edits: []Edit{{NewText: content}}},
-		{File: c.q.File, Edits: old},
+		{File: c.q.File, Edits: old, Before: c.text},
 	}, nil
 }
 

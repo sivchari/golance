@@ -886,7 +886,7 @@ func (c *actionContext) appendAfter(file *ast.File, decl ast.Decl, build func(*i
 	if err != nil {
 		return nil, err
 	}
-	return []FileChange{{File: tf.Name(), Edits: out}}, nil
+	return []FileChange{{File: tf.Name(), Edits: out, Before: source}}, nil
 }
 
 // localNamed returns the defined type behind t, possibly through one

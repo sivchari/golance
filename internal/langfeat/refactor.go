@@ -64,6 +64,9 @@ type FileChange struct {
 	File   string
 	Create bool
 	Edits  []Edit
+	// Before is the content the edits' offsets refer to, which a caller
+	// must find unchanged to apply them.
+	Before []byte
 }
 
 // ActionDiagnostic is a diagnostic a quickfix may resolve: its start offset
@@ -260,7 +263,7 @@ func (c *actionContext) change(edits ...Edit) ([]FileChange, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []FileChange{{File: c.q.File, Edits: out}}, nil
+	return []FileChange{{File: c.q.File, Edits: out, Before: c.text}}, nil
 }
 
 // lineIndent returns the leading whitespace of the line holding pos.

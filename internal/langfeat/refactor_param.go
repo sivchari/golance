@@ -314,8 +314,8 @@ func (c *actionContext) applyRemoveParam(ctx context.Context, param removablePar
 	edits := pendingEdits{}
 	edits.add(c.cp, c.file, c.withoutParam(param))
 	for _, cp := range packages {
-		if len(compileErrors(cp)) > 0 {
-			return nil, unsafef("package %s has type errors", cp.PkgPath())
+		if errs := compileErrors(cp); len(errs) > 0 {
+			return nil, unsafef("package %s has errors: %s", cp.PkgPath(), errs[0].Message)
 		}
 		calls, err := c.paramCallEdits(cp, param)
 		if err != nil {
@@ -371,7 +371,7 @@ func (p pendingEdits) changes() ([]FileChange, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, FileChange{File: name, Edits: res})
+		out = append(out, FileChange{File: name, Edits: res, Before: text})
 	}
 	return out, nil
 }
