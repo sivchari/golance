@@ -7,7 +7,9 @@ import (
 	"go/types"
 	"go/version"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,10 +41,20 @@ type moduleEntry struct {
 // library has none: its declared version is the toolchain's, which would
 // forbid inlining any of it into older modules.
 func (d *Driver) dependencyModule(dir string) goanalysis.Module {
-	if rel, err := filepath.Rel(filepath.Join(build.Default.GOROOT, "src"), dir); err == nil && filepath.IsLocal(rel) {
+	if rel, err := filepath.Rel(d.stdlib, dir); err == nil && filepath.IsLocal(rel) {
 		return goanalysis.Module{}
 	}
 	return d.modules.lookup(dir)
+}
+
+// goroot returns the GOROOT of the user's go command. The one compiled into
+// this binary is that of the machine that built it.
+func goroot() string {
+	out, err := exec.Command("go", "env", "GOROOT").Output()
+	if err != nil {
+		return os.Getenv("GOROOT")
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // lookup returns the module dir belongs to. A directory outside any module

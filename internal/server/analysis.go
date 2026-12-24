@@ -698,7 +698,8 @@ func (e indexedExports) ExportData(pkgPath string) ([]byte, bool, error) {
 	return data, ok, nil
 }
 
-// immutableDirs returns the trees whose sources never change once written.
+// immutableDirs returns the trees, beside the standard library, whose sources
+// never change once written.
 func immutableDirs() []string {
 	modCache := os.Getenv("GOMODCACHE")
 	if modCache == "" {
@@ -706,7 +707,7 @@ func immutableDirs() []string {
 			modCache = filepath.Join(paths[0], "pkg", "mod")
 		}
 	}
-	return []string{filepath.Join(build.Default.GOROOT, "src"), modCache}
+	return []string{modCache}
 }
 
 // driverFor returns the analysis driver for ws's dependencies.

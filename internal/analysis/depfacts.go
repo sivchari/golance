@@ -183,13 +183,19 @@ func sourcePath(dir, file string) string {
 	return filepath.Join(dir, file)
 }
 
+// immutable reports whether dir's files never change once written.
+func (d *Driver) immutable(dir string) bool {
+	return slices.ContainsFunc(d.immutableDirs, func(root string) bool {
+		rel, err := filepath.Rel(root, dir)
+		return err == nil && filepath.IsLocal(rel)
+	})
+}
+
 // hashSources adds the identity of a package's sources to h.
 func (b *factBatch) hashSources(h hash.Hash, dir string, goFiles []string) bool {
-	for _, root := range b.d.immutableDirs {
-		if rel, err := filepath.Rel(root, dir); err == nil && filepath.IsLocal(rel) {
-			writeHash(h, dir)
-			return true
-		}
+	if b.d.immutable(dir) {
+		writeHash(h, dir)
+		return true
 	}
 	files := slices.Clone(goFiles)
 	slices.Sort(files)

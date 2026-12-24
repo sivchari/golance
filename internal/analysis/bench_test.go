@@ -3,11 +3,9 @@ package analysis
 import (
 	"context"
 	"go/ast"
-	"go/build"
 	"go/parser"
 	"go/token"
 	"os"
-	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -57,8 +55,7 @@ func BenchmarkAnalyze_NetHTTP(b *testing.B) {
 	pkg := f.checkListed("net/http")
 	analyzers := Enabled(nil)
 	newDriver := func() *Driver {
-		// As in the server, the standard library is keyed by directory.
-		d, err := NewDriver(WithDependencies(f), WithImmutableDirs(filepath.Join(build.Default.GOROOT, "src")))
+		d, err := NewDriver(WithDependencies(f))
 		if err != nil {
 			b.Fatalf("NewDriver: %v", err)
 		}
