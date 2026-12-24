@@ -202,11 +202,9 @@ func (c *actionContext) planExtract(sel *selection, method bool) (*extractPlan, 
 	if sel.decl.Recv != nil && len(sel.decl.Recv.List) == 1 && len(sel.decl.Recv.List[0].Names) == 1 {
 		plan.recv, _ = c.info.Defs[sel.decl.Recv.List[0].Names[0]].(*types.Var)
 	}
-	if method && sel.decl.Recv == nil {
-		return nil, unsafef("not inside a method")
-	}
+	// A receiver without a name leaves nothing to call the method on.
 	if method && plan.recv == nil {
-		return nil, unsafef("the method's receiver has no name")
+		return nil, unsafef("not inside a method with a named receiver")
 	}
 
 	order, uses, err := c.variableUses(sel)
