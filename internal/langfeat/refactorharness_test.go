@@ -223,7 +223,9 @@ func runActionCase(t *testing.T, tc *actionCase, batch *buildBatch) {
 	} else if !tc.broken {
 		batch.add(t, "the fixture of "+tc.name, p.root)
 	}
-	applyAction(t, tc, p.root, p.actions[i])
+	if !applyAction(t, tc, p.root, p.actions[i]) {
+		return
+	}
 	batch.add(t, "the result of "+tc.name, p.root)
 	if tc.run {
 		if after := goRun(t, p.root); after != before {
@@ -233,15 +235,15 @@ func runActionCase(t *testing.T, tc *actionCase, batch *buildBatch) {
 }
 
 // applyAction applies a and checks the resulting module, or that a refuses
-// for a case marked unsafe.
-func applyAction(t *testing.T, tc *actionCase, root string, a langfeat.Refactoring) {
+// for a case marked unsafe. It reports whether anything was applied.
+func applyAction(t *testing.T, tc *actionCase, root string, a langfeat.Refactoring) bool {
 	t.Helper()
 	changes, err := a.Apply(context.Background())
 	if tc.unsafe {
 		if !errors.Is(err, langfeat.ErrUnsafeRefactoring) {
 			t.Fatalf("Apply = %v, %v; want ErrUnsafeRefactoring", changes, err)
 		}
-		t.SkipNow()
+		return false
 	}
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
@@ -251,6 +253,7 @@ func applyAction(t *testing.T, tc *actionCase, root string, a langfeat.Refactori
 	}
 	applyChanges(t, changes)
 	checkResult(t, tc, root)
+	return true
 }
 
 func checkResult(t *testing.T, tc *actionCase, root string) {
