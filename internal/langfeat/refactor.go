@@ -12,6 +12,8 @@ import (
 	"go/types"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/tools/go/ast/astutil"
 
@@ -433,6 +435,28 @@ func (s *importSet) declares(name string) bool {
 		return true
 	}
 	return slices.ContainsFunc(s.added, func(a importSpecText) bool { return a.local == name })
+}
+
+// usedBy returns s reduced to the added imports that text refers to.
+func (s *importSet) usedBy(text string) *importSet {
+	out := *s
+	out.added = slices.DeleteFunc(slices.Clone(s.added), func(a importSpecText) bool { return !qualifies(text, a.local) })
+	return &out
+}
+
+// qualifies reports whether text selects something from the name local.
+func qualifies(text, local string) bool {
+	for rest, qualifier := text, local+"."; ; {
+		i := strings.Index(rest, qualifier)
+		if i < 0 {
+			return false
+		}
+		before, _ := utf8.DecodeLastRuneInString(rest[:i])
+		if i == 0 || before != '.' && before != '_' && !unicode.IsLetter(before) && !unicode.IsDigit(before) {
+			return true
+		}
+		rest = rest[i+len(qualifier):]
+	}
 }
 
 // edits returns the edits adding the recorded imports to the file.

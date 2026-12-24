@@ -396,8 +396,7 @@ func orphanedImports(info *types.Info, file *ast.File, tf *token.File, text []by
 				survives = true
 			}
 		}
-		qualified := pn.Name() + "."
-		if used && !survives && !slices.ContainsFunc(edits, func(e Edit) bool { return strings.Contains(e.NewText, qualified) }) {
+		if used && !survives && !slices.ContainsFunc(edits, func(e Edit) bool { return qualifies(e.NewText, pn.Name()) }) {
 			out = append(out, removeImportEdit(file, tf, text, spec))
 		}
 	}

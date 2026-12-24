@@ -14,6 +14,11 @@ func program(src string) map[string]string {
 func TestRefactorings_ExtractVariable(t *testing.T) {
 	runActionCases(t, []actionCase{
 		{
+			name: "a generic function needs the call to infer its types",
+			kind: langfeat.KindExtractVariable, absent: true,
+			files: one("package p\n\nfunc id[T any](v T) T { return v }\n\nfunc f() int {\n\treturn ⟪id⟫(1)\n}\n"),
+		},
+		{
 			name: "expression in a statement", run: true,
 			kind: langfeat.KindExtractVariable, title: "Extract variable",
 			files:    program("func main() {\n\ta, b := 2, 3\n\tfmt.Println(⟪a * b⟫ + 1)\n}\n"),
@@ -40,6 +45,11 @@ func TestRefactorings_ExtractVariable(t *testing.T) {
 			name: "loop condition is not hoisted",
 			kind: langfeat.KindExtractVariable, absent: true,
 			files: one("package p\n\nfunc f(n int) {\n\tfor i := 0; ⟪i < n⟫; i++ {\n\t}\n}\n"),
+		},
+		{
+			name: "element of an elided type has none outside its literal",
+			kind: langfeat.KindExtractVariable, absent: true,
+			files: one("package p\n\nfunc f() []struct{ n int } {\n\treturn []struct{ n int }{⟪{n: 1}⟫}\n}\n"),
 		},
 		{
 			name: "short-circuit operand with a call is not hoisted",
@@ -76,6 +86,16 @@ func TestRefactorings_ExtractVariable(t *testing.T) {
 
 func TestRefactorings_ExtractFunction(t *testing.T) {
 	runActionCases(t, []actionCase{
+		{
+			name: "a type declared in the function cannot leave it",
+			kind: langfeat.KindExtractFunction, absent: true,
+			files: one("package p\n\nfunc f() int {\n\ttype pair struct{ a int }\n\tv := pair{a: 1}\n\t⟪n := v.a + 1⟫\n\treturn n\n}\n"),
+		},
+		{
+			name: "a constant declared in the function cannot leave it",
+			kind: langfeat.KindExtractFunction, absent: true,
+			files: one("package p\n\nfunc f(v int) int {\n\tconst step = 2\n\t⟪n := v + step⟫\n\treturn n\n}\n"),
+		},
 		{
 			name: "parameters and a result", run: true,
 			kind: langfeat.KindExtractFunction, title: "Extract function",

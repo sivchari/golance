@@ -226,7 +226,64 @@ func (c *actionContext) planExtract(sel *selection, method bool) (*extractPlan, 
 	if err := c.planTypeParams(plan); err != nil {
 		return nil, err
 	}
+	if err := c.checkLocalNames(plan); err != nil {
+		return nil, err
+	}
 	return plan, nil
+}
+
+// checkLocalNames fails if the new function would have to name a type or
+// constant that only the surrounding function can.
+func (c *actionContext) checkLocalNames(plan *extractPlan) error {
+	var err error
+	for _, stmt := range plan.sel.stmts {
+		ast.Inspect(stmt, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				obj := c.info.Uses[id]
+				if isLocalName(obj) && !plan.sel.contains(obj.Pos()) {
+					err = unsafef("%s is declared inside the function", id.Name)
+				}
+			}
+			return err == nil
+		})
+	}
+	for _, v := range slices.Concat(plan.params, plan.outs) {
+		if mentionsLocalType(v.Type(), 0) {
+			return unsafef("the type of %s is declared inside the function", v.Name())
+		}
+	}
+	return err
+}
+
+// isLocalName reports whether obj is a constant or a type, other than a type
+// parameter, declared inside a function.
+func isLocalName(obj types.Object) bool {
+	switch obj := obj.(type) {
+	case *types.Const:
+		return isLocal(obj)
+	case *types.TypeName:
+		_, param := obj.Type().(*types.TypeParam)
+		return !param && isLocal(obj)
+	}
+	return false
+}
+
+// mentionsLocalType reports whether writing t takes a type declared inside a
+// function.
+func mentionsLocalType(t types.Type, depth int) bool {
+	switch t := t.(type) {
+	case *types.Named:
+		if isLocalName(t.Obj()) {
+			return true
+		}
+	case *types.Alias:
+		if isLocalName(t.Obj()) {
+			return true
+		}
+	}
+	found := false
+	forEachComponent(t, depth, func(u types.Type, d int) { found = found || mentionsLocalType(u, d) })
+	return found
 }
 
 // bodyFacts is what matters about the function surrounding a selection when

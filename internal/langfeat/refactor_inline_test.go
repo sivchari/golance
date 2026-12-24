@@ -69,6 +69,18 @@ func TestRefactorings_InlineCall(t *testing.T) {
 			contains: map[string][]string{"p/p.go": {"func(n int) int { return n + n }(next())"}},
 		},
 		{
+			name: "address argument stays grouped under a selector", run: true,
+			kind:     langfeat.KindInlineCall,
+			files:    program("type S struct{ T struct{ K string } }\n\nfunc drop(m map[string]int, p *S) { delete(m, p.T.K) }\n\nfunc main() {\n\tm := map[string]int{\"\": 1}\n\t⟪drop⟫(m, &S{})\n\tfmt.Println(len(m))\n}\n"),
+			contains: map[string][]string{"p/p.go": {"delete(m, (&S{}).T.K)"}},
+		},
+		{
+			name: "value built once is not moved into a loop", run: true,
+			kind:     langfeat.KindInlineCall,
+			files:    program("type T struct{ n int }\n\nfunc fill(dst []*T, p *T) {\n\tfor i := range dst {\n\t\tdst[i] = p\n\t}\n}\n\nfunc main() {\n\ts := make([]*T, 2)\n\t⟪fill⟫(s, &T{})\n\tfmt.Println(s[0] == s[1])\n}\n"),
+			contains: map[string][]string{"p/p.go": {"}(s, &T{})"}},
+		},
+		{
 			name: "statements", run: true,
 			kind:     langfeat.KindInlineCall,
 			files:    program("func show(s string) {\n\tfmt.Println(\"<\" + s)\n\tfmt.Println(s + \">\")\n}\n\nfunc main() {\n\t⟪show⟫(\"a\")\n}\n"),

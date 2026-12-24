@@ -68,13 +68,10 @@ type extractVarPlan struct {
 
 func (c *actionContext) planExtractVariable(path []ast.Node) (extractVarPlan, bool) {
 	expr, ok := path[0].(ast.Expr)
-	if !ok {
+	if !ok || !c.nameableValue(expr) {
 		return extractVarPlan{}, false
 	}
-	tv, ok := c.info.Types[expr]
-	if !ok || !tv.IsValue() || tv.Type == nil || validType(tv.Type) == nil || tv.HasOk() {
-		return extractVarPlan{}, false
-	}
+	tv := c.info.Types[expr]
 	plan := extractVarPlan{expr: expr, constant: tv.Value != nil, results: 1}
 	if tuple, ok := tv.Type.(*types.Tuple); ok {
 		plan.results = tuple.Len()
@@ -93,6 +90,34 @@ func (c *actionContext) planExtractVariable(path []ast.Node) (extractVarPlan, bo
 		return extractVarPlan{}, false
 	}
 	return plan, true
+}
+
+// instantiatedByUse reports whether e names a generic function whose type
+// arguments come from how it is used here.
+func (c *actionContext) instantiatedByUse(e ast.Expr) bool {
+	var id *ast.Ident
+	switch e := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		id = e
+	case *ast.SelectorExpr:
+		id = e.Sel
+	}
+	_, generic := c.info.Instances[id]
+	return generic
+}
+
+// nameableValue reports whether e is a value that means the same on its own,
+// away from its context.
+func (c *actionContext) nameableValue(e ast.Expr) bool {
+	tv, ok := c.info.Types[e]
+	if !ok || !tv.IsValue() || tv.Type == nil || validType(tv.Type) == nil || tv.HasOk() {
+		return false
+	}
+	// An element whose type is elided only has one inside its literal.
+	if lit, ok := ast.Unparen(e).(*ast.CompositeLit); ok && lit.Type == nil {
+		return false
+	}
+	return !c.instantiatedByUse(e)
 }
 
 // hoistable reports whether e yields the same when evaluated just before

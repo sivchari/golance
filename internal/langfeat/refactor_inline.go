@@ -169,13 +169,17 @@ func (c *actionContext) planInline(cp *check.CheckedPackage, call *ast.CallExpr,
 	if err := in.bindArguments(); err != nil {
 		return nil, err
 	}
-	if out, ok := in.asExpression(); ok {
-		return out, nil
+	out, ok := in.asExpression()
+	if !ok {
+		out, ok = in.asStatements()
 	}
-	if out, ok := in.asStatements(); ok {
-		return out, nil
+	if !ok {
+		out = in.asLiteral()
 	}
-	return in.asLiteral()
+	// Names were resolved for the whole declaration, of which the text may
+	// hold only part.
+	out.imports = out.imports.usedBy(out.text)
+	return out, nil
 }
 
 // loadCallee finds the source of fn in cp.
@@ -445,8 +449,8 @@ func (in *inliner) bindReceiver() (args []ast.Expr, err error) {
 	return args, nil
 }
 
-// substitution is the text standing for each parameter.
-type substitution map[*types.Var]string
+// substitution is the argument standing for each parameter.
+type substitution map[*types.Var]ast.Expr
 
 // substitute decides whether every parameter can be replaced by its argument
 // throughout body without changing what it computes.
@@ -470,11 +474,7 @@ func (in *inliner) substitute(body ast.Node) (substitution, bool) {
 		if captured || facts.written[a.obj] || !in.replaces(a, uses, body, facts) {
 			return nil, false
 		}
-		text := in.c.src(a.value)
-		if _, compound := ast.Unparen(a.value).(*ast.BinaryExpr); compound {
-			text = "(" + text + ")"
-		}
-		out[a.obj] = text
+		out[a.obj] = a.value
 	}
 	return out, true
 }
@@ -546,7 +546,8 @@ func (in *inliner) replaces(a inlineArg, uses []*ast.Ident, body ast.Node, facts
 		return false
 	case !sameType(c.info.TypeOf(a.value), a.obj.Type(), a.prefix):
 		return false
-	case len(uses) > 1 && !isName(a.value):
+	case !isName(a.value) && (len(uses) > 1 || inLoop(body, uses[0])):
+		// Evaluating it again may build another value.
 		return false
 	}
 	for name := range namesIn(a.value) {
@@ -556,6 +557,23 @@ func (in *inliner) replaces(a inlineArg, uses []*ast.Ident, body ast.Node, facts
 	}
 	return a.prefix == "" || onlySelected(body, uses)
 }
+
+// inLoop reports whether a loop of body evaluates id repeatedly.
+func inLoop(body ast.Node, id *ast.Ident) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.ForStmt:
+			found = found || n.Cond != nil && contains(n.Cond, id) || n.Post != nil && contains(n.Post, id) || contains(n.Body, id)
+		case *ast.RangeStmt:
+			found = found || contains(n.Body, id)
+		}
+		return !found
+	})
+	return found
+}
+
+func contains(n, inner ast.Node) bool { return n.Pos() <= inner.Pos() && inner.End() <= n.End() }
 
 // isName reports whether e is an identifier or a selector, which may be
 // repeated without being worth a variable.
@@ -620,18 +638,37 @@ func (c *actionContext) usesImport(e ast.Expr) bool {
 // substituted returns the callee's source for n with the parameters replaced.
 func (in *inliner) substituted(n ast.Node, with substitution) []Edit {
 	var edits []Edit
+	var stack []ast.Node
 	ast.Inspect(n, func(m ast.Node) bool {
+		if m == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
 		if id, ok := m.(*ast.Ident); ok {
-			if v, ok := in.info.Uses[id].(*types.Var); ok {
-				if text, ok := with[v]; ok {
-					from, to := in.tf.Offset(id.Pos()), in.tf.Offset(id.End())
-					edits = append(edits, Edit{Range: Range{StartOffset: from, EndOffset: to}, NewText: text})
+			if value, ok := in.replacement(id, with); ok {
+				var parent ast.Node
+				if len(stack) > 0 {
+					parent = stack[len(stack)-1]
 				}
+				from, to := in.tf.Offset(id.Pos()), in.tf.Offset(id.End())
+				text := parenthesize(parent, id, value, in.c.src(value))
+				edits = append(edits, Edit{Range: Range{StartOffset: from, EndOffset: to}, NewText: text})
 			}
 		}
+		stack = append(stack, m)
 		return true
 	})
 	return edits
+}
+
+// replacement returns the argument id stands for, if it names a parameter.
+func (in *inliner) replacement(id *ast.Ident, with substitution) (ast.Expr, bool) {
+	v, ok := in.info.Uses[id].(*types.Var)
+	if !ok {
+		return nil, false
+	}
+	value, ok := with[v]
+	return value, ok
 }
 
 // spliced returns the callee's source for n, renamed and substituted.
@@ -817,7 +854,7 @@ func (in *inliner) asStatements() (*inlined, bool) {
 
 // asLiteral calls a function literal holding the callee's body, which keeps
 // its meaning whatever the body does.
-func (in *inliner) asLiteral() (*inlined, error) {
+func (in *inliner) asLiteral() *inlined {
 	c := in.c
 	var params, values []string
 	named := slices.ContainsFunc(in.args, func(a inlineArg) bool { return a.name != nil })
@@ -859,7 +896,7 @@ func (in *inliner) asLiteral() (*inlined, error) {
 	body := reindentRange(in.file, in.tf, in.text, in.decl.Body.Pos(), in.decl.Body.End(), indent, in.renames)
 	body = strings.TrimPrefix(body, indent)
 	text := fmt.Sprintf("func(%s)%s %s(%s)", strings.Join(params, ", "), results, body, args)
-	return &inlined{text: text, imports: in.imports}, nil
+	return &inlined{text: text, imports: in.imports}
 }
 
 // inlineVariable offers to replace a use of a local variable by the
