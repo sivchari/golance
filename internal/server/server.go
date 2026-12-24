@@ -220,6 +220,9 @@ type Server struct {
 	// analyzers runs go/analysis analyzers over checked packages.
 	analyzers *analyzerScheduler
 
+	// newerGo warns when the workspace's Go outruns this binary's.
+	newerGo *goVersionNotice
+
 	diagMu sync.Mutex
 	// diagFiles is keyed by check.Result.PkgPath, not directory: a directory
 	// can hold two independent units (its base package and, separately, its
@@ -355,6 +358,7 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 	s.watchFP = newWatchFingerprints()
 	s.wire()
 	s.analyzers = newAnalyzerScheduler(s)
+	s.newerGo = newGoVersionNotice()
 	return s
 }
 

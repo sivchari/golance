@@ -26,12 +26,13 @@ import (
 // publishWait bounds how long a test waits for a notification.
 const publishWait = 60 * time.Second
 
-// publishLog collects the textDocument/publishDiagnostics notifications a
-// server writes.
+// publishLog collects the textDocument/publishDiagnostics and
+// window/showMessage notifications a server writes.
 type publishLog struct {
 	mu      sync.Mutex
 	pending bytes.Buffer
 	all     []protocol.PublishDiagnosticsParams
+	shown   []string
 	changed chan struct{}
 }
 
@@ -66,7 +67,18 @@ func (l *publishLog) next() bool {
 	var msg struct {
 		Method string `json:"method"`
 	}
-	if err := protocol.Unmarshal(body, &msg); err != nil || msg.Method != protocol.MethodTextDocumentPublishDiagnostics {
+	if err := protocol.Unmarshal(body, &msg); err != nil {
+		return true
+	}
+	if msg.Method == protocol.MethodWindowShowMessage {
+		var shown struct {
+			Params protocol.ShowMessageParams `json:"params"`
+		}
+		if err := protocol.Unmarshal(body, &shown); err == nil {
+			l.shown = append(l.shown, shown.Params.Message)
+		}
+	}
+	if msg.Method != protocol.MethodTextDocumentPublishDiagnostics {
 		return true
 	}
 	var full struct {
@@ -76,6 +88,13 @@ func (l *publishLog) next() bool {
 		l.all = append(l.all, full.Params)
 	}
 	return true
+}
+
+// messages returns every message shown so far.
+func (l *publishLog) messages() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.shown)
 }
 
 // forFile returns every publish for file so far.
