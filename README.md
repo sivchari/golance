@@ -38,6 +38,41 @@ The package targets x86_64 and arm64 on Linux and macOS. Intel Macs use the
 Nixpkgs 26.05 Darwin branch. Keep the Go toolchain for your projects on your
 editor's `PATH` so golance can use it for workspace analysis.
 
+## Configuration
+
+A configuration written for gopls works as is: point the editor at `golance`
+and keep the settings, flat or nested under `gopls`.
+
+```lua
+vim.lsp.config("golance", {
+  cmd = { "golance" },
+  filetypes = { "go", "gomod", "gowork" },
+  root_markers = { "go.work", "go.mod", ".git" },
+  settings = {
+    gopls = {
+      buildFlags = { "-tags=e2e" },
+      hints = { assignVariableTypes = true },
+    },
+  },
+})
+vim.lsp.enable("golance")
+```
+
+| Setting            | Effect                                                                              |
+| ------------------ | ----------------------------------------------------------------------------------- |
+| `buildFlags`       | Passed to the go command for loading, indexing, and the test and generate lenses.   |
+| `env`              | Added to the environment of the same go commands.                                   |
+| `directoryFilters` | `+dir` / `-dir` entries (default `-**/node_modules`); imported packages are kept.    |
+| `hints`            | Inlay hint kinds. Every kind is on unless set to `false`.                           |
+| `codelenses`       | `generate`, `regenerate_cgo` (on by default) and `test` (off).                      |
+
+Settings are read from `initializationOptions` and, on top of those, from the
+client's configuration (`workspace/configuration` or
+`workspace/didChangeConfiguration`). Changing `buildFlags`, `env`, or
+`directoryFilters` reloads the workspace; each configuration keeps its own
+index, so switching back does not rebuild it. Other gopls settings are ignored
+and listed in the log.
+
 ## Development
 
 ### Linting

@@ -327,6 +327,9 @@ func depsKey(snap *graph.Snapshot) string {
 	sort.Strings(paths)
 
 	h := sha256.New()
+	// The same files type-check differently under another configuration.
+	_, _ = h.Write([]byte(snap.BuildFlagsFingerprint()))
+	_, _ = h.Write([]byte{'\n'})
 	for _, path := range paths {
 		pkg := snap.Packages[path]
 		_, _ = h.Write([]byte(path))
@@ -429,7 +432,14 @@ func (s *Server) ensureDepProvider(snap *graph.Snapshot) (navProvider, exportPro
 		providerCap := depcheck.RecommendedCap(nonRootPackageCount(snap), s.resolvedIndexJobs())
 		s.depProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap})
 		s.depExportProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap})
-		s.depExportsVal = depexport.NewCache(s.depExportCAS, s.depProviderSrc, s.depExportProviderVal, depexport.Options{})
+		// The same fingerprint the indexer keys dependency export data by
+		// (index.Build), so each reuses what the other already checked.
+		env := snap.LoadOptions().Env
+		s.depExportsVal = depexport.NewCache(s.depExportCAS, s.depProviderSrc, s.depExportProviderVal, depexport.Options{
+			BuildFlagsFingerprint: snap.BuildFlagsFingerprint(),
+			GOROOT:                env["GOROOT"],
+			GOModCache:            env["GOMODCACHE"],
+		})
 		// Lets depProviderVal's own recursive import resolution (ctxImporter,
 		// walking a checked package's own transitive imports) consult
 		// depExportsVal's persistent, machine-global CAS instead of always
@@ -746,6 +756,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 			old.rootFallback.Retire()
 		}
 	}
+	replaced := old != nil && !reuse
 
 	fileToPkg := make(map[string]string)
 	dirToPkg := make(map[string]string, len(snap.Packages))
@@ -807,6 +818,9 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	// queues a path via markPendingOpen while s.workspace() is nil, so
 	// nothing is pending here again once it is not.
 	s.drainPendingOpens(newWS)
+	if replaced {
+		s.recheckOpenFiles(newWS)
+	}
 
 	s.refreshIndexResolver(root, snap, s.idx.Load())
 
@@ -934,17 +948,41 @@ func (s *Server) workspaceReadyRefreshes() []func(context.Context) {
 // not only the one that might have mattered — costs nothing worth
 // special-casing around.
 func (s *Server) revalidateGraph(opts graph.Options, patterns []string) {
-	snap, err := graph.Load(opts, patterns...)
-	if err != nil {
-		s.logger.Printf("server: reload import graph: %v", err)
+	switched, ok := s.reloadGraph(opts, patterns)
+	if !ok {
 		return
 	}
-	s.warnIfUntidyGoMod(snap)
-	if err := graph.SaveCache(opts.Dir, patterns, opts.BuildFlags, snap); err != nil {
-		s.logger.Printf("server: save graph cache: %v", err)
+	if switched {
+		s.buildIndex(s.rpc.Context(), opts.Dir)
+		s.refreshOnWorkspaceReady()
 	}
-	s.setWorkspace(opts.Dir, snap)
 	s.revalidateIndex(s.rpc.Context(), opts.Dir)
+}
+
+// reloadGraph loads opts.Dir's import graph under the current configuration
+// and installs it (see installSnapshot for switched). Loads are serialized,
+// and one overtaken by a configuration change is redone, so an older
+// configuration's result can never be installed over a newer one's.
+func (s *Server) reloadGraph(opts graph.Options, patterns []string) (switched, ok bool) {
+	s.loadMu.Lock()
+	defer s.loadMu.Unlock()
+	for {
+		loadOpts := s.configured(opts)
+		loadPatterns := workspacePatterns(loadOpts, patterns)
+		snap, err := graph.Load(loadOpts, loadPatterns...)
+		if err != nil {
+			s.loadFailed(loadOpts, err)
+			return false, false
+		}
+		if loadOpts.ConfigKey() != s.desiredConfigKey() && s.config.load.Load() != nil {
+			continue
+		}
+		s.warnIfUntidyGoMod(snap)
+		if err := graph.SaveCache(opts.Dir, loadPatterns, loadOpts.BuildFlags, snap); err != nil {
+			s.logger.Printf("server: save graph cache: %v", err)
+		}
+		return s.installSnapshot(opts.Dir, snap), true
+	}
 }
 
 // warnIfUntidyGoMod tells the user, once per untidy stretch, that snap was
@@ -1059,7 +1097,14 @@ func (s *Server) retryFailedWorkspaceLoad(changes []protocol.FileEvent) {
 	if failed == nil || !slices.ContainsFunc(changes, func(ch protocol.FileEvent) bool { return isModuleFile(ch.URI.FsPath()) }) {
 		return
 	}
-	if !s.wsLoadRetrying.CompareAndSwap(false, true) {
+	s.restartFailedLoad()
+}
+
+// restartFailedLoad re-runs the initial load if it failed and no retry is in
+// flight already.
+func (s *Server) restartFailedLoad() {
+	failed := s.wsLoadErr.Load()
+	if failed == nil || !s.wsLoadRetrying.CompareAndSwap(false, true) {
 		return
 	}
 	s.rpc.Go(func(ctx context.Context) {
@@ -1072,7 +1117,7 @@ func (s *Server) retryFailedWorkspaceLoad(changes []protocol.FileEvent) {
 // whose change can alter the import graph.
 func isModuleFile(path string) bool {
 	switch filepath.Base(path) {
-	case "go.mod", "go.sum", "go.work", "go.work.sum":
+	case goModFile, "go.sum", goWorkFile, "go.work.sum":
 		return true
 	default:
 		return false
