@@ -178,6 +178,9 @@ type dirState struct {
 	edited   bool
 	depSeq   uint64
 	invalGen uint64
+	// depInvalGen is gen as of the last InvalidateDependency: no check up to
+	// it publishes.
+	depInvalGen uint64
 
 	gen     uint64
 	doneGen uint64
@@ -620,9 +623,12 @@ func (e *Engine) commitCache(key unitKey, gen uint64, cp *CheckedPackage) (st *d
 // mid-flight here (e.g. still computing Diagnostics) when a newer-but-
 // faster recheck has already published; without this second gate it would
 // publish after it, leaving the editor showing stale diagnostics until the
-// next edit.
+// next edit. A result that is overtaken or outdated is dropped too.
 func (e *Engine) commitPublish(gen uint64, st *dirState, cp *CheckedPackage) {
 	result := newResult(cp, Diagnostics(cp, e.reader))
+	if e.overtaken(gen, st) {
+		return
+	}
 
 	st.pubMu.Lock()
 	defer st.pubMu.Unlock()
@@ -631,6 +637,14 @@ func (e *Engine) commitPublish(gen uint64, st *dirState, cp *CheckedPackage) {
 	}
 	st.pubGen = gen
 	e.opts.OnResult(result)
+}
+
+// overtaken reports whether InvalidateDependency dropped st's unit after the
+// check numbered gen started. The recheck it scheduled publishes instead.
+func (e *Engine) overtaken(gen uint64, st *dirState) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return gen <= st.depInvalGen
 }
 
 // outdated reports whether a document open in the editor no longer holds the

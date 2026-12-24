@@ -82,6 +82,7 @@ func (e *Engine) scheduleLocked(key unitKey, edited bool) {
 		e.markEditedLocked(st)
 	} else {
 		st.depSeq++
+		st.depInvalGen = st.gen
 	}
 	if st.cancel != nil {
 		st.cancel()

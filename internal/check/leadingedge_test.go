@@ -380,6 +380,46 @@ func TestEngine_InvalidateDependency_RunsAfterEditedUnit(t *testing.T) {
 	})
 }
 
+// TestEngine_InvalidateDependency_DropsOvertakenResult asserts that a check
+// which a dependency change overtook does not publish, even when a waiting
+// request keeps it running: what it resolved may no longer hold, as when it
+// started before imports could be resolved at all.
+func TestEngine_InvalidateDependency_DropsOvertakenResult(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var gates gatedChecks
+		releaseOld, releaseNew := gates.hold(1), gates.hold(2)
+		var out published
+		ov := overlay.New()
+		e, root := newTestEngineWithImporterHook(t, ov, Options{OnResult: out.record}, gates.hook)
+		defer releaseOld()
+		defer releaseNew()
+		path := filepath.Join(root, "basic", "basic.go")
+		setText(ov, path, undefinedText(1))
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := e.Get(context.Background(), path)
+			done <- err
+		}()
+		synctest.Wait()
+		e.InvalidateDependency([]string{filepath.Dir(path)})
+		synctest.Wait()
+
+		releaseOld()
+		synctest.Wait()
+		if got := out.all(); len(got) != 0 {
+			t.Errorf("the overtaken check published %q, want nothing before its replacement", summaries(got))
+		}
+
+		releaseNew()
+		synctest.Wait()
+		if err := <-done; err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		wantOnly(t, out.all(), 1)
+	})
+}
+
 // TestEngine_InvalidateDependency_EditPromotesWaitingUnit asserts that a
 // package waiting for its turn as a dependent is checked at once when it is
 // edited itself.
