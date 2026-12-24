@@ -83,6 +83,13 @@ func Spelled() {}
 // Package links to [other].
 func Package() {}
 
+// Heading has one.
+//
+// # Title
+//
+// Text.
+func Heading() {}
+
 var (
 	_ = strings.Cut
 	_ other.Thing
@@ -93,6 +100,7 @@ var (
 	_ = Brackets
 	_ = Spelled
 	_ = Package
+	_ = Heading
 )
 `
 	file := writeModuleFile(t, root, "a.go", src)
@@ -165,6 +173,7 @@ var (
 				"[example.com/links/other.Thing](https://pkg.go.dev/example.com/links/other#Thing)",
 			},
 		},
+		{name: "heading without an anchor", ident: "Heading", nth: 2, want: []string{"### Title\n"}},
 		{name: "package", ident: "Package", nth: 2, want: []string{"[other]" + link(file, "", `"example.com/links/other"`)}},
 		{
 			name: "in another package's doc", ident: "Thing", nth: 1,
