@@ -173,7 +173,7 @@ func RelativeIndexPaths(root string) bool {
 // corrupt in each other by sharing this directory, and no lock is ever
 // needed to do so.
 func casDir(root string) string {
-	key, _ := repoKey(root)
+	key := graph.SharedKey(root)
 	h := sha256.Sum256([]byte(key))
 	return filepath.Join(cacheBaseDir(), "golance", fmt.Sprintf("cas-%x", h[:8]))
 }
@@ -422,7 +422,8 @@ func (s *Server) cloneLockedSharedIndex(root, sharedPath string) (*indexState, b
 // reports ok=false if CAS fails to open or the workspace has vanished (e.g.
 // a concurrent Stop) since the caller's own db.Open returned.
 func (s *Server) openWarmIndexState(root string, db *store.DB) (*indexState, bool) {
-	cas, err := store.OpenCAS(casDir(root))
+	blobs := casDir(root) // runs git, so once
+	cas, err := store.OpenCAS(blobs)
 	if err != nil {
 		s.logger.Printf("golance: warm-open CAS: %v", err)
 		_ = db.Close()
@@ -430,6 +431,13 @@ func (s *Server) openWarmIndexState(root string, db *store.DB) (*indexState, boo
 	}
 	ws := s.workspace()
 	if ws == nil {
+		_ = db.Close()
+		return nil, false
+	}
+	// A database whose blobs are in another directory, written by a version
+	// that keyed the directory by repository alone, is rebuilt.
+	if dir, err := db.CASDir(); err == nil && dir != blobs {
+		s.logger.Printf("golance: index refers to %s; rebuilding", dir)
 		_ = db.Close()
 		return nil, false
 	}

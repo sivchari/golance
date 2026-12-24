@@ -182,6 +182,41 @@ func warnRepoKeyFailure(root string, err error) {
 	})
 }
 
+// SharedKey returns the identity of the cache entries root shares with other
+// worktrees: its repository (see RepoKey) and, for a root below the
+// worktree's top directory, where in the worktree it is. Two modules of one
+// repository therefore keep separate entries, while the same module of two
+// worktrees shares them.
+func SharedKey(root string) string {
+	key, shared := RepoKey(root)
+	if !shared {
+		return key
+	}
+	if prefix := worktreePrefix(root); prefix != "" {
+		return key + "\x00" + prefix
+	}
+	return key
+}
+
+// worktreePrefix returns root's slash-separated path below the top directory
+// of its worktree, "" for the top directory itself.
+func worktreePrefix(root string) string {
+	for dir := filepath.Clean(root); ; {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			rel, err := filepath.Rel(dir, root)
+			if err != nil || rel == "." {
+				return ""
+			}
+			return filepath.ToSlash(rel)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
 // Shared reports whether root's graph cache (see CacheFile) is shared with
 // other worktrees of the same git repository.
 func Shared(root string) bool {
@@ -207,8 +242,8 @@ func defaultCacheBaseDir() string {
 }
 
 // CacheFile returns the on-disk cache path for a workspace root, under
-// cacheBaseDir(). Keyed by RepoKey(root), not root itself: every worktree of
-// the same git repository resolves to the same path, so a graph cache one
+// cacheBaseDir(). Keyed by SharedKey(root), not root itself: every worktree of
+// the same git repository resolves to the same path for the same directory, so a graph cache one
 // worktree already paid to build (see loadMode's doc for that cost on a
 // large monorepo) is directly available to a brand-new sibling worktree
 // instead of that worktree needing its own cold `go list`. A non-git root's
@@ -216,7 +251,7 @@ func defaultCacheBaseDir() string {
 // golance's pre-sharing, private-per-root behavior for that case — the same
 // function, no special casing needed.
 func CacheFile(root string) string {
-	key, _ := RepoKey(root)
+	key := SharedKey(root)
 	h := sha256.Sum256([]byte(key))
 	return filepath.Join(cacheBaseDir(), "golance", fmt.Sprintf("graph-%x.json", h[:8]))
 }
