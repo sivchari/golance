@@ -366,11 +366,13 @@ func (imp *Importer) decode(data []byte, path string, size int64) (*types.Packag
 // CheckPackage type-checks files as pkgPath using imp to resolve
 // dependencies, collecting every type error instead of stopping at the
 // first one. info is populated with Defs, Uses, Selections, Types, Scopes,
-// Instances, and Implicits.
+// Instances, and Implicits. Cgo files are checked without preprocessing: a
+// declaration that depends on C gets an invalid type.
 func CheckPackage(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom) (*types.Package, *types.Info, []types.Error) {
 	var errs []types.Error
 	conf := types.Config{
-		Importer: imp,
+		Importer:    imp,
+		FakeImportC: true,
 		Error: func(err error) {
 			var terr types.Error
 			if errors.As(err, &terr) {

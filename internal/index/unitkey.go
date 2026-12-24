@@ -36,6 +36,10 @@ type depExportEntry struct {
 // store.unitVersion/store.schemaVersion whenever the facts extraction pass
 // or the UnitBlob/index-entry encoding it produces changes.
 //
+// Bumped to 5 when cgo files started being indexed rather than skipped:
+// factsRebuildEpoch alone would CAS-hit a cgo package's old blob, which has
+// no facts for those files.
+//
 // Bumped to 4 for addRefs' new [store.PostingEntry] output (see its doc and
 // store.unitVersion/store.schemaVersion's matching bumps): an
 // already-built package's CAS blob has no Postings section at all, so a
@@ -64,7 +68,7 @@ type depExportEntry struct {
 // records) instead bumps factsRebuildEpoch in index.go, which invalidates
 // through DefaultToolchainFingerprint's whole-database check rather than
 // per-package CAS keys — see its own doc for why that split exists.
-const factsSchemaVersion uint16 = 4
+const factsSchemaVersion uint16 = 5
 
 // computeUnitKey returns the CAS blob key for a package whose own source
 // content hashes to ownContentHash and whose direct workspace dependencies'
