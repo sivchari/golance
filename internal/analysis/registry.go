@@ -28,6 +28,7 @@ const (
 	SeverityWarning Severity = iota + 1
 	SeverityInformation
 	SeverityHint
+	SeverityError
 )
 
 // Tag marks a diagnostic for special rendering.
@@ -46,6 +47,8 @@ type Analyzer struct {
 	Tags     []Tag
 	// NonDefault excludes the analyzer unless the settings ask for it.
 	NonDefault bool
+	// Staticcheck marks a check the "staticcheck" setting turns on or off.
+	Staticcheck bool
 }
 
 // Name returns the name the "analyses" setting refers to the analyzer by.
@@ -141,6 +144,8 @@ func buildRegistry() []*Analyzer {
 		}
 	}
 
+	out = append(out, staticcheckAnalyzers()...)
+
 	slices.SortFunc(out, func(a, b *Analyzer) int { return strings.Compare(a.Name(), b.Name()) })
 	return out
 }
@@ -159,13 +164,27 @@ func DefaultSettings() map[string]bool {
 }
 
 // Enabled returns the analyzers to run under settings, the "analyses" map
-// from analyzer name to on or off. Names absent from settings keep their
-// default, and unknown names are ignored.
+// from analyzer name to on or off, with the "staticcheck" setting unset.
+// Names absent from settings keep their default, and unknown names are
+// ignored.
 func Enabled(settings map[string]bool) []*Analyzer {
+	return EnabledWithStaticcheck(settings, nil)
+}
+
+// EnabledWithStaticcheck is Enabled with the "staticcheck" setting: true
+// turns every staticcheck check on, false turns them all off and nil leaves
+// the default subset. A check named in settings follows its entry there.
+func EnabledWithStaticcheck(settings map[string]bool, staticcheck *bool) []*Analyzer {
 	out := make([]*Analyzer, 0, len(registry))
 	for _, a := range registry {
 		on, set := settings[a.Name()]
-		if on || (!set && !a.NonDefault) {
+		if !set {
+			on = !a.NonDefault
+			if a.Staticcheck && staticcheck != nil {
+				on = *staticcheck
+			}
+		}
+		if on {
 			out = append(out, a)
 		}
 	}

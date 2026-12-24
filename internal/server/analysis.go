@@ -79,6 +79,8 @@ type analyzerScheduler struct {
 	// slots bounds the packages analyzed at once.
 	slots    chan struct{}
 	settings atomic.Pointer[map[string]bool]
+	// staticcheck is the "staticcheck" setting, nil when unset.
+	staticcheck atomic.Pointer[bool]
 
 	// publishMu orders publishes: without it a finished analysis could
 	// overwrite what a newer type-check published.
@@ -115,7 +117,24 @@ func (s *Server) SetAnalyses(settings map[string]bool) {
 	a := s.analyzers
 	copied := maps.Clone(settings)
 	a.settings.Store(&copied)
+	a.rearm()
+}
 
+// SetStaticcheck applies the "staticcheck" setting: true runs every
+// staticcheck check, false none and nil the default subset. The "analyses"
+// setting wins over it for the checks it names.
+func (s *Server) SetStaticcheck(enabled *bool) {
+	a := s.analyzers
+	if enabled != nil {
+		value := *enabled
+		enabled = &value
+	}
+	a.staticcheck.Store(enabled)
+	a.rearm()
+}
+
+// rearm runs the analyzers again over every analyzed package.
+func (a *analyzerScheduler) rearm() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for pkgPath, u := range a.units {
@@ -127,10 +146,11 @@ func (s *Server) SetAnalyses(settings map[string]bool) {
 }
 
 func (a *analyzerScheduler) enabled() []*analysis.Analyzer {
+	var byName map[string]bool
 	if settings := a.settings.Load(); settings != nil {
-		return analysis.Enabled(*settings)
+		byName = *settings
 	}
-	return analysis.Enabled(nil)
+	return analysis.EnabledWithStaticcheck(byName, a.staticcheck.Load())
 }
 
 // hashSources identifies the content of a package's files, "" if one cannot
@@ -507,6 +527,8 @@ func protocolFinding(f *analysis.Diagnostic) protocol.Diagnostic {
 
 func findingSeverity(s analysis.Severity) protocol.DiagnosticSeverity {
 	switch s {
+	case analysis.SeverityError:
+		return protocol.DiagnosticSeverityError
 	case analysis.SeverityInformation:
 		return protocol.DiagnosticSeverityInformation
 	case analysis.SeverityHint:

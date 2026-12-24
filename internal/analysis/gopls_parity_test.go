@@ -174,7 +174,7 @@ func parityOf(d *Diagnostic) string {
 	out := parityDiagnostic{Code: d.Code, Source: d.Analyzer, Message: d.Message}
 	out.Range.Start.Line, out.Range.Start.Character = int(d.Start.Line), int(d.Start.Col)
 	out.Range.End.Line, out.Range.End.Character = int(d.End.Line), int(d.End.Col)
-	out.Severity = map[Severity]int{SeverityWarning: 2, SeverityInformation: 3, SeverityHint: 4}[d.Severity]
+	out.Severity = map[Severity]int{SeverityError: 1, SeverityWarning: 2, SeverityInformation: 3, SeverityHint: 4}[d.Severity]
 	out.CodeDescription.Href = d.CodeURL
 	for _, tag := range d.Tags {
 		out.Tags = append(out.Tags, int(tag))
@@ -193,11 +193,25 @@ func TestAnalyze_GoplsParity(t *testing.T) {
 	if _, err := exec.LookPath("gopls"); err != nil {
 		t.Skip("gopls not found on PATH; skipping golance-vs-gopls parity check")
 	}
-	f := newFixture(t, paritySources)
-	published := goplsPublished(t, f.root)
+	assertGoplsParity(t, paritySources, map[string]any{"staticcheck": false})
+}
+
+// assertGoplsParity compares what golance and gopls publish for sources with
+// each of them running its default analyzers under settings.
+func assertGoplsParity(t *testing.T, sources map[string]string, settings map[string]any) {
+	t.Helper()
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skip("gopls not found on PATH; skipping golance-vs-gopls parity check")
+	}
+	f := newFixture(t, sources)
+	published := goplsPublished(t, f.root, sources, settings)
+	var staticcheck *bool
+	if v, ok := settings["staticcheck"].(bool); ok {
+		staticcheck = &v
+	}
 
 	var names []string
-	for _, a := range Enabled(nil) {
+	for _, a := range EnabledWithStaticcheck(nil, staticcheck) {
 		names = append(names, a.Name())
 	}
 	pkg := f.check("")
@@ -206,7 +220,7 @@ func TestAnalyze_GoplsParity(t *testing.T) {
 	}
 	diags := analyze(t, newTestDriver(t, f), pkg, names...)
 
-	for name := range paritySources {
+	for name := range sources {
 		file := filepath.Join(f.root, name)
 		var got, want []string
 		for i := range diags {
@@ -246,11 +260,11 @@ type goplsSession struct {
 	stdin    io.Writer
 	messages chan goplsMessage
 	settings map[string]any
+	sources  map[string]string
 }
 
-// startGopls launches gopls with staticcheck's analyzers off and sends the
-// initialize request.
-func startGopls(t *testing.T, root string) *goplsSession {
+// startGopls launches gopls under settings and sends the initialize request.
+func startGopls(t *testing.T, root string, sources map[string]string, settings map[string]any) *goplsSession {
 	t.Helper()
 	cache := t.TempDir()
 	cmd := exec.Command("gopls", "serve")
@@ -278,7 +292,8 @@ func startGopls(t *testing.T, root string) *goplsSession {
 	g := &goplsSession{
 		t: t, root: root, stdin: stdin,
 		messages: make(chan goplsMessage, 64),
-		settings: map[string]any{"staticcheck": false},
+		settings: settings,
+		sources:  sources,
 	}
 	go readGopls(bufio.NewReader(stdout), g.messages)
 	g.send(&goplsMessage{ID: 1, Method: "initialize", Params: g.encode(map[string]any{
@@ -338,7 +353,7 @@ func (g *goplsSession) answer(msg *goplsMessage) {
 func (g *goplsSession) open() {
 	g.t.Helper()
 	g.send(&goplsMessage{Method: "initialized", Params: g.encode(struct{}{})})
-	for name, content := range paritySources {
+	for name, content := range g.sources {
 		g.send(&goplsMessage{Method: "textDocument/didOpen", Params: g.encode(map[string]any{
 			"textDocument": map[string]any{
 				"uri": string(uri.File(filepath.Join(g.root, name))), "languageId": "go",
@@ -350,9 +365,9 @@ func (g *goplsSession) open() {
 
 // goplsPublished opens every source in gopls and returns the last
 // diagnostics it published for each file.
-func goplsPublished(t *testing.T, root string) map[string][]parityDiagnostic {
+func goplsPublished(t *testing.T, root string, sources map[string]string, settings map[string]any) map[string][]parityDiagnostic {
 	t.Helper()
-	g := startGopls(t, root)
+	g := startGopls(t, root, sources, settings)
 	out := make(map[string][]parityDiagnostic)
 	deadline := time.After(2 * time.Minute)
 	quiet := time.NewTimer(time.Minute)

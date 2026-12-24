@@ -442,3 +442,20 @@ func waitAnalyzed(t *testing.T, s *Server) {
 		<-time.After(5 * time.Millisecond)
 	}
 }
+
+// S1024 is reported only for a module whose Go version has time.Until, which
+// the checked package has to say.
+func TestAnalysis_StaticcheckSetting(t *testing.T) {
+	const src = "package m\n\nimport \"time\"\n\nfunc F(t time.Time) time.Duration {\n\treturn t.Sub(time.Now())\n}\n"
+	s, log, root := newAnalysisServer(t, map[string]string{"a.go": src})
+	file := filepath.Join(root, "a.go")
+	didOpenFile(t, s, file, src)
+	log.await(t, file, "with the S1024 finding", hasSources("S1024"))
+
+	off, on := false, true
+	s.SetStaticcheck(&off)
+	log.await(t, file, "without findings", func(p protocol.PublishDiagnosticsParams) bool { return len(p.Diagnostics) == 0 })
+
+	s.SetStaticcheck(&on)
+	log.await(t, file, "with every check's findings", hasSources("S1024", "ST1000"))
+}
