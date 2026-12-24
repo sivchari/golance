@@ -23,6 +23,13 @@ func toolchainVersion() string {
 	return tags[len(tags)-1]
 }
 
+// goVersions serves ModuleGoVersion, which has no Driver to cache in.
+var goVersions modules
+
+// ModuleGoVersion returns the language version of the module enclosing dir,
+// such as "go1.26", or the toolchain's outside any module.
+func ModuleGoVersion(dir string) string { return goVersions.lookup(dir).GoVersion }
+
 // modules resolves the module enclosing a directory, rereading a go.mod only
 // when it changes.
 type modules struct {

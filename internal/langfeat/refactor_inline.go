@@ -896,7 +896,7 @@ func (in *inliner) asLiteral() *inlined {
 	}
 	args := strings.Join(values, ", ")
 	if in.call.Ellipsis.IsValid() {
-		args += "..."
+		args += ellipsis
 	}
 	results := ""
 	if in.decl.Type.Results != nil {

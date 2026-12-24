@@ -41,6 +41,7 @@ const (
 	KindRemoveTags         = "refactor.rewrite.removeTags"
 	KindRemoveUnusedParam  = "refactor.rewrite.removeUnusedParam"
 	KindSplitLines         = "refactor.rewrite.splitLines"
+	KindAddTest            = "source.addTest"
 )
 
 // RefactorKinds lists every kind Refactorings can return.
@@ -50,6 +51,7 @@ var RefactorKinds = []string{
 	KindInlineCall, KindInlineVariable,
 	KindAddTags, KindChangeQuote, KindEliminateDotImport, KindFillStruct, KindFillSwitch, KindInvertIf,
 	KindJoinLines, KindRemoveTags, KindRemoveUnusedParam, KindSplitLines,
+	KindAddTest,
 }
 
 // ErrUnsafeRefactoring reports that a refactoring cannot be applied without
@@ -109,6 +111,12 @@ type ActionQuery struct {
 	// Context bounds the loading of other packages while listing; it may be
 	// nil.
 	Context context.Context
+	// GoVersion is the language version of the file's module, such as
+	// "go1.26"; "" if unknown.
+	GoVersion string
+	// ReadFile returns a file's content as the editor holds it, for files
+	// outside the package; nil reads the disk.
+	ReadFile func(filename string) ([]byte, error)
 }
 
 // Refactoring is one available code action whose edits are computed only
@@ -119,6 +127,8 @@ type Refactoring struct {
 	// Diagnostic is the index in ActionQuery.Diagnostics this action
 	// fixes, or -1.
 	Diagnostic int
+	// CreatesFile marks an action whose edit writes a new file.
+	CreatesFile bool
 
 	apply func(context.Context) ([]FileChange, error)
 }
@@ -195,6 +205,7 @@ var producers = []struct {
 	{[]string{KindRemoveUnusedParam}, (*actionContext).removeUnusedParam},
 	{[]string{KindEliminateDotImport}, (*actionContext).eliminateDotImport},
 	{[]string{KindAddTags, KindRemoveTags}, (*actionContext).modifyTags},
+	{[]string{KindAddTest}, (*actionContext).addTest},
 }
 
 // Refactorings returns the code actions available for q. It returns none for
@@ -240,6 +251,13 @@ func hasSyntaxErrors(file string, text []byte) bool {
 // add offers an action if its kind was requested.
 func (c *actionContext) add(kind, title string, apply func(context.Context) ([]FileChange, error)) {
 	c.addFix(kind, title, -1, apply)
+}
+
+// addCreating is add for an action that may write a new file.
+func (c *actionContext) addCreating(kind, title string, creates bool, apply func(context.Context) ([]FileChange, error)) {
+	if c.q.Wants(kind) {
+		c.out = append(c.out, Refactoring{Title: title, Kind: kind, Diagnostic: -1, CreatesFile: creates, apply: apply})
+	}
 }
 
 func (c *actionContext) addFix(kind, title string, diagnostic int, apply func(context.Context) ([]FileChange, error)) {
@@ -529,6 +547,8 @@ func (s *importSet) nameable(t types.Type, seen map[types.Type]bool) bool {
 		return s.nameableTuple(t.Params(), seen) && s.nameableTuple(t.Results(), seen)
 	case *types.Struct:
 		return s.nameableFields(t, seen)
+	case *types.Interface:
+		return s.nameableInterface(t, seen)
 	case *types.Named:
 		return s.nameableObject(t.Obj()) && s.nameableList(t.TypeArgs(), seen)
 	case *types.Alias:
@@ -540,6 +560,22 @@ func (s *importSet) nameable(t types.Type, seen map[types.Type]bool) bool {
 func (s *importSet) nameableFields(t *types.Struct, seen map[types.Type]bool) bool {
 	for f := range t.Fields() {
 		if !f.Exported() && f.Pkg() != nil && f.Pkg().Path() != s.pkg.Path() || !s.nameable(f.Type(), seen) {
+			return false
+		}
+	}
+	return true
+}
+
+// nameableInterface reports whether an interface literal means the same when
+// written here: an unexported method belongs to the package that wrote it.
+func (s *importSet) nameableInterface(t *types.Interface, seen map[types.Type]bool) bool {
+	for m := range t.ExplicitMethods() {
+		if !m.Exported() && m.Pkg() != nil && m.Pkg().Path() != s.pkg.Path() || !s.nameable(m.Type(), seen) {
+			return false
+		}
+	}
+	for e := range t.EmbeddedTypes() {
+		if !s.nameable(e, seen) {
 			return false
 		}
 	}

@@ -1,6 +1,7 @@
 package langfeat_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -36,6 +37,8 @@ type actionCase struct {
 	broken bool
 	// run executes package p before and after and compares the output.
 	run bool
+	// goVersion is the module's, "go1.26" if empty.
+	goVersion string
 }
 
 // testWorkspace serves a module's packages to refactorings.
@@ -153,6 +156,7 @@ func prepareActions(t *testing.T, tc *actionCase) preparedAction {
 		Wants:       func(kind string) bool { return kind == tc.kind },
 		Diagnostics: actionDiagnostics(cp, path, []byte(files[marked]), start, end),
 		Workspace:   testWorkspace{t: t, engine: engine, root: root},
+		GoVersion:   cmp.Or(tc.goVersion, "go1.26"),
 	})
 	if err != nil {
 		t.Fatalf("Refactorings: %v", err)

@@ -22,7 +22,7 @@ func (c *actionContext) extractToNewFile() {
 	if !ok {
 		return
 	}
-	c.add(KindExtractToNewFile, "Extract declarations to new file", func(context.Context) ([]FileChange, error) {
+	c.addCreating(KindExtractToNewFile, "Extract declarations to new file", true, func(context.Context) ([]FileChange, error) {
 		return c.applyExtractToNewFile(from, to, name)
 	})
 }

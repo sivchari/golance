@@ -17,6 +17,7 @@ import (
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 
+	"github.com/sivchari/golance/internal/analysis"
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/rpc"
@@ -96,6 +97,8 @@ func (s *Server) actionSite(ctx context.Context, ws *workspace, path string) (ac
 func (s *Server) refactorings(ctx context.Context, site *actionSite, q *langfeat.ActionQuery) []langfeat.Refactoring {
 	q.Package, q.File, q.Context = site.cp, site.path, ctx
 	q.Workspace = &actionWorkspace{s: s, ws: site.ws}
+	q.ReadFile = s.overlay.ReadFile
+	q.GoVersion = analysis.ModuleGoVersion(filepath.Dir(site.path))
 	out, err := langfeat.Refactorings(q)
 	if err != nil {
 		s.logger.Printf("server: code actions for %s: %v", site.path, err)
@@ -143,7 +146,7 @@ func (s *Server) refactorActions(ctx context.Context, p *protocol.CodeActionPara
 	client := s.codeActionClient()
 	var out []protocol.CodeAction
 	for _, a := range actions {
-		if a.Kind == langfeat.KindExtractToNewFile && !client.createFile {
+		if a.CreatesFile && !client.createFile {
 			continue
 		}
 		kind := protocol.CodeActionKind(a.Kind)
