@@ -344,6 +344,7 @@ func TestTryWarmOpen_RechecksOpenFiles(t *testing.T) {
 			t.Fatal("tryWarmOpen() = not ok, want ok")
 		}
 		t.Cleanup(func() { _ = idx.db.Close() })
+		s.installWarmIndex(idx) // as loadWorkspaceAsync does
 		synctest.Wait()
 
 		got, err := s.handleHover(context.Background(), mustMarshal(t, &protocol.HoverParams{

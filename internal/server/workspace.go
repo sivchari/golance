@@ -731,14 +731,12 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// depCache's non-persistent depexport path.
 		rootFallback = check.New(graphSrc, s.overlay, ei.importer, check.Options{})
 		ei.fallback = rootFallback
-		// Retire, not Stop, the outgoing engine: a debounce timer already
-		// scheduled on it (e.g. by a handleDidChange that captured the old
-		// workspace microseconds before this swap), or a background
-		// recheck still running against the now-discarded import graph,
-		// could otherwise still fire afterward and publish diagnostics via
-		// Options.OnResult computed against stale state — Retire's timer
-		// cancellation and OnResult suppression (see its own doc) prevent
-		// exactly that. Unlike Stop, Retire does not cancel the engine's
+		// Retire, not Stop, the outgoing engine: a background recheck queued
+		// or running on it (e.g. requested by a handleDidChange that
+		// captured the old workspace microseconds before this swap) could
+		// otherwise still publish diagnostics computed against the
+		// now-discarded import graph — Retire's cancellation and OnResult
+		// suppression (see its own doc) prevent exactly that. Unlike Stop, Retire does not cancel the engine's
 		// own lifecycle ctx, so a request-driven Get flight already in
 		// progress against the old engine (e.g. a hover the user
 		// triggered microseconds before this reload) keeps running to
