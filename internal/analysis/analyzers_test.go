@@ -410,6 +410,14 @@ func TestAnalyze_Upstream(t *testing.T) {
 	})
 }
 
+// gopls runs stringintconv among its fixers, so it is a hint, not a warning.
+func TestAnalyzers_StringIntConvSeverity(t *testing.T) {
+	t.Parallel()
+	if got := lookupAnalyzers(t, "stringintconv")[0].Severity; got != SeverityHint {
+		t.Errorf("stringintconv severity = %d, want %d", got, SeverityHint)
+	}
+}
+
 func TestAnalyze_DiagnosticMetadata(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, map[string]string{

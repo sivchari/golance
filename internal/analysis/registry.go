@@ -17,11 +17,8 @@ import (
 	"golang.org/x/tools/go/analysis/passes/sortslice"
 	"golang.org/x/tools/go/analysis/passes/stdversion"
 	"golang.org/x/tools/go/analysis/passes/unusedwrite"
+	"golang.org/x/tools/go/analysis/suite/fix"
 	"golang.org/x/tools/go/analysis/suite/vet"
-
-	"golang.org/x/tools/go/analysis/passes/buildtag"
-	"golang.org/x/tools/go/analysis/passes/hostport"
-	"golang.org/x/tools/go/analysis/passes/inline"
 )
 
 // Severity is how prominently a diagnostic is meant to be shown.
@@ -78,20 +75,38 @@ const (
 // user sees.
 var registry = buildRegistry()
 
+// defaultNames is the set of analyzers that run unless the settings say
+// otherwise. It is spelled out so that an analyzer a suite gains stays off
+// until it has been compared with gopls.
+var defaultNames = strings.Fields(`
+	any appends asmdecl assign atomic atomicalign atomictypes bloop bools
+	buildtag cgocall composites copylocks deepequalerrors defers deprecated
+	directive embed embedlit errorsas errorsastype fmtappendf forvar
+	framepointer hostport httpresponse ifaceassert importcomment
+	infertypeargs inline loopclosure lostcancel maprange mapsloop minmax
+	newexpr nilfunc nilness nonewvars noresultvalues omitzero plusbuild printf
+	rangeint reflecttypeassert reflecttypefor scannererr shift sigchanyzer
+	simplifycompositelit simplifyrange simplifyslice slicesbackward slicesclip
+	slicescontains slicessort slog sortslice sqlrowserr stditerators
+	stdmethods stdversion stringintconv stringsbuilder stringscut
+	stringscutprefix stringsseq structtag testingcontext testinggoroutine
+	tests timeformat unmarshal unreachable unsafefuncs unsafeptr unusedfunc
+	unusedparams unusedresult unusedwrite waitgroup waitgroupgo
+`)
+
 func buildRegistry() []*Analyzer {
 	var out []*Analyzer
 	add := func(severity Severity, passes ...*goanalysis.Analyzer) {
 		for _, p := range passes {
 			if !slices.ContainsFunc(out, func(a *Analyzer) bool { return a.Name() == p.Name }) {
-				out = append(out, &Analyzer{Pass: p, Severity: severity})
+				out = append(out, &Analyzer{Pass: p, Severity: severity, NonDefault: !slices.Contains(defaultNames, p.Name)})
 			}
 		}
 	}
 
-	// The fixers come first: buildtag and hostport also belong to vet, and
-	// keep the lower severity.
-	add(SeverityHint, buildtag.Analyzer, hostport.Analyzer, inline.Analyzer)
-	add(SeverityHint, modernize.Suite...)
+	// The fixers come first: some of them also belong to vet, and keep the
+	// lower severity.
+	add(SeverityHint, fix.Suite...)
 	for _, p := range vet.Suite {
 		if p == stdversion.Analyzer {
 			p = stdversionAnalyzer
@@ -118,16 +133,18 @@ func buildRegistry() []*Analyzer {
 		unusedparamsAnalyzer,
 		unusedwrite.Analyzer,
 	)
-	add(SeverityHint, deprecatedAnalyzer, maprangeAnalyzer)
-	out[len(out)-2].Tags = []Tag{TagDeprecated}
-
-	for _, p := range []*goanalysis.Analyzer{
+	add(SeverityHint,
+		deprecatedAnalyzer,
+		maprangeAnalyzer,
 		modernize.AppendClippedAnalyzer,
 		modernize.SlicesDeleteAnalyzer,
 		shadow.Analyzer,
 		fieldalignment.Analyzer,
-	} {
-		out = append(out, &Analyzer{Pass: p, Severity: SeverityHint, NonDefault: true})
+	)
+	for _, a := range out {
+		if a.Pass == deprecatedAnalyzer {
+			a.Tags = []Tag{TagDeprecated}
+		}
 	}
 
 	slices.SortFunc(out, func(a, b *Analyzer) int { return strings.Compare(a.Name(), b.Name()) })
