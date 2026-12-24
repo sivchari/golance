@@ -347,14 +347,25 @@ func TestHandleCodeActionResolve_PassesThroughAResolvedAction(t *testing.T) {
 // on every cursor move has to stay within.
 func TestHandleCodeAction_LatencyOnALargeFile(t *testing.T) {
 	var b strings.Builder
-	b.WriteString("package p\n\nimport \"strings\"\n\ntype T struct{ A, B int }\n")
+	b.WriteString("package p\n\nimport (\n\t\"strings\"\n\n\t\"example.com/a/q\"\n)\n\ntype T struct{ A, B int }\n")
+	b.WriteString("\nfunc helper(s string) string { return s + \"!\" }\n\nfunc useHelper(s string) string { return helper(q.Join(s, \"y\")) }\n")
 	for i := range 600 {
 		fmt.Fprintf(&b, "\nfunc F%d(s string, n int) string {\n\tv := T{A: n}\n\tfor i := range n {\n\t\tif i > v.A {\n\t\t\ts += strings.Repeat(\"x\", i)\n\t\t} else {\n\t\t\ts = strings.TrimSpace(s)\n\t\t}\n\t}\n\treturn s\n}\n", i)
 	}
-	s, root := newActionServer(t, map[string]string{"p/p.go": b.String()}, codeActionClient{resolve: true, documentChanges: true, createFile: true})
+	files := map[string]string{"p/p.go": b.String(), "q/q.go": "package q\n\nfunc Join(a, b string) string { return a + b }\n"}
+	s, root := newActionServer(t, files, codeActionClient{resolve: true, documentChanges: true, createFile: true})
 	path := filepath.Join(root, "p", "p.go")
 	rng := spanOf(t, path, "strings.Repeat(\"x\", i)")
 	codeActions(t, s, path, rng, protocol.CodeActionContext{}) // check the package once
+	// Inlining is planned while listing, which reads the callee's package.
+	local := spanOf(t, path, "helper(q.Join(s, \"y\"))")
+	foreign := spanOf(t, path, "q.Join(s, \"y\")")
+	for _, at := range []protocol.Range{local, foreign} {
+		offered := codeActions(t, s, path, at, protocol.CodeActionContext{})
+		if !slices.ContainsFunc(offered, func(a protocol.CodeAction) bool { return strings.HasPrefix(a.Title, "Inline call") }) {
+			t.Fatalf("inlining is not offered at %v", at)
+		}
+	}
 
 	// The budget is 20ms; the race detector these tests run under slows the
 	// handler many times over.
@@ -362,18 +373,22 @@ func TestHandleCodeAction_LatencyOnALargeFile(t *testing.T) {
 	if raceEnabled {
 		limit = 400 * time.Millisecond
 	}
+	invoked := protocol.CodeActionContext{TriggerKind: protocol.CodeActionTriggerKindInvoked}
 	for _, tc := range []struct {
 		name string
+		at   protocol.Range
 		ctx  protocol.CodeActionContext
 	}{
-		{"cursor move", protocol.CodeActionContext{TriggerKind: protocol.CodeActionTriggerKindAutomatic}},
-		{"refactorings", protocol.CodeActionContext{Only: []protocol.CodeActionKind{"refactor"}}},
-		{"everything", protocol.CodeActionContext{TriggerKind: protocol.CodeActionTriggerKindInvoked}},
+		{"cursor move", rng, protocol.CodeActionContext{TriggerKind: protocol.CodeActionTriggerKindAutomatic}},
+		{"refactorings", rng, protocol.CodeActionContext{Only: []protocol.CodeActionKind{"refactor"}}},
+		{"everything", rng, invoked},
+		{"call within the package", local, invoked},
+		{"call into another package", foreign, invoked},
 	} {
 		var took []time.Duration
 		for range 40 {
 			start := time.Now()
-			codeActions(t, s, path, rng, tc.ctx)
+			codeActions(t, s, path, tc.at, tc.ctx)
 			took = append(took, time.Since(start))
 		}
 		slices.Sort(took)
