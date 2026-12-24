@@ -277,7 +277,9 @@ func (s *Server) tryWarmOpen(root string) (*indexState, bool) {
 	if _, err := os.Stat(dbPath); err != nil {
 		return s.trySeedFromSibling(root, dbPath)
 	}
+	stop := s.warmOpen.releaseAfter(lockedOpenLimit)
 	db, err := store.Open(dbPath)
+	stop()
 	if err != nil {
 		if store.IsLocked(err) {
 			return s.cloneLockedSharedIndex(root, dbPath)

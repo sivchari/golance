@@ -161,11 +161,14 @@ func (s *Server) loadWorkspaceAsync(ctx context.Context, root string) {
 	} else if graph.Shared(root) || graph.Stale(root) {
 		go s.revalidateGraph(loadOpts, patterns)
 	}
+	// Begun before setWorkspace releases the requests waiting for it.
+	s.warmOpen.begin()
 	s.setWorkspace(root, snap)
 
 	if idx, ok := s.tryWarmOpen(root); ok {
 		s.installWarmIndex(idx)
 	} else {
+		s.warmOpen.release()
 		s.buildIndex(ctx, root)
 	}
 	s.revalidateIndex(ctx, root)
@@ -184,6 +187,7 @@ func (s *Server) loadWorkspaceAsync(ctx context.Context, root string) {
 // the engine would otherwise keep serving until the file changed.
 func (s *Server) installWarmIndex(idx *indexState) {
 	s.idx.Store(idx)
+	s.warmOpen.release() // before the recheck, which asks for the index
 	if ws := s.workspace(); ws != nil {
 		s.recheckOpenFilesAfterIndexReady(ws)
 	}

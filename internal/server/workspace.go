@@ -688,7 +688,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		rootFallback = old.rootFallback
 	} else {
 		graphSrc = check.NewGraphSource(snap, s.overlay)
-		depCache = newDepCacheHolder(depExports, depProvider, depExportProvider, func() bool { return s.idx.Load() != nil })
+		depCache = newDepCacheHolder(depExports, depProvider, depExportProvider, func() bool { s.warmOpen.wait(); return s.idx.Load() != nil })
 		// rootExport resolves a ROOT package's already-persisted export data
 		// straight from the facts index (see its own doc): built once here,
 		// bound to graphSrc and to a closure reading s.idx live, so it stays

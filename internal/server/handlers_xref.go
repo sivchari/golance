@@ -44,6 +44,7 @@ import (
 // doc for why an empty result is not safe here even though $/progress (see
 // relayIndexProgress) also tells the user a build is under way.
 func (s *Server) resolverOrWarn() (*xref.Resolver, bool) {
+	s.warmOpen.wait()
 	idx := s.idx.Load()
 	if idx == nil {
 		if s.indexBuildingWarned.CompareAndSwap(false, true) {

@@ -185,6 +185,8 @@ type Server struct {
 	// depMethodSetsVal indexes the method sets of the same dependency set,
 	// for implementation queries; built on the first one.
 	depMethodSetsVal *depindex.Lazy
+	// warmOpen holds queries while an existing index is being opened.
+	warmOpen warmOpenGate
 	// depExportCAS is the machine-global, content-addressed store
 	// internal/depexport persists checked non-root dependency export data
 	// into (see its own package doc): unlike depProviderVal, this is opened
