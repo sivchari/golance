@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -99,6 +100,9 @@ type diskCache struct {
 	// mtime-only check leaves for two worktrees on different branches with
 	// unrelated module content (see moduleContentDigest's own doc).
 	ModuleDigest string `json:"moduleDigest,omitempty"`
+	// ConfigKey is the saved Snapshot's Options.ConfigKey, "" for the default
+	// configuration.
+	ConfigKey string `json:"configKey,omitempty"`
 }
 
 // RepoKey returns the identity graph's cache uses to decide whether root's
@@ -233,6 +237,13 @@ func CacheFile(root string) string {
 // defense against serving a different worktree's (or a differently
 // configured environment's) contaminated snapshot for.
 func LoadCache(root string, patterns, buildFlags []string) (snap *Snapshot, ok bool) {
+	return LoadCacheFor(Options{Dir: root, BuildFlags: buildFlags}, patterns)
+}
+
+// LoadCacheFor is LoadCache for a configuration that may also set Env or
+// DirectoryFilters: it serves only a cache saved under the same ones.
+func LoadCacheFor(opts Options, patterns []string) (snap *Snapshot, ok bool) {
+	root := opts.Dir
 	data, err := os.ReadFile(filepath.Clean(CacheFile(root)))
 	if err != nil {
 		return nil, false
@@ -241,17 +252,18 @@ func LoadCache(root string, patterns, buildFlags []string) (snap *Snapshot, ok b
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return nil, false
 	}
-	if saved.Version != cacheVersion || !equalStrings(saved.Patterns, patterns) || !equalStrings(saved.BuildFlags, buildFlags) {
+	if saved.Version != cacheVersion || !equalStrings(saved.Patterns, patterns) || !equalStrings(saved.BuildFlags, opts.BuildFlags) || saved.ConfigKey != opts.ConfigKey() {
 		return nil, false
 	}
 	if saved.ModuleDigest != moduleContentDigest(root) {
 		return nil, false
 	}
-	if saved.BuildFlagsFP != buildFlagsFingerprint(buildFlags, os.Environ()) {
+	if saved.BuildFlagsFP != opts.fingerprint(opts.environ()) {
 		return nil, false
 	}
 	snap = newSnapshot(fromDiskPackages(saved.Packages, root), root)
 	snap.buildFlagsFP = saved.BuildFlagsFP
+	snap.setLoadOptions(&opts)
 	return snap, true
 }
 
@@ -287,6 +299,7 @@ func SaveCache(root string, patterns, buildFlags []string, snap *Snapshot) error
 		Packages:     toDiskPackages(snap.Packages, root),
 		ModuleFiles:  existed,
 		ModuleDigest: moduleContentDigest(root),
+		ConfigKey:    snap.ConfigKey(),
 	}
 	b, err := json.Marshal(saved)
 	if err != nil {
@@ -447,17 +460,29 @@ func moduleFilesExistedAtSave(cacheFile string) map[string]bool {
 }
 
 // moduleFiles lists the module-structural files whose modification implies
-// the dependency graph may have changed.
-//
-// TODO(v0.2): gopls-lazy's moduleFiles also walks go.work `use` directives
-// to cover nested modules; v0.1 is single-module only (see plan-feat-v0.1.md).
+// the dependency graph may have changed: root's own, plus the governing
+// go.work and the go.mod/go.sum of every module it uses.
 func moduleFiles(root string) []string {
-	return []string{
-		filepath.Join(root, "go.mod"),
+	files := []string{
+		filepath.Join(root, goModFile),
 		filepath.Join(root, "go.sum"),
-		filepath.Join(root, "go.work"),
+		filepath.Join(root, goWorkFile),
 		filepath.Join(root, "go.work.sum"),
 	}
+	work := FindWorkFile(root, os.Getenv("GOWORK"))
+	if work == "" {
+		return files
+	}
+	extra := []string{work, work + ".sum"}
+	for _, dir := range WorkModuleDirs(work) {
+		extra = append(extra, filepath.Join(dir, goModFile), filepath.Join(dir, "go.sum"))
+	}
+	for _, f := range extra {
+		if !slices.Contains(files, f) {
+			files = append(files, f)
+		}
+	}
+	return files
 }
 
 // moduleContentDigest returns a SHA-256 digest over the actual bytes of

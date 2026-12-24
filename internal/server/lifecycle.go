@@ -64,8 +64,9 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, fmt.Errorf("server: initialize: unmarshal params: %w", err)
 	}
-	s.setHintsEnabled(parseHintsSettings(p.InitializationOptions))
-	s.setCodeLensesEnabled(parseCodeLensSettings(p.InitializationOptions))
+	s.applyInitializationOptions(p.InitializationOptions)
+	s.config.pull.Store(clientSupportsConfiguration(&p))
+	s.watchConfigReg.Store(clientSupportsConfigurationRegistration(&p))
 	s.watchDynamicReg.Store(clientSupportsWatchedFilesRegistration(&p))
 	s.inlayHintRefreshSupport.Store(clientSupportsInlayHintRefresh(&p))
 	s.semanticTokensRefreshSupport.Store(clientSupportsSemanticTokensRefresh(&p))
@@ -74,6 +75,9 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 	if err != nil {
 		return nil, err
 	}
+	rootURI := uri.File(root)
+	s.config.rootURI.Store(&rootURI)
+	s.warnUncoveredFolders(root, workspaceFolderPaths(&p))
 
 	// See watchClientProcess's own doc for why this is needed at all (a
 	// dead client's own EOF may never arrive). Bound to the session's own
@@ -139,10 +143,29 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 // revalidateGraph pass to self-heal, on top of (not instead of) the
 // existing Stale check a private, non-shared cache still relies on alone.
 func (s *Server) loadWorkspaceAsync(ctx context.Context, root string) {
-	patterns := []string{allPackagesPattern}
-	loadOpts := graph.Options{Dir: root, Offline: s.opts.Offline}
+	s.awaitConfiguration(ctx)
+	if !s.loadInitialWorkspace(root) {
+		return
+	}
+	s.buildIndex(ctx, root)
+	s.revalidateIndex(ctx, root)
 
-	snap, ok := graph.LoadCache(root, patterns, loadOpts.BuildFlags)
+	// Opportunistic, low-priority CAS GC: see runStartupCASGC's doc. Backgrounded
+	// on its own, separate from loadWorkspaceAsync's own goroutine, so an
+	// unlucky worst case (many other index databases in the cache directory,
+	// each paying otherDBOpenTimeout) cannot delay anything after this point.
+	s.rpc.Go(func(context.Context) { s.runStartupCASGC(root) })
+}
+
+// loadInitialWorkspace loads root's import graph, from the graph cache if it
+// can, and installs it, reporting whether it succeeded.
+func (s *Server) loadInitialWorkspace(root string) bool {
+	s.loadMu.Lock()
+	defer s.loadMu.Unlock()
+	loadOpts := s.configured(graph.Options{Dir: root, Offline: s.opts.Offline})
+	patterns := graph.WorkspacePatterns(loadOpts)
+
+	snap, ok := graph.LoadCacheFor(loadOpts, patterns)
 	if !ok {
 		var err error
 		snap, err = graphLoad(loadOpts, patterns...)
@@ -152,29 +175,17 @@ func (s *Server) loadWorkspaceAsync(ctx context.Context, root string) {
 			// request timeout and the client none the wiser; see
 			// failWorkspaceLoad.
 			s.failWorkspaceLoad(root, err)
-			return
+			return false
 		}
 		s.warnIfUntidyGoMod(snap)
 		if err := graph.SaveCache(root, patterns, loadOpts.BuildFlags, snap); err != nil {
 			s.logger.Printf("server: save graph cache: %v", err)
 		}
 	} else if graph.Shared(root) || graph.Stale(root) {
-		go s.revalidateGraph(loadOpts, patterns)
+		go s.revalidateGraph(loadOpts, []string{allPackagesPattern})
 	}
 	s.setWorkspace(root, snap)
-
-	if idx, ok := s.tryWarmOpen(root); ok {
-		s.installWarmIndex(idx)
-	} else {
-		s.buildIndex(ctx, root)
-	}
-	s.revalidateIndex(ctx, root)
-
-	// Opportunistic, low-priority CAS GC: see runStartupCASGC's doc. Backgrounded
-	// on its own, separate from loadWorkspaceAsync's own goroutine, so an
-	// unlucky worst case (many other index databases in the cache directory,
-	// each paying otherDBOpenTimeout) cannot delay anything after this point.
-	s.rpc.Go(func(context.Context) { s.runStartupCASGC(root) })
+	return true
 }
 
 // installWarmIndex installs an index opened from disk and rechecks every
@@ -208,6 +219,26 @@ func clientSupportsWatchedFilesRegistration(p *protocol.InitializeParams) bool {
 		return false
 	}
 	dr := p.Capabilities.Workspace.DidChangeWatchedFiles.DynamicRegistration
+	return dr != nil && *dr
+}
+
+// clientSupportsConfiguration reports whether p's client answers
+// workspace/configuration requests.
+func clientSupportsConfiguration(p *protocol.InitializeParams) bool {
+	if p.Capabilities.Workspace == nil || p.Capabilities.Workspace.Configuration == nil {
+		return false
+	}
+	return *p.Capabilities.Workspace.Configuration
+}
+
+// clientSupportsConfigurationRegistration reports whether p's client accepts
+// a dynamic workspace/didChangeConfiguration registration, without which some
+// clients never report a configuration change.
+func clientSupportsConfigurationRegistration(p *protocol.InitializeParams) bool {
+	if p.Capabilities.Workspace == nil || p.Capabilities.Workspace.DidChangeConfiguration == nil {
+		return false
+	}
+	dr := p.Capabilities.Workspace.DidChangeConfiguration.DynamicRegistration
 	return dr != nil && *dr
 }
 
@@ -253,20 +284,47 @@ func clientSupportsCodeLensRefresh(p *protocol.InitializeParams) bool {
 // request, including client/registerCapability — by recording that the
 // wait is over (s.clientInitialized; see its doc and
 // workspaceReadyRefreshes) and asking the client (in the background) to
-// register interest in .go file changes, if it declared support for that
-// at "initialize" (see clientSupportsWatchedFilesRegistration).
+// register interest in .go and module file changes, if it declared support
+// for that at "initialize" (see clientSupportsWatchedFilesRegistration). It
+// also pulls the client's configuration if it can be asked for.
 func (s *Server) handleInitialized(ctx context.Context, _ json.RawMessage) error {
 	s.clientInitialized.Store(true)
-	if !s.watchDynamicReg.Load() {
-		return nil
+	if s.watchDynamicReg.Load() {
+		go s.registerWatchedFiles(ctx)
 	}
-	go s.registerWatchedFiles(ctx)
+	if s.watchConfigReg.Load() {
+		go s.registerConfigurationChanges(ctx)
+	}
+	if s.config.pull.Load() {
+		ticket := s.nextTicket()
+		s.rpc.Go(func(ctx context.Context) { s.pullConfiguration(ctx, ticket) })
+	}
 	return nil
 }
 
+// configurationRegistrationID is the Registration.ID of golance's
+// workspace/didChangeConfiguration registration.
+const configurationRegistrationID = "golance-configuration"
+
+// registerConfigurationChanges asks the client to report configuration
+// changes.
+func (s *Server) registerConfigurationChanges(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, registerWatchedFilesTimeout)
+	defer cancel()
+	params := &protocol.RegistrationParams{
+		Registrations: []protocol.Registration{{
+			ID:     configurationRegistrationID,
+			Method: protocol.MethodWorkspaceDidChangeConfiguration,
+		}},
+	}
+	if _, err := s.rpc.Request(ctx, protocol.MethodClientRegisterCapability, params); err != nil {
+		s.logger.Printf("server: register workspace/didChangeConfiguration: %v", err)
+	}
+}
+
 // registerWatchedFiles asks the client, via client/registerCapability, to
-// send workspace/didChangeWatchedFiles notifications for every .go file
-// (created, changed, or deleted) — the mechanism handleDidChangeWatchedFiles
+// send workspace/didChangeWatchedFiles notifications for every .go and
+// module file (created, changed, or deleted) — the mechanism handleDidChangeWatchedFiles
 // relies on to keep the facts index current after a git pull/branch switch
 // made outside the editor (see workspace.go and watch.go). ctx is bounded by
 // registerWatchedFilesTimeout so a client that never responds cannot leak
@@ -275,14 +333,15 @@ func (s *Server) registerWatchedFiles(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, registerWatchedFilesTimeout)
 	defer cancel()
 
-	opts := protocol.DidChangeWatchedFilesRegistrationOptions{
-		Watchers: []protocol.FileSystemWatcher{
-			{
-				GlobPattern: protocol.Pattern("**/*.go"),
-				Kind:        protocol.WatchKindCreate | protocol.WatchKindChange | protocol.WatchKindDelete,
-			},
-		},
+	globs := []string{"**/*.go", "**/go.mod", "**/go.sum", "**/go.work", "**/go.work.sum"}
+	watchers := make([]protocol.FileSystemWatcher, len(globs))
+	for i, glob := range globs {
+		watchers[i] = protocol.FileSystemWatcher{
+			GlobPattern: protocol.Pattern(glob),
+			Kind:        protocol.WatchKindCreate | protocol.WatchKindChange | protocol.WatchKindDelete,
+		}
 	}
+	opts := protocol.DidChangeWatchedFilesRegistrationOptions{Watchers: watchers}
 	optsJSON, err := protocol.Marshal(opts)
 	if err != nil {
 		s.logger.Printf("server: marshal watched-files registration options: %v", err)
@@ -301,15 +360,15 @@ func (s *Server) registerWatchedFiles(ctx context.Context) {
 }
 
 // rootFromInitializeParams resolves the workspace root directory from an
-// initialize request: the first workspace folder if the client sent any,
-// otherwise the deprecated rootUri, read directly from the raw params
-// rather than through protocol.InitializeParams.RootURI (deprecated in
-// favour of workspaceFolders) — the LSP spec still requires servers to
-// fall back to it for clients that predate workspaceFolders, so it cannot
-// simply be dropped.
+// initialize request: the directory covering the client's workspace folders
+// if it sent any (see workspaceRoot), otherwise the deprecated rootUri, read
+// directly from the raw params rather than through
+// protocol.InitializeParams.RootURI (deprecated in favour of
+// workspaceFolders) — the LSP spec still requires servers to fall back to it
+// for clients that predate workspaceFolders, so it cannot simply be dropped.
 func rootFromInitializeParams(p *protocol.InitializeParams, params json.RawMessage) (string, error) {
-	if folders, ok := p.WorkspaceFolders.Get(); ok && len(folders) > 0 {
-		return folders[0].URI.FsPath(), nil
+	if folders := workspaceFolderPaths(p); len(folders) > 0 {
+		return workspaceRoot(folders), nil
 	}
 	var legacy struct {
 		RootURI *uri.URI `json:"rootUri"`

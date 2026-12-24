@@ -26,7 +26,8 @@ package graph
 import (
 	"fmt"
 	"hash/fnv"
-	"os"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -134,6 +135,10 @@ type Snapshot struct {
 	// buildFlagsFingerprint and BuildFlagsFingerprint).
 	buildFlagsFP string
 
+	// loadOpts holds the user-controlled configuration this Snapshot was
+	// loaded under (see LoadOptions).
+	loadOpts Options
+
 	// UsedTempModFile is true when Load could only produce this Snapshot by
 	// retrying against a temporary copy of go.mod/go.sum that go updated as
 	// `go mod tidy` would, because the user's own go.mod is untidy (issue
@@ -150,6 +155,11 @@ type Options struct {
 	Dir        string   // working directory packages.Load runs from
 	BuildFlags []string // forwarded to packages.Config.BuildFlags
 	Offline    bool     // inject GOPROXY=off, forbidding network module downloads
+	// Env overrides the process environment for the go commands Load runs.
+	Env map[string]string
+	// DirectoryFilters excludes directories below Dir from the workspace; nil
+	// excludes none. A pointer to keep Options cheap to pass by value.
+	DirectoryFilters *DirectoryFilters
 }
 
 // Load runs go/packages.Load for patterns and returns the resulting
@@ -161,16 +171,13 @@ func Load(opts Options, patterns ...string) (*Snapshot, error) {
 		Mode:       loadMode,
 		Dir:        opts.Dir,
 		BuildFlags: opts.BuildFlags,
-		Env:        os.Environ(),
+		Env:        opts.environ(),
 		// Tests requests go list's test variants ("-test=true"), the
 		// package doc's Q1 reference — without it, a _test.go file's
 		// test-only imports (starting with "testing" itself) are simply
 		// never part of the loaded graph at all, since go list never
 		// builds a package specially "for" a test unless asked to.
 		Tests: true,
-	}
-	if opts.Offline {
-		cfg.Env = append(cfg.Env, "GOPROXY=off")
 	}
 	roots, err := packages.Load(cfg, patterns...)
 	usedTempModFile := false
@@ -205,10 +212,12 @@ func Load(opts Options, patterns ...string) (*Snapshot, error) {
 	}, nil)
 
 	pkgs := fromPackages(all, rootSet)
+	excludeDirectories(pkgs, opts.Dir, opts.appliedFilters())
 	snap := newSnapshot(pkgs, opts.Dir)
+	snap.setLoadOptions(&opts)
 	// opts.BuildFlags, not the temp-file flags the fallback added: those carry
 	// a per-call temp path and would change the fingerprint on every Load.
-	snap.buildFlagsFP = buildFlagsFingerprint(opts.BuildFlags, cfg.Env)
+	snap.buildFlagsFP = opts.fingerprint(cfg.Env)
 	snap.UsedTempModFile = usedTempModFile
 	return snap, nil
 }
@@ -256,7 +265,7 @@ func buildFlagsFingerprint(buildFlags, env []string) string {
 		_, _ = h.Write([]byte(f))
 		_, _ = h.Write([]byte{0})
 	}
-	for _, key := range []string{"GOFLAGS", "GOOS", "GOARCH", "CGO_ENABLED"} {
+	for _, key := range []string{envGOFLAGS, "GOOS", "GOARCH", "CGO_ENABLED"} {
 		_, _ = h.Write([]byte(key))
 		_, _ = h.Write([]byte{'='})
 		_, _ = h.Write([]byte(envLookup(env, key)))
@@ -596,6 +605,22 @@ func (s *Snapshot) Before(a, b string) bool {
 	}
 	return pa < pb
 }
+
+// setLoadOptions records the user-controlled part of opts.
+func (s *Snapshot) setLoadOptions(opts *Options) {
+	s.loadOpts = Options{BuildFlags: slices.Clone(opts.BuildFlags), Env: maps.Clone(opts.Env)}
+	if filters := opts.directoryFilters(); len(filters) > 0 {
+		cp := slices.Clone(filters)
+		s.loadOpts.DirectoryFilters = &cp
+	}
+}
+
+// LoadOptions returns the BuildFlags, Env, and DirectoryFilters s was loaded
+// under; Dir and Offline are left unset.
+func (s *Snapshot) LoadOptions() Options { return s.loadOpts }
+
+// ConfigKey returns LoadOptions' Options.ConfigKey.
+func (s *Snapshot) ConfigKey() string { return s.loadOpts.ConfigKey() }
 
 // Package returns the graph node for path, if present.
 func (s *Snapshot) Package(path string) (*Package, bool) {
