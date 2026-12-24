@@ -34,8 +34,8 @@ func subjectLoader(fset *token.FileSet, snap *graph.Snapshot, pkg *graph.Package
 		return nil
 	}
 	return func() (typecheck.Subject, bool) {
-		files, _, _ := parseGoFiles(fset, base.GoFiles, reader)
-		testASTs, _, _ := parseGoFiles(fset, tests, reader)
+		files, _ := parseGoFiles(fset, base.GoFiles, reader)
+		testASTs, _ := parseGoFiles(fset, tests, reader)
 		return typecheck.Subject{Path: base.ImportPath, Files: append(files, testASTs...), TestFiles: testASTs}, true
 	}
 }

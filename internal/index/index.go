@@ -7,6 +7,7 @@ import (
 	"log"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -258,6 +259,11 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 	results := newBuildResults(db, o.BatchSize)
 	heap := startHeapSampler(500 * time.Millisecond)
 
+	// Produce every dependency's export data up front, in parallel: the
+	// checks below would otherwise build it one import at a time, and the
+	// server, waiting on this build, can use each blob as soon as it lands.
+	depExp.Prefetch(ctx, dependencyImports(snap))
+
 	var wg sync.WaitGroup
 	for path := range sched.ready {
 		wg.Add(1)
@@ -324,6 +330,32 @@ func nonRootCount(snap *graph.Snapshot) int {
 		}
 	}
 	return n
+}
+
+// dependencyImports returns the dependency packages snap's workspace
+// packages import, from their test files as much as from the rest: the seeds
+// whose closures hold every export data blob a check of the workspace can
+// need.
+func dependencyImports(snap *graph.Snapshot) []string {
+	meta := depcheck.NewGraphMetadataSource(snap)
+	seen := map[string]bool{"unsafe": true}
+	var deps []string
+	for path, pkg := range snap.Packages {
+		if !meta.IsWorkspace(path) {
+			continue
+		}
+		for _, imports := range [][]string{pkg.Imports, pkg.TestImports} {
+			for _, imp := range imports {
+				if seen[imp] || meta.IsWorkspace(imp) {
+					continue
+				}
+				seen[imp] = true
+				deps = append(deps, imp)
+			}
+		}
+	}
+	slices.Sort(deps)
+	return deps
 }
 
 // runBuildJob acquires sem, processes one package via processUnit, releases
