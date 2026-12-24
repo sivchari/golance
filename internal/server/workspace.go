@@ -742,6 +742,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// GetPackage flight already in flight against it deserves the same
 		// run-to-completion guarantee engine's own in-flight Get gets.
 		if old != nil {
+			s.analyzers.reset()
 			old.engine.Retire()
 			old.rootFallback.Retire()
 		}
