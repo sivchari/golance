@@ -310,12 +310,11 @@ func writeUnderlying(b *bytes.Buffer, t types.Type, q types.Qualifier) {
 			return
 		}
 		b.WriteString("interface {\n")
-		for i := range u.NumEmbeddeds() {
-			types.WriteType(b, u.EmbeddedType(i), q)
+		for e := range u.EmbeddedTypes() {
+			types.WriteType(b, e, q)
 			b.WriteByte('\n')
 		}
-		for i := range u.NumExplicitMethods() {
-			m := u.ExplicitMethod(i)
+		for m := range u.ExplicitMethods() {
 			b.WriteString(m.Name())
 			types.WriteSignature(b, m.Signature(), q)
 			b.WriteByte('\n')

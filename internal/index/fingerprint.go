@@ -149,8 +149,7 @@ func writeStruct(b *strings.Builder, t *types.Struct) {
 func writeInterface(b *strings.Builder, t *types.Interface) {
 	b.WriteString("interface{")
 	methods := make([]string, 0, t.NumMethods())
-	for i := range t.NumMethods() {
-		m := t.Method(i)
+	for m := range t.Methods() {
 		var mb strings.Builder
 		if !m.Exported() && m.Pkg() != nil {
 			mb.WriteString(m.Pkg().Path())
@@ -165,9 +164,9 @@ func writeInterface(b *strings.Builder, t *types.Interface) {
 	slices.Sort(methods)
 	b.WriteString(strings.Join(methods, ";"))
 	if !t.IsMethodSet() {
-		for i := range t.NumEmbeddeds() {
+		for e := range t.EmbeddedTypes() {
 			b.WriteByte('|')
-			b.WriteString(types.TypeString(t.EmbeddedType(i), fingerprintQualifier))
+			b.WriteString(types.TypeString(e, fingerprintQualifier))
 		}
 	}
 	b.WriteByte('}')
