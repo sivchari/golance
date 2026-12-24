@@ -109,20 +109,6 @@ func (r contentReader) ReadFile(path string) ([]byte, error) {
 	return text, nil
 }
 
-// buildErrors compiles every package of the module at root, tests included,
-// and returns what the compiler reported. It compiles in a subprocess, which
-// unlike loading the packages here runs without the race detector and reuses
-// the build cache for the dependencies.
-func buildErrors(t *testing.T, root string) []string {
-	t.Helper()
-	cmd := exec.Command("go", "test", "-count=1", "-vet=off", "-run=^$", "./...")
-	cmd.Dir = root
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return []string{string(out)}
-	}
-	return nil
-}
-
 func goRun(t *testing.T, root string) string {
 	t.Helper()
 	cmd := exec.Command("go", "run", "./p")
@@ -200,20 +186,25 @@ func applyChanges(t *testing.T, changes []langfeat.FileChange) {
 	}
 }
 
+// runActionCases runs cases in parallel, then compiles the modules they
+// started from and ended with together.
 func runActionCases(t *testing.T, cases []actionCase) {
 	t.Helper()
+	batch := newBuildBatch(t)
+	// A cleanup runs once every parallel subtest is done.
+	t.Cleanup(func() { batch.check(t) })
 	for i := range cases {
 		tc := &cases[i]
 		t.Run(tc.name, func(t *testing.T) {
 			// Each case has its own module, and most of its time goes to
 			// type-checking the module's dependencies.
 			t.Parallel()
-			runActionCase(t, tc)
+			runActionCase(t, tc, batch)
 		})
 	}
 }
 
-func runActionCase(t *testing.T, tc *actionCase) {
+func runActionCase(t *testing.T, tc *actionCase, batch *buildBatch) {
 	t.Helper()
 	p := prepareActions(t, tc)
 	i := slices.IndexFunc(p.actions, func(a langfeat.Refactoring) bool { return tc.title == "" || a.Title == tc.title })
@@ -230,11 +221,10 @@ func runActionCase(t *testing.T, tc *actionCase) {
 	if tc.run {
 		before = goRun(t, p.root)
 	} else if !tc.broken {
-		if errs := buildErrors(t, p.root); len(errs) > 0 {
-			t.Fatalf("fixture does not build: %v", errs)
-		}
+		batch.add(t, "the fixture of "+tc.name, p.root)
 	}
 	applyAction(t, tc, p.root, p.actions[i])
+	batch.add(t, "the result of "+tc.name, p.root)
 	if tc.run {
 		if after := goRun(t, p.root); after != before {
 			t.Errorf("output changed:\nbefore: %s\nafter: %s", before, after)
@@ -271,20 +261,6 @@ func checkResult(t *testing.T, tc *actionCase, root string) {
 			t.Fatalf("read %s: %v", name, err)
 		}
 		return string(b)
-	}
-	dump := func() string {
-		var b strings.Builder
-		_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-			if err == nil && !d.IsDir() && strings.HasSuffix(path, ".go") {
-				content, _ := os.ReadFile(filepath.Clean(path)) //nolint:gosec // the test reads back its own temporary files
-				b.WriteString("== " + path + "\n" + string(content))
-			}
-			return nil
-		})
-		return b.String()
-	}
-	if errs := buildErrors(t, root); len(errs) > 0 {
-		t.Fatalf("result does not build: %v\n%s", errs, dump())
 	}
 	for name, want := range tc.want {
 		if got := read(name); got != want {

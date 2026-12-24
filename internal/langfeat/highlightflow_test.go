@@ -340,6 +340,7 @@ func describeHighlights(text string, hs []langfeat.Highlight) []string {
 func TestDocumentHighlight_Flow(t *testing.T) {
 	for _, tc := range highlightCases() {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			src, offset, end, ok := unmark(tc.src)
 			if !ok || end != offset {
 				t.Fatal("a highlight case takes a cursor marker")
@@ -416,6 +417,7 @@ func TestDocumentHighlight_GoplsParity(t *testing.T) {
 	}
 	for _, tc := range highlightCases() {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			src, offset, _, _ := unmark(tc.src)
 			root := writeModule(t, map[string]string{"p/p.go": src})
 			path := filepath.Join(root, "p", "p.go")

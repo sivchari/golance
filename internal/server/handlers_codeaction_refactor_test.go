@@ -179,7 +179,8 @@ func applyWorkspaceEdit(t *testing.T, root string, edit *protocol.WorkspaceEdit)
 		}
 		applyFileEdits(t, doc.TextDocument.URI.FsPath(), edits)
 	}
-	cmd := exec.Command("go", "test", "-count=1", "-vet=off", "-run=^$", "./...")
+	// Compiling, test files included, is all it takes; nothing is linked.
+	cmd := exec.Command("go", "list", "-export", "-test", "./...")
 	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Errorf("result does not build: %v\n%s", err, out)
