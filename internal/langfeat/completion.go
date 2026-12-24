@@ -246,6 +246,28 @@ func UnimportedMemberItems(file string, text []byte, prefix string, candidate Un
 	return filterAndRankBase(items, prefix, rankUnimported, rankUnimportedFuzzy)
 }
 
+// SnippetUnimportedCalls turns the function items of UnimportedMemberItems
+// for pkg into call snippets, the way an imported package's functions are
+// completed, where opts and the text after the cursor allow it.
+func SnippetUnimportedCalls(items []CompletionItem, pkg *types.Package, text []byte, offset int, opts CompletionOptions) {
+	if !opts.Snippets {
+		return
+	}
+	c := &completer{pkg: pkg, text: text, identEnd: scanIdentForward(text, offset), opts: opts}
+	if c.followedByParen() {
+		return
+	}
+	c.imports = map[string]string{}
+	for i := range items {
+		if fn, ok := pkg.Scope().Lookup(items[i].Label).(*types.Func); ok {
+			// The signature is written from outside pkg.
+			c.pkg = nil
+			items[i].InsertText, items[i].Snippet = c.callSnippet(&candidate{obj: fn}, fn.Name()), true
+			c.pkg = pkg
+		}
+	}
+}
+
 // enclosingSelector returns the nearest *ast.SelectorExpr in path, or nil
 // if path contains none.
 func enclosingSelector(path []ast.Node) *ast.SelectorExpr {

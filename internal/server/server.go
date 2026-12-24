@@ -158,6 +158,9 @@ type Server struct {
 	// hints above).
 	codeLenses atomic.Pointer[map[codeLensSource]bool]
 
+	completionClient atomic.Pointer[completionClient] // nil until "initialize"
+	completions      completionCache
+
 	// depProviderMu guards depProviderKey/depProviderSrc/depProviderVal/
 	// depExportProviderVal/depExportsVal — the server-lifetime depcheck.
 	// Provider(s) and depexport.Cache pair setWorkspace installs into each

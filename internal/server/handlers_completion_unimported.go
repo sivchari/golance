@@ -111,6 +111,7 @@ func (s *Server) unimportedMemberItems(ws *workspace, cf checkedFileResult, uctx
 		}
 		candidate := langfeat.UnimportedPackageCandidate{Name: uctx.Selector, ImportPath: path}
 		if items := langfeat.UnimportedMemberItems(cf.path, cf.text, uctx.Prefix, candidate, pkg); len(items) > 0 {
+			langfeat.SnippetUnimportedCalls(items, pkg, cf.text, cf.offset, s.completionSnippetOptions())
 			return items
 		}
 	}

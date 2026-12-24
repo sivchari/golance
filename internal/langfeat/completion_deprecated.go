@@ -7,10 +7,61 @@ import (
 	"strings"
 )
 
-// DeprecatedPositions returns the positions of the names declared in files
-// whose documentation has a "Deprecated:" paragraph.
-func DeprecatedPositions(files []*ast.File) map[token.Pos]bool {
-	return deprecatedPositions(files)
+// DeprecatedNames returns the names f declares whose documentation has a
+// "Deprecated:" paragraph, a method named "Type.Method".
+func DeprecatedNames(f *ast.File) map[string]bool {
+	out := map[string]bool{}
+	for _, decl := range f.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if !isDeprecatedDoc(d.Doc) {
+				continue
+			}
+			name := d.Name.Name
+			if d.Recv != nil && len(d.Recv.List) == 1 {
+				name = receiverName(d.Recv.List[0].Type) + "." + name
+			}
+			out[name] = true
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				deprecatedSpec(d, spec, out)
+			}
+		}
+	}
+	return out
+}
+
+func deprecatedSpec(d *ast.GenDecl, spec ast.Spec, out map[string]bool) {
+	switch s := spec.(type) {
+	case *ast.TypeSpec:
+		if isDeprecatedDoc(d.Doc) || isDeprecatedDoc(s.Doc) {
+			out[s.Name.Name] = true
+		}
+	case *ast.ValueSpec:
+		if isDeprecatedDoc(d.Doc) || isDeprecatedDoc(s.Doc) {
+			for _, name := range s.Names {
+				out[name.Name] = true
+			}
+		}
+	}
+}
+
+// receiverName returns the type name of a method receiver expression.
+func receiverName(e ast.Expr) string {
+	for {
+		switch x := e.(type) {
+		case *ast.StarExpr:
+			e = x.X
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.IndexListExpr:
+			e = x.X
+		case *ast.Ident:
+			return x.Name
+		default:
+			return ""
+		}
+	}
 }
 
 func deprecatedPositions(files []*ast.File) map[token.Pos]bool {
