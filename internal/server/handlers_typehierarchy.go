@@ -37,7 +37,7 @@ func (s *Server) handlePrepareTypeHierarchy(ctx context.Context, params json.Raw
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
+	cf := s.identifierAt(ctx, p.TextDocument.URI, p.Position)
 	if !cf.ok {
 		return []protocol.TypeHierarchyItem(nil), nil
 	}

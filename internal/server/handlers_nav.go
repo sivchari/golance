@@ -56,7 +56,7 @@ func (s *Server) handleTypeDefinition(ctx context.Context, params json.RawMessag
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
+	cf := s.identifierAt(ctx, p.TextDocument.URI, p.Position)
 	if !cf.ok {
 		return protocol.LocationSlice(nil), nil
 	}
@@ -215,7 +215,7 @@ func (s *Server) handleDocumentHighlight(ctx context.Context, params json.RawMes
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
+	cf := s.identifierAt(ctx, p.TextDocument.URI, p.Position)
 	if !cf.ok {
 		return []protocol.DocumentHighlight{}, nil
 	}
@@ -249,7 +249,7 @@ func (s *Server) handlePrepareRename(ctx context.Context, params json.RawMessage
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
+	cf := s.identifierAt(ctx, p.TextDocument.URI, p.Position)
 	if !cf.ok {
 		return nil, nil
 	}

@@ -44,7 +44,7 @@ import (
 // query position) and handleOutgoingCalls (from the item's own declaring
 // position, re-resolving what prepare/incoming already found) share this.
 func (s *Server) callHierarchyTarget(ctx context.Context, u uri.URI, pos protocol.Position) (checkedFileResult, *types.Func, bool) {
-	cf := s.checkedFile(ctx, u, pos)
+	cf := s.identifierAt(ctx, u, pos)
 	if !cf.ok {
 		return cf, nil, false
 	}
