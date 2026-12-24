@@ -45,6 +45,34 @@ func TestAnalyze_UnusedDeclarationFixes(t *testing.T) {
 			fixed:   "package m\n\nvar V int\n",
 		},
 		{
+			name: "the blank line between groups of imports stays",
+			src: "package m\n\nimport (\n\t\"strings\"\n\t\"time\"\n\n\t\"math\"\n)\n\n" +
+				"var d = time.Second\n\nvar V = strings.ToUpper\n\nvar W = math.Pi\n",
+			flagged: `"d"`,
+			fixed:   "package m\n\nimport (\n\t\"strings\"\n\n\t\"math\"\n)\n\nvar V = strings.ToUpper\n\nvar W = math.Pi\n",
+		},
+		{
+			name: "a whole group of imports goes with its separator",
+			src: "package m\n\nimport (\n\t\"strings\"\n\t\"time\"\n\n\t\"math\"\n)\n\n" +
+				"func f() { _, _ = time.Second, strings.ToUpper }\n\nvar W = math.Pi\n",
+			flagged: `"f"`,
+			fixed:   "package m\n\nimport (\n\t\"math\"\n)\n\nvar W = math.Pi\n",
+		},
+		{
+			name: "a middle group of imports leaves one blank line",
+			src: "package m\n\nimport (\n\t\"math\"\n\n\t\"strings\"\n\t\"time\"\n\n\t\"unicode\"\n)\n\n" +
+				"func f() { _, _ = time.Second, strings.ToUpper }\n\nvar W, X = math.Pi, unicode.MaxRune\n",
+			flagged: `"f"`,
+			fixed:   "package m\n\nimport (\n\t\"math\"\n\n\t\"unicode\"\n)\n\nvar W, X = math.Pi, unicode.MaxRune\n",
+		},
+		{
+			name: "the end of one group of imports and the start of the next",
+			src: "package m\n\nimport (\n\t\"math\"\n\t\"time\"\n\n\t\"strings\"\n\t\"unicode\"\n)\n\n" +
+				"func f() { _, _ = time.Second, strings.ToUpper }\n\nvar W, X = math.Pi, unicode.MaxRune\n",
+			flagged: `"f"`,
+			fixed:   "package m\n\nimport (\n\t\"math\"\n\n\t\"unicode\"\n)\n\nvar W, X = math.Pi, unicode.MaxRune\n",
+		},
+		{
 			name:    "the doc comment and the trailing one",
 			src:     "package m\n\nvar (\n\t// v is dead.\n\tv = 1 // really\n\tW = 2\n)\n",
 			flagged: `"v"`,

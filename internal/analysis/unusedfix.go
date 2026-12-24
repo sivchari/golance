@@ -33,40 +33,68 @@ func deletion(pass *goanalysis.Pass, file *ast.File, cuts ...cut) (edits []goana
 	}
 	cuts = append(cuts, orphanedImportCuts(pass, file, cuts)...)
 
-	type span struct{ from, to int }
 	spans := make([]span, 0, len(cuts))
 	for _, c := range cuts {
-		s := span{tf.Offset(c.from), tf.Offset(c.to)}
+		sp := span{from: tf.Offset(c.from), to: tf.Offset(c.to), whole: c.whole}
 		if c.whole {
 			var alone bool
-			if s.from, s.to, alone = wholeLines(text, s.from, s.to); !alone {
+			if sp.from, sp.to, alone = wholeLines(text, sp.from, sp.to); !alone {
 				return nil, false
 			}
 		}
-		spans = append(spans, s)
+		spans = append(spans, sp)
 	}
-	slices.SortFunc(spans, func(a, b span) int { return cmp.Compare(a.from, b.from) })
-	merged := spans[:1]
-	for _, s := range spans[1:] {
-		if last := &merged[len(merged)-1]; s.from <= last.to {
-			last.to = max(last.to, s.to)
-		} else {
-			merged = append(merged, s)
+	for _, sp := range joinSpans(text, spans) {
+		if sp.whole {
+			sp = tidy(text, sp)
 		}
-	}
-	for _, s := range merged {
-		// A blank line must not be left before the end of the file or of a
-		// group.
-		if rest := bytes.TrimLeft(text[s.to:], " \t"); s.to == len(text) || len(rest) > 0 && rest[0] == ')' {
-			s.from = withoutBlankLines(text, s.from)
-		}
-		edits = append(edits, goanalysis.TextEdit{Pos: tf.Pos(s.from), End: tf.Pos(s.to)})
+		edits = append(edits, goanalysis.TextEdit{Pos: tf.Pos(sp.from), End: tf.Pos(sp.to)})
 	}
 	return edits, true
 }
 
-// wholeLines widens [from, to) to the lines it is on and the blank lines
-// after them, reporting whether nothing else is on those lines.
+// span is the bytes [from, to) of a cut, in whole lines if whole.
+type span struct {
+	from, to int
+	whole    bool
+}
+
+// joinSpans orders spans and makes one of those that touch, or that only
+// blank lines part where nothing has to stay separated from what follows.
+func joinSpans(text []byte, spans []span) []span {
+	slices.SortFunc(spans, func(a, b span) int { return cmp.Compare(a.from, b.from) })
+	out := spans[:1]
+	for _, s := range spans[1:] {
+		last := &out[len(out)-1]
+		reach := last.to
+		if last.whole && s.whole && separated(text, last.from) {
+			reach = afterBlankLines(text, reach)
+		}
+		if s.from <= reach {
+			last.to = max(last.to, s.to)
+		} else {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// tidy widens a deletion of lines over the blank lines that would be left
+// doubled, at the end of the file or before the end of a group.
+func tidy(text []byte, s span) span {
+	// Where what precedes already separates, the blank lines after go too;
+	// elsewhere they still separate what surrounds the deletion.
+	if separated(text, s.from) {
+		s.to = afterBlankLines(text, s.to)
+	}
+	if rest := bytes.TrimLeft(text[s.to:], " \t"); s.to == len(text) || len(rest) > 0 && rest[0] == ')' {
+		s.from = withoutBlankLines(text, s.from)
+	}
+	return s
+}
+
+// wholeLines widens [from, to) to the lines it is on, reporting whether
+// nothing else is on them.
 func wholeLines(text []byte, from, to int) (start, end int, alone bool) {
 	start = bytes.LastIndexByte(text[:from], '\n') + 1
 	if len(bytes.TrimSpace(text[start:from])) != 0 {
@@ -76,14 +104,31 @@ func wholeLines(text []byte, from, to int) (start, end int, alone bool) {
 	if !alone {
 		return from, to, false
 	}
-	for end < len(text) {
-		next, blank := blankLine(text, end)
+	return start, end, true
+}
+
+// afterBlankLines returns where the first line with something on it starts at
+// or after from, the start of a line.
+func afterBlankLines(text []byte, from int) int {
+	for from < len(text) {
+		next, blank := blankLine(text, from)
 		if !blank {
 			break
 		}
-		end = next
+		from = next
 	}
-	return start, end, true
+	return from
+}
+
+// separated reports whether what precedes the line starting at start already
+// separates it from the code above: nothing, a blank line or the opening of a
+// group.
+func separated(text []byte, start int) bool {
+	if start == 0 {
+		return true
+	}
+	previous := bytes.TrimSpace(text[bytes.LastIndexByte(text[:start-1], '\n')+1 : start])
+	return len(previous) == 0 || previous[len(previous)-1] == '('
 }
 
 // blankLine reports whether nothing but space remains on the line at from,
