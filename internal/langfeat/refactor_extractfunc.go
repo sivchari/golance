@@ -205,6 +205,9 @@ func (c *actionContext) planExtract(sel *selection, method bool) (*extractPlan, 
 	if method && sel.decl.Recv == nil {
 		return nil, unsafef("not inside a method")
 	}
+	if method && plan.recv == nil {
+		return nil, unsafef("the method's receiver has no name")
+	}
 
 	order, uses, err := c.variableUses(sel)
 	if err != nil {
@@ -227,6 +230,10 @@ func (c *actionContext) planExtract(sel *selection, method bool) (*extractPlan, 
 		return nil, err
 	}
 	if err := c.checkLocalNames(plan); err != nil {
+		return nil, err
+	}
+	// Every type must be nameable, or applying would fail.
+	if _, err := plan.signature(c.imports()); err != nil {
 		return nil, err
 	}
 	return plan, nil
@@ -931,9 +938,6 @@ func (c *actionContext) applyExtract(plan *extractPlan) ([]FileChange, error) {
 	decl.WriteString("\n\nfunc ")
 	callee := name
 	if plan.method {
-		if plan.recv == nil {
-			return nil, unsafef("the method's receiver has no name")
-		}
 		decl.WriteString(c.slice(sel.decl.Recv.Pos(), sel.decl.Recv.End()) + " " + name)
 		callee = plan.recv.Name() + "." + name
 	} else {
@@ -1036,13 +1040,15 @@ func (c *actionContext) extractedBody(plan *extractPlan, imports *importSet, fla
 	}
 	var edits []Edit
 	if flag {
+		// Insert after what is there: reindenting applies edits line by line,
+		// and a return may span several.
+		extra := strings.Join(append(slices.Clone(zeroOuts), "true"), ", ")
 		for _, r := range plan.returns {
-			var values []string
-			for _, res := range r.Results {
-				values = append(values, c.src(res))
+			at, sep := r.Return+token.Pos(len("return")), " "
+			if n := len(r.Results); n > 0 {
+				at, sep = r.Results[n-1].End(), ", "
 			}
-			values = append(append(values, zeroOuts...), "true")
-			edits = append(edits, c.edit(r.Pos(), r.End(), "return "+strings.Join(values, ", ")))
+			edits = append(edits, c.edit(at, at, sep+extra))
 		}
 	}
 	text := c.reindent(sel.from, sel.to, "\t", edits)

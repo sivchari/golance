@@ -87,6 +87,11 @@ func TestRefactorings_ExtractVariable(t *testing.T) {
 func TestRefactorings_ExtractFunction(t *testing.T) {
 	runActionCases(t, []actionCase{
 		{
+			name: "returns spanning lines are rewritten", run: true,
+			kind: langfeat.KindExtractFunction, title: "Extract function",
+			files: program("type T struct{ a, b int }\n\nfunc f(n int) (T, error) {\n\t⟪if n > 0 {\n\t\treturn T{\n\t\t\ta: n,\n\t\t\tb: n,\n\t\t}, nil\n\t}⟫\n\treturn T{}, nil\n}\n\nfunc main() {\n\tfmt.Println(f(1))\n\tfmt.Println(f(0))\n}\n"),
+		},
+		{
 			name: "a type declared in the function cannot leave it",
 			kind: langfeat.KindExtractFunction, absent: true,
 			files: one("package p\n\nfunc f() int {\n\ttype pair struct{ a int }\n\tv := pair{a: 1}\n\t⟪n := v.a + 1⟫\n\treturn n\n}\n"),
