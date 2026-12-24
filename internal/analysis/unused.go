@@ -211,25 +211,6 @@ func usedFuncs(pass *goanalysis.Pass) map[*types.Func]bool {
 	return used
 }
 
-// deletionRange returns the source to delete to remove n: its doc comment,
-// itself and the blank space after it.
-func deletionRange(pass *goanalysis.Pass, n ast.Node, doc *ast.CommentGroup) (from, to token.Pos) {
-	from, to = n.Pos(), n.End()
-	if doc != nil {
-		from = doc.Pos()
-	}
-	tf := pass.Fset.File(n.Pos())
-	content, err := pass.ReadFile(tf.Name())
-	if err != nil {
-		return from, to
-	}
-	end := tf.Offset(to)
-	for end < len(content) && strings.IndexByte(" \t\r\n", content[end]) >= 0 {
-		end++
-	}
-	return from, tf.Pos(end)
-}
-
 func funcKind(fn *ast.FuncDecl) string {
 	if fn.Recv != nil {
 		return "method"
@@ -237,18 +218,18 @@ func funcKind(fn *ast.FuncDecl) string {
 	return "function"
 }
 
-// reportUnused flags the declaration of name, offering its deletion if from
-// is valid.
-func reportUnused(pass *goanalysis.Pass, kind string, name *ast.Ident, from, to token.Pos) {
+// reportUnused flags the declaration of name, offering edits as its deletion
+// unless there are none.
+func reportUnused(pass *goanalysis.Pass, kind string, name *ast.Ident, edits []goanalysis.TextEdit) {
 	d := goanalysis.Diagnostic{
 		Pos:     name.Pos(),
 		End:     name.End(),
 		Message: fmt.Sprintf("%s %q is unused", kind, name.Name),
 	}
-	if from.IsValid() {
+	if len(edits) > 0 {
 		d.SuggestedFixes = []goanalysis.SuggestedFix{{
 			Message:   fmt.Sprintf("Delete %s %q", kind, name.Name),
-			TextEdits: []goanalysis.TextEdit{{Pos: from, End: to}},
+			TextEdits: edits,
 		}}
 	}
 	pass.Report(d)
@@ -337,29 +318,6 @@ func hasEffects(info *types.Info, values []ast.Expr) bool {
 	return found
 }
 
-// specRemoval returns the source deleting spec takes, or invalid positions if
-// it cannot be deleted without changing anything else.
-func specRemoval(pass *goanalysis.Pass, decl *ast.GenDecl, spec ast.Spec) (from, to token.Pos) {
-	var doc *ast.CommentGroup
-	switch s := spec.(type) {
-	case *ast.TypeSpec:
-		doc = s.Doc
-	case *ast.ValueSpec:
-		if len(s.Names) != 1 || hasEffects(pass.TypesInfo, s.Values) {
-			return token.NoPos, token.NoPos
-		}
-		doc = s.Doc
-	}
-	switch {
-	case len(decl.Specs) == 1:
-		return deletionRange(pass, decl, decl.Doc)
-	// A constant may repeat the expression of the one before it.
-	case decl.Tok == token.CONST:
-		return token.NoPos, token.NoPos
-	}
-	return deletionRange(pass, spec, doc)
-}
-
 // declaredNames returns the names spec declares.
 func declaredNames(spec ast.Spec) []*ast.Ident {
 	switch s := spec.(type) {
@@ -371,22 +329,85 @@ func declaredNames(spec ast.Spec) []*ast.Ident {
 	return nil
 }
 
+// packageDecls is what deciding about a package's declarations takes.
+type packageDecls struct {
+	funcDecls
+	// used holds the objects referred to from outside their own declaration,
+	// receivers those methods are declared on.
+	used, receivers map[types.Object]bool
+}
+
+// removable reports whether nothing needs the declaration of name.
+func (d *packageDecls) removable(pass *goanalysis.Pass, name *ast.Ident) bool {
+	obj := pass.TypesInfo.Defs[name]
+	return obj != nil && !name.IsExported() && name.Name != "_" && !d.used[obj] && !d.externalNames[name.Name]
+}
+
 // reportUnusedSpecs flags the constants, variables and types of decl that
 // nothing refers to.
-func reportUnusedSpecs(pass *goanalysis.Pass, decls funcDecls, used map[types.Object]bool, decl *ast.GenDecl) {
-	if decl.Tok == token.IMPORT || (decl.Tok == token.CONST && usesIota(pass.TypesInfo, decl)) {
+func reportUnusedSpecs(pass *goanalysis.Pass, decls *packageDecls, file *ast.File, decl *ast.GenDecl) {
+	if decl.Tok == token.IMPORT {
+		return
+	}
+	if decl.Tok == token.CONST && usesIota(pass.TypesInfo, decl) {
+		reportUnusedNumbering(pass, decls, file, decl)
 		return
 	}
 	for _, spec := range decl.Specs {
-		for _, name := range declaredNames(spec) {
-			obj := pass.TypesInfo.Defs[name]
-			if obj == nil || name.IsExported() || name.Name == "_" || used[obj] || decls.externalNames[name.Name] {
+		for i, name := range declaredNames(spec) {
+			if !decls.removable(pass, name) {
 				continue
 			}
-			from, to := specRemoval(pass, decl, spec)
-			reportUnused(pass, decl.Tok.String(), name, from, to)
+			var edits []goanalysis.TextEdit
+			var ok bool
+			switch s := spec.(type) {
+			case *ast.TypeSpec:
+				// Its methods would be left without a receiver type.
+				if !decls.receivers[pass.TypesInfo.Defs[name]] {
+					edits, ok = deletion(pass, file, specCut(decl, s))
+				}
+			case *ast.ValueSpec:
+				edits, ok = valueEdits(pass, file, decl, s, i)
+			}
+			if !ok {
+				edits = nil
+			}
+			reportUnused(pass, decl.Tok.String(), name, edits)
 		}
 	}
+}
+
+// reportUnusedNumbering flags a block of numbered constants as a whole, if
+// nothing outside it uses any: deleting one would renumber the rest.
+func reportUnusedNumbering(pass *goanalysis.Pass, decls *packageDecls, file *ast.File, decl *ast.GenDecl) {
+	outside := make(map[types.Object]bool)
+	for _, f := range pass.Files {
+		for _, other := range f.Decls {
+			if other != ast.Decl(decl) {
+				collectUses(pass.TypesInfo, other, nil, outside)
+			}
+		}
+	}
+	declares := false
+	for _, spec := range decl.Specs {
+		for _, name := range declaredNames(spec) {
+			if name.Name == "_" {
+				continue
+			}
+			if name.IsExported() || outside[pass.TypesInfo.Defs[name]] || decls.externalNames[name.Name] {
+				return
+			}
+			declares = true
+		}
+	}
+	if !declares {
+		return
+	}
+	d := goanalysis.Diagnostic{Pos: decl.Pos(), End: decl.End(), Message: "all values in this set of constants are unused"}
+	if edits, ok := deletion(pass, file, wholeCut(decl, decl.Doc, nil)); ok {
+		d.SuggestedFixes = []goanalysis.SuggestedFix{{Message: "Delete the constants declaration", TextEdits: edits}}
+	}
+	pass.Report(d)
 }
 
 func runUnusedFunc(pass *goanalysis.Pass) (any, error) {
@@ -394,8 +415,7 @@ func runUnusedFunc(pass *goanalysis.Pass) (any, error) {
 	if slices.ContainsFunc(pass.OtherFiles, func(f string) bool { return strings.EqualFold(filepath.Ext(f), ".s") }) {
 		return nil, nil
 	}
-	decls := collectFuncDecls(pass)
-	used := usedOutside(pass)
+	decls := &packageDecls{funcDecls: collectFuncDecls(pass), used: usedOutside(pass), receivers: receiverTypes(pass)}
 	usedByOthers := usedFuncs(pass)
 
 	for _, f := range pass.Files {
@@ -405,14 +425,17 @@ func runUnusedFunc(pass *goanalysis.Pass) (any, error) {
 		for _, decl := range f.Decls {
 			switch decl := decl.(type) {
 			case *ast.GenDecl:
-				reportUnusedSpecs(pass, decls, used, decl)
+				reportUnusedSpecs(pass, decls, f, decl)
 			case *ast.FuncDecl:
 				obj := decls.candidate(pass, decl)
 				if obj == nil || usedByOthers[obj] {
 					continue
 				}
-				from, to := deletionRange(pass, decl, decl.Doc)
-				reportUnused(pass, funcKind(decl), decl.Name, from, to)
+				edits, ok := deletion(pass, f, wholeCut(decl, decl.Doc, nil))
+				if !ok {
+					edits = nil
+				}
+				reportUnused(pass, funcKind(decl), decl.Name, edits)
 			}
 		}
 	}
