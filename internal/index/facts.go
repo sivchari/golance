@@ -380,6 +380,14 @@ func symbolID(obj types.Object, enc *objectpath.Encoder, fset *token.FileSet) st
 	return store.BuildSymbolID(pkgPath, fmt.Sprintf("%s:%d:%d", pos.Filename, pos.Line, pos.Column))
 }
 
+// ObjectSymbolID returns the SymbolID the facts index records for obj, which
+// must belong to a package: the identity under which a reference to it from
+// any package is posted. fset resolves the position of an object that
+// objectpath cannot name.
+func ObjectSymbolID(obj types.Object, fset *token.FileSet) string {
+	return symbolID(obj, new(objectpath.Encoder), fset)
+}
+
 // classify maps a types.Object to its store Kind byte plus flags.
 func classify(obj types.Object) (kind, flags uint8) {
 	if obj.Exported() {

@@ -21,6 +21,7 @@ import (
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
 	"github.com/sivchari/golance/internal/depexport"
+	"github.com/sivchari/golance/internal/depindex"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/overlay"
@@ -181,6 +182,9 @@ type Server struct {
 	// it, never independently — see ensureDepProvider), backed by
 	// depExportCAS below for cross-session persistence.
 	depExportsVal *depexport.Cache
+	// depMethodSetsVal indexes the method sets of the same dependency set,
+	// for implementation queries; built on the first one.
+	depMethodSetsVal *depindex.Lazy
 	// depExportCAS is the machine-global, content-addressed store
 	// internal/depexport persists checked non-root dependency export data
 	// into (see its own package doc): unlike depProviderVal, this is opened

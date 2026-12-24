@@ -75,6 +75,11 @@ type Resolver struct {
 
 	units *unitCache
 
+	// deps and methodSets reach the packages the facts index does not cover;
+	// either may be nil (see WithDependencies and WithMethodSets).
+	deps       Dependencies
+	methodSets MethodSets
+
 	// implementingTypesMemo/embeddingInterfacesMemo/implementedInterfacesMemo/
 	// interfacesSatisfiedByMethodMemo memoize Implementation/References' own
 	// candidate-confirmation loops (see implementation.go's wrappers around

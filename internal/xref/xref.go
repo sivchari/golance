@@ -83,6 +83,10 @@ func (r *Resolver) Definition(ctx context.Context, file string, line, col int) (
 //     through an interface-typed value resolves to the interface method's
 //     own SymbolID, not the concrete method's.
 //
+// A symbol declared in a dependency, which needs WithDependencies, is
+// searched as gopls searches it: its declaration, the uses in its own
+// package and those in the workspace, not those in other dependencies.
+//
 // Either way, exact-SymbolID matching alone would otherwise miss every such
 // call site, even though it is exactly the kind of call gopls's own
 // References treats as a reference to "the same" method. The concrete ->
@@ -101,12 +105,12 @@ func (r *Resolver) References(ctx context.Context, file string, line, col int, i
 		return nil, err
 	}
 	enterPhase(ctx, "resolve")
-	target, err := r.resolveAt(ctx, file, l, c)
+	target, dep, err := r.resolveWithDependency(ctx, file, l, c, true)
 	if err != nil {
 		return nil, err
 	}
-	if field, ok := r.fieldDefinedAt(ctx, file, l, c); ok {
-		target = field
+	if dep != nil {
+		return r.dependencyReferences(ctx, target, dep, includeDecl)
 	}
 
 	wanted := []resolvedSymbol{target}

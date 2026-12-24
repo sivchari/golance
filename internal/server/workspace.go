@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -20,8 +21,10 @@ import (
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
 	"github.com/sivchari/golance/internal/depexport"
+	"github.com/sivchari/golance/internal/depindex"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/typecheck"
+	"github.com/sivchari/golance/internal/xref"
 )
 
 // maxDepCacheBytes bounds depCache's decode cache, measured by
@@ -441,10 +444,20 @@ func (s *Server) ensureDepProvider(snap *graph.Snapshot) (navProvider, exportPro
 		// importer that reaches it again". depExportProviderVal deliberately
 		// never gets this call — see this method's own doc.
 		s.depProviderVal.SetExportSource(s.depExportsVal)
+		s.depMethodSetsVal = depindex.NewLazy(snap, os.ReadFile)
 		s.depProviderKey = key
 	}
 	s.depProviderSrc.retarget(snap)
 	return s.depProviderVal, s.depExportProviderVal, s.depExportsVal
+}
+
+// dependencyOptions makes a Resolver over snap answer about dependencies
+// too, from the same per-dependency-set state navigation uses.
+func (s *Server) dependencyOptions(snap *graph.Snapshot) []xref.Option {
+	provider, _, _ := s.ensureDepProvider(snap)
+	s.depProviderMu.Lock()
+	defer s.depProviderMu.Unlock()
+	return []xref.Option{xref.WithDependencies(provider), xref.WithMethodSets(s.depMethodSetsVal)}
 }
 
 // resolvedIndexJobs returns s.opts.IndexJobs, defaulted exactly like

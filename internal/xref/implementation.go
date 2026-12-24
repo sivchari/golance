@@ -22,16 +22,33 @@ import (
 // relationship (see implementationOfMethod). All directions use a sound
 // name-based first pass over the method index followed by a
 // types.Implements confirmation against export data (see package doc).
+//
+// With WithDependencies the queried symbol may be a dependency's, and with
+// WithMethodSets the result includes the dependencies' types, both as gopls
+// does: every package of the import graph is searched.
 func (r *Resolver) Implementation(ctx context.Context, file string, line, col int) ([]Location, error) {
 	ctx = r.pinExportCache(ctx)
 	l, c, err := toUint32Pos(line, col)
 	if err != nil {
 		return nil, err
 	}
-	target, err := r.resolveAt(ctx, file, l, c)
+	target, dep, err := r.resolveWithDependency(ctx, file, l, c, false)
 	if err != nil {
 		return nil, err
 	}
+	if dep != nil {
+		return r.dependencyImplementationsOf(ctx, dep)
+	}
+	locs, err := r.workspaceImplementationsOf(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	return r.addDependencyMatches(ctx, target, locs)
+}
+
+// workspaceImplementationsOf is Implementation's result among the workspace's
+// own packages, for a symbol one of them declares.
+func (r *Resolver) workspaceImplementationsOf(ctx context.Context, target resolvedSymbol) ([]Location, error) {
 	pkgPath, ok := r.pkgPathByHash[target.PkgHash]
 	if !ok {
 		return nil, fmt.Errorf("xref: unknown defining package for hash %d", target.PkgHash)

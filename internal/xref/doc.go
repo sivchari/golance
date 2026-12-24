@@ -20,6 +20,11 @@
 // reverse-dependency closure a naive implementation would otherwise have to
 // walk and read in full).
 //
+// The facts index covers the workspace's packages alone. A symbol a
+// dependency declares is resolved by type-checking that package from source
+// (see WithDependencies), and Implementation reaches the dependencies' types
+// through internal/depindex (see WithMethodSets). TypeHierarchy does neither.
+//
 // Implementation, References, and TypeHierarchy's Supertypes/Subtypes all
 // resolve candidates in two passes: a name-based first pass over
 // [internal/store.DB.LookupMethod] that is sound (never omits a real
