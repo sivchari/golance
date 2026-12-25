@@ -75,6 +75,40 @@ and listed in the log.
 
 ## Development
 
+### Comparing with gopls
+
+```sh
+make bench-gopls CORPUS=/path/to/module
+```
+
+[`internal/bench/goplsbench`](internal/bench/goplsbench) drives gopls and a
+golance built from this tree through the same scenario, one server at a time,
+first with an empty home directory (cold) and then with the one that run left
+behind (warm). It prints latencies, memory and the differences between the two
+servers' answers, and writes everything to `bin/bench-gopls.json`. Variables:
+`GOPLS`, `GOLANCE` (server binaries), `POSITIONS`, `SEED`, `BENCH_OUT` and
+`BENCH_FLAGS`.
+
+```sh
+# Exit non-zero if golance is worse than gopls on any metric.
+make bench-gopls CORPUS=/path/to/module BENCH_FLAGS=-check
+# Report on saved results again, without measuring.
+go run ./internal/bench/goplsbench -compare bin/bench-gopls.json
+```
+
+- Run it on an otherwise idle machine. Cold means empty gopls and golance
+  caches; `GOCACHE`, `GOPATH` and `GOMODCACHE` are your own.
+- The corpus is never written: edits are only sent to the server.
+- Startup times are measured from opening a file that holds a type error until
+  the first hover, that error's diagnostic and the first references arrive;
+  `first_edit_clear` is how long the diagnostic then takes to go away.
+  Requests that time out or fail are counted apart from the latencies.
+- The first request in each package is reported on its own row, and the
+  method that goes first rotates.
+- `-check` compares p50, p95, timeouts, errors, memory and answers, not the
+  maximum latency. `goplsbench -h` lists the tolerances. Answers that differ
+  from gopls count against golance even where gopls is the one that is wrong.
+
 ### Linting
 
 CI runs `golangci-lint run ./...` via [`.github/workflows/lint.yaml`](.github/workflows/lint.yaml)
