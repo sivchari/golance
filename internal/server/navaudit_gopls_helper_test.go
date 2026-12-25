@@ -530,6 +530,7 @@ func closeSharedGopls() {
 func TestMain(m *testing.M) {
 	code := m.Run()
 	closeSharedGopls()
+	removeSharedDepCAS()
 	os.Exit(code)
 }
 

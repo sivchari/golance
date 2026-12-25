@@ -9,6 +9,8 @@ import (
 	"math"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.etcd.io/bbolt"
@@ -35,9 +37,10 @@ var (
 	bucketSymStr             = []byte("symstr")          // symbolIDHash original SymbolID string -> nil (see symStrKey)
 	bucketRefPostings        = []byte("refposting")      // (targetPkgHash, targetIDHash, srcPkgHash) -> []PostingLocation (see PostingsFor)
 	bucketRefPostingManifest = []byte("refpostmanifest") // srcPkgHash -> [](targetPkgHash, targetIDHash), for exact incremental delete (see applyPostings)
+	bucketReport             = []byte("report")          // pkgPathHash -> UnitEntry.Report, only for packages that have one
 )
 
-var allBuckets = [][]byte{bucketUnit, bucketMeta, bucketName, bucketMethod, bucketSymStr, bucketRefPostings, bucketRefPostingManifest}
+var allBuckets = [][]byte{bucketUnit, bucketMeta, bucketName, bucketMethod, bucketSymStr, bucketRefPostings, bucketRefPostingManifest, bucketReport}
 
 // buildFingerprintKey is a reserved bucketMeta key for the whole
 // database's build fingerprint (see PutBuildFingerprint).
@@ -56,6 +59,9 @@ var buildFingerprintKey = []byte("\x00golance:fingerprint")
 // the same build that wrote this database — see casDir's doc in
 // internal/server). A decode-error check alone cannot catch that; this
 // version marker can.
+//
+// Bumped to 5 for the report bucket: a database written before it records
+// nothing wrong with any package until each is checked again.
 //
 // Bumped to 4 for one key per entry in the name/method/symstr buckets (see
 // nameKey): each bucket used to hold one list value per name or hash, and a
@@ -80,7 +86,7 @@ var buildFingerprintKey = []byte("\x00golance:fingerprint")
 // internal/index's factsSchemaVersion for the matching CAS-side key bump
 // (this field alone does not force a rebuild of the [CAS] blobs a discarded
 // database's fresh Open would otherwise point right back at).
-const schemaVersion uint16 = 4
+const schemaVersion uint16 = 5
 
 // schemaVersionKey is a reserved bucketMeta key recording the schemaVersion
 // the database's buckets were last (re)written under.
@@ -115,6 +121,12 @@ type DB struct {
 	// replaces the underlying file, which only the exclusive writer this
 	// handle represents may safely do.
 	readOnly bool
+
+	// unitWrites orders the writes of unit records with the changes of
+	// withheld, see updateUnits.
+	unitWrites sync.Mutex
+	withheld   atomic.Pointer[UnitSet]
+	unitReads  atomic.Uint64
 }
 
 // Open opens (creating if necessary) the index database at path and ensures
@@ -190,7 +202,12 @@ func Open(path string) (*DB, error) {
 		_ = bdb.Close()
 		return nil, fmt.Errorf("store: init buckets: %w", err)
 	}
-	return &DB{bolt: bdb, path: path, recreated: recreated}, nil
+	db := &DB{bolt: bdb, path: path, recreated: recreated}
+	if err := db.loadWithheld(); err != nil {
+		_ = bdb.Close()
+		return nil, err
+	}
+	return db, nil
 }
 
 // resetStale discards every top-level bucket bdb currently has — whatever
@@ -271,7 +288,12 @@ func openReadOnlyTimeout(path string, timeout time.Duration) (*DB, error) {
 	if err != nil {
 		return nil, wrapOpenErr(path, err)
 	}
-	return &DB{bolt: bdb, path: path, readOnly: true}, nil
+	db := &DB{bolt: bdb, path: path, readOnly: true}
+	if err := db.loadWithheld(); err != nil {
+		_ = bdb.Close()
+		return nil, err
+	}
+	return db, nil
 }
 
 // wrapOpenErr wraps a bbolt.Open failure for path with context, calling out
@@ -439,7 +461,7 @@ func (db *DB) CollectBlobKeys(marks map[uint64]struct{}) (skipped int, err error
 }
 
 // PutRawUnitRecord writes raw directly as pkgHash's "unit" bucket entry,
-// bypassing encodeUnitPointer entirely — something no production caller
+// bypassing encodeUnitPointer entirely, and [DB.Withheld] with it — something no production caller
 // ever has a reason to do (every real writer goes through
 // PutUnit/PutUnitsBatch/PutUnitPointersBatch, which always encode a valid
 // UnitPointer). Test-only, exported so internal/server's CAS GC tests can
@@ -589,17 +611,25 @@ type UnitPointer struct {
 	ExportHash           uint64
 	ToolchainFingerprint string
 	Files                []FileStat
+	// SourceKey is BlobKey as it would be without the dependencies outside
+	// the workspace, which a change of leaves the package's export data
+	// usable. Zero when BlobKey covers none.
+	SourceKey uint64
 }
 
 // encodeUnitPointer serializes p as:
 //
 //	[8]BlobKey [8]ContentHash [8]ExportHash [4]tcLen [tcLen]toolchain fingerprint [4]fileCount
 //
-// then per file [4]pathLen [pathLen]path [8]size [8]modTimeNanos.
+// then per file [4]pathLen [pathLen]path [8]size [8]modTimeNanos, and, if
+// non-zero, [8]SourceKey.
 func encodeUnitPointer(p UnitPointer) []byte {
 	size := 32 + len(p.ToolchainFingerprint) // +4: fileCount, following the toolchain fingerprint bytes
 	for _, f := range p.Files {
 		size += 4 + len(f.Path) + 16
+	}
+	if p.SourceKey != 0 {
+		size += 8
 	}
 	b := make([]byte, size)
 	binary.LittleEndian.PutUint64(b[0:8], p.BlobKey)
@@ -629,6 +659,9 @@ func encodeUnitPointer(p UnitPointer) []byte {
 		}
 		binary.LittleEndian.PutUint64(b[off:], uint64(mtime))
 		off += 8
+	}
+	if p.SourceKey != 0 {
+		binary.LittleEndian.PutUint64(b[off:], p.SourceKey)
 	}
 	return b
 }
@@ -676,7 +709,54 @@ func decodeUnitPointer(b []byte) (UnitPointer, error) {
 		files = append(files, FileStat{Path: path, Size: int64(rawSize), ModTimeNanos: int64(rawMtime)})
 	}
 	p.Files = files
+	if len(b)-off >= 8 {
+		p.SourceKey = binary.LittleEndian.Uint64(b[off:])
+	}
 	return p, nil
+}
+
+func putReport(tx *bbolt.Tx, pkgHash uint64, report []byte) error {
+	b := tx.Bucket(bucketReport)
+	if len(report) == 0 {
+		return b.Delete(hashKey(pkgHash))
+	}
+	return b.Put(hashKey(pkgHash), report)
+}
+
+// Reports returns every recorded UnitEntry.Report.
+func (db *DB) Reports() ([][]byte, error) {
+	var out [][]byte
+	err := db.bolt.View(func(tx *bbolt.Tx) error {
+		b := tx.Bucket(bucketReport)
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(_, v []byte) error {
+			out = append(out, bytes.Clone(v))
+			return nil
+		})
+	})
+	return out, err
+}
+
+// Report returns what is recorded as wrong with a package, nil if nothing is.
+func (db *DB) Report(pkgHash uint64) ([]byte, error) {
+	var out []byte
+	err := db.bolt.View(func(tx *bbolt.Tx) error {
+		if b := tx.Bucket(bucketReport); b != nil {
+			out = bytes.Clone(b.Get(hashKey(pkgHash)))
+		}
+		return nil
+	})
+	return out, err
+}
+
+// DeleteReport removes what is recorded as wrong with a package, for one that
+// could not be checked again.
+func (db *DB) DeleteReport(pkgHash uint64) error {
+	return db.bolt.Update(func(tx *bbolt.Tx) error {
+		return putReport(tx, pkgHash, nil)
+	})
 }
 
 // GetUnit returns the stored UnitPointer for pkgHash. It returns
@@ -687,6 +767,7 @@ func (db *DB) GetUnit(ctx context.Context, pkgHash uint64) (UnitPointer, error) 
 	if err := ctx.Err(); err != nil {
 		return UnitPointer{}, err
 	}
+	db.unitReads.Add(1)
 	var p UnitPointer
 	err := db.bolt.View(func(tx *bbolt.Tx) error {
 		v := tx.Bucket(bucketUnit).Get(hashKey(pkgHash))
@@ -710,6 +791,9 @@ type UnitEntry struct {
 	PkgHash uint64
 	Pointer UnitPointer
 	Index   PackageIndexEntries
+	// Report replaces what was recorded as wrong with the package; nil
+	// records nothing.
+	Report []byte
 }
 
 // PutUnit atomically stores e's pointer and index entries in a single
@@ -722,14 +806,16 @@ func (db *DB) PutUnit(e *UnitEntry) error {
 // a single transaction. Use this for index-build time bulk writes instead of
 // calling PutUnit in a loop, to avoid one commit per package.
 func (db *DB) PutUnitsBatch(entries []UnitEntry) error {
-	return db.bolt.Update(func(tx *bbolt.Tx) error {
-		unitB := tx.Bucket(bucketUnit)
+	return db.updateUnits(func(tx *bbolt.Tx, put func(uint64, UnitPointer) error) error {
 		for i := range entries {
 			e := &entries[i]
-			if err := unitB.Put(hashKey(e.PkgHash), encodeUnitPointer(e.Pointer)); err != nil {
+			if err := put(e.PkgHash, e.Pointer); err != nil {
 				return err
 			}
 			if err := applyIndexEntries(tx, e.PkgHash, &e.Index); err != nil {
+				return err
+			}
+			if err := putReport(tx, e.PkgHash, e.Report); err != nil {
 				return err
 			}
 		}
@@ -745,10 +831,9 @@ func (db *DB) PutUnitsBatch(entries []UnitEntry) error {
 // stat mismatch — see internal/index), since its blob's index entries are
 // already correctly recorded from when that BlobKey was first written.
 func (db *DB) PutUnitPointersBatch(entries map[uint64]UnitPointer) error {
-	return db.bolt.Update(func(tx *bbolt.Tx) error {
-		unitB := tx.Bucket(bucketUnit)
+	return db.updateUnits(func(_ *bbolt.Tx, put func(uint64, UnitPointer) error) error {
 		for hash, p := range entries {
-			if err := unitB.Put(hashKey(hash), encodeUnitPointer(p)); err != nil {
+			if err := put(hash, p); err != nil {
 				return err
 			}
 		}
