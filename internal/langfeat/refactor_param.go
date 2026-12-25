@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -325,7 +328,105 @@ func (c *actionContext) applyRemoveParam(ctx context.Context, param removablePar
 			edits.add(cp, file, es...)
 		}
 	}
+	if err := c.constrainedCallEdits(ctx, param, edits); err != nil {
+		return nil, err
+	}
 	return edits.changes()
+}
+
+// constrainedCallEdits adds the edits dropping the argument for param from
+// the calls in the files that build constraints keep out of the declaring
+// package, each of which is checked apart from it. It fails if such a file
+// leaves a use of the function in doubt.
+func (c *actionContext) constrainedCallEdits(ctx context.Context, param removableParam, edits pendingEdits) error {
+	files, err := c.constrainedFiles()
+	if err != nil {
+		return err
+	}
+	for _, name := range files {
+		refuse := func(reason string) error {
+			return unsafef("%s, which build constraints exclude, %s", filepath.Base(name), reason)
+		}
+		if c.q.Workspace == nil {
+			return refuse("cannot be checked")
+		}
+		cp, err := c.q.Workspace.Package(ctx, check.ExcludedPkgPath(c.cp.PkgPath(), name))
+		if err != nil {
+			return refuse("cannot be checked: " + err.Error())
+		}
+		i := slices.IndexFunc(cp.Files(), func(f *ast.File) bool { return cp.FileSet().File(f.FileStart).Name() == name })
+		syntax := func(d check.Diag) bool { return d.Syntax && d.File == name }
+		if i < 0 || slices.ContainsFunc(compileErrors(cp), syntax) {
+			return refuse("does not parse")
+		}
+		file := cp.Files()[i]
+		if declaresFunc(file, param.fn.Name()) {
+			return refuse("declares another " + param.fn.Name())
+		}
+		if namesUnresolved(cp.Info(), file, param.fn.Name()) {
+			return refuse("has a use of " + param.fn.Name() + " the type checker cannot resolve")
+		}
+		calls, err := c.paramCallEdits(cp, param)
+		if err != nil {
+			return err
+		}
+		if es := calls[file]; len(es) > 0 {
+			edits.add(cp, file, es...)
+		}
+	}
+	return nil
+}
+
+// constrainedFiles returns the files of the queried package's directory that
+// declare its package without being part of it.
+func (c *actionContext) constrainedFiles() ([]string, error) {
+	entries, err := os.ReadDir(c.cp.Dir())
+	if err != nil {
+		return nil, unsafef("list the package's directory: %v", err)
+	}
+	checked := map[string]bool{}
+	for _, f := range c.cp.Files() {
+		checked[c.cp.FileSet().File(f.FileStart).Name()] = true
+	}
+	var out []string
+	for _, entry := range entries {
+		base := entry.Name()
+		name := filepath.Join(c.cp.Dir(), base)
+		// The go command never builds a file named like the last two.
+		if entry.IsDir() || checked[name] || !strings.HasSuffix(base, ".go") || strings.HasPrefix(base, "_") || strings.HasPrefix(base, ".") {
+			continue
+		}
+		src, err := c.readFile(name)
+		if err != nil {
+			return nil, unsafef("read %s: %v", base, err)
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.PackageClauseOnly)
+		if err == nil && f.Name.Name == c.cp.Package().Name() {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
+
+// declaresFunc reports whether file declares a function called name.
+func declaresFunc(file *ast.File, name string) bool {
+	return slices.ContainsFunc(file.Decls, func(d ast.Decl) bool {
+		fn, ok := d.(*ast.FuncDecl)
+		return ok && fn.Recv == nil && fn.Name.Name == name
+	})
+}
+
+// namesUnresolved reports whether file writes name where the type checker did
+// not say what it stands for.
+func namesUnresolved(info *types.Info, file *ast.File, name string) bool {
+	found := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && id != file.Name && id.Name == name && info.ObjectOf(id) == nil {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // pendingEdits collects the edits to make, per file name.

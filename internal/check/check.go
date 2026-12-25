@@ -402,6 +402,13 @@ func (e *Engine) GetPackage(ctx context.Context, pkgPath string) (*CheckedPackag
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if _, file, ok := excludedVariant(pkgPath); ok {
+		cp, err := e.Get(ctx, file)
+		if err == nil && cp.excludedFile != file {
+			return nil, fmt.Errorf("check: build constraints do not exclude %s", file)
+		}
+		return cp, err
+	}
 	dir, goFiles, ok := e.snap.PackageDir(pkgPath)
 	if !ok {
 		return nil, fmt.Errorf("check: %s is not a known package", pkgPath)

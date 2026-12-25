@@ -79,7 +79,7 @@ func TestRefactorings_RemoveUnusedParam(t *testing.T) {
 			files: one("package p\n\ntype T struct{}\n\nfunc (T) f(unu‸sed int) {}\n"),
 		},
 		{
-			// The checker reads every file of the package, constrained or not.
+			// Such a file is checked apart from the package, and still updated.
 			name: "call in a build-constrained file is updated too",
 			kind: langfeat.KindRemoveUnusedParam,
 			files: map[string]string{
@@ -87,6 +87,24 @@ func TestRefactorings_RemoveUnusedParam(t *testing.T) {
 				"p/other.go": "//go:build never\n\npackage p\n\nfunc g() { f(1) }\n",
 			},
 			contains: map[string][]string{"p/other.go": {"func g() { f() }"}},
+		},
+		{
+			name: "a build-constrained file declaring the function again",
+			kind: langfeat.KindRemoveUnusedParam,
+			files: map[string]string{
+				"p/p.go":     "package p\n\nfunc f(unu‸sed int) {}\n",
+				"p/other.go": "//go:build never\n\npackage p\n\nfunc f(used int) { _ = used }\n",
+			},
+			unsafe: true,
+		},
+		{
+			name: "a build-constrained file with an unresolved use",
+			kind: langfeat.KindRemoveUnusedParam,
+			files: map[string]string{
+				"p/p.go":     "package p\n\nfunc f(unu‸sed int) {}\n",
+				"p/other.go": "//go:build never\n\npackage p\n\nfunc g() { missing.f(1) }\n",
+			},
+			unsafe: true,
 		},
 	})
 }
