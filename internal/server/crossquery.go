@@ -198,6 +198,13 @@ func (span *symbolSpan) counterparts(ctx context.Context) ([]sessionCounterparts
 // referenceLocations is xref.Resolver.References over every session that has
 // the symbol.
 func (s *Server) referenceLocations(ctx context.Context, resolver *xref.Resolver, path string, line, col int, includeDecl bool) ([]xref.Location, error) {
+	return s.onceRecorded(ctx, func() ([]xref.Location, error) {
+		return s.recordedReferences(ctx, resolver, path, line, col, includeDecl)
+	})
+}
+
+// recordedReferences is referenceLocations over what the index records now.
+func (s *Server) recordedReferences(ctx context.Context, resolver *xref.Resolver, path string, line, col int, includeDecl bool) ([]xref.Location, error) {
 	locs, err := resolver.References(ctx, path, line, col, includeDecl)
 	if err != nil {
 		return nil, err
@@ -226,6 +233,14 @@ func (s *Server) referenceLocations(ctx context.Context, resolver *xref.Resolver
 // implementationLocations is xref.Resolver.Implementation over every session
 // that has the symbol.
 func (s *Server) implementationLocations(ctx context.Context, resolver *xref.Resolver, path string, line, col int) ([]xref.Location, error) {
+	return s.onceRecorded(ctx, func() ([]xref.Location, error) {
+		return s.recordedImplementations(ctx, resolver, path, line, col)
+	})
+}
+
+// recordedImplementations is implementationLocations over what the index
+// records now.
+func (s *Server) recordedImplementations(ctx context.Context, resolver *xref.Resolver, path string, line, col int) ([]xref.Location, error) {
 	span, ok, err := s.spanOf(ctx, resolver, path, line, col)
 	if err != nil {
 		return nil, err

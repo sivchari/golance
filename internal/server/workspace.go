@@ -1052,6 +1052,9 @@ func (s *Server) workspaceReadyRefreshes() []func(context.Context) {
 // not only the one that might have mattered — costs nothing worth
 // special-casing around.
 func (s *Server) revalidateGraph(opts graph.Options, patterns []string) {
+	// Begun before the snapshot is installed, which lists what the index may
+	// not have yet.
+	defer s.catchUp.begin()()
 	switched, ok := s.reloadGraph(opts, patterns)
 	if !ok {
 		return

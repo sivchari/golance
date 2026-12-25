@@ -149,6 +149,9 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 // existing Stale check a private, non-shared cache still relies on alone.
 func (s *Server) loadWorkspaceAsync(ctx context.Context, root string) {
 	s.awaitConfiguration(ctx)
+	// The snapshot installed here may list more than the index on disk does,
+	// until revalidateIndex has repaired it.
+	defer s.catchUp.begin()()
 	if !s.loadInitialWorkspace(root) {
 		return
 	}
