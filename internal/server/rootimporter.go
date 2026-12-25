@@ -78,11 +78,12 @@ type engineImporter struct {
 	goVersion func(dir string) string
 
 	// mu guards the memos below: decodeRoot's successful results by import
-	// path, the current sourcedView, and closure's results by import path for
-	// closureSnap.
+	// path, the current sourcedView, withheld's last result, and closure's
+	// results by import path for closureSnap.
 	mu          sync.Mutex
 	decoded     map[string]rootDecode
 	sourced     *sourcedView
+	routes      *withheldRoutes
 	closureSnap *graph.Snapshot
 	closures    map[string]map[string]bool
 }
@@ -197,7 +198,7 @@ func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
 	decodeRoot := func(ctx context.Context, pkgPath string) (*types.Package, bool) {
 		return ei.decodeRoot(ctx, pkgPath, target)
 	}
-	imp := &rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: decodeRoot, rootBlob: ei.rootExport.blob, withheld: ei.rootExport.refersToWithheld}
+	imp := &rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: decodeRoot, rootBlob: ei.rootExport.blob}
 	// checking holds the packages this check is type-checking from the
 	// editor's content: one reached again round an import cycle would be
 	// checked without end. Waits between checks are Engine's to watch.
@@ -213,18 +214,21 @@ func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
 	}
 	// view is the check's, from its first import that needs one on.
 	var view *sourcedView
+	// What is checked from source for want of export data is settled for the
+	// whole check: deciding again could give one package both identities.
+	withheld := ei.withheld()
 	imp.sourceRoot = func(ctx context.Context, pkgPath string) (*types.Package, bool, error) {
-		sig, ok := ei.affected(pkgPath)
-		if !ok {
+		sig, unsaved := ei.affected(pkgPath)
+		if !unsaved && !withheld.covers(pkgPath) {
 			return nil, false, nil
 		}
 		if view == nil {
-			view = ei.sourcedView(sourcedView{sig: sig, snap: ei.graphSrc.Snapshot(), cache: target.cache})
+			view = ei.sourcedView(sourcedView{sig: sig, snap: ei.graphSrc.Snapshot(), cache: target.cache, withheld: withheld.units()})
 		}
 		return fromContent(pkgPath, func() (*types.Package, error) { return ei.source(ctx, pkgPath, view, imp) })
 	}
 	imp.checkRoot = func(ctx context.Context, pkgPath string, with types.ImporterFrom) (*types.Package, bool, error) {
-		if _, ok := ei.affected(pkgPath); !ok {
+		if _, unsaved := ei.affected(pkgPath); !unsaved && !withheld.covers(pkgPath) {
 			return nil, false, nil
 		}
 		return fromContent(pkgPath, func() (*types.Package, error) { return ei.checkSource(ctx, pkgPath, with) })
@@ -241,11 +245,11 @@ func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
 // package a root import re-exports and a non-root import also reaches keeps
 // a single *types.Package identity regardless of which tier resolved it
 // first, even if ei.depCache replaces its pair meanwhile. ok is false
-// whenever rootExport.blob itself reports ok=false, the blob it did return
-// fails to decode (e.g. a schema mismatch from an index built by an older
-// golance), or what it decodes to has to be checked from source (see
-// rootExportSource.refersToWithheld) — in each case the caller falls back to a
-// full check via fallback.GetPackage, never to an error.
+// whenever
+// rootExport.blob itself reports ok=false, or the blob it did return fails
+// to decode (e.g. a schema mismatch from an index built by an older
+// golance) — either way the caller falls back to a full check via
+// fallback.GetPackage, never to an error.
 //
 // Every recheck of an open file asks for all of its imports again, and
 // validating a blob against the index costs far more than the recheck
@@ -276,7 +280,7 @@ func (ei *engineImporter) decodeRoot(ctx context.Context, pkgPath string, target
 	}
 	ei.preloadLocalDeps(pkgPath, ei.depCache.importerInto(target))
 	pkg, err := typecheck.ReadExport(data, target.fset, pkgPath, target.cache)
-	if err != nil || ei.rootExport.refersToWithheld(ctx, pkg) {
+	if err != nil {
 		return nil, false
 	}
 	if stamped {
@@ -363,16 +367,14 @@ type rootAwareImporter struct {
 	getRoot    func(ctx context.Context, pkgPath string) (*check.CheckedPackage, error)
 	decodeRoot func(ctx context.Context, pkgPath string) (*types.Package, bool)
 	// sourceRoot, if set, answers for a root package whose export data
-	// unsaved edits have made out of date, see engineImporter.affected.
+	// unsaved edits have made out of date, see engineImporter.affected, or is
+	// not to be had, see withheldRoutes.
 	sourceRoot func(ctx context.Context, pkgPath string) (pkg *types.Package, handled bool, err error)
 	// checkRoot is sourceRoot resolving imports through with and remembering
 	// nothing, and rootBlob returns the export data decodeRoot decodes; see
 	// With.
 	checkRoot func(ctx context.Context, pkgPath string, with types.ImporterFrom) (pkg *types.Package, handled bool, err error)
 	rootBlob  func(ctx context.Context, pkgPath string) ([]byte, bool)
-	// withheld, set with rootBlob, reports that what was decoded from it has
-	// to be checked from source instead.
-	withheld func(ctx context.Context, pkg *types.Package) bool
 	// importsRoot, set with checkRoot, reports whether a package imports
 	// another, directly or not, outside its tests.
 	importsRoot func(pkgPath, target string) bool

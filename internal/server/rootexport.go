@@ -2,8 +2,6 @@ package server
 
 import (
 	"context"
-	"go/types"
-	"slices"
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/index"
@@ -80,40 +78,4 @@ func (r *rootExportSource) blob(ctx context.Context, pkgPath string) (data []byt
 		return nil, false
 	}
 	return u.Export, true
-}
-
-// refersToWithheld reports whether pkg, decoded from export data blob returned,
-// refers to a workspace package that is, or imports directly or not, one the
-// index holds no export data for.
-//
-// Such a package is checked from its source, which makes other types than the
-// ones pkg refers to, so that a value of one is not assignable to the other:
-// pkg has to be checked from its source too. The imports are followed because
-// pkg's export data names the packages of the types it mentions, not those
-// that the rest of an imported package refers to.
-func (r *rootExportSource) refersToWithheld(ctx context.Context, pkg *types.Package) bool {
-	idx := r.idx()
-	if idx == nil || idx.db == nil {
-		return false
-	}
-	// Empty but for a broken package, and then there is nothing to walk.
-	withheld := idx.db.Withheld()
-	if withheld.Len() == 0 || ctx.Err() != nil {
-		return false
-	}
-	snap := r.graphSrc.Snapshot()
-	seen := make(map[string]bool)
-	var reaches func(path string) bool
-	reaches = func(path string) bool {
-		if seen[path] || !r.graphSrc.IsRoot(path) {
-			return false
-		}
-		seen[path] = true
-		if withheld.Has(store.Hash(path)) {
-			return true
-		}
-		p, ok := snap.Package(path)
-		return ok && slices.ContainsFunc(p.Imports, reaches)
-	}
-	return slices.ContainsFunc(pkg.Imports(), func(ref *types.Package) bool { return reaches(ref.Path()) })
 }

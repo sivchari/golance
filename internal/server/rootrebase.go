@@ -30,7 +30,7 @@ func (r *rootAwareImporter) With(pkg *types.Package) types.ImporterFrom {
 			return nil, false
 		}
 		decoded, err := base.Read(data, path)
-		return decoded, err == nil && (r.withheld == nil || !r.withheld(ctx, decoded))
+		return decoded, err == nil
 	}
 	if r.checkRoot != nil {
 		// What is checked from the editor's content and imports pkg must be

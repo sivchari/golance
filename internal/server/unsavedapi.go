@@ -23,6 +23,7 @@ import (
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/overlay"
+	"github.com/sivchari/golance/internal/store"
 	"github.com/sivchari/golance/internal/typecheck"
 )
 
@@ -223,14 +224,16 @@ func writeTokens(h hash.Hash, src []byte) {
 }
 
 // sourcedView is the packages type-checked from the editor's content in one
-// state: what the unsaved files declared, the graph snapshot and the decode
-// cache their dependencies came from. They refer to each other, so they are
-// reused or discarded together, and a check takes all of its packages from one
-// view: two versions of a package would give it two identities of each type.
+// state: what the unsaved files declared, the packages without export data,
+// the graph snapshot and the decode cache their dependencies came from. They
+// refer to each other, so they are reused or discarded together, and a check
+// takes all of its packages from one view: two versions of a package would give
+// it two identities of each type. None is evicted while the view lasts.
 type sourcedView struct {
-	sig   [sha256.Size]byte
-	snap  *graph.Snapshot
-	cache *typecheck.Cache
+	sig      [sha256.Size]byte
+	snap     *graph.Snapshot
+	cache    *typecheck.Cache
+	withheld *store.UnitSet
 	// pkgs is guarded by engineImporter.mu.
 	pkgs map[string]sourcedPackage
 }
@@ -254,7 +257,7 @@ func (ei *engineImporter) sourcedView(now sourcedView) *sourcedView {
 	ei.mu.Lock()
 	view := ei.sourced
 	var members []sourcedPackage
-	if view != nil && view.sig == now.sig && view.snap == now.snap && view.cache == now.cache {
+	if view != nil && view.sig == now.sig && view.snap == now.snap && view.cache == now.cache && view.withheld == now.withheld {
 		members = slices.Collect(maps.Values(view.pkgs))
 	} else {
 		view = nil
@@ -278,8 +281,12 @@ func (ei *engineImporter) sourcedView(now sourcedView) *sourcedView {
 func (ei *engineImporter) affected(pkgPath string) (sig [sha256.Size]byte, ok bool) {
 	paths, sig := ei.unsaved.changed()
 	if len(paths) == 0 {
+		// The view is let go of unless it holds what has no export data.
+		set := ei.withheld().units()
 		ei.mu.Lock()
-		ei.sourced = nil
+		if ei.sourced != nil && (set == nil || ei.sourced.withheld != set) {
+			ei.sourced = nil
+		}
 		ei.mu.Unlock()
 		return sig, false
 	}
