@@ -814,6 +814,7 @@ func (s *Server) buildIndexLocked(ctx context.Context, root string, rebuild bool
 		return
 	}
 	s.indexGivenUp.Store(false)
+	s.indexBuild.begin()
 	dbPath := s.dbPath(root)
 	if s.runIndexBuild(ctx, root, dbPath, rebuild) {
 		s.switchToPrivateIndex()
@@ -830,6 +831,7 @@ func (s *Server) giveUpOnIndexIfMissing(ctx context.Context) {
 		return
 	}
 	s.indexGivenUp.Store(true)
+	s.indexBuild.release()
 	if ws := s.workspace(); ws != nil {
 		s.recheckOpenFilesAfterIndexReady(ws)
 	}
@@ -1053,6 +1055,7 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 	s.indexBuildingWarned.Store(false)
 	s.indexFailedWarned.Store(false)
 	s.indexGivenUp.Store(false)
+	s.indexBuild.release()
 	s.logger.Printf("golance: workspace index is now ready")
 	s.drainDirty(ctx, ws)
 	s.recheckOpenFilesAfterIndexReady(ws)

@@ -1,0 +1,42 @@
+package server
+
+import (
+	"context"
+
+	"go.lsp.dev/protocol"
+	"go.lsp.dev/uri"
+
+	"github.com/sivchari/golance/internal/langfeat"
+)
+
+// joinedChecks is how many times more a package is asked for after the index
+// opened: the first may join a check begun before that, partial still.
+const joinedChecks = 2
+
+// untilKnown calls answer, which reports whether it lacks what only the index
+// can tell, again each time the index being built may have told it, until it
+// lacks nothing or no index is coming. It fails only with ctx's error, when
+// that ends the wait.
+func (s *Server) untilKnown(ctx context.Context, answer func() (unknown bool)) error {
+	joined := joinedChecks
+	for answer() {
+		switch {
+		case s.indexBuild.underWay():
+			if err := s.indexBuild.wait(ctx); err != nil {
+				return err
+			}
+		case s.gateLifted() && joined > 0:
+			joined--
+		default:
+			return ctx.Err()
+		}
+	}
+	return ctx.Err()
+}
+
+// onIdentifier reports whether pos in u is on an identifier, so that finding
+// nothing there may be for want of the index.
+func (s *Server) onIdentifier(ctx context.Context, u uri.URI, pos protocol.Position) bool {
+	cf := s.identifierAt(ctx, u, pos)
+	return cf.ok && langfeat.OnIdentifier(cf.cp, cf.path, cf.offset)
+}

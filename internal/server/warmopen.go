@@ -12,19 +12,23 @@ import (
 // is cloned instead, or a large index is cloned from a sibling checkout.
 const lockedOpenLimit = time.Second
 
-// warmOpenGate makes queries arriving while an existing index is being
-// opened wait for it: without one, a check resolves uncached imports as
-// during a cold build, and the diagnostics published from it are wrong until
-// the recheck that installWarmIndex runs.
+// warmOpenGate makes queries wait for something under way that they cannot
+// answer without: the opening of an existing index, without which a check
+// resolves uncached imports as during a cold build and publishes wrong
+// diagnostics until the recheck installWarmIndex runs, or the building of one.
 type warmOpenGate struct {
 	pending atomic.Pointer[chan struct{}]
 }
 
-// begin announces a warm open.
+// begin announces something under way; while something already is, its
+// waiters go on waiting.
 func (g *warmOpenGate) begin() {
 	ch := make(chan struct{})
-	g.pending.Store(&ch)
+	g.pending.CompareAndSwap(nil, &ch)
 }
+
+// underWay reports whether a begin has not been released yet.
+func (g *warmOpenGate) underWay() bool { return g.pending.Load() != nil }
 
 // release lets waiting queries go on; it does nothing if no open is pending.
 func (g *warmOpenGate) release() {

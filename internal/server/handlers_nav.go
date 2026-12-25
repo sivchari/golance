@@ -56,18 +56,41 @@ func (s *Server) handleTypeDefinition(ctx context.Context, params json.RawMessag
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
+	var (
+		result    any
+		answerErr error
+	)
+	if err := s.untilKnown(ctx, func() (unknown bool) {
+		result, unknown, answerErr = s.typeDefinition(ctx, &p)
+		return unknown
+	}); err != nil {
+		return nil, err
+	}
+	return result, answerErr
+}
+
+// typeDefinition answers p from what is known now; unknown reports that it
+// finds nothing for want of the index.
+func (s *Server) typeDefinition(ctx context.Context, p *protocol.TypeDefinitionParams) (result any, unknown bool, err error) {
 	cf := s.identifierAt(ctx, p.TextDocument.URI, p.Position)
 	if !cf.ok {
-		return protocol.LocationSlice(nil), nil
+		return protocol.LocationSlice(nil), false, nil
 	}
 	info, err := langfeat.TypeDefinition(cf.cp, cf.path, cf.offset)
 	if err != nil {
 		s.logger.Printf("server: type definition %s: %v", cf.path, err)
-		return protocol.LocationSlice(nil), nil
+		return protocol.LocationSlice(nil), false, nil
 	}
 	if info == nil {
-		return protocol.LocationSlice(nil), nil
+		return protocol.LocationSlice(nil), cf.cp.Partial() && langfeat.OnIdentifier(cf.cp, cf.path, cf.offset), nil
 	}
+	result, err = s.typeDefinitionAt(ctx, info)
+	// The one error is that only the index can answer.
+	return result, err != nil, err
+}
+
+// typeDefinitionAt returns the location of the declaration info describes.
+func (s *Server) typeDefinitionAt(ctx context.Context, info *langfeat.TypeDefInfo) (any, error) {
 	if info.SameFile != "" {
 		return s.typeDefinitionSameFile(info)
 	}
