@@ -2,9 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
-
-	"go.lsp.dev/uri"
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/index"
@@ -23,27 +20,23 @@ import (
 // recheck of pkgPath's own whole transitive closure on every cold cache
 // entry.
 //
-// A blob is only ever reused when both of the following hold; otherwise
-// blob reports ok=false and the caller (rootAwareImporter) falls back to
-// check.Engine.GetPackage, which is always correct (it resolves through the
-// same overlay-aware, content-hash-validated cache every other package
-// query already uses):
-//
-//   - none of pkgPath's files are currently open with unsaved edits (see
-//     dirty) — the index is always built from saved (on-disk) content, so an
-//     open, dirty file's persisted blob reflects a version the editor buffer
-//     has already moved past;
-//   - index.PackageChanged reports pkgPath's recorded [store.UnitPointer]
-//     still matches its current on-disk content AND every direct
-//     dependency's current export hash — the same combined-key comparison
-//     Revalidate itself uses, so a dependency edited (and reindexed)
-//     elsewhere in the workspace correctly invalidates pkgPath's own stale
-//     blob too, not just an edit to pkgPath's own files.
+// A blob is only ever reused while index.PackageChanged reports pkgPath's
+// recorded [store.UnitPointer] still matches its current on-disk content AND
+// every direct dependency's current export hash — the same combined-key
+// comparison Revalidate itself uses, so a dependency edited (and reindexed)
+// elsewhere in the workspace correctly invalidates pkgPath's own stale blob
+// too, not just an edit to pkgPath's own files. Unsaved edits are not its
+// concern: engineImporter.affected routes the packages they matter to past
+// this type, and every other package keeps reading the same export data.
 type rootExportSource struct {
 	graphSrc *check.GraphSource
 	overlay  *overlay.Overlay
 	idx      func() *indexState
 	relative bool
+	// outOfDate, if set, is told of a package whose record blob finds out of
+	// date, so that later checks take it from source together with those
+	// importing it.
+	outOfDate func(pkgPath string)
 }
 
 // newRootExportSource returns a rootExportSource resolving against
@@ -58,6 +51,19 @@ func newRootExportSource(graphSrc *check.GraphSource, ov *overlay.Overlay, idx f
 	return &rootExportSource{graphSrc: graphSrc, overlay: ov, idx: idx, relative: relative}
 }
 
+// current reports whether the export data idx records for pkgPath still
+// describes it, telling outOfDate if it does not.
+func (r *rootExportSource) current(ctx context.Context, idx *indexState, pkgPath string) bool {
+	changed, err := index.PackageExportChanged(ctx, r.graphSrc.Snapshot(), idx.db, pkgPath, index.DefaultToolchainFingerprint(), "", r.relative)
+	if err != nil {
+		return false
+	}
+	if changed && r.outOfDate != nil {
+		r.outOfDate(pkgPath)
+	}
+	return !changed
+}
+
 // blob resolves pkgPath's persisted export data. ok is false whenever
 // reusing it is not safe right now — see the type doc for the exact
 // conditions — or whenever the index has nothing recorded for pkgPath at
@@ -68,11 +74,10 @@ func (r *rootExportSource) blob(ctx context.Context, pkgPath string) (data []byt
 		return nil, false
 	}
 	_, goFiles, pok := r.graphSrc.PackageDir(pkgPath)
-	if !pok || len(goFiles) == 0 || r.dirty(goFiles) {
+	if !pok || len(goFiles) == 0 {
 		return nil, false
 	}
-	changed, err := index.PackageChanged(ctx, r.graphSrc.Snapshot(), idx.db, pkgPath, index.DefaultToolchainFingerprint(), "", r.relative)
-	if err != nil || changed {
+	if !r.current(ctx, idx, pkgPath) {
 		return nil, false
 	}
 	pointer, err := idx.db.GetUnit(ctx, store.Hash(pkgPath))
@@ -84,30 +89,9 @@ func (r *rootExportSource) blob(ctx context.Context, pkgPath string) (data []byt
 		return nil, false
 	}
 	u, err := store.DecodeUnitBlob(blob)
-	if err != nil {
+	// Export data that could not be written is stored empty.
+	if err != nil || len(u.Export) == 0 {
 		return nil, false
 	}
 	return u.Export, true
-}
-
-// dirty reports whether any of goFiles is currently open in the editor with
-// content that has diverged from its saved (on-disk) content — the same
-// open-and-diverged check (*Server).dirtyLines applies to a single file,
-// applied here across a whole package's files. See the type doc for why any
-// dirty file makes pkgPath's persisted export data unsafe to reuse.
-func (r *rootExportSource) dirty(goFiles []string) bool {
-	for _, f := range goFiles {
-		_, _, hash, open := r.overlay.Get(uri.File(f))
-		if !open {
-			continue
-		}
-		disk, err := diskReadFile(f)
-		if err != nil {
-			return true
-		}
-		if sha256.Sum256(disk) != hash {
-			return true
-		}
-	}
-	return false
 }
