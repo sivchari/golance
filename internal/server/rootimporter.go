@@ -72,12 +72,14 @@ type engineImporter struct {
 	unsaved *unsavedAPI
 
 	// mu guards the memos below: decodeRoot's successful results and
-	// source's by import path, and closure's by import path for closureSnap.
+	// source's by import path, closure's by import path for closureSnap, and
+	// the external tests' views by the package under test.
 	mu          sync.Mutex
 	decoded     map[string]rootDecode
 	sourced     map[string]sourcedPackage
 	closureSnap *graph.Snapshot
 	closures    map[string]map[string]bool
+	views       map[string]*testView
 }
 
 // decodeTarget is the (fset, cache) pair one check decodes every import
@@ -194,6 +196,9 @@ func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
 		return pkg, true, err
 	}
 	imp = rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: decodeRoot, sourceRoot: sourceRoot}
+	imp.externalTest = func(basePkgPath string) types.ImporterFrom {
+		return ei.externalTest(ctx, imp, basePkgPath, target)
+	}
 	return imp
 }
 
@@ -326,6 +331,19 @@ type rootAwareImporter struct {
 	// sourceRoot, if set, answers for a root package whose export data
 	// unsaved edits have made out of date, see engineImporter.affected.
 	sourceRoot func(ctx context.Context, pkgPath string) (pkg *types.Package, handled bool, err error)
+	// externalTest, if set, returns the importer for an external test
+	// package, see ExternalTest.
+	externalTest func(basePkgPath string) types.ImporterFrom
+}
+
+// ExternalTest returns the importer for the external test package of
+// basePkgPath, which sees that package and those importing it as go test
+// builds them.
+func (r rootAwareImporter) ExternalTest(basePkgPath string) types.ImporterFrom {
+	if r.externalTest == nil {
+		return r
+	}
+	return r.externalTest(basePkgPath)
 }
 
 // Import implements types.Importer.

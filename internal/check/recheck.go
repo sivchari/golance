@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"go/ast"
+	"go/types"
 	"os"
 	"path/filepath"
 	"sort"
@@ -61,6 +62,11 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 			return nil, err
 		}
 	}
+	if base, ok := externalTestVariant(pi.pkgPath); ok {
+		if x, ok := imp.(externalTester); ok {
+			imp = x.ExternalTest(base)
+		}
+	}
 	pkg, info, typeErrs := typecheck.CheckPackage(fset, astFiles, pi.pkgPath, cancelImporter{ctx: ctx, base: imp})
 
 	if err := ctx.Err(); err != nil {
@@ -96,6 +102,13 @@ func (e *Engine) unitInfo(key unitKey) (pkgInfo, error) {
 		return pi, nil
 	}
 	return e.resolvePackage(key)
+}
+
+// externalTester is implemented by an importer that resolves the imports of
+// an external test package differently: go test builds the package under test
+// with its in-package test files.
+type externalTester interface {
+	ExternalTest(basePkgPath string) types.ImporterFrom
 }
 
 // prefetcher is implemented by an importer that can prepare several imports

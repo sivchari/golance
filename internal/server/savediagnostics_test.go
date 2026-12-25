@@ -35,9 +35,15 @@ var saveModule = map[string]string{
 // built and installed, and the path of each of saveModule's files.
 func newIndexedServer(t *testing.T) (s *Server, paths map[string]string) {
 	t.Helper()
+	return newIndexedServerOver(t, saveModule)
+}
+
+// newIndexedServerOver is newIndexedServer over module.
+func newIndexedServerOver(t *testing.T, module map[string]string) (s *Server, paths map[string]string) {
+	t.Helper()
 	dir := t.TempDir()
-	paths = make(map[string]string, len(saveModule))
-	for rel, content := range saveModule {
+	paths = make(map[string]string, len(module))
+	for rel, content := range module {
 		paths[rel] = writeModuleFile(t, dir, rel, content)
 	}
 	snap, err := graph.Load(graph.Options{Dir: dir}, "./...")

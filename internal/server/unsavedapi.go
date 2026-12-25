@@ -295,27 +295,8 @@ func (ei *engineImporter) source(ctx context.Context, pkgPath string, sig [sha25
 		return nil, fmt.Errorf("server: %s is not a known package", pkgPath)
 	}
 	stamps, stamped := packageStamps(dir)
-	fset := token.NewFileSet()
-	files := make([]*ast.File, 0, len(goFiles))
-	for _, path := range goFiles {
-		src, err := ei.rootExport.overlay.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		if f, _ := parser.ParseFile(fset, path, src, parser.SkipObjectResolution); f != nil {
-			files = append(files, f)
-		}
-	}
-	conf := types.Config{
-		Importer:         imp,
-		IgnoreFuncBodies: true,
-		FakeImportC:      true,
-		// The package's own diagnostics come from its own check.
-		Error: func(error) {},
-	}
-	pkg, _ := conf.Check(pkgPath, fset, files, nil)
-	// A canceled check left imports unresolved, which must not be remembered.
-	if err := ctx.Err(); err != nil {
+	pkg, err := ei.checkDeclarations(ctx, pkgPath, goFiles, imp)
+	if err != nil {
 		return nil, err
 	}
 	if !stamped {
@@ -334,5 +315,34 @@ func (ei *engineImporter) source(ctx context.Context, pkgPath string, sig [sha25
 	// As in decodeRoot, an entry of another cache only keeps it alive.
 	maps.DeleteFunc(ei.sourced, func(_ string, memo sourcedPackage) bool { return memo.cache != now.cache })
 	ei.sourced[pkgPath] = now
+	return pkg, nil
+}
+
+// checkDeclarations type-checks what files declare as the package pkgPath, as
+// the editor holds them, resolving their imports through imp. The result is
+// for importers only: errors are the business of the package's own check.
+func (ei *engineImporter) checkDeclarations(ctx context.Context, pkgPath string, files []string, imp types.ImporterFrom) (*types.Package, error) {
+	fset := token.NewFileSet()
+	asts := make([]*ast.File, 0, len(files))
+	for _, path := range files {
+		src, err := ei.rootExport.overlay.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		if f, _ := parser.ParseFile(fset, path, src, parser.SkipObjectResolution); f != nil {
+			asts = append(asts, f)
+		}
+	}
+	conf := types.Config{
+		Importer:         imp,
+		IgnoreFuncBodies: true,
+		FakeImportC:      true,
+		Error:            func(error) {},
+	}
+	pkg, _ := conf.Check(pkgPath, fset, asts, nil)
+	// A canceled check left imports unresolved, which must not be remembered.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return pkg, nil
 }
