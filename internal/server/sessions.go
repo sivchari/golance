@@ -312,6 +312,7 @@ func (set *sessionSet) sessionLocked(key sessionKey) *Server {
 
 		depExportCAS: p.depExportCAS,
 	}
+	s.unsaved = newUnsavedAPI(s.overlay)
 	s.ctx, s.cancel = context.WithCancel(p.rpc.Context())
 	s.watch = newWatchDebouncer(p.opts.WatchDebounce, s.revalidateWorkspace)
 	s.watchFP = newWatchFingerprints()
