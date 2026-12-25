@@ -31,12 +31,13 @@ type importers struct {
 // named a.old it declares at package level.
 func (a *Analysis) importersOf(declaring string) *importers {
 	found := &importers{refs: make(map[string][]int), data: make(map[string][]byte), check: make(map[string]bool)}
-	name := a.ws.packages[declaring].name
+	packages, importers := a.ws.all()
+	name := packages[declaring].name
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
-	for _, path := range a.ws.importers[declaring] {
-		p := a.ws.packages[path]
+	for _, path := range importers[declaring] {
+		p := packages[path]
 		if p == nil || path == declaring {
 			continue
 		}

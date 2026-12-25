@@ -130,7 +130,10 @@ func (s *Server) handleRename(ctx context.Context, params json.RawMessage) (any,
 	if p.NewName == "" {
 		return nil, refusal("golance: cannot rename to an empty name")
 	}
-	computed, err := s.computeRename(ctx, rename.Position{File: path, Offset: offset}, p.NewName)
+	computed, ok := s.renameChecked(ctx, p.TextDocument.URI, p.Position, p.NewName)
+	if !ok {
+		computed, err = s.computeRename(ctx, rename.Position{File: path, Offset: offset}, p.NewName)
+	}
 	if errors.Is(err, rename.ErrNoIdentifier) {
 		return nil, nil
 	}
@@ -195,6 +198,27 @@ func (s *Server) computeRename(ctx context.Context, seed rename.Position, newNam
 		}
 	}
 	return out, nil
+}
+
+// renameChecked computes the rename from the open file's checked package
+// alone, which answers for what no other package can name. ok is false if
+// that is not enough.
+func (s *Server) renameChecked(ctx context.Context, u uri.URI, pos protocol.Position, newName string) (computedRename, bool) {
+	cf := s.identifierAt(ctx, u, pos)
+	ws := s.workspace()
+	if !cf.ok || ws == nil || cf.cp.Partial() || !cf.cp.Sound() || ws.graphSrc.FileExcluded(cf.path, s.overlay.ReadFile, s.overlay.IsOpen(cf.path)) {
+		return computedRename{}, false
+	}
+	obj, err := langfeat.ObjectAt(cf.cp, cf.path, cf.offset)
+	if err != nil || s.renameable(cf.path, obj) != nil {
+		return computedRename{}, false
+	}
+	checked := &rename.Checked{
+		Dir: cf.cp.Dir(), Fset: cf.cp.FileSet(), Files: cf.cp.Files(),
+		Package: cf.cp.Package(), Info: cf.cp.Info(), Content: cf.cp.FileText,
+	}
+	direct, ok := rename.FromChecked(s.renameSource(ctx, ws, nil), checked, rename.Position{File: cf.path, Offset: cf.offset}, newName)
+	return computedRename{edits: direct.Edits, content: direct.Content}, ok
 }
 
 // analyzeRename analyzes the rename in every session having a file of a

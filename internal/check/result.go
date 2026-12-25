@@ -5,6 +5,7 @@ import (
 	"go/scanner"
 	"go/token"
 	"go/types"
+	"slices"
 	"time"
 )
 
@@ -62,6 +63,12 @@ func (cp *CheckedPackage) Files() []*ast.File { return cp.files }
 // Package returns the checked *types.Package. It may be incomplete if
 // TypeErrors is non-empty.
 func (cp *CheckedPackage) Package() *types.Package { return cp.pkg }
+
+// Sound reports whether cp has no error that can hide what an identifier
+// means: no parse error, and no type error but unused variables and imports.
+func (cp *CheckedPackage) Sound() bool {
+	return len(cp.parseErrs) == 0 && !slices.ContainsFunc(cp.typeErrs, func(e types.Error) bool { return !e.Soft })
+}
 
 // Info returns the *types.Info populated by the check (Defs, Uses,
 // Selections, Types, Scopes, Instances, Implicits).
