@@ -93,6 +93,10 @@ type Options struct {
 	// into Engine (Get, Invalidate, SetFocus, ...), synchronously or
 	// otherwise, as that could deadlock against it.
 	OnResult func(*Result)
+	// PartialExpired, if set, reports whether the dependencies a partial
+	// package (see CheckedPackage.Partial) was missing can be had by now, so
+	// that it is checked again instead of being served from the cache.
+	PartialExpired func() bool
 }
 
 // pkgInfo is what Engine remembers about a unit once it has resolved the
@@ -379,7 +383,7 @@ func (e *Engine) getUnit(ctx context.Context, key unitKey, pi pkgInfo, dir strin
 	}
 
 	e.mu.Lock()
-	if entry, ok := e.cache[key]; ok && entry.pkg.contentHash == hash {
+	if entry, ok := e.cache[key]; ok && entry.pkg.contentHash == hash && !e.expired(entry.pkg) {
 		entry.lastUsed = time.Now()
 		cp := entry.pkg
 		e.mu.Unlock()
@@ -394,6 +398,11 @@ func (e *Engine) getUnit(ctx context.Context, key unitKey, pi pkgInfo, dir strin
 	case <-fl.done:
 		return fl.cp, fl.err
 	}
+}
+
+// expired reports whether cp is partial and need not be any longer.
+func (e *Engine) expired(cp *CheckedPackage) bool {
+	return cp.partial && e.opts.PartialExpired != nil && e.opts.PartialExpired()
 }
 
 // getOrStartFlight returns the in-flight recheck for key+hash, joining it
@@ -509,6 +518,18 @@ func (e *Engine) InvalidateDependency(dirs []string) {
 			}
 			delete(e.cache, key)
 			e.armDebounceLocked(key)
+		}
+	}
+}
+
+// Forget drops the cached CheckedPackage for each of dirs without scheduling
+// a recheck, for an Engine whose results nobody is waiting to see.
+func (e *Engine) Forget(dirs []string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, dir := range dirs {
+		for _, v := range [...]variant{variantBase, variantExternalTest} {
+			delete(e.cache, unitKey{dir: dir, variant: v})
 		}
 	}
 }
