@@ -22,6 +22,9 @@ type CheckedPackage struct {
 
 	fset  *token.FileSet
 	files []*ast.File
+	// clauseless are the files reported on for their syntax errors only, their
+	// package clause not parsing; files does not have them.
+	clauseless []string
 	pkg   *types.Package
 	info  *types.Info
 
@@ -155,7 +158,7 @@ type Result struct {
 
 // newResult builds a Result from cp and its diagnostics.
 func newResult(cp *CheckedPackage, diags []Diag) *Result {
-	files := make([]string, 0, len(cp.files))
+	files := slices.Clone(cp.clauseless)
 	for _, f := range cp.files {
 		if tf := cp.fset.File(f.Pos()); tf != nil {
 			files = append(files, tf.Name())

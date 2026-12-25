@@ -29,8 +29,11 @@ type sourceFile struct {
 // unitSource is what a check of a unit reads: the content of every file, the
 // Go version it is checked with, and the hash that identifies the two.
 type unitSource struct {
-	files     []sourceFile
-	goVersion string
+	files []sourceFile
+	// clauseless are the files of the directory whose package clause does not
+	// parse: in no package, but the unit's to report the syntax errors of.
+	clauseless []sourceFile
+	goVersion  string
 	hash      string
 }
 
@@ -38,24 +41,34 @@ type unitSource struct {
 // content together with their paths, so both edits and additions/removals
 // change the hash, as does the module declaring another Go version.
 func (e *Engine) readUnit(pi pkgInfo, dir string) (unitSource, error) {
-	paths, err := e.resolveFiles(pi, dir)
+	paths, clauseless, err := e.resolveFiles(pi, dir)
 	if err != nil {
 		return unitSource{}, err
 	}
-	src := unitSource{files: make([]sourceFile, 0, len(paths)), goVersion: e.goVersion(dir)}
+	src := unitSource{goVersion: e.goVersion(dir)}
 	h := sha256.New()
 	h.Write([]byte(src.goVersion))
 	h.Write([]byte{0})
-	for _, path := range paths {
-		data, err := e.readFile(path)
-		if err != nil {
-			return unitSource{}, fmt.Errorf("check: read %s: %w", path, err)
+	read := func(paths []string) ([]sourceFile, error) {
+		files := make([]sourceFile, 0, len(paths))
+		for _, path := range paths {
+			data, err := e.readFile(path)
+			if err != nil {
+				return nil, fmt.Errorf("check: read %s: %w", path, err)
+			}
+			sum := e.contentSum(path, data)
+			files = append(files, sourceFile{path: path, data: data, sum: sum})
+			h.Write([]byte(path))
+			h.Write([]byte{0})
+			h.Write(sum[:])
 		}
-		sum := e.contentSum(path, data)
-		src.files = append(src.files, sourceFile{path: path, data: data, sum: sum})
-		h.Write([]byte(path))
-		h.Write([]byte{0})
-		h.Write(sum[:])
+		return files, nil
+	}
+	if src.files, err = read(paths); err != nil {
+		return unitSource{}, err
+	}
+	if src.clauseless, err = read(clauseless); err != nil {
+		return unitSource{}, err
 	}
 	src.hash = hex.EncodeToString(h.Sum(nil))
 	return src, nil

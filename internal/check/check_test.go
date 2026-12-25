@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -567,4 +568,41 @@ func testEngineSnapshot(t *testing.T, e *Engine) (*graph.Snapshot, bool) {
 		return nil, false
 	}
 	return gs.idx.Load().snap, true
+}
+
+// A file whose package clause does not parse is in no package, but its syntax
+// error is still reported, by the unit of its directory.
+func TestEngine_Get_FileWithoutPackageClause(t *testing.T) {
+	const broken = "packag x\n\nimport \"example.com/nowhere\"\n\nfunc F() {}\n"
+	tests := []struct {
+		name, dir, file string
+		pkg             string // the name of what is left of the package
+	}{
+		{"beside another file", "basic", "extra.go", "basic"},
+		{"alone", "overlaypkg", "overlaypkg.go", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ov := overlay.New()
+			e, root := newTestEngine(t, ov, Options{})
+			path := filepath.Join(root, tt.dir, tt.file)
+			openOverlayOnly(ov, path, broken)
+
+			cp, err := e.Get(context.Background(), path)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+
+			diags := Diagnostics(cp, e.reader)
+			if len(diags) != 1 || diags[0].File != path || diags[0].Source != SourceSyntax || !strings.HasPrefix(diags[0].Message, "expected 'package'") {
+				t.Errorf("diagnostics = %+v, want the clause's syntax error of %s", diags, path)
+			}
+			if files := newResult(cp, diags).Files; !slices.Contains(files, path) {
+				t.Errorf("result speaks for %v, want %s among them", files, path)
+			}
+			if got := cp.Package().Name(); got != tt.pkg {
+				t.Errorf("package name = %q, want %q", got, tt.pkg)
+			}
+		})
+	}
 }

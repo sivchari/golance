@@ -84,6 +84,13 @@ func (e *Engine) typeCheck(ctx context.Context, key unitKey, pi pkgInfo, keepPar
 	}
 
 	fset, astFiles, texts, parseErrs := e.parseUnit(key, src, keepParsed)
+	clauseless := make([]string, 0, len(src.clauseless))
+	for _, f := range src.clauseless {
+		clauseless = append(clauseless, f.path)
+		texts[f.path] = f.data
+		parseErrs = append(parseErrs, parseAt(1, f.path, f.data).errs...)
+	}
+	parseErrs.Sort()
 
 	pkgPath, excludedFile := pi.pkgPath, ""
 	if base, file, ok := excludedVariant(pi.pkgPath); ok {
@@ -121,6 +128,7 @@ func (e *Engine) typeCheck(ctx context.Context, key unitKey, pi pkgInfo, keepPar
 		dir:          key.dir,
 		fset:         fset,
 		files:        astFiles,
+		clauseless:   clauseless,
 		pkg:          pkg,
 		info:         info,
 		parseErrs:    parseErrs,
@@ -230,13 +238,16 @@ func (e *Engine) lookupPackage(key unitKey) (pkgInfo, error) {
 // variant (recognized from
 // pi.pkgPath, see externalTestVariant), the reverse — only the "_test"
 // -suffixed package's own files.
-func (e *Engine) resolveFiles(pi pkgInfo, dir string) ([]string, error) {
+//
+// The base variant also gets, as clauseless, the files whose package clause
+// does not parse. A directory with no other has a base unit all the same.
+func (e *Engine) resolveFiles(pi pkgInfo, dir string) (files, clauseless []string, err error) {
 	candidates, err := e.listCandidateFiles(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if _, file, ok := excludedVariant(pi.pkgPath); ok {
-		return e.excludedUnitFiles(file, candidates), nil
+		return e.excludedUnitFiles(file, candidates), nil, nil
 	}
 	built := candidates[:0]
 	for _, path := range candidates {
@@ -246,18 +257,33 @@ func (e *Engine) resolveFiles(pi pkgInfo, dir string) ([]string, error) {
 	}
 	candidates = built
 
-	name, err := e.canonicalPackageName(pi, candidates)
-	if err != nil {
-		return nil, err
+	if _, external := externalTestVariant(pi.pkgPath); !external {
+		for _, path := range candidates {
+			if _, ok := e.packageClauseName(path); ok {
+				continue
+			}
+			// Gone since it was listed is not the same.
+			if _, err := e.readFile(path); err == nil {
+				clauseless = append(clauseless, path)
+			}
+		}
 	}
 
-	files := make([]string, 0, len(candidates))
+	name, err := e.canonicalPackageName(pi, candidates)
+	if err != nil {
+		if len(clauseless) > 0 {
+			return nil, clauseless, nil
+		}
+		return nil, nil, err
+	}
+
+	files = make([]string, 0, len(candidates))
 	for _, path := range candidates {
 		if pn, ok := e.packageClauseName(path); ok && pn == name {
 			files = append(files, path)
 		}
 	}
-	return files, nil
+	return files, clauseless, nil
 }
 
 // canonicalPackageName determines the Go package name resolveFiles should
