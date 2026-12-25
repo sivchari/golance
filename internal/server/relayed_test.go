@@ -34,6 +34,9 @@ func TestStartRelayed_ReadsOutputAfterExit(t *testing.T) {
 			}
 			awaitReaped(t, cmd.Process.Pid)
 		}
+		if err := sc.Err(); err != nil {
+			t.Errorf("read the output: %v", err)
+		}
 	})
 	if err != nil {
 		t.Fatalf("startRelayed: %v", err)

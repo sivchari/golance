@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync/atomic"
 	"time"
+
+	"github.com/sivchari/golance/internal/rpc"
 )
 
 // lockedOpenLimit is how long coming by an existing index may take before
@@ -43,16 +45,18 @@ func (g *warmOpenGate) releaseAfter(d time.Duration) (stop func() bool) {
 }
 
 // wait blocks while a warm open is pending, or until ctx is done, whose
-// error it then returns.
-func (g *warmOpenGate) wait(ctx context.Context) error {
+// error it then returns. A request waiting here occupies no worker.
+func (g *warmOpenGate) wait(ctx context.Context) (err error) {
 	ch := g.pending.Load()
 	if ch == nil {
 		return nil
 	}
-	select {
-	case <-*ch:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	rpc.Await(ctx, func() {
+		select {
+		case <-*ch:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	})
+	return err
 }

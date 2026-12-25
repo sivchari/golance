@@ -417,8 +417,8 @@ func (s *Server) dispatchRequest(ctx context.Context, m *message) {
 	// otherwise have no ordering guarantee between them at all).
 	barrier := s.queueFor(notificationQueueKey(params)).join()
 
-	s.pools[reg.priority].run(func() {
-		s.runRequest(reqCtx, cancel, barrier, idKey, id, method, params, reg.handler)
+	s.pools[reg.priority].run(reqCtx, func(ctx context.Context) {
+		s.runRequest(ctx, cancel, barrier, idKey, id, method, params, reg.handler)
 	})
 }
 
