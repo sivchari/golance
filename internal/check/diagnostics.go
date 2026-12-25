@@ -78,8 +78,6 @@ func Diagnostics(cp *CheckedPackage, reader overlay.FileReader) []Diag {
 	// valid for; an edit may already have replaced it in reader.
 	reader = checkedReader{cp: cp, fallback: reader}
 	var out []Diag
-	// An overlay or a disk read hands out a copy per call.
-	reader = &readOnce{reader: reader, files: make(map[string]readResult)}
 	unparsed := make(map[string]bool)
 	for _, e := range cp.parseErrs {
 		if unparsed[e.Pos.Filename] {
@@ -178,27 +176,6 @@ func (r checkedReader) ReadFile(path string) ([]byte, error) {
 		return text, nil
 	}
 	return r.fallback.ReadFile(path)
-}
-
-// readOnce reads each path from reader once, for one caller.
-type readOnce struct {
-	reader overlay.FileReader
-	files  map[string]readResult
-}
-
-type readResult struct {
-	text []byte
-	err  error
-}
-
-// ReadFile implements overlay.FileReader.
-func (r *readOnce) ReadFile(path string) ([]byte, error) {
-	res, ok := r.files[path]
-	if !ok {
-		res.text, res.err = r.reader.ReadFile(path)
-		r.files[path] = res
-	}
-	return res.text, res.err
 }
 
 // diagAt is spanDiag for a span that should not be empty: when start and end

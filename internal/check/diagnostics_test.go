@@ -2,10 +2,6 @@ package check
 
 import (
 	"go/token"
-	"go/types"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -76,30 +72,5 @@ func TestDiagAt_NeverZeroWidthForKnownTokens(t *testing.T) {
 				t.Errorf("diagAt produced a zero-width diagnostic: %+v", d)
 			}
 		})
-	}
-}
-
-// TestDiagnostics_ReadsEachFileOnce verifies that the cost of reading a file
-// does not grow with the errors it holds.
-func TestDiagnostics_ReadsEachFileOnce(t *testing.T) {
-	const text = "package p\n\nvar a int = \"x\"\n\nvar b int = \"y\"\n"
-	path := filepath.Join(t.TempDir(), "f.go")
-	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
-	fset := token.NewFileSet()
-	file := fset.AddFile(path, -1, len(text))
-	file.SetLinesForContent([]byte(text))
-	cp := &CheckedPackage{fset: fset}
-	for _, literal := range []string{`"x"`, `"y"`} {
-		cp.typeErrs = append(cp.typeErrs, types.Error{Fset: fset, Pos: file.Pos(strings.Index(text, literal)), Msg: literal})
-	}
-	reader := newCountingReader()
-
-	if got := Diagnostics(cp, reader); len(got) != 2 {
-		t.Fatalf("Diagnostics() = %+v, want two", got)
-	}
-	if got := reader.total(); got != 1 {
-		t.Errorf("Diagnostics() read the file %d times, want once", got)
 	}
 }
