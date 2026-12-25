@@ -249,6 +249,25 @@ func TestAnalysis_PublishesFindingsWithDocumentVersion(t *testing.T) {
 	}
 }
 
+// TestAnalysis_PublishesFindingsThatNeedNoFactsFirst opens a file whose
+// dependencies still have to be analyzed for the printf check.
+func TestAnalysis_PublishesFindingsThatNeedNoFactsFirst(t *testing.T) {
+	const src = "package m\n\nimport \"fmt\"\n\nfunc F(s []int) {\n\tfor i, _ := range s {\n\t\tfmt.Printf(\"%s\", i)\n\t}\n}\n"
+	s, log, root := newAnalysisServer(t, map[string]string{"a.go": src})
+	// Without the machine's store, the facts of fmt are not already known.
+	s.depExportCAS = nil
+	file := filepath.Join(root, "a.go")
+	didOpenFile(t, s, file, src)
+	log.await(t, file, "with both findings", hasSources("printf", "simplifyrange"))
+	if !slices.ContainsFunc(log.forFile(file), hasSources("simplifyrange")) {
+		t.Errorf("no publish held only the finding that needs no facts: %+v", log.forFile(file))
+	}
+	waitAnalyzed(t, s)
+	if last := log.forFile(file); !hasSources("printf", "simplifyrange")(last[len(last)-1]) {
+		t.Errorf("last publish = %+v, want both findings", last[len(last)-1])
+	}
+}
+
 func TestAnalysis_RecheckOfUnchangedContentKeepsFindings(t *testing.T) {
 	s, log, root := newAnalysisServer(t, map[string]string{"a.go": printfSource})
 	file := filepath.Join(root, "a.go")

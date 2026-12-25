@@ -17,135 +17,12 @@ import (
 	"go.lsp.dev/uri"
 )
 
-// paritySources exercises analyzers of every origin: golance's own, vet's,
-// modernize and the SSA-based ones. It compiles under go1.26.
-var paritySources = map[string]string{
-	"own.go": `package m
-
-import (
-	"io/ioutil"
-	"maps"
-	"strings"
+// The fixtures under testdata/gopls that are shared with the E2E comparison:
+// analyzers of every origin, and inlinable calls.
+var (
+	suitesDir = filepath.Join("testdata", "gopls", "suites")
+	inlineDir = filepath.Join("testdata", "gopls", "inline")
 )
-
-type point struct{ x int }
-
-var points = []*point{&point{1}}
-
-var index = map[point]point{point{1}: point{2}}
-
-var table = [1]point{point{3}}
-
-const limit = 1
-
-type spare struct{}
-
-func generic[T any](T) {}
-
-func unused() {}
-
-func half(x, y int) int { return x }
-
-func Own(s []int, m map[int]int) {
-	for i, _ := range s {
-		println(i)
-	}
-	_ = s[1:len(s)]
-	generic[int](1)
-	for k := range maps.Keys(m) {
-		println(k)
-	}
-	_, _ = ioutil.ReadFile("x")
-	_ = strings.Title("x")
-	half(1, 2)
-}
-`,
-	"vet.go": `package m
-
-import (
-	"context"
-	"errors"
-	"fmt"
-	"log"
-	"strings"
-	"sync"
-)
-
-type guarded struct{ mu sync.Mutex }
-
-func copied(g guarded) {}
-
-func Vet(b bool, s []int, p *int) {
-	fmt.Printf("%d", "x")
-	ctx, _ := context.WithCancel(context.Background())
-	_ = ctx
-	s = append(s)
-	s = s
-	fmt.Println(s)
-	var target error
-	errors.As(target, target)
-	strings.ToUpper("x")
-	if b && b {
-		log.Printf("%s")
-	}
-	if p == nil {
-		println(*p)
-	}
-	var wg sync.WaitGroup
-	go func() {
-		wg.Add(1)
-		defer wg.Done()
-	}()
-	wg.Wait()
-	copied(guarded{})
-	return
-	println()
-}
-`,
-	"modernize.go": `package m
-
-import (
-	"fmt"
-	"sort"
-	"strings"
-)
-
-type Options struct {
-	Nested struct{ A int } ` + "`json:\"nested,omitempty\"`" + `
-}
-
-func Modern(a, b int, xs []int, s string) (interface{}, []byte) {
-	x := a
-	if a < b {
-		x = b
-	}
-	for i := 0; i < 10; i++ {
-		println(i, x)
-	}
-	found := false
-	for _, v := range xs {
-		if v == a {
-			found = true
-			break
-		}
-	}
-	println(found)
-	sort.Slice(xs, func(i, j int) bool { return xs[i] < xs[j] })
-	out := ""
-	for _, part := range strings.Split(s, ",") {
-		out += part
-	}
-	if strings.HasPrefix(s, "a") {
-		s = strings.TrimPrefix(s, "a")
-	}
-	i := strings.Index(s, "=")
-	if i >= 0 {
-		println(s[:i], s[i+1:])
-	}
-	return out, []byte(fmt.Sprintf("%d", a))
-}
-`,
-}
 
 // parityDiagnostic is the part of a published diagnostic both servers must
 // agree on.
@@ -193,7 +70,7 @@ func TestAnalyze_GoplsParity(t *testing.T) {
 	if _, err := exec.LookPath("gopls"); err != nil {
 		t.Skip("gopls not found on PATH; skipping golance-vs-gopls parity check")
 	}
-	assertGoplsParity(t, paritySources, map[string]any{"staticcheck": false})
+	assertGoplsParity(t, readSources(t, suitesDir), map[string]any{"staticcheck": false})
 }
 
 // generated marks every one of sources as written by a program.
@@ -205,49 +82,14 @@ func generated(sources map[string]string) map[string]string {
 	return out
 }
 
-// inlineSources holds calls that are reported whether or not inlining them
-// gives a tidy result.
-var inlineSources = map[string]string{
-	"inline.go": `package m
-
-var limit = 1
-
-//go:fix inline
-func Deferred() { defer println(); println() }
-
-//go:fix inline
-func Twice(x int) int { return x + x }
-
-//go:fix inline
-func Limit() int { return limit }
-
-//go:fix inline
-func Plain() int { return 1 }
-
-func next() int { return limit }
-
-func Use() {
-	Deferred()
-	_ = Twice(next())
-	_ = Plain()
-}
-
-func Shadow() {
-	limit := 2
-	_ = limit
-	_ = Limit()
-}
-`,
-}
-
 func TestAnalyze_InlineGoplsParity(t *testing.T) {
-	assertGoplsParity(t, inlineSources, map[string]any{"staticcheck": false})
+	assertGoplsParity(t, readSources(t, inlineDir), map[string]any{"staticcheck": false})
 }
 
 // Generated files get only some of the findings.
 func TestAnalyze_GeneratedFileGoplsParity(t *testing.T) {
 	t.Run("analyzers", func(t *testing.T) {
-		assertGoplsParity(t, generated(paritySources), map[string]any{"staticcheck": false})
+		assertGoplsParity(t, generated(readSources(t, suitesDir)), map[string]any{"staticcheck": false})
 	})
 	t.Run("staticcheck", func(t *testing.T) {
 		assertGoplsParity(t, generated(staticcheckSources), map[string]any{"staticcheck": true})
@@ -256,7 +98,7 @@ func TestAnalyze_GeneratedFileGoplsParity(t *testing.T) {
 		assertGoplsParity(t, generated(readSources(t, filepath.Join("testdata", "gopls", "basic"))), map[string]any{"staticcheck": false})
 	})
 	t.Run("inline", func(t *testing.T) {
-		assertGoplsParity(t, generated(inlineSources), map[string]any{"staticcheck": false})
+		assertGoplsParity(t, generated(readSources(t, inlineDir)), map[string]any{"staticcheck": false})
 	})
 }
 
