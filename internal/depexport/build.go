@@ -184,6 +184,11 @@ func (b *builder) build(ctx context.Context, n *node, deps map[string]*task) (bu
 	if res, ok := c.held(n); ok {
 		return res, nil
 	}
+	// An incomplete result is held nowhere but the run's memo, where a flight
+	// that ended since the caller looked has left it.
+	if e, known := c.memoized(n.pkgPath); known && e.ok {
+		return buildResult{data: e.data, complete: e.complete}, nil
+	}
 	d := b.takeDecoded()
 	imp := &depImporter{c: c, ctx: ctx, decoded: d, deps: deps}
 	pkg, firstErr, err := c.provider.CheckDecls(ctx, n.pkgPath, d.fset, imp, n.readFile)
@@ -206,7 +211,8 @@ func (b *builder) build(ctx context.Context, n *node, deps map[string]*task) (bu
 	// for the next one (see the package doc), so they are never persisted.
 	res := buildResult{data: blob, complete: firstErr == "" && !imp.incomplete}
 	if !res.complete {
-		return res, nil
+		e := c.memoize(n.pkgPath, memoEntry{data: blob, ok: true})
+		return buildResult{data: e.data, complete: e.complete}, nil
 	}
 	if !n.persist {
 		c.hold(n.key, blob)

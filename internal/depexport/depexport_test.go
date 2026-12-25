@@ -252,6 +252,32 @@ func TestCache_ResolveUnmemoized_AlreadyMemoized_WritesNoSecondExport(t *testing
 	}
 }
 
+// TestCache_ResolveUnmemoized_AlreadyMemoizedIncomplete_ChecksNoSecondTime is
+// the same for a package whose check reported an error: its export data is
+// kept nowhere but the memo.
+func TestCache_ResolveUnmemoized_AlreadyMemoizedIncomplete_ChecksNoSecondTime(t *testing.T) {
+	dir, goFile := writeLocalPackage(t)
+	if err := os.WriteFile(goFile, []byte("package local\n\nfunc F() Missing { return nil }\n"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", goFile, err)
+	}
+	const pkgPath = "example.com/local"
+	meta := fakeMetadataSource{pkgPath: pkgPath, dir: dir, goFiles: []string{goFile}}
+	cache := NewCache(newTestCAS(t), meta, depcheck.NewProvider(meta, depcheck.Options{}), Options{MemoizeForRun: true})
+	first, complete, ok, err := cache.ExportDataComplete(pkgPath)
+	if err != nil || !ok || complete || len(first) == 0 {
+		t.Fatalf("ExportDataComplete(%s): len=%d complete=%v ok=%v err=%v, want an incomplete result", pkgPath, len(first), complete, ok, err)
+	}
+
+	got, complete, ok, err := cache.resolveUnmemoized(pkgPath)
+
+	if err != nil || !ok || complete || len(got) == 0 {
+		t.Fatalf("resolveUnmemoized(%s): len=%d complete=%v ok=%v err=%v", pkgPath, len(got), complete, ok, err)
+	}
+	if &got[0] != &first[0] {
+		t.Error("resolveUnmemoized checked the package again, want the memoized bytes")
+	}
+}
+
 // TestCache_NilCASStillResolves verifies a Cache constructed with cas=nil
 // (e.g. because the machine-global cache directory could not be opened —
 // see NewCache's own doc) still resolves export data correctly on every
