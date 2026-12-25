@@ -15,8 +15,7 @@ const joinedChecks = 2
 
 // untilKnown calls answer, which reports whether it lacks what only the index
 // can tell, again each time the index being built may have told it, until it
-// lacks nothing or no index is coming. It fails only with ctx's error, when
-// that ends the wait.
+// lacks nothing or no index is coming. It fails only when ctx ends a wait.
 func (s *Server) untilKnown(ctx context.Context, answer func() (unknown bool)) error {
 	joined := joinedChecks
 	for answer() {
@@ -28,10 +27,10 @@ func (s *Server) untilKnown(ctx context.Context, answer func() (unknown bool)) e
 		case s.gateLifted() && joined > 0:
 			joined--
 		default:
-			return ctx.Err()
+			return nil
 		}
 	}
-	return ctx.Err()
+	return nil
 }
 
 // onIdentifier reports whether pos in u is on an identifier, so that finding
