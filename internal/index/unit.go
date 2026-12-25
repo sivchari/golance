@@ -12,6 +12,7 @@ import (
 	"go/types"
 	"log"
 	"runtime/debug"
+	"slices"
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/graph"
@@ -143,7 +144,7 @@ func processUnit(ctx context.Context, fset *token.FileSet, imp *typecheck.Import
 
 	// Miss: nobody has ever built this exact combination. Actually
 	// parse/type-check it.
-	outcome, err = checkAndStoreOutcome(fset, imp, cas, exp, keys, pkgHash, path, pkg, testFiles, effectiveFiles, subjectLoader(fset, snap, pkg, reader), combined, ownHash, opts, reader, root, trustStat)
+	outcome, err = checkAndStoreOutcome(fset, imp, snap, cas, exp, keys, pkgHash, path, pkg, testFiles, effectiveFiles, subjectLoader(fset, snap, pkg, reader), combined, ownHash, opts, reader, root, trustStat)
 	if err != nil {
 		return nil, false, false, err
 	}
@@ -159,6 +160,9 @@ func unitKeys(snap *graph.Snapshot, keys *keyTable, pkg *graph.Package, ownHash 
 		return 0, 0, err
 	}
 	deps = append(deps, keys.versionEntry(pkg))
+	if rules, ok := ruleEntry(snap, pkg); ok {
+		deps = append(deps, rules)
+	}
 	local := keys.local.entries(snap, pkg, opts.BuildFlagsFingerprint, root, opts.RelativePaths)
 	if len(local) == 0 {
 		return computeUnitKey(ownHash, deps), 0, nil
@@ -240,7 +244,7 @@ func casHitOutcome(pkgHash uint64, path string, combined, ownHash uint64, blob [
 // checkAndStoreOutcome type-checks pkg (plus testFiles, pkg's in-package
 // _test.go files — see checkOnePackage's doc), writes the result to cas
 // under combined, and folds it into the outcome processUnit returns.
-func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, cas *store.CAS, exp *casExportSource, keys *keyTable, pkgHash uint64, path string, pkg *graph.Package, testFiles, ownFiles []string, subject func() (typecheck.Subject, bool), combined, ownHash uint64, opts *Options, reader FileReader, root string, trustStat bool) (*unitOutcome, error) {
+func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, snap *graph.Snapshot, cas *store.CAS, exp *casExportSource, keys *keyTable, pkgHash uint64, path string, pkg *graph.Package, testFiles, ownFiles []string, subject func() (typecheck.Subject, bool), combined, ownHash uint64, opts *Options, reader FileReader, root string, trustStat bool) (*unitOutcome, error) {
 	// A directory holding only in-package test files is checked, exported
 	// included, as those files: nothing but its own external test package can
 	// import it, and that one sees exactly them.
@@ -263,6 +267,7 @@ func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, cas *sto
 			files = f
 		}
 	}
+	addImportRules(&result.report, snap, pkg, slices.Concat(goFiles, extraFiles), reader, root, opts.RelativePaths)
 	report, err := encodeReport(&result.report)
 	if err != nil {
 		return nil, err

@@ -281,6 +281,9 @@ func packageChanged(ctx context.Context, db *store.DB, cas *store.CAS, keys *key
 		deps = append(deps, depExportEntry{path: imp, exportHash: rec.exportHash})
 	}
 	deps = append(deps, keys.versionEntry(pkg))
+	if rules, ok := ruleEntry(snap, pkg); ok {
+		deps = append(deps, rules)
+	}
 
 	recorded := old.BlobKey
 	if exportOnly {

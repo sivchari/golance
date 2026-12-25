@@ -80,6 +80,7 @@ func (s *Server) publishComplete(res *check.Result) {
 	for _, f := range res.Files {
 		owned[f] = true
 	}
+	s.addClosedClauseDiagnostics(res, byFile)
 
 	s.indexDiags.mu.Lock()
 	defer s.indexDiags.mu.Unlock()

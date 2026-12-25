@@ -47,6 +47,9 @@ type Diag struct {
 	Unnecessary bool
 	// Related lists the other locations a type error is about.
 	Related []Related
+	// Rule marks what [ImportDiagnostics] found: it follows from the import
+	// graph, not from what an import resolved to.
+	Rule bool `json:",omitempty"`
 }
 
 // Related is another location a diagnostic is about.

@@ -89,14 +89,17 @@ func (s *Server) notifyDiagnostics(file string, diags []protocol.Diagnostic) {
 	}
 	s.modules.send.Lock()
 	defer s.modules.send.Unlock()
+	// The findings about package clauses of a closed file are among diags, and
+	// among extra once it is open.
+	kept := withoutClauseDiagnostics(diags)
 	s.modules.mu.Lock()
-	if len(diags) == 0 {
+	if len(kept) == 0 {
 		delete(s.modules.checked, file)
 	} else {
 		if s.modules.checked == nil {
 			s.modules.checked = make(map[string][]protocol.Diagnostic)
 		}
-		s.modules.checked[file] = diags
+		s.modules.checked[file] = kept
 	}
 	s.modules.mu.Unlock()
 
