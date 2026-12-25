@@ -98,10 +98,19 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 		contentHash: hash,
 		builtAt:     time.Now(),
 	}
+	if p, ok := imp.(partialImporter); ok {
+		cp.partial = p.Partial()
+	}
 
 	e.commit(key, gen, cp)
 
 	return cp, nil
+}
+
+// partialImporter is implemented by an importer that can leave an import
+// unresolved for now, and says whether it did.
+type partialImporter interface {
+	Partial() bool
 }
 
 // prefetcher is implemented by an importer that can prepare several imports

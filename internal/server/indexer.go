@@ -778,6 +778,10 @@ func spawnIndexer(ctx context.Context, exe string) *exec.Cmd {
 	return exec.CommandContext(ctx, exe)
 }
 
+// indexerCommand is spawnIndexer, replaced by tests that need a build to hang
+// or fail.
+var indexerCommand = spawnIndexer
+
 // buildIndexLocked runs one indexer subprocess build against s.dbPath(root)
 // (the shared path in the ordinary case) and installs its result. If that
 // attempt finds the target database locked by another live session
@@ -807,12 +811,26 @@ func (s *Server) buildIndexLocked(ctx context.Context, root string, rebuild bool
 	if s.configSwitching.Load() {
 		return
 	}
+	s.indexGivenUp.Store(false)
 	dbPath := s.dbPath(root)
-	if !s.runIndexBuild(ctx, root, dbPath, rebuild) {
+	if s.runIndexBuild(ctx, root, dbPath, rebuild) {
+		s.switchToPrivateIndex()
+		s.runIndexBuild(ctx, root, s.dbPath(root), rebuild)
+	}
+	s.giveUpOnIndexIfMissing(ctx)
+}
+
+// giveUpOnIndexIfMissing lifts the cold-build gate if a build, not canceled
+// for another to follow, has ended without an index. Only a change of
+// configuration starts another, so the open files are checked from source.
+func (s *Server) giveUpOnIndexIfMissing(ctx context.Context) {
+	if ctx.Err() != nil || s.idx.Load() != nil {
 		return
 	}
-	s.switchToPrivateIndex()
-	s.runIndexBuild(ctx, root, s.dbPath(root), rebuild)
+	s.indexGivenUp.Store(true)
+	if ws := s.workspace(); ws != nil {
+		s.recheckOpenFilesAfterIndexReady(ws)
+	}
 }
 
 // runIndexBuild launches the indexer subprocess targeting dbPath, relays
@@ -840,7 +858,7 @@ func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild
 		return false
 	}
 
-	cmd := spawnIndexer(ctx, exe)
+	cmd := indexerCommand(ctx, exe)
 	cmd.Env = append(os.Environ(),
 		EnvIndexer+"=1",
 		EnvRoot+"="+root,
@@ -1032,6 +1050,7 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 	// succeeded) the next time s.idx goes nil again.
 	s.indexBuildingWarned.Store(false)
 	s.indexFailedWarned.Store(false)
+	s.indexGivenUp.Store(false)
 	s.logger.Printf("golance: workspace index is now ready")
 	s.drainDirty(ctx, ws)
 	s.recheckOpenFilesAfterIndexReady(ws)
@@ -1040,11 +1059,10 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 
 // recheckOpenFilesAfterIndexReady rechecks every currently open file's
 // package now that the facts index has just become ready (see
-// openIndexAfterBuild). While the index was unavailable, publishDiagnostics
-// suppressed every "could not import" diagnostic the cold-build gate
-// caused (see coldGateSource/isColdGateImportDiag), and each such file's
-// cached CheckedPackage was itself checked against those same unresolved
-// imports — drainDirty alone does not cover this: it only reindexes a
+// openIndexAfterBuild), or that none is coming. Without it, publishDiagnostics
+// published only the syntax errors of a package the cold-build gate left
+// partial, and each such file's cached CheckedPackage was itself checked
+// against those same unresolved imports — drainDirty alone does not cover this: it only reindexes a
 // package handleDidSave explicitly marked dirty while the index was nil
 // (see markDirty/takeDirty's own doc), leaving a file that was opened
 // during the cold build and never subsequently edited or saved stuck

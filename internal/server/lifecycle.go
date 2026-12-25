@@ -196,6 +196,7 @@ func (s *Server) loadInitialWorkspace(root string) bool {
 // the engine would otherwise keep serving until the file changed.
 func (s *Server) installWarmIndex(idx *indexState) {
 	s.idx.Store(idx)
+	s.indexGivenUp.Store(false)
 	if ws := s.workspace(); ws != nil {
 		s.recheckOpenFilesAfterIndexReady(ws)
 	}

@@ -38,6 +38,17 @@ func (c *sessionClient) notified(method string, params json.RawMessage) {
 		c.diagnostics = make(map[string][]string)
 	}
 	c.diagnostics[p.URI] = messages
+	if c.publishedLog == nil {
+		c.publishedLog = make(map[string][][]string)
+	}
+	c.publishedLog[p.URI] = append(c.publishedLog[p.URI], messages)
+}
+
+// history returns the messages of every publication for path.
+func (c *sessionClient) history(path string) [][]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.publishedLog[string(uri.File(path))])
 }
 
 // published returns the messages last published for path, ok=false if none

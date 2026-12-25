@@ -493,6 +493,12 @@ func (c *Cache) immutable(dir string) bool {
 	return underDir(dir, c.goroot) || underDir(dir, c.gomodcache)
 }
 
+// Immutable reports whether dir lies in the running toolchain's GOROOT or
+// module cache, where what a path holds never changes.
+func Immutable(dir string) bool {
+	return underDir(dir, defaultGOROOT()) || underDir(dir, defaultGOModCache())
+}
+
 // underDir reports whether path is root itself or falls somewhere under
 // it, purely lexically (via filepath.Rel) — root's own callers (immutable)
 // always pass an already-resolved, absolute directory on both sides, so no

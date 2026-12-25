@@ -38,8 +38,9 @@ type sessionClient struct {
 	pending       map[string]chan json.RawMessage
 	section       string // the "gopls" section; "" answers null
 	registrations []string
-	diagnostics   map[string][]string // uri to the last published messages
-	edits         []string            // workspace/applyEdit params
+	diagnostics   map[string][]string   // uri to the last published messages
+	publishedLog  map[string][][]string // uri to every publication
+	edits         []string              // workspace/applyEdit params
 }
 
 func newSessionClient(t *testing.T) *sessionClient {

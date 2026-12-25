@@ -56,20 +56,27 @@ func (s *Server) dependencyChanged(dir string) {
 		return
 	}
 	paths := ws.snap.ClosureUnits(pkgPath)
-	ws.depCache.invalidate(paths)
-	dirs := closureDirs(ws, paths)
-	ws.rootFallback.Forget(dirs)
-	ws.engine.InvalidateDependency(dirs)
+	s.discardDerived(ws, paths)
 	if idx := s.idx.Load(); idx != nil {
 		idx.resolver.Invalidate(paths)
 	}
 }
 
+// discardDerived discards what was type-checked from paths, a changed package
+// and its importers, and rechecks the open files among them.
+func (s *Server) discardDerived(ws *workspace, paths []string) {
+	ws.depCache.invalidate(paths)
+	dirs := closureDirs(ws, paths)
+	ws.rootFallback.Forget(dirs)
+	ws.engine.InvalidateDependency(dirs)
+}
+
 // preloadLocalDeps loads the current form of every dependency in pkgPath's
 // import closure that lives in a mutable directory, before pkgPath's export
 // data is decoded from the facts index. That data embeds the declarations it
-// was built against, and its key does not cover such a dependency; a package
-// already loaded takes precedence over the embedded copy.
+// was built against and is reused whether or not such a dependency has changed
+// since (see index.PackageExportChanged); a package already loaded takes
+// precedence over the embedded copy.
 func (ei *engineImporter) preloadLocalDeps(pkgPath string, imp types.Importer) {
 	snap := ei.graphSrc.Snapshot()
 	local := ei.local.of(snap)

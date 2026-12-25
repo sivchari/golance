@@ -75,7 +75,7 @@ func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
 	if !ei.depCache.indexReady() {
 		return base
 	}
-	return rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: ei.decodeRoot}
+	return &rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: ei.decodeRoot}
 }
 
 // decodeRoot resolves pkgPath's already-persisted export data from the
@@ -155,17 +155,23 @@ type rootAwareImporter struct {
 	isRoot     func(pkgPath string) bool
 	getRoot    func(ctx context.Context, pkgPath string) (*check.CheckedPackage, error)
 	decodeRoot func(ctx context.Context, pkgPath string) (*types.Package, bool)
+	// partial is set once getRoot answers with a partial package.
+	partial bool
 }
 
+// Partial reports whether an import, or a package imported through getRoot,
+// was left incomplete for now.
+func (r *rootAwareImporter) Partial() bool { return r.partial || isPartial(r.base) }
+
 // Import implements types.Importer.
-func (r rootAwareImporter) Import(path string) (*types.Package, error) {
+func (r *rootAwareImporter) Import(path string) (*types.Package, error) {
 	return r.ImportFrom(path, "", 0)
 }
 
 // Prefetch prepares the dependency imports among paths ahead of the
 // ImportFrom calls (see base's own Prefetch); root packages are resolved by
 // their own tiers.
-func (r rootAwareImporter) Prefetch(ctx context.Context, paths []string) {
+func (r *rootAwareImporter) Prefetch(ctx context.Context, paths []string) {
 	p, ok := r.base.(interface {
 		Prefetch(ctx context.Context, paths []string)
 	})
@@ -182,12 +188,13 @@ func (r rootAwareImporter) Prefetch(ctx context.Context, paths []string) {
 }
 
 // ImportFrom implements types.ImporterFrom.
-func (r rootAwareImporter) ImportFrom(path, dir string, mode types.ImportMode) (*types.Package, error) {
+func (r *rootAwareImporter) ImportFrom(path, dir string, mode types.ImportMode) (*types.Package, error) {
 	if r.isRoot(path) {
 		if pkg, ok := r.decodeRoot(r.ctx, path); ok {
 			return pkg, nil
 		}
 		if cp, err := r.getRoot(r.ctx, path); err == nil {
+			r.partial = r.partial || cp.Partial()
 			return cp.Package(), nil
 		}
 	}

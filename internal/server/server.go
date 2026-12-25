@@ -258,9 +258,13 @@ type Server struct {
 	// unit's publish clear the other's not-yet-republished diagnostics (see
 	// publishDiagnostics's doc).
 	diagFiles map[string]map[string]bool // check.Result.PkgPath -> files last published with diagnostics
+	// syntaxOnly is the files among them published by a partial result.
+	syntaxOnly map[string]bool
 
 	indexBuildingWarned atomic.Bool // one-time window/logMessage while the index is still building
 	indexFailedWarned   atomic.Bool // one-time window/showMessage after an indexer failure
+	// indexGivenUp is set while there is no index and none is being built.
+	indexGivenUp atomic.Bool
 
 	watch           *watchDebouncer    // coalesces workspace/didChangeWatchedFiles .go events into revalidateWorkspace passes
 	watchFP         *watchFingerprints // recognizes and suppresses a no-op watched-files event before it reaches s.watch (see watchFingerprints)
