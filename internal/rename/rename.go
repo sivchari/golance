@@ -953,6 +953,9 @@ func (a *Analysis) checkAssembly(found *renamed) error {
 		}
 	}
 	file, err := assemblyNaming(a.src, names)
+	if err == nil && file == "" && found.declaresField() {
+		file, err = borrowedFieldMacro(a.ws, a.old)
+	}
 	if err != nil {
 		return err
 	}
@@ -988,6 +991,75 @@ func assemblyNaming(src *Source, names map[string][]string) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// borrowedFieldMacro returns an assembly file that names a field called name
+// through a type declared from another one, or "": go_asm.h has a macro for
+// every field of every struct type a package declares, whichever package wrote
+// the fields.
+func borrowedFieldMacro(ws *workspace, name string) (string, error) {
+	macro := regexp.MustCompile(`\b([\p{L}\p{N}_]+)_` + regexp.QuoteMeta(name) + `\b`)
+	for _, dir := range sortedKeys(ws.dirs) {
+		files, err := filepath.Glob(filepath.Join(dir, "*.s"))
+		if err != nil {
+			return "", fmt.Errorf("rename: assembly files of %s: %w", dir, err)
+		}
+		var borrowed map[string]bool
+		for _, file := range files {
+			data, err := ws.src.ReadFile(file)
+			if err != nil {
+				return "", fmt.Errorf("rename: read %s: %w", file, err)
+			}
+			for _, m := range macro.FindAllSubmatch(data, -1) {
+				if borrowed == nil {
+					borrowed = ws.borrowingTypes(dir)
+				}
+				if borrowed[string(m[1])] {
+					return file, nil
+				}
+			}
+		}
+	}
+	return "", nil
+}
+
+// borrowingTypes returns the names of the types of the package in dir declared
+// as anything but a struct type written out, whose fields may be another
+// package's.
+func (w *workspace) borrowingTypes(dir string) map[string]bool {
+	out := make(map[string]bool)
+	p := w.packageIn(dir)
+	if p == nil {
+		return out
+	}
+	for _, f := range p.files {
+		parsed := w.parses.parse(f)
+		if parsed.file == nil {
+			continue
+		}
+		for _, decl := range parsed.file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				if t, ok := spec.(*ast.TypeSpec); ok {
+					if _, written := ast.Unparen(t.Type).(*ast.StructType); !written {
+						out[t.Name.Name] = true
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// declaresField reports whether a field is among what is renamed.
+func (f *renamed) declaresField() bool {
+	return slices.ContainsFunc(f.uses, func(r ref) bool {
+		v, ok := r.declares.(*types.Var)
+		return ok && v.IsField()
+	})
 }
 
 // asmMacros returns patterns of the go_asm.h macros whose names contain obj's:

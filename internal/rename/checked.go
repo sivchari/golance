@@ -336,6 +336,11 @@ func (d *direct) namedOutsideGo(obj types.Object) bool {
 	if file, err := assemblyNaming(d.src, names); err != nil || file != "" {
 		return true
 	}
+	if v, ok := obj.(*types.Var); ok && v.IsField() {
+		if file, err := borrowedFieldMacro(scan(d.src), d.old); err != nil || file != "" {
+			return true
+		}
+	}
 	if !pullable(obj) {
 		return false
 	}
