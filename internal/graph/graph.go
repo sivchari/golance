@@ -630,7 +630,7 @@ func kahnPass(scope map[string]bool, edgesOf func(path string) []string) (order 
 
 // Before reports whether a is guaranteed to finish processing strictly
 // before b in the dependency-ordered walk both Build's scheduler
-// (schedulableDepsOf) and Reindex's closure walk (orderedReverseClosure)
+// (schedulableDepsOf) and Reindex's closure walk (Affected)
 // derive from Order — the single shared definition of "safely
 // processed-before" every caller that needs to know whether it may rely on
 // b's result while processing a should use, instead of each deriving its

@@ -69,6 +69,10 @@ type Options struct {
 	// total.
 	Progress func(done, total int)
 
+	// Checked, if non-nil, is called by Reindex and ReindexPackages after
+	// each package they process, once what they found of it is recorded.
+	Checked func(pkgPath string, err error)
+
 	// DecodeCacheBudget bounds, in bytes, how much decoded export data a
 	// single generation of the shared typecheck.Cache may hold (see
 	// cacheGenerations) before Build/Reindex rotates to a fresh (fset,
