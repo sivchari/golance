@@ -50,6 +50,9 @@ func (s *Server) handlePrepareRename(ctx context.Context, params json.RawMessage
 		return nil, nil
 	}
 	// What would be refused whatever the new name is refused now.
+	if _, ok := s.resolverOrWarn(ctx); !ok {
+		return nil, s.indexUnavailableError(ctx, "rename")
+	}
 	if _, err := s.computeRename(ctx, rename.Position{File: cf.path, Offset: cf.offset}, ""); err != nil {
 		if errors.Is(err, rename.ErrNoIdentifier) {
 			return nil, nil

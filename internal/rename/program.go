@@ -142,7 +142,10 @@ func load(ctx context.Context, src *Source, ws *workspace, paths map[string]bool
 	if err := p.check(ctx); err != nil {
 		return nil, err
 	}
-	src.Cache.keep(key, p)
+	// An error may be of the moment, such as a dependency not yet indexed.
+	if unitErrors(p.units) == nil {
+		src.Cache.keep(key, p)
+	}
 	return p, nil
 }
 

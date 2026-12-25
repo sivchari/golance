@@ -161,6 +161,19 @@ func TestIndexUnavailable_ReturnsDistinctErrorNotEmptyResult(t *testing.T) {
 		}
 	})
 
+	t.Run("prepareRename", func(t *testing.T) {
+		result, err := s.handlePrepareRename(context.Background(), mustMarshal(t, &protocol.PrepareRenameParams{
+			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
+				Position:     pos,
+			},
+		}))
+		checkIndexUnavailableError(t, "prepareRename", err)
+		if result != nil {
+			t.Errorf("prepareRename: result = %#v, want nil", result)
+		}
+	})
+
 	t.Run("definition_keeps_fallback", func(t *testing.T) {
 		result, err := s.handleDefinition(context.Background(), mustMarshal(t, &protocol.DefinitionParams{
 			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
