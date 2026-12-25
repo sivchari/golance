@@ -379,7 +379,7 @@ func (ei *engineImporter) checkSource(ctx context.Context, pkgPath string, imp t
 			return nil, err
 		}
 		// A file whose package clause does not parse declares nothing.
-		f, _ := parser.ParseFile(fset, path, check.RepairSelectors(src), parser.SkipObjectResolution)
+		f, _ := check.ParseRepaired(fset, path, src, parser.SkipObjectResolution)
 		if f != nil && f.Name != nil && f.Name.Name != "" && f.Name.Name != "_" {
 			asts = append(asts, f)
 		}

@@ -35,6 +35,8 @@ func TestMain(m *testing.M) {
 var (
 	wordPattern   = regexp.MustCompile(`[\p{L}_][\p{L}\p{N}_]*`)
 	brokenPattern = regexp.MustCompile(`return "(` + brokenMarker + `\d+z)"`)
+	roundPattern  = regexp.MustCompile(`var (gbRound\d+z) int`)
+	peerPattern   = regexp.MustCompile(`func ` + peerFunc + `\(\) (\w+)`)
 )
 
 type fake struct {
@@ -126,11 +128,41 @@ func (f *fake) progress(kind string) {
 	f.send(map[string]any{"method": "$/progress", "params": map[string]any{"token": "index", "value": map[string]any{"kind": kind}}})
 }
 
+// publish diagnoses uri, holding text, and every document that refers to
+// peerFunc, which another may declare.
 func (f *fake) publish(uri, text string) {
 	f.docs[uri] = text
+	f.diagnose(uri)
+	for other, t := range f.docs {
+		if other != uri && strings.Contains(t, "= "+peerFunc+"()") {
+			f.diagnose(other)
+		}
+	}
+}
+
+func (f *fake) diagnose(uri string) {
 	diags := []any{}
-	for _, m := range brokenPattern.FindAllStringSubmatch(text, -1) {
-		diags = append(diags, map[string]any{"message": fmt.Sprintf("cannot use %q as int value", m[1])})
+	report := func(message string) { diags = append(diags, map[string]any{"message": message}) }
+	for _, m := range brokenPattern.FindAllStringSubmatch(f.docs[uri], -1) {
+		report(fmt.Sprintf("cannot use %q as int value", m[1]))
+	}
+	for _, m := range roundPattern.FindAllStringSubmatch(f.docs[uri], -1) {
+		report("declared and not used: " + m[1])
+	}
+	if strings.Contains(f.docs[uri], "= "+peerFunc+"()") {
+		typ := ""
+		for _, t := range f.docs {
+			if m := peerPattern.FindStringSubmatch(t); m != nil {
+				typ = m[1]
+			}
+		}
+		switch typ {
+		case "":
+			report("undefined: " + peerFunc)
+		case "string":
+		default:
+			report("cannot use " + peerFunc + "() (value of type " + typ + ") as string value")
+		}
 	}
 	f.send(map[string]any{"method": "textDocument/publishDiagnostics", "params": map[string]any{"uri": uri, "diagnostics": diags}})
 }
@@ -221,7 +253,7 @@ func checkFakeRun(t *testing.T, plan *Plan, r *Run) {
 	if s := r.lookup(mImplementation); s == nil || len(s.Samples) != 0 || s.Errors == 0 {
 		t.Errorf("implementation = %+v, want only errors", s)
 	}
-	if fresh, n := freshCompletions(r); fresh != editRounds || n != editRounds {
+	if fresh, n := freshCompletions(r); fresh != 2*editRounds || n != 2*editRounds {
 		t.Errorf("fresh completions = %d of %d", fresh, n)
 	}
 	if rank := ranking(plan, r); rank.Found != rank.N || rank.N == 0 {
@@ -236,9 +268,13 @@ func checkFakeSamples(t *testing.T, plan *Plan, r *Run) {
 	t.Helper()
 	samples := map[string]int{
 		sInitialize: 1, sFirstHover: 1, sFirstDiag: 1, sFirstRefs: 1, sFirstClear: 1,
-		sEditDiag: editRounds, sEditClear: editRounds, sComplTyped: editRounds,
+		sEditDiag: editRounds, sEditClear: editRounds, sComplTyped: editRounds, sComplKey: editRounds,
 		mWorkspaceSymbol: len(plan.Symbols),
 	}
+	if plan.PeerFile == "" {
+		t.Error("the plan has no peer file")
+	}
+	samples[sEditPackage] = editRounds
 	for name, want := range samples {
 		if s := r.lookup(name); s == nil || len(s.Samples) != want || s.Timeouts != 0 {
 			t.Errorf("series %s = %+v, want %d samples", name, s, want)

@@ -150,7 +150,7 @@ func ranking(plan *Plan, run *Run) Ranking {
 // freshCompletions counts the completions that saw the edit preceding them.
 func freshCompletions(run *Run) (fresh, n int) {
 	for i := range run.Answers {
-		if a := &run.Answers[i]; a.Method == sComplTyped {
+		if a := &run.Answers[i]; a.Method == sComplTyped || a.Method == sComplKey {
 			n++
 			if a.Present {
 				fresh++
@@ -204,7 +204,7 @@ var checkedSeries = []string{
 	sInitialize, sFirstHover, sFirstDiag, sFirstRefs, sFirstClear, sFirstInPackage,
 	mHover, mDefinition, mReferences, mImplementation, mHighlight, mCompletion,
 	mWorkspaceSymbol, mDocumentSymbol, mSemantic, mCodeAction,
-	sEditDiag, sEditClear, sComplTyped,
+	sEditDiag, sEditPackage, sEditClear, sComplTyped, sComplKey,
 }
 
 // findRun returns the run of server in mode, or nil.

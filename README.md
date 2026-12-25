@@ -82,6 +82,11 @@ client's configuration (`workspace/configuration` or
 index, so switching back does not rebuild it. Other gopls settings are ignored
 and listed in the log.
 
+With `GOLANCE_DEBUG` set in the environment, the log also says how each request
+about one file was answered: from a check of that file alone, from the check of
+its whole package and why, or, for a definition, from the last check of the
+package, with a running count of each.
+
 ## go.mod, go.work and templates
 
 These work as in gopls: diagnostics while typing, hover, formatting, document
@@ -139,11 +144,22 @@ go run ./internal/bench/goplsbench -compare bin/bench-gopls.json
   the first hover, that error's diagnostic and the first references arrive;
   `first_edit_clear` is how long the diagnostic then takes to go away.
   Requests that time out or fail are counted apart from the latencies.
+- After an edit, `edit_diagnostics` is the time until the edited file shows the
+  error, and `edit_package_diagnostics` until another file of the same package
+  shows the one the edit makes there, which takes a check of the whole package.
+  golance publishes the edited file ahead of its package, so quote both.
+- `completion_after_edit` completes a declaration the preceding edit added, and
+  `completion_after_keystroke` completes right after a keystroke inside a
+  function body. Neither waits for diagnostics.
 - The first request in each package is reported on its own row, and the
   method that goes first rotates.
 - `-check` compares p50, p95, timeouts, errors, memory and answers, not the
   maximum latency. `goplsbench -h` lists the tolerances. Answers that differ
   from gopls count against golance even where gopls is the one that is wrong.
+- `BENCH_FLAGS='-repeat 10'` additionally sends each kind of request by itself,
+  that many times over every position, once the server has settled, and reports
+  CPU time and heap allocation per request. `-only` limits the kinds, and
+  `-dump` writes their results to a directory, to compare two builds.
 
 ### Linting
 

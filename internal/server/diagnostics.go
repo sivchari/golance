@@ -49,6 +49,10 @@ const errorCodeURL = "https://pkg.go.dev/golang.org/x/tools/internal/typesintern
 // one checked. A partial result is published by publishPartial instead.
 func (s *Server) publishDiagnostics(res *check.Result) {
 	switch {
+	case res.Subset:
+		// The unit's own result follows, and asks for the refreshes.
+		s.publishSubset(res)
+		return
 	// A package nothing is open in is the index's to speak for, once it can:
 	// what were sent from here the index would never withdraw.
 	case s.indexDiags.verified.Load() && !s.hasOpenGoFile(res.Dir):
@@ -58,6 +62,60 @@ func (s *Server) publishDiagnostics(res *check.Result) {
 		s.publishComplete(res)
 	}
 	s.pushPullBasedRefreshes()
+}
+
+// publishSubset publishes the diagnostics of the files a result was computed
+// for ahead of their unit, leaving those of its other files as they are.
+func (s *Server) publishSubset(res *check.Result) {
+	byFile := groupDiagsByFile(res.Diags)
+
+	// An analysis of what was checked before must not publish over these.
+	s.analyzers.publishMu.Lock()
+	defer s.analyzers.publishMu.Unlock()
+	s.analyzers.superseded(res.PkgPath)
+
+	// Held until they are sent, as for a unit's own result, so that no reading
+	// of the index comes between.
+	s.indexDiags.mu.Lock()
+	defer s.indexDiags.mu.Unlock()
+	// A file closed since it was checked is the index's again, which would not
+	// take back what was sent for it here.
+	files := slices.DeleteFunc(slices.Clone(res.Files), func(file string) bool {
+		_, _, _, open := s.overlay.Get(uri.File(file))
+		return !open
+	})
+	found := make(map[string]bool, len(byFile))
+	for f := range byFile {
+		found[f] = true
+	}
+	// Those it shows clean are among files, which are all sent.
+	s.claimCheckedLocked(res.Dir, files, found)
+	s.updateSubsetFiles(res.PkgPath, files, byFile)
+
+	for _, file := range files {
+		s.notifyDiagnostics(file, byFile[file])
+	}
+}
+
+// updateSubsetFiles records in s.diagFiles[pkgPath] which of files now have
+// diagnostics, those in byFile.
+func (s *Server) updateSubsetFiles(pkgPath string, files []string, byFile map[string][]protocol.Diagnostic) {
+	s.diagMu.Lock()
+	defer s.diagMu.Unlock()
+
+	published := s.diagFiles[pkgPath]
+	if published == nil {
+		published = make(map[string]bool)
+		s.diagFiles[pkgPath] = published
+	}
+	for _, file := range files {
+		delete(s.syntaxOnly, file)
+		if byFile[file] == nil {
+			delete(published, file)
+		} else {
+			published[file] = true
+		}
+	}
 }
 
 func (s *Server) publishComplete(res *check.Result) {

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,13 +42,17 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 	}
 
 	gen := e.nextGen(key)
+	e.mu.Lock()
+	depSeq := e.jobStateLocked(key).depSeq
+	e.mu.Unlock()
 
-	cp, err := e.typeCheck(ctx, key, pi, true)
+	cp, err := e.checkWhole(ctx, key, pi, true)
 	if err != nil {
 		return nil, err
 	}
-	cp.gen = gen
+	cp.gen, cp.depSeq = gen, depSeq
 
+	e.unitChecks.Add(1)
 	e.commit(key, gen, cp)
 
 	return cp, nil
@@ -70,12 +75,12 @@ func (e *Engine) CheckDetached(ctx context.Context, dir string, externalTest boo
 	if err != nil {
 		return nil, err
 	}
-	return e.typeCheck(ctx, key, pi, false)
+	return e.checkWhole(ctx, key, pi, false)
 }
 
-// typeCheck builds key's unit. keepParsed retains the parsed files for the
+// checkWhole builds key's unit. keepParsed retains the parsed files for the
 // unit's next check.
-func (e *Engine) typeCheck(ctx context.Context, key unitKey, pi pkgInfo, keepParsed bool) (*CheckedPackage, error) {
+func (e *Engine) checkWhole(ctx context.Context, key unitKey, pi pkgInfo, keepParsed bool) (*CheckedPackage, error) {
 	src, err := e.readUnit(pi, key.dir)
 	if err != nil {
 		return nil, err
@@ -85,18 +90,10 @@ func (e *Engine) typeCheck(ctx context.Context, key unitKey, pi pkgInfo, keepPar
 		return nil, err
 	}
 
-	fset, astFiles, texts, parseErrs := e.parseUnit(key, src.files, keepParsed)
-	clauseless := make([]string, 0, len(src.clauseless))
-	for _, f := range src.clauseless {
-		clauseless = append(clauseless, f.path)
-		texts[f.path] = f.data
-		parseErrs = append(parseErrs, parseAt(1, f.path, f.data).errs...)
-	}
-	parseErrs.Sort()
-
-	pkgPath, excludedFile := pi.pkgPath, ""
+	cp := e.unitPackage(key, src, keepParsed)
+	cp.pkgPath = pi.pkgPath
 	if base, file, ok := excludedVariant(pi.pkgPath); ok {
-		pkgPath, excludedFile = e.excludedImportPath(base, file), file
+		cp.pkgPath, cp.excludedFile = e.excludedImportPath(base, file), file
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -105,48 +102,79 @@ func (e *Engine) typeCheck(ctx context.Context, key unitKey, pi pkgInfo, keepPar
 
 	var problems map[string]ImportProblem
 	switch {
-	case excludedFile != "": // the unit reports syntax errors only
-	case keepParsed && e.opts.CheckImports != nil:
-		problems = e.opts.CheckImports(key.dir, pkgPath, importPaths(astFiles))
+	case cp.excludedFile != "": // the unit reports syntax errors only
+	case keepParsed:
+		problems = e.importProblems(key.dir, cp.pkgPath, cp.files)
 	// A detached check reports what the index would, which looks up no
 	// imports, and has no one to tell what a lookup finds.
-	case !keepParsed && e.opts.ImportRules != nil:
-		problems = e.opts.ImportRules(pkgPath, importPaths(astFiles))
+	default:
+		problems = e.importRules(cp.pkgPath, cp.files)
 	}
 	imp := e.newImporter(ctx)
 	if p, ok := imp.(prefetcher); ok {
-		p.Prefetch(ctx, usableImports(importPaths(astFiles), problems))
+		p.Prefetch(ctx, usableImports(importPaths(cp.files), problems))
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 	}
-	pkg, info, typeErrs := e.checkUnit(key, fset, astFiles, pkgPath, cancelable(ctx, guard(imp, problems, e.opts.ImportFailed)),
-		typecheck.WithGoVersion(src.goVersion), typecheck.WithArch(e.opts.Arch))
-	typeErrs, notes, pending := applyImportProblems(astFiles, typeErrs, problems)
-
+	e.typeCheck(ctx, key, cp, cp.files, imp, problems, src.goVersion)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-
-	cp := &CheckedPackage{
-		pkgPath:      pkgPath,
-		excludedFile: excludedFile,
-		dir:          key.dir,
-		fset:         fset,
-		files:        astFiles,
-		clauseless:   clauseless,
-		pkg:          pkg,
-		info:         info,
-		parseErrs:    parseErrs,
-		typeErrs:     typeErrs,
-		notes:        notes,
-		pending:      pending,
-		texts:        texts,
-		contentHash:  src.hash,
-		builtAt:      time.Now(),
-	}
-	cp.partial = e.partial(imp, problems)
 	return cp, nil
+}
+
+// unitPackage returns key's unit as src holds it, parsed and not yet
+// type-checked. The files whose package clause does not parse are in no
+// package: only their syntax errors are reported.
+func (e *Engine) unitPackage(key unitKey, src *unitSource, keepParsed bool) *CheckedPackage {
+	fset, files, texts, parseErrs := e.parseUnit(key, src.files, keepParsed)
+	clauseless := make([]string, 0, len(src.clauseless))
+	for _, f := range src.clauseless {
+		clauseless = append(clauseless, f.path)
+		texts[f.path] = f.data
+		parseErrs = append(parseErrs, parseAt(1, f.path, f.data).errs...)
+	}
+	parseErrs.Sort()
+	return &CheckedPackage{
+		dir:         key.dir,
+		fset:        fset,
+		files:       files,
+		clauseless:  clauseless,
+		parseErrs:   parseErrs,
+		texts:       texts,
+		contentHash: src.hash,
+	}
+}
+
+// importProblems returns what ImportHooks.Check says about the imports of
+// files, the syntax of the package pkgPath in dir.
+func (e *Engine) importProblems(dir, pkgPath string, files []*ast.File) map[string]ImportProblem {
+	if e.imports.Check == nil {
+		return nil
+	}
+	return e.imports.Check(dir, pkgPath, importPaths(files))
+}
+
+// importRules returns what ImportHooks.Rules says about the imports of files,
+// the syntax of the package pkgPath.
+func (e *Engine) importRules(pkgPath string, files []*ast.File) map[string]ImportProblem {
+	if e.imports.Rules == nil {
+		return nil
+	}
+	return e.imports.Rules(pkgPath, importPaths(files))
+}
+
+// typeCheck type-checks files, the syntax of cp's unit with or without all of
+// its function bodies, and gives cp what that finds. Imports are resolved
+// through imp, but for those with one of problems.
+func (e *Engine) typeCheck(ctx context.Context, key unitKey, cp *CheckedPackage, files []*ast.File, imp types.ImporterFrom, problems map[string]ImportProblem, goVersion string) {
+	pkg, info, typeErrs := e.checkUnit(key, cp.fset, files, cp.pkgPath, cancelable(ctx, guard(imp, problems, e.imports.Failed)),
+		typecheck.WithGoVersion(goVersion), typecheck.WithArch(e.opts.Arch))
+	cp.pkg, cp.info = pkg, info
+	cp.typeErrs, cp.notes, cp.pending = applyImportProblems(files, typeErrs, problems)
+	cp.partial = e.partial(imp, problems)
+	cp.builtAt = time.Now()
 }
 
 // partial reports whether a check through imp, told of problems, was missing
@@ -247,7 +275,7 @@ func (e *Engine) lookupPackage(key unitKey) (pkgInfo, error) {
 //
 // The base variant also gets, as clauseless, the files whose package clause
 // does not parse. A directory with no other has a base unit all the same.
-func (e *Engine) resolveFiles(pi pkgInfo, dir string) (files, clauseless []string, err error) {
+func (e *Engine) resolveFiles(pi pkgInfo, dir string, r *unitReader) (files, clauseless []string, err error) {
 	candidates, err := e.listCandidateFiles(dir)
 	if err != nil {
 		return nil, nil, err
@@ -257,7 +285,7 @@ func (e *Engine) resolveFiles(pi pkgInfo, dir string) (files, clauseless []strin
 	}
 	built := candidates[:0]
 	for _, path := range candidates {
-		if !e.fileExcluded(path) {
+		if !r.excluded(path) {
 			built = append(built, path)
 		}
 	}
@@ -265,17 +293,17 @@ func (e *Engine) resolveFiles(pi pkgInfo, dir string) (files, clauseless []strin
 
 	if _, external := externalTestVariant(pi.pkgPath); !external {
 		for _, path := range candidates {
-			if _, ok := e.packageClauseName(path); ok {
+			if _, ok := r.clauseName(path); ok {
 				continue
 			}
 			// Gone since it was listed is not the same.
-			if _, err := e.readFile(path); err == nil {
+			if _, err := r.read(path); err == nil {
 				clauseless = append(clauseless, path)
 			}
 		}
 	}
 
-	name, err := e.canonicalPackageName(pi, candidates)
+	name, err := canonicalPackageName(pi, candidates, r.clauseName)
 	if err != nil {
 		if len(clauseless) > 0 {
 			return nil, clauseless, nil
@@ -285,7 +313,7 @@ func (e *Engine) resolveFiles(pi pkgInfo, dir string) (files, clauseless []strin
 
 	files = make([]string, 0, len(candidates))
 	for _, path := range candidates {
-		if pn, ok := e.packageClauseName(path); ok && pn == name {
+		if pn, ok := r.clauseName(path); ok && pn == name {
 			files = append(files, path)
 		}
 	}
@@ -299,22 +327,22 @@ func (e *Engine) resolveFiles(pi pkgInfo, dir string) (files, clauseless []strin
 // to prefer there). For the base variant (the pre-existing behavior,
 // unchanged) it is pi's known non-test files' name, preferred over falling
 // back to the first non-"_test" package clause found among candidates.
-func (e *Engine) canonicalPackageName(pi pkgInfo, candidates []string) (string, error) {
+func canonicalPackageName(pi pkgInfo, candidates []string, clauseName func(string) (string, bool)) (string, error) {
 	if _, ok := externalTestVariant(pi.pkgPath); ok {
 		for _, f := range candidates {
-			if name, ok := e.packageClauseName(f); ok && strings.HasSuffix(name, "_test") {
+			if name, ok := clauseName(f); ok && strings.HasSuffix(name, "_test") {
 				return name, nil
 			}
 		}
 		return "", fmt.Errorf("check: no external test package clause found among %v", candidates)
 	}
 	for _, f := range pi.goFiles {
-		if name, ok := e.packageClauseName(f); ok && !strings.HasSuffix(name, "_test") {
+		if name, ok := clauseName(f); ok && !strings.HasSuffix(name, "_test") {
 			return name, nil
 		}
 	}
 	for _, f := range candidates {
-		if name, ok := e.packageClauseName(f); ok && !strings.HasSuffix(name, "_test") {
+		if name, ok := clauseName(f); ok && !strings.HasSuffix(name, "_test") {
 			return name, nil
 		}
 	}
@@ -356,14 +384,13 @@ type openChecker interface {
 // dominant cost of a warm, repeated hover otherwise (see
 // TestEngine_Get_RepeatedGetOnUnchangedPackageAvoidsDiskRereads).
 func (e *Engine) readFile(path string) ([]byte, error) {
-	if oc, ok := e.reader.(openChecker); ok && oc.IsOpen(path) {
-		return e.reader.ReadFile(path)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return e.reader.ReadFile(path)
-	}
+	f := e.lookFile(path)
+	return f.data, f.err
+}
 
+// readStatted returns the content of path, which info describes and which is
+// not open, from e.fc if it has not changed since it was read.
+func (e *Engine) readStatted(path string, info os.FileInfo) ([]byte, error) {
 	now := time.Now()
 	e.fcMu.Lock()
 	if entry, ok := e.fc[path]; ok && entry.modTime.Equal(info.ModTime()) && entry.size == info.Size() {
@@ -421,19 +448,13 @@ type dirLister interface {
 // directory that does not exist has none on disk: an editor may hold a new
 // file of a directory it has yet to create.
 func (e *Engine) listCandidateFiles(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("check: read dir %s: %w", dir, err)
+	files, err := e.diskGoFiles(dir)
+	if err != nil {
+		return nil, err
 	}
-	seen := make(map[string]bool, len(entries))
-	var files []string
-	for _, ent := range entries {
-		if ent.IsDir() || !isCandidateGoFile(ent.Name()) {
-			continue
-		}
-		path := filepath.Join(dir, ent.Name())
+	seen := make(map[string]bool, len(files))
+	for _, path := range files {
 		seen[path] = true
-		files = append(files, path)
 	}
 	if lister, ok := e.reader.(dirLister); ok {
 		for _, path := range lister.OpenFilesInDir(dir) {
@@ -445,6 +466,67 @@ func (e *Engine) listCandidateFiles(dir string) ([]string, error) {
 		}
 	}
 	sort.Strings(files)
+	return files, nil
+}
+
+// listingSettled is how old a directory's modification time must be for a
+// listing to be trusted while the time stays the same: a file added within
+// the file system's timestamp granularity of an earlier change does not move
+// it. FAT and some network file systems count in steps of two seconds.
+const listingSettled = 2 * time.Second
+
+// maxListings bounds Engine.listings.
+const maxListings = 1024
+
+// dirListing is the Go files of a directory as of its modification time.
+type dirListing struct {
+	modTime time.Time
+	files   []string
+}
+
+// diskGoFiles returns the Go files on disk in dir, sorted, as a slice the
+// caller may change.
+//
+// Every request lists its package's directory, so a listing is kept and the
+// directory read again only once its modification time moved.
+func (e *Engine) diskGoFiles(dir string) ([]string, error) {
+	// Taken before reading: a change during the read moves the time past it.
+	info, err := os.Stat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		// A directory not made yet holds only what the editor does.
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("check: read dir %s: %w", dir, err)
+	}
+	modTime := info.ModTime()
+	e.fcMu.Lock()
+	listing, ok := e.listings[dir]
+	e.fcMu.Unlock()
+	if ok && listing.modTime.Equal(modTime) {
+		return slices.Clone(listing.files), nil
+	}
+
+	settled := time.Since(modTime) > listingSettled
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("check: read dir %s: %w", dir, err)
+	}
+	var files []string
+	for _, ent := range entries {
+		if ent.IsDir() || !isCandidateGoFile(ent.Name()) {
+			continue
+		}
+		files = append(files, filepath.Join(dir, ent.Name()))
+	}
+	if settled {
+		e.fcMu.Lock()
+		if len(e.listings) >= maxListings {
+			clear(e.listings)
+		}
+		e.listings[dir] = dirListing{modTime: modTime, files: slices.Clone(files)}
+		e.fcMu.Unlock()
+	}
 	return files, nil
 }
 

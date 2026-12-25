@@ -49,6 +49,37 @@ type CheckedPackage struct {
 	contentHash string
 	gen         uint64 // the unit's generation this check read its content at, see nextGen
 	builtAt     time.Time
+	depSeq      uint64 // the unit's dirState.depSeq as of gen
+	// fileOnly marks a file check, see FileOnly. uses is what the bodies it
+	// left out refer to, nil if that is not known.
+	fileOnly bool
+	uses     *useTally
+}
+
+// FileOnly reports whether only the function bodies of the file it was asked
+// about were type-checked. Its information about that file and about the
+// declarations of the package is that of the unit's check; it has none about
+// the bodies of other files, and its errors for those files are not those of
+// the unit's check.
+func (cp *CheckedPackage) FileOnly() bool { return cp.fileOnly }
+
+// UsesElsewhere returns how often obj is referred to by the function bodies
+// cp did not type-check, those cp.Info() does not count: none for a check of
+// the whole unit. ok is false if cp cannot tell.
+func (cp *CheckedPackage) UsesElsewhere(obj types.Object) (n int, ok bool) {
+	switch {
+	case !cp.fileOnly || obj.Pkg() == nil:
+		return 0, true
+	case cp.uses == nil || instantiated(obj):
+		return 0, false
+	case obj.Pkg() != cp.pkg:
+		return cp.uses.imported[obj], true
+	}
+	at, placed := (&placer{cp: cp, bodies: make(map[string][]span)}).place(obj)
+	if !placed {
+		return 0, true
+	}
+	return cp.uses.own[at], true
 }
 
 // Partial reports whether cp was checked without a dependency that will be
@@ -158,6 +189,10 @@ type Result struct {
 	BuiltAt time.Time
 	// Partial is CheckedPackage.Partial of the package these describe.
 	Partial bool
+	// Subset is set when Files are only some of the unit's: the ones just
+	// edited, published ahead of the rest. What was published for the other
+	// files stands.
+	Subset bool
 	// Pending is set while an import of the package is being looked up.
 	Pending bool
 }

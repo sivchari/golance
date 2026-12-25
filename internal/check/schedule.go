@@ -117,6 +117,7 @@ func (e *Engine) ForgetAll() {
 // forgetLocked is Forget for one unit. Callers must hold e.mu.
 func (e *Engine) forgetLocked(key unitKey) {
 	delete(e.cache, key)
+	delete(e.fileFlights, key)
 	st := e.jobStateLocked(key)
 	st.depSeq++
 	st.depInvalGen = st.gen
@@ -198,7 +199,7 @@ func (e *Engine) runBackground(key unitKey) {
 		if !st.pending || e.ctx.Err() != nil || e.retired.Load() {
 			st.running = false
 			e.settleEditedLocked(st)
-			if own != nil && !own.requested {
+			if own != nil && own.waiters == 0 {
 				own.cancelLocked()
 			}
 			e.mu.Unlock()
@@ -291,6 +292,9 @@ func (e *Engine) recheck(ctx context.Context, key unitKey, own **flight) error {
 		return err
 	}
 	e.supersede(key, src.hash, *own)
+	// Before waiting out the superseded flight, which may not stop at once.
+	e.publishEdited(ctx, key, pi, src)
+	e.await(ctx, *own)
 	// Canceled while reading or while waiting out the superseded flight:
 	// src.hash may no longer be the current content's.
 	if err := ctx.Err(); err != nil {
@@ -317,21 +321,49 @@ func (e *Engine) recheck(ctx context.Context, key unitKey, own **flight) error {
 	return nil
 }
 
-// supersede cancels own, the worker's previous flight, and waits for it to
-// return, if it no longer answers a recheck of key at hash and no request is
-// waiting on it. Waiting keeps one background check per unit running.
+// supersede records that key's content is at hash and cancels the checks of it
+// that answer nothing any more and that no request is waiting on: any of other
+// content, and own, the worker's previous flight, if it is one.
 func (e *Engine) supersede(key unitKey, hash string, own *flight) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	st := e.jobStateLocked(key)
+	if st.seen != hash {
+		st.seen = hash
+		st.seq++
+	}
+	if fl := e.fileFlights[key]; fl != nil && fl.waiters == 0 && fl.hash != hash {
+		e.dropFileCheckLocked(key, fl)
+	}
+	// Those replaced by a newer flight included, which e.flights no longer
+	// holds.
+	for _, fl := range st.checking {
+		if fl.waiters == 0 && fl.hash != hash {
+			fl.cancelLocked()
+		}
+	}
+	if own != nil && own.waiters == 0 && (own.hash != hash || own.depSeq != st.depSeq) {
+		own.cancelLocked()
+	}
+}
+
+// await waits out own, the worker's previous flight, if it was canceled, to
+// keep one background check per unit running. The wait ends with ctx, so that
+// a newer edit is not held up by it.
+func (e *Engine) await(ctx context.Context, own *flight) {
 	if own == nil {
 		return
 	}
 	e.mu.Lock()
-	if own.requested || (own.hash == hash && own.depSeq == e.jobStateLocked(key).depSeq) {
-		e.mu.Unlock()
+	canceled := own.canceled
+	e.mu.Unlock()
+	if !canceled {
 		return
 	}
-	own.cancelLocked()
-	e.mu.Unlock()
-	<-own.done
+	select {
+	case <-own.done:
+	case <-ctx.Done():
+	}
 }
 
 // backgroundFlight returns the flight a background recheck of key at hash

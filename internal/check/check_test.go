@@ -177,7 +177,7 @@ func TestEngine_Get_AdhocPackage(t *testing.T) {
 // evicted LRU-first once the cache is at capacity, while the focused
 // package is exempt.
 func TestEngine_LRUEvictionAndFocus(t *testing.T) {
-	e, root := newTestEngine(t, overlay.New(), Options{MaxLRU: 2})
+	e, root := newTestEngine(t, overlay.New(), Options{Limits: &Limits{Closed: 2}})
 	pkgFile := func(name string) string {
 		return filepath.Join(root, "lru", name, name+".go")
 	}
@@ -212,7 +212,7 @@ func TestEngine_LRUEvictionAndFocus(t *testing.T) {
 		t.Error("pkg3 should be cached (most recently checked)")
 	}
 	if size != 2 {
-		t.Errorf("cache size = %d, want 2 (MaxLRU)", size)
+		t.Errorf("cache size = %d, want 2 (Limits.Closed)", size)
 	}
 }
 

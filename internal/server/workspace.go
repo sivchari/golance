@@ -780,10 +780,9 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 			GoVersion:      s.moduleVersions.GoVersion,
 			Arch:           snap.BuildContext().GOARCH,
 			Logf:           s.logger.Printf,
-			CheckImports:   s.imports.check,
-			ImportRules:    s.importRules,
-			ImportFailed:   s.imports.failed,
+			Imports:        s.importHooks(),
 		})
+		engine.SetTrace(s.debugLog())
 		// rootFallback is a SEPARATE, small Engine dedicated to resolving a
 		// root import decodeRoot could not answer (no index yet for it, an
 		// open/dirty file, or a stale blob) — deliberately never engine
@@ -800,7 +799,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// unbounded-memory regression this split undoes.
 		//
 		// rootFallback is left at check.Engine's own small, editor-session
-		// default (MaxLRU 6, same as engine's own unset default) rather than
+		// default (Limits.Closed 6, as engine's own) rather than
 		// scaled to workspace size: decodeRoot already serves the common
 		// case (any root package the facts index has current data for,
 		// which is most of the workspace once warm), so rootFallback only
@@ -821,9 +820,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 			GoVersion:      s.moduleVersions.GoVersion,
 			Arch:           snap.BuildContext().GOARCH,
 			Logf:           s.logger.Printf,
-			CheckImports:   s.imports.check,
-			ImportRules:    s.importRules,
-			ImportFailed:   s.imports.failed,
+			Imports:        s.importHooks(),
 		})
 		ei.fallback = rootFallback
 		// What rootFallback checked holds types of the cache it was checked

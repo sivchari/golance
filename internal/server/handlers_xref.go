@@ -206,6 +206,8 @@ func (s *Server) toLSPLocationsForFile(ctx context.Context, file string, idxs []
 	if e == nil {
 		return nil
 	}
+	// Once per file: a common symbol has thousands of locations.
+	fileURI := uri.File(file)
 	for n, idx := range idxs {
 		if n%xrefCancelCheckInterval == 0 {
 			if err := ctx.Err(); err != nil {
@@ -217,7 +219,7 @@ func (s *Server) toLSPLocationsForFile(ctx context.Context, file string, idxs []
 		if !ok {
 			continue
 		}
-		results[idx] = protocol.Location{URI: uri.File(loc.File), Range: rng}
+		results[idx] = protocol.Location{URI: fileURI, Range: rng}
 		resolved[idx] = true
 	}
 	return nil
@@ -235,6 +237,23 @@ func (s *Server) handleDefinition(ctx context.Context, params json.RawMessage) (
 	var p protocol.DefinitionParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
+	}
+	if locs := s.knownDefinition(ctx, p.TextDocument.URI, p.Position); len(locs) > 0 {
+		return locs, nil
+	}
+	return s.searchDefinition(ctx, &p)
+}
+
+// searchDefinition is handleDefinition for what the last check of the package
+// does not tell.
+func (s *Server) searchDefinition(ctx context.Context, p *protocol.DefinitionParams) (any, error) {
+	// The index is built from what is saved, and a position in anything else
+	// is only roughly mapped onto it: there the types of the content held
+	// answer first, and the index what they leave open.
+	if _, _, unsaved := s.dirtyLines(p.TextDocument.URI.FsPath()); unsaved {
+		if locs := s.definitionFallback(ctx, p.TextDocument.URI, p.Position); len(locs) > 0 {
+			return locs, nil
+		}
 	}
 	var (
 		resolver *xref.Resolver
@@ -292,11 +311,11 @@ func (s *Server) handleDefinition(ctx context.Context, params json.RawMessage) (
 	return s.toLSPLocations(ctx, locs), nil
 }
 
-// definitionFallback answers handleDefinition entirely from the
-// type-checked package's own AST/types.Info/FileSet, for whenever the
-// workspace facts index cannot answer: it has not finished building yet
-// (resolverOrWarn's ok=false), a store query against it failed, or it
-// legitimately has no entry for this position. A package-QUALIFIER
+// definitionFallback answers handleDefinition from the types of the file
+// asked about (see identifierInFile), which needs no index: for content that
+// is not saved, and for whenever the workspace facts index cannot answer: it
+// has not finished building yet (resolverOrWarn's ok=false), a store query
+// against it failed, or it legitimately has no entry for this position. A package-QUALIFIER
 // identifier (the "os" in "os.Getenv") resolves via
 // langfeat.PackageNameDefinition to its import spec, tried before
 // SamePackageDefinition since a *types.PkgName's Pkg() reports the
@@ -306,13 +325,87 @@ func (s *Server) handleDefinition(ctx context.Context, params json.RawMessage) (
 // needing no index at all; a standard library or module dependency
 // identifier resolves through dependencyDefinition's depcheck.Provider path
 // instead, exact to the column as well (see internal/depcheck's package
-// doc). A different *workspace* (root) package's identifier is deliberately
-// left unanswered here — see dependencyDefinition's doc for why.
+// doc), as does one of another workspace package the index does not record.
 func (s *Server) definitionFallback(ctx context.Context, u uri.URI, pos protocol.Position) protocol.LocationSlice {
-	cf := s.identifierAt(ctx, u, pos)
+	cf := s.identifierInFile(ctx, u, pos)
 	if !cf.ok {
 		return nil
 	}
+	return s.definitionFrom(ctx, cf, unmoved, s.dependencyDefinition)
+}
+
+// knownDefinition answers definition from the types of the last check of the
+// package where a check of the content held would answer the same (see
+// check.Engine.Earlier), nil otherwise: nothing is checked, and for a target
+// in the package the index is not read either.
+func (s *Server) knownDefinition(ctx context.Context, u uri.URI, pos protocol.Position) protocol.LocationSlice {
+	ws := s.workspace()
+	if ws == nil {
+		return nil
+	}
+	path := u.FsPath()
+	text, err := s.overlay.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	offset, ok := byteOffsetForPosition(text, pos)
+	if !ok {
+		return nil
+	}
+	phaseTimerFrom(ctx).enter("check.Earlier")
+	earlier, ok := ws.engine.Earlier(path, text, ontoWord(text, offset))
+	if !ok {
+		return nil
+	}
+	was, ok := earlier.Package.FileText(path)
+	if !ok {
+		return nil
+	}
+	cf := checkedFileResult{cp: earlier.Package, path: path, text: was, offset: earlier.Offset, ok: true}
+	locs := s.definitionFrom(ctx, cf, earlier.CurrentRange, s.recordedDefinition)
+	if len(locs) > 0 {
+		ws.engine.CountAnswer("definition", path, check.AnsweredByEarlierCheck)
+	}
+	return locs
+}
+
+// currentRange returns where the content held has the bytes [start, end) a
+// check saw in path, if it still does.
+type currentRange func(path string, start, end int) (from, to int, ok bool)
+
+// unmoved is the currentRange of a check of the content held.
+func unmoved(_ string, start, end int) (from, to int, ok bool) { return start, end, true }
+
+// outsideDefinition finds the declaration of what cf is on in another package.
+type outsideDefinition func(ctx context.Context, cf checkedFileResult) (xref.Location, bool)
+
+// recordedDefinition is dependencyDefinition for an answer that waits for
+// nothing: an index not open yet is left to searchDefinition to wait for, and
+// a package of the workspace is not read from source, as what the index does
+// not record of one it may still answer from its own reading of the position.
+func (s *Server) recordedDefinition(ctx context.Context, cf checkedFileResult) (xref.Location, bool) {
+	ws := s.workspace()
+	if ws == nil {
+		return xref.Location{}, false
+	}
+	root := false
+	if pkgPath, _, ok := langfeat.DependencyDefinitionTarget(cf.cp, cf.path, cf.offset); ok {
+		pkg, found := ws.snap.Package(pkgPath)
+		root = found && pkg.Root
+	}
+	switch open := s.idx.Load() != nil; {
+	case root && open:
+		return s.factsIndexDeclaration(ctx, cf)
+	case root:
+		return xref.Location{}, false
+	case open:
+		return s.dependencyDefinition(ctx, cf)
+	}
+	return s.sourceDefinition(ctx, cf)
+}
+
+// definitionFrom answers definition about cf from the types of cf.cp.
+func (s *Server) definitionFrom(ctx context.Context, cf checkedFileResult, current currentRange, outside outsideDefinition) protocol.LocationSlice {
 	if loc, ok := s.importDefinition(cf); ok {
 		return s.toLSPLocations(ctx, []xref.Location{loc})
 	}
@@ -322,15 +415,15 @@ func (s *Server) definitionFallback(ctx context.Context, u uri.URI, pos protocol
 	if info, err := langfeat.PackageNameDefinition(cf.cp, cf.path, cf.offset); err != nil {
 		s.logger.Printf("server: package name definition %s: %v", cf.path, err)
 	} else if info != nil {
-		return s.samePackageDefinitionLocation(info)
+		return s.samePackageDefinitionLocation(info, current)
 	}
 	info, err := langfeat.SamePackageDefinition(cf.cp, cf.path, cf.offset)
 	if err != nil {
 		s.logger.Printf("server: same-package definition %s: %v", cf.path, err)
 	} else if info != nil {
-		return s.samePackageDefinitionLocation(info)
+		return s.samePackageDefinitionLocation(info, current)
 	}
-	if loc, ok := s.dependencyDefinition(ctx, cf); ok {
+	if loc, ok := outside(ctx, cf); ok {
 		return s.toLSPLocations(ctx, []xref.Location{loc})
 	}
 	return nil
@@ -339,13 +432,17 @@ func (s *Server) definitionFallback(ctx context.Context, u uri.URI, pos protocol
 // samePackageDefinitionLocation converts a SamePackageDefInfo (byte offsets
 // against info.File's own current buffer) into an LSP location, the same
 // pattern typeDefinitionSameFile uses for langfeat.TypeDefInfo.
-func (s *Server) samePackageDefinitionLocation(info *langfeat.SamePackageDefInfo) protocol.LocationSlice {
+func (s *Server) samePackageDefinitionLocation(info *langfeat.SamePackageDefInfo, current currentRange) protocol.LocationSlice {
 	text, err := s.overlay.ReadFile(info.File)
 	if err != nil {
 		s.logger.Printf("server: same-package definition read %s: %v", info.File, err)
 		return nil
 	}
-	rng, ok := offsetRangeToLSP(text, info.Range.StartOffset, info.Range.EndOffset)
+	start, end, ok := current(info.File, info.Range.StartOffset, info.Range.EndOffset)
+	if !ok {
+		return nil
+	}
+	rng, ok := offsetRangeToLSP(text, start, end)
 	if !ok {
 		return nil
 	}
@@ -432,12 +529,18 @@ func builtinDefLocation(logger *log.Logger, info *langfeat.BuiltinDefInfo) (xref
 // query the index could resolve in a DB read, the dominant cost behind a
 // slow "go to definition" on a large workspace.
 func (s *Server) dependencyDefinition(ctx context.Context, cf checkedFileResult) (xref.Location, bool) {
+	if loc, ok := s.factsIndexDeclaration(ctx, cf); ok {
+		return loc, true
+	}
+	return s.sourceDefinition(ctx, cf)
+}
+
+// sourceDefinition is dependencyDefinition by the declaration's package read
+// from source, which needs no index.
+func (s *Server) sourceDefinition(ctx context.Context, cf checkedFileResult) (xref.Location, bool) {
 	ws := s.workspace()
 	if ws == nil {
 		return xref.Location{}, false
-	}
-	if loc, ok := s.factsIndexDeclaration(ctx, cf); ok {
-		return loc, true
 	}
 	phaseTimerFrom(ctx).enter("depcheck.Decl")
 	info, err := langfeat.DependencyDefinition(ctx, cf.cp, ws.depProvider, cf.path, cf.offset)
@@ -626,7 +729,7 @@ func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (
 // is false if offset is not on a *types.PkgName identifier, or nothing
 // resolved.
 func (s *Server) packageNameReferencesFallback(ctx context.Context, u uri.URI, pos protocol.Position, includeDecl bool) (protocol.LocationSlice, bool) {
-	cf := s.identifierAt(ctx, u, pos)
+	cf := s.identifierInFile(ctx, u, pos)
 	if !cf.ok {
 		return nil, false
 	}

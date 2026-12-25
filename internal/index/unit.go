@@ -1,7 +1,6 @@
 package index
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -615,16 +614,13 @@ func parseSources(fset *token.FileSet, goFiles []string, readFile func(string) (
 		if err != nil {
 			continue
 		}
-		f, err := parser.ParseFile(fset, gf, src, parseMode)
+		// The errors are those of the file as it is; what it declares is
+		// read as gopls reads it.
+		f, err := check.ParseRepaired(fset, gf, src, parseMode)
 		texts[gf] = src
 		var list scanner.ErrorList
 		if errors.As(err, &list) {
 			errs = append(errs, list...)
-			// The errors are those of the file as it is; what it declares to
-			// its importers is read as gopls reads it.
-			if repaired := check.RepairSelectors(src); !bytes.Equal(repaired, src) {
-				f, _ = parser.ParseFile(fset, gf, repaired, parseMode)
-			}
 		}
 		if f == nil {
 			continue

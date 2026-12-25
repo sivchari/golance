@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 
@@ -150,7 +151,7 @@ func (s *Server) handleCompletion(ctx context.Context, params json.RawMessage) (
 // p, nil where there is nothing to complete against. It fails only when ctx
 // ends.
 func (s *Server) completionCandidates(ctx context.Context, p *protocol.CompletionParams) (checkedFileResult, *langfeat.CompletionList, error) {
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
+	cf := s.checkedFileFrom(ctx, p.TextDocument.URI, p.Position, s.resolveRanked)
 	if !cf.ok {
 		return cf, nil, nil
 	}
@@ -165,6 +166,13 @@ func (s *Server) completionCandidates(ctx context.Context, p *protocol.Completio
 		opts.Deprecated = s.deprecatedLookup(ctx, ws)
 	}
 	list, err := langfeat.CompletionWithOptions(ctx, cf.cp, cf.text, cf.path, cf.offset, opts)
+	if errors.Is(err, langfeat.ErrNeedsWholePackage) {
+		s.countWholeRetry(cf.path)
+		if cf = s.checkedFile(ctx, p.TextDocument.URI, p.Position); !cf.ok {
+			return cf, nil, nil
+		}
+		list, err = langfeat.CompletionWithOptions(ctx, cf.cp, cf.text, cf.path, cf.offset, opts)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return cf, nil, ctx.Err()

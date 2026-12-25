@@ -40,19 +40,20 @@ type unitSource struct {
 // readUnit reads pi's files in dir (see resolveFiles) and hashes their
 // content together with their paths, so both edits and additions/removals
 // change the hash, as does the module declaring another Go version.
-func (e *Engine) readUnit(pi pkgInfo, dir string) (unitSource, error) {
-	paths, clauseless, err := e.resolveFiles(pi, dir)
+func (e *Engine) readUnit(pi pkgInfo, dir string) (*unitSource, error) {
+	r := e.newUnitReader()
+	paths, clauseless, err := e.resolveFiles(pi, dir, r)
 	if err != nil {
-		return unitSource{}, err
+		return nil, err
 	}
-	src := unitSource{goVersion: e.goVersion(dir)}
+	src := &unitSource{goVersion: e.goVersion(dir)}
 	h := sha256.New()
 	h.Write([]byte(src.goVersion))
 	h.Write([]byte{0})
 	read := func(paths []string) ([]sourceFile, error) {
 		files := make([]sourceFile, 0, len(paths))
 		for _, path := range paths {
-			data, err := e.readFile(path)
+			data, err := r.read(path)
 			if err != nil {
 				return nil, fmt.Errorf("check: read %s: %w", path, err)
 			}
@@ -65,10 +66,10 @@ func (e *Engine) readUnit(pi pkgInfo, dir string) (unitSource, error) {
 		return files, nil
 	}
 	if src.files, err = read(paths); err != nil {
-		return unitSource{}, err
+		return nil, err
 	}
 	if src.clauseless, err = read(clauseless); err != nil {
-		return unitSource{}, err
+		return nil, err
 	}
 	src.hash = hex.EncodeToString(h.Sum(nil))
 	return src, nil
@@ -128,6 +129,11 @@ func (e *Engine) packageClauseName(path string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
+	return e.clauseNameOf(path, data)
+}
+
+// clauseNameOf returns the name in the package clause of data, path's content.
+func (e *Engine) clauseNameOf(path string, data []byte) (string, bool) {
 	e.fcMu.Lock()
 	defer e.fcMu.Unlock()
 	m := e.metaFor(path, data)
@@ -234,13 +240,18 @@ func (e *Engine) reserveBases(n int) (base int, epoch uint64) {
 	return base, e.baseEpoch
 }
 
-// parseAt parses data as path at token base base+1, with parser.AllErrors so
+// parseMode is how the files of a unit are parsed: with parser.AllErrors, so
 // that a syntax error still yields a partial AST.
+const parseMode = parser.ParseComments | parser.AllErrors | parser.SkipObjectResolution
+
+// parseAt parses data as path at token base base+1. The errors are those of
+// data as it is; a file with an unfinished selector is otherwise read
+// repaired (see ParseRepaired).
 func parseAt(base int, path string, data []byte) *parsedFile {
 	fset := token.NewFileSet()
 	// An empty placeholder moves fset's next base to the reserved one.
 	fset.AddFile("", base, 0)
-	f, err := parser.ParseFile(fset, path, data, parser.ParseComments|parser.AllErrors|parser.SkipObjectResolution)
+	f, err := ParseRepaired(fset, path, data, parseMode)
 	p := &parsedFile{src: data, file: f, tok: fset.File(token.Pos(base + 1))}
 	if err != nil {
 		if list, ok := errors.AsType[scanner.ErrorList](err); ok {

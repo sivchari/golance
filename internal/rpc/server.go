@@ -669,7 +669,7 @@ func (s *Server) Request(ctx context.Context, method string, params any) (json.R
 }
 
 func (s *Server) writeMessage(m *message) error {
-	b, err := json.Marshal(m)
+	b, err := m.encode()
 	if err != nil {
 		return fmt.Errorf("rpc: marshal message: %w", err)
 	}

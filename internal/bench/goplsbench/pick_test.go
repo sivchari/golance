@@ -66,6 +66,9 @@ func NewBeta() *Beta {
 	return &Beta{Field: alpha.Alpha(2)}
 }
 `,
+	"alpha/alpha_more.go": "package alpha\n",
+	"beta/beta_more.go":   "package beta\n",
+	"gamma/gamma_more.go": "package gamma\n",
 	"gamma/gamma.go": `package gamma
 
 func Gamma() {}
