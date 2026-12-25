@@ -13,13 +13,13 @@ import (
 // checkUnit type-checks files as key's unit. An external test unit also sees
 // what its subject's in-package test files declare (see
 // typecheck.CheckExternalTest).
-func (e *Engine) checkUnit(key unitKey, fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom) (*types.Package, *types.Info, []types.Error) {
+func (e *Engine) checkUnit(key unitKey, fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom, opts ...typecheck.Option) (*types.Package, *types.Info, []types.Error) {
 	if key.variant != variantExternalTest {
-		return typecheck.CheckPackage(fset, files, pkgPath, imp)
+		return typecheck.CheckPackage(fset, files, pkgPath, imp, opts...)
 	}
 	return typecheck.CheckExternalTest(fset, files, pkgPath, imp, func() (typecheck.Subject, bool) {
 		return e.subject(key.dir, fset)
-	})
+	}, opts...)
 }
 
 // subject parses dir's base package, test files included, into fset.

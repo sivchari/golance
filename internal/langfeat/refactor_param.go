@@ -355,7 +355,7 @@ func (c *actionContext) constrainedCallEdits(ctx context.Context, param removabl
 			return refuse("cannot be checked: " + err.Error())
 		}
 		i := slices.IndexFunc(cp.Files(), func(f *ast.File) bool { return cp.FileSet().File(f.FileStart).Name() == name })
-		syntax := func(d check.Diag) bool { return d.Syntax && d.File == name }
+		syntax := func(d check.Diag) bool { return d.Source == check.SourceSyntax && d.File == name }
 		if i < 0 || slices.ContainsFunc(compileErrors(cp), syntax) {
 			return refuse("does not parse")
 		}

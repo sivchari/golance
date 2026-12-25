@@ -55,8 +55,9 @@ type Subject struct {
 // importer could name (the export_test.go idiom), the subject is checked from
 // source, into fset, and the package checked again against it. subject is
 // only called then, and its second result is false if it cannot be loaded.
-func CheckExternalTest(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom, subject func() (Subject, bool)) (*types.Package, *types.Info, []types.Error) {
-	pkg, info, errs := CheckPackage(fset, files, pkgPath, imp)
+// opts configure every one of these checks.
+func CheckExternalTest(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom, subject func() (Subject, bool), opts ...Option) (*types.Package, *types.Info, []types.Error) {
+	pkg, info, errs := CheckPackage(fset, files, pkgPath, imp, opts...)
 	if len(errs) == 0 {
 		return pkg, info, errs
 	}
@@ -68,11 +69,11 @@ func CheckExternalTest(fset *token.FileSet, files []*ast.File, pkgPath string, i
 	if !ok || !extendsAPI(s.TestFiles) {
 		return pkg, info, errs
 	}
-	tested, _, _ := CheckPackage(fset, s.Files, s.Path, imp)
+	tested, _, _ := CheckPackage(fset, s.Files, s.Path, imp, opts...)
 	if tested == nil {
 		return pkg, info, errs
 	}
-	again, againInfo, againErrs := CheckPackage(fset, files, pkgPath, rebaser.With(tested))
+	again, againInfo, againErrs := CheckPackage(fset, files, pkgPath, rebaser.With(tested), opts...)
 	if again == nil || len(againErrs) >= len(errs) {
 		return pkg, info, errs
 	}

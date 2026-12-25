@@ -769,7 +769,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// synchronously, only later during an actual recheck, so this
 		// two-phase ordering is safe — mirrors engine's own identical
 		// bootstrap just below.
-		ei := &engineImporter{depCache: depCache, graphSrc: graphSrc, rootExport: rootExport, unsaved: s.unsaved}
+		ei := &engineImporter{depCache: depCache, graphSrc: graphSrc, rootExport: rootExport, unsaved: s.unsaved, goVersion: s.moduleVersions.GoVersion}
 		engine = check.New(graphSrc, s.overlay, ei.importer, check.Options{
 			OnResult:       s.publishDiagnostics,
 			PartialExpired: s.gateLifted,
@@ -807,7 +807,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// back into rootFallback (see check.Engine.GetPackage's own doc for
 		// why that recursion is safe) rather than into engine or into
 		// depCache's non-persistent depexport path.
-		rootFallback = check.New(graphSrc, s.overlay, ei.importer, check.Options{PartialExpired: s.gateLifted})
+		rootFallback = check.New(graphSrc, s.overlay, ei.importer, check.Options{PartialExpired: s.gateLifted, GoVersion: s.moduleVersions.GoVersion})
 		ei.fallback = rootFallback
 		// What rootFallback checked holds types of the cache it was checked
 		// against, which a replaced one no longer agrees with.
@@ -1041,6 +1041,7 @@ func (s *Server) revalidateGraph(opts graph.Options, patterns []string) {
 		s.buildIndex(s.context(), opts.Dir)
 		s.refreshOnWorkspaceReady()
 	}
+	s.recheckGoVersionChanges()
 	s.revalidateIndex(s.context(), opts.Dir)
 }
 

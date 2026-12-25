@@ -175,11 +175,11 @@ func (f *fixture) check(dir string) *Package {
 	if dir != "" {
 		path += "/" + dir
 	}
-	pkg, info, errs := typecheck.CheckPackage(fset, files, path, f.Importer(fset))
+	pkg, info, errs := typecheck.CheckPackage(fset, files, path, f.Importer(fset),
+		typecheck.WithGoVersion(typecheck.LangVersion(new(ModuleVersions).GoVersion(abs))))
 	if len(errs) > 0 {
 		f.t.Logf("type errors: %v", errs)
 	}
-	typecheck.RecordGoVersion(pkg, new(ModuleVersions).GoVersion(abs))
 	return &Package{
 		Path:       path,
 		Dir:        abs,
