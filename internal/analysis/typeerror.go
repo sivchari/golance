@@ -3,6 +3,7 @@ package analysis
 import (
 	"go/ast"
 	"go/token"
+	"slices"
 	"strings"
 
 	goanalysis "golang.org/x/tools/go/analysis"
@@ -67,7 +68,7 @@ func runNoNewVars(pass *goanalysis.Pass) (any, error) {
 				}
 			}
 			if tokPos.IsValid() {
-				report(pass, e.Pos, token.NoPos, e.Msg, "Change := to =",
+				report(pass, e.Pos, token.NoPos, e.Msg, "Change ':=' to '='",
 					goanalysis.TextEdit{Pos: tokPos, End: tokPos + token.Pos(len(":=")), NewText: []byte("=")})
 				break
 			}
@@ -97,16 +98,34 @@ func enclosingReturn(path []ast.Node) (*ast.ReturnStmt, *ast.FuncType) {
 	return nil, nil
 }
 
+// hasEffect reports whether evaluating e may do something that deleting e
+// would lose. A conversion counts: it looks like a call here.
+func hasEffect(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			found = true
+		case *ast.UnaryExpr:
+			found = found || n.Op == token.ARROW
+		}
+		return !found
+	})
+	return found
+}
+
 func runNoResultValues(pass *goanalysis.Pass) (any, error) {
 	for _, e := range pass.TypeErrors {
 		if !strings.HasPrefix(e.Msg, "too many return values") {
 			continue
 		}
 		ret, sig := enclosingReturn(nodePath(pass.Files, e.Pos))
-		if ret == nil || sig == nil || sig.Results.NumFields() > 0 || len(ret.Results) == 0 {
+		if ret == nil || sig == nil || sig.Results.NumFields() > 0 || len(ret.Results) == 0 || slices.ContainsFunc(ret.Results, hasEffect) {
 			continue
 		}
-		report(pass, e.Pos, token.NoPos, e.Msg, "Remove the return values",
+		report(pass, e.Pos, token.NoPos, e.Msg, "Delete return values",
 			goanalysis.TextEdit{Pos: ret.Return + token.Pos(len("return")), End: ret.End()})
 	}
 	return nil, nil

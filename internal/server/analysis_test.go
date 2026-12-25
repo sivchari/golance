@@ -304,7 +304,7 @@ func TestAnalysis_TypeErrorFixMergesIntoTypeError(t *testing.T) {
 			t.Fatal("no quick fix for the type error")
 		}
 	}
-	if actions[0].Title != "Change := to =" {
+	if actions[0].Title != "Change ':=' to '='" {
 		t.Errorf("action = %q", actions[0].Title)
 	}
 	if n := len(log.forFile(file)[len(log.forFile(file))-1].Diagnostics); n != 1 {
