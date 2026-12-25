@@ -18,6 +18,7 @@ import (
 	"github.com/sivchari/golance/internal/depindex"
 	"github.com/sivchari/golance/internal/index"
 	"github.com/sivchari/golance/internal/store"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // Dependencies type-checks the packages the facts index does not cover.
@@ -122,7 +123,7 @@ func (r *Resolver) resolveObject(ctx context.Context, obj types.Object) (resolve
 	}
 	// obj may come from the export data of another package's imports; take
 	// the declaring package's own object.
-	if path, err := objectpath.For(obj); err == nil {
+	if path, err := typecheck.ObjectPath(obj); err == nil {
 		if own, err := objectpath.Object(cp.Types(), path); err == nil {
 			obj = own
 		}
