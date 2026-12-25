@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -43,7 +42,13 @@ import (
 // indexUnavailableError instead of an ordinary empty result — see its own
 // doc for why an empty result is not safe here even though $/progress (see
 // relayIndexProgress) also tells the user a build is under way.
-func (s *Server) resolverOrWarn() (*xref.Resolver, bool) {
+//
+// It first waits for an existing index being opened, giving up, with
+// ok=false, once ctx is done.
+func (s *Server) resolverOrWarn(ctx context.Context) (*xref.Resolver, bool) {
+	if s.warmOpen.wait(ctx) != nil {
+		return nil, false
+	}
 	idx := s.idx.Load()
 	if idx == nil {
 		if s.indexBuildingWarned.CompareAndSwap(false, true) {
@@ -80,7 +85,13 @@ func (s *Server) resolverOrWarn() (*xref.Resolver, bool) {
 // import graph, so "still building" would be false and a retry of the same
 // request cannot succeed until the user fixes the cause (e.g. an untidy
 // go.mod) — which the message reports verbatim.
-func (s *Server) indexUnavailableError(feature string) error {
+//
+// A request whose ctx is done gets ctx's error instead: it may have found no
+// resolver only for having stopped waiting.
+func (s *Server) indexUnavailableError(ctx context.Context, feature string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if e := s.wsLoadErr.Load(); e != nil {
 		return rpc.NewError(int32(protocol.LSPErrorCodesRequestFailed), fmt.Sprintf("golance: the workspace failed to load (%v); %s is unavailable until it loads", e.err, feature))
 	}
@@ -107,17 +118,12 @@ func (s *Server) xrefPosition(path string, pos protocol.Position) (line, col int
 		s.logger.Printf("server: xref position for %s: %v", path, err)
 		return 0, 0, false
 	}
-	l, c, ok := positionToXref(text, pos)
+	offset, ok := byteOffsetForPosition(text, pos)
 	if !ok {
 		return 0, 0, false
 	}
-	if l < 0 {
-		l = 0
-	}
-	if l > math.MaxUint32 {
-		l = math.MaxUint32
-	}
-	return int(s.correctQueryLine(path, uint32(l))), c, true
+	l, c := lineColForByteOffset(text, ontoWord(text, offset))
+	return int(s.correctQueryLine(path, l)), int(c), true
 }
 
 // xrefCancelCheckInterval bounds how often toLSPLocations checks ctx.Err()
@@ -230,16 +236,28 @@ func (s *Server) handleDefinition(ctx context.Context, params json.RawMessage) (
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	resolver, ok := s.resolverOrWarn()
+	var (
+		resolver *xref.Resolver
+		ok       bool
+		fallback protocol.LocationSlice
+	)
+	if err := s.untilKnown(ctx, func() (unknown bool) {
+		if resolver, ok = s.resolverOrWarn(ctx); ok {
+			return false
+		}
+		fallback = s.definitionFallback(ctx, p.TextDocument.URI, p.Position)
+		return len(fallback) == 0 && s.onIdentifier(ctx, p.TextDocument.URI, p.Position)
+	}); err != nil {
+		return nil, err
+	}
 	if !ok {
-		locs := s.definitionFallback(ctx, p.TextDocument.URI, p.Position)
 		// The fallback needs a loaded workspace; with none because the load
 		// failed, an empty result would read as "no definition here" rather
 		// than "golance is broken until go.mod is fixed".
-		if len(locs) == 0 && s.wsLoadErr.Load() != nil {
-			return nil, s.indexUnavailableError("definition")
+		if len(fallback) == 0 && s.wsLoadErr.Load() != nil {
+			return nil, s.indexUnavailableError(ctx, "definition")
 		}
-		return locs, nil
+		return fallback, nil
 	}
 	path := p.TextDocument.URI.FsPath()
 	line, col, ok := s.xrefPosition(path, p.Position)
@@ -254,8 +272,13 @@ func (s *Server) handleDefinition(ctx context.Context, params json.RawMessage) (
 		// something to surface as a protocol error. Log it so a genuine
 		// facts-read failure is still visible, rather than silently
 		// indistinguishable from an ordinary miss.
-		s.logger.Printf("server: definition at %s:%d:%d: %v", path, line, col, err)
-		return s.definitionFallback(ctx, p.TextDocument.URI, p.Position), nil
+		locs := s.definitionFallback(ctx, p.TextDocument.URI, p.Position)
+		// An index that records nothing about the target is no failure when
+		// the fallback answers.
+		if !errors.Is(err, xref.ErrNotRecorded) || len(locs) == 0 {
+			s.logger.Printf("server: definition at %s:%d:%d: %v", path, line, col, err)
+		}
+		return locs, nil
 	}
 	if len(locs) == 0 {
 		// The facts index only ever covers root (workspace) packages (see
@@ -286,7 +309,7 @@ func (s *Server) handleDefinition(ctx context.Context, params json.RawMessage) (
 // doc). A different *workspace* (root) package's identifier is deliberately
 // left unanswered here — see dependencyDefinition's doc for why.
 func (s *Server) definitionFallback(ctx context.Context, u uri.URI, pos protocol.Position) protocol.LocationSlice {
-	cf := s.checkedFile(ctx, u, pos)
+	cf := s.identifierAt(ctx, u, pos)
 	if !cf.ok {
 		return nil
 	}
@@ -447,7 +470,7 @@ func (s *Server) dependencyDefinition(ctx context.Context, cf checkedFileResult)
 // package has no facts recorded), leaving dependencyDefinition to fall back
 // to depcheck.Decl exactly as before.
 func (s *Server) factsIndexDeclaration(ctx context.Context, cf checkedFileResult) (xref.Location, bool) {
-	resolver, ok := s.resolverOrWarn()
+	resolver, ok := s.resolverOrWarn(ctx)
 	if !ok {
 		return xref.Location{}, false
 	}
@@ -545,14 +568,17 @@ func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	resolver, ok := s.resolverOrWarn()
+	resolver, ok := s.repairedResolver(ctx)
 	if !ok {
 		if locs, ok := s.packageNameReferencesFallback(ctx, p.TextDocument.URI, p.Position, p.Context.IncludeDeclaration); ok {
 			return locs, nil
 		}
-		return nil, s.indexUnavailableError("references")
+		return nil, s.indexUnavailableError(ctx, "references")
 	}
 	path := p.TextDocument.URI.FsPath()
+	if locs, ok := s.excludedReferences(ctx, path, p.Position, p.Context.IncludeDeclaration); ok {
+		return s.toLSPLocations(ctx, locs), nil
+	}
 	line, col, ok := s.xrefPosition(path, p.Position)
 	if !ok {
 		return protocol.LocationSlice(nil), nil
@@ -560,7 +586,7 @@ func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (
 	if pt := phaseTimerFrom(ctx); pt != nil {
 		ctx = xref.WithStatsSink(ctx, pt)
 	}
-	locs, err := resolver.References(ctx, path, line, col, p.Context.IncludeDeclaration)
+	locs, err := s.referenceLocations(ctx, resolver, path, line, col, p.Context.IncludeDeclaration)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
@@ -580,7 +606,7 @@ func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (
 		}
 	}
 	phaseTimerFrom(ctx).enter("toLSP")
-	return s.toLSPLocations(ctx, locs), nil
+	return s.withInterfaceCalls(ctx, resolver, path, line, col, s.toLSPLocations(ctx, locs)), nil
 }
 
 // packageNameReferencesFallback answers handleReferences' file-local
@@ -600,7 +626,7 @@ func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (
 // is false if offset is not on a *types.PkgName identifier, or nothing
 // resolved.
 func (s *Server) packageNameReferencesFallback(ctx context.Context, u uri.URI, pos protocol.Position, includeDecl bool) (protocol.LocationSlice, bool) {
-	cf := s.checkedFile(ctx, u, pos)
+	cf := s.identifierAt(ctx, u, pos)
 	if !cf.ok {
 		return nil, false
 	}
@@ -641,9 +667,9 @@ func (s *Server) handleImplementation(ctx context.Context, params json.RawMessag
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	resolver, ok := s.resolverOrWarn()
+	resolver, ok := s.repairedResolver(ctx)
 	if !ok {
-		return nil, s.indexUnavailableError("implementation")
+		return nil, s.indexUnavailableError(ctx, "implementation")
 	}
 	path := p.TextDocument.URI.FsPath()
 	line, col, ok := s.xrefPosition(path, p.Position)
@@ -651,7 +677,7 @@ func (s *Server) handleImplementation(ctx context.Context, params json.RawMessag
 		return protocol.LocationSlice(nil), nil
 	}
 	phaseTimerFrom(ctx).enter("facts.Implementation")
-	locs, err := resolver.Implementation(ctx, path, line, col)
+	locs, err := s.implementationLocations(ctx, resolver, path, line, col)
 	if err != nil {
 		// context.Canceled/DeadlineExceeded propagates as-is: rpc's
 		// dispatchRequest already maps it to a requestCancelled response,
@@ -715,7 +741,7 @@ func (s *Server) implementationLiveFallback(ctx context.Context, u uri.URI, pos 
 	if ws == nil || idx == nil {
 		return nil, false
 	}
-	cf := s.checkedFile(ctx, u, pos)
+	cf := s.identifierAt(ctx, u, pos)
 	if !cf.ok {
 		return nil, false
 	}
@@ -1027,11 +1053,10 @@ func (s *Server) handleWorkspaceSymbol(ctx context.Context, params json.RawMessa
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	resolver, ok := s.resolverOrWarn()
+	infos, ok, err := s.workspaceSymbols(ctx, p.Query)
 	if !ok {
-		return nil, s.indexUnavailableError("workspace symbol")
+		return nil, s.indexUnavailableError(ctx, "workspace symbol")
 	}
-	infos, err := resolver.WorkspaceSymbol(ctx, p.Query)
 	if err != nil {
 		// Unlike Definition/References/Implementation, a WorkspaceSymbol
 		// error is never an ordinary "nothing at this position" miss (it
@@ -1056,74 +1081,4 @@ func (s *Server) handleWorkspaceSymbol(ctx context.Context, params json.RawMessa
 		})
 	}
 	return out, nil
-}
-
-func (s *Server) handleRename(ctx context.Context, params json.RawMessage) (any, error) {
-	var p protocol.RenameParams
-	if err := protocol.Unmarshal(params, &p); err != nil {
-		return nil, err
-	}
-	resolver, ok := s.resolverOrWarn()
-	if !ok {
-		return nil, s.indexUnavailableError("rename")
-	}
-	path := p.TextDocument.URI.FsPath()
-	line, col, ok := s.xrefPosition(path, p.Position)
-	if !ok {
-		return nil, rpc.NewError(int32(protocol.ErrorCodesInvalidRequest), "golance: no renameable symbol at this position")
-	}
-	edits, err := resolver.Rename(ctx, path, line, col, p.NewName)
-	if err != nil {
-		// Most errors here mean "no symbol at this position" or a facts-read
-		// gap — a routine outcome its sibling handlers (handleDefinition et
-		// al.) already treat as an empty result, not a protocol error. Log
-		// it so a genuine fault is still visible, rather than surfacing the
-		// raw internal error text to the client.
-		s.logger.Printf("server: rename at %s:%d:%d: %v", path, line, col, err)
-		return nil, nil
-	}
-
-	if dirty := s.dirtyRenameFiles(edits); len(dirty) > 0 {
-		// correctResultRange's dirty-buffer correction (see dirty.go) only
-		// shifts line numbers via a naive top-down line diff and is blind to
-		// column-level edits on the same line, so it can silently drop or
-		// misplace occurrences. That is an acceptable simplification for
-		// its other, read-only callers (definition/references/workspace
-		// symbol: worst case a stale result the user re-navigates from),
-		// but not here, where it would silently corrupt a write. Rather than
-		// risk a partially-wrong WorkspaceEdit, refuse the whole rename
-		// loudly whenever any file it touches has unsaved edits.
-		msg := "golance: cannot safely rename while " + strings.Join(dirty, ", ") + " has unsaved edits; save and retry"
-		s.logger.Printf("server: rename %q: refusing, unsaved edits could shift occurrence positions in %v", p.NewName, dirty)
-		return nil, rpc.NewError(int32(protocol.ErrorCodesInternalError), msg)
-	}
-
-	changes := make(map[uri.URI][]protocol.TextEdit, len(edits))
-	var unresolved int
-	for file, fes := range edits {
-		var out []protocol.TextEdit
-		for _, e := range fes {
-			rng, ok := s.correctResultRange(file, e.Line, e.Col, e.EndCol)
-			if !ok {
-				unresolved++
-				continue
-			}
-			out = append(out, protocol.TextEdit{Range: rng, NewText: e.NewText})
-		}
-		if len(out) > 0 {
-			changes[uri.File(file)] = out
-		}
-	}
-	if unresolved > 0 {
-		// A rename must be all-or-nothing: applying only the references whose
-		// range happened to resolve would leave the rest of the occurrences
-		// under the old name, silently producing code that no longer
-		// compiles with no indication why. Refuse the whole edit instead of
-		// returning the partial WorkspaceEdit, the same all-or-nothing
-		// contract dirtyRenameFiles enforces above for unsaved edits.
-		msg := fmt.Sprintf("golance: cannot safely rename %q; %d reference(s) could not be resolved against the current file contents", p.NewName, unresolved)
-		s.logger.Printf("server: rename %q: refusing, %d reference range(s) unresolved", p.NewName, unresolved)
-		return nil, rpc.NewError(int32(protocol.ErrorCodesInternalError), msg)
-	}
-	return &protocol.WorkspaceEdit{Changes: changes}, nil
 }
