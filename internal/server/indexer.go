@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -53,7 +53,80 @@ const (
 	// EnvOffline mirrors the -offline flag: "1" forbids module downloads
 	// (GOPROXY=off) during graph load and indexing.
 	EnvOffline = "GOLANCE_OFFLINE"
+	// EnvLoadConfig carries the client's build configuration (see
+	// EncodeLoadConfig) so the indexer subprocess loads the same packages the
+	// server did. Empty means the default configuration.
+	EnvLoadConfig = "GOLANCE_LOAD_CONFIG"
 )
+
+// loadConfigWire is EnvLoadConfig's JSON form.
+type loadConfigWire struct {
+	BuildFlags       []string          `json:"buildFlags,omitempty"`
+	Env              map[string]string `json:"env,omitempty"`
+	DirectoryFilters []string          `json:"directoryFilters,omitempty"`
+}
+
+// EncodeLoadConfig renders the client-controlled part of opts for
+// EnvLoadConfig.
+func EncodeLoadConfig(opts *graph.Options) (string, error) {
+	if opts.ConfigKey() == "" {
+		return "", nil
+	}
+	wire := loadConfigWire{BuildFlags: opts.BuildFlags, Env: opts.Env}
+	if opts.DirectoryFilters != nil {
+		wire.DirectoryFilters = *opts.DirectoryFilters
+	}
+	b, err := json.Marshal(wire)
+	if err != nil {
+		return "", fmt.Errorf("server: encode load config: %w", err)
+	}
+	return string(b), nil
+}
+
+// DecodeLoadConfig applies an EnvLoadConfig value to opts.
+func DecodeLoadConfig(encoded string, opts *graph.Options) error {
+	if encoded == "" {
+		return nil
+	}
+	var wire loadConfigWire
+	if err := json.Unmarshal([]byte(encoded), &wire); err != nil {
+		return fmt.Errorf("server: decode load config: %w", err)
+	}
+	opts.BuildFlags, opts.Env = wire.BuildFlags, wire.Env
+	if len(wire.DirectoryFilters) > 0 {
+		filters := graph.DirectoryFilters(wire.DirectoryFilters)
+		opts.DirectoryFilters = &filters
+	}
+	return nil
+}
+
+// dbConfigInfix precedes the configuration key in the filename of an index
+// database built under a non-default configuration.
+const dbConfigInfix = "-cfg-"
+
+// configDBFile returns root's shared index database path for the
+// configuration identified by configKey (graph.Options.ConfigKey): each
+// configuration has its own, so switching build tags never serves another
+// configuration's facts and switching back needs no rebuild.
+func configDBFile(root, configKey string) string {
+	shared := indexDBFile(root)
+	if configKey == "" {
+		return shared
+	}
+	return strings.TrimSuffix(shared, ".db") + dbConfigInfix + configKey + ".db"
+}
+
+// dbConfigKey is configDBFile's inverse: the configuration key in path's
+// filename, "" for the default configuration.
+func dbConfigKey(path string) string {
+	name := strings.TrimSuffix(filepath.Base(path), ".db")
+	_, key, ok := strings.Cut(name, dbConfigInfix)
+	if !ok {
+		return ""
+	}
+	key, _, _ = strings.Cut(key, privateIndexInfix)
+	return key
+}
 
 // repoKey returns the identity golance uses to key the shared CAS directory
 // (see casDir) and to decide the facts index's path storage format (see
@@ -99,7 +172,7 @@ func RelativeIndexPaths(root string) bool {
 // corrupt in each other by sharing this directory, and no lock is ever
 // needed to do so.
 func casDir(root string) string {
-	key, _ := repoKey(root)
+	key := graph.SharedKey(root)
 	h := sha256.Sum256([]byte(key))
 	return filepath.Join(cacheBaseDir(), "golance", fmt.Sprintf("cas-%x", h[:8]))
 }
@@ -155,17 +228,22 @@ const privateIndexInfix = ".private-"
 // read-only mid-session once its lock frees up. A session that fell back
 // to a private index keeps using it for its own remaining lifetime.
 func privateIndexDBFile(root, sessionID string) string {
-	shared := indexDBFile(root)
+	return privateDBPath(indexDBFile(root), sessionID)
+}
+
+// privateDBPath returns sessionID's private counterpart of the shared index
+// database path shared.
+func privateDBPath(shared, sessionID string) string {
 	return strings.TrimSuffix(shared, ".db") + privateIndexInfix + sessionID + ".db"
 }
 
 // privateIndexGlobPattern returns the filepath.Glob pattern matching every
-// session-private index database file for root, live or orphaned — used by
-// cleanupOrphanedPrivateIndexes at startup. It never matches the shared
-// index file itself (see privateIndexInfix).
+// session-private index database file for root, live or orphaned, of any
+// configuration — used by cleanupOrphanedPrivateIndexes at startup. It never
+// matches a shared index file (see privateIndexInfix).
 func privateIndexGlobPattern(root string) string {
 	shared := indexDBFile(root)
-	return strings.TrimSuffix(shared, ".db") + privateIndexInfix + "*.db"
+	return strings.TrimSuffix(shared, ".db") + "*" + privateIndexInfix + "*.db"
 }
 
 // newSessionID returns an identifier unique to one Server instance, not
@@ -207,10 +285,15 @@ func cacheBaseDir() string {
 // via buildIndexLocked, and Stop's own cleanup) keeps agreeing on the same
 // path once it has been made.
 func (s *Server) dbPath(root string) string {
-	if s.usePrivateIndex.Load() {
-		return privateIndexDBFile(root, s.sessionID)
+	var configKey string
+	if ws := s.workspace(); ws != nil && ws.root == root {
+		configKey = ws.snap.ConfigKey()
 	}
-	return indexDBFile(root)
+	shared := configDBFile(root, configKey)
+	if s.usePrivateIndex.Load() {
+		return privateDBPath(shared, s.sessionID)
+	}
+	return shared
 }
 
 // switchToPrivateIndex records that this session has fallen back to its own
@@ -267,12 +350,15 @@ func (s *Server) switchToPrivateIndex() {
 // buildIndexLocked, workspace.go's revalidateGraph) goes through this
 // instead of calling xref.New directly, so none of them can forget it.
 func (s *Server) newResolver(db *store.DB, cas *store.CAS, snap *graph.Snapshot, relative bool) *xref.Resolver {
-	r := xref.New(db, cas, snap, relative)
+	r := xref.New(db, cas, snap, relative, s.dependencyOptions(snap)...)
 	r.SetLogger(s.logger)
 	return r
 }
 
 func (s *Server) tryWarmOpen(root string) (*indexState, bool) {
+	// Whichever way the index is come by, queries wait no longer than this.
+	stop := s.warmOpen.releaseAfter(lockedOpenLimit)
+	defer stop()
 	dbPath := s.dbPath(root)
 	if _, err := os.Stat(dbPath); err != nil {
 		return s.trySeedFromSibling(root, dbPath)
@@ -314,7 +400,7 @@ var cloneSharedIndex = store.ClonePath
 // optimization existed.
 func (s *Server) cloneLockedSharedIndex(root, sharedPath string) (*indexState, bool) {
 	s.switchToPrivateIndex()
-	privatePath := privateIndexDBFile(root, s.sessionID)
+	privatePath := s.dbPath(root)
 	if err := cloneSharedIndex(sharedPath, privatePath); err != nil {
 		s.logger.Printf("golance: clone shared index: %v", err)
 		return nil, false
@@ -338,7 +424,8 @@ func (s *Server) cloneLockedSharedIndex(root, sharedPath string) (*indexState, b
 // reports ok=false if CAS fails to open or the workspace has vanished (e.g.
 // a concurrent Stop) since the caller's own db.Open returned.
 func (s *Server) openWarmIndexState(root string, db *store.DB) (*indexState, bool) {
-	cas, err := store.OpenCAS(casDir(root))
+	blobs := casDir(root) // runs git, so once
+	cas, err := store.OpenCAS(blobs)
 	if err != nil {
 		s.logger.Printf("golance: warm-open CAS: %v", err)
 		_ = db.Close()
@@ -346,6 +433,13 @@ func (s *Server) openWarmIndexState(root string, db *store.DB) (*indexState, boo
 	}
 	ws := s.workspace()
 	if ws == nil {
+		_ = db.Close()
+		return nil, false
+	}
+	// A database whose blobs are in another directory, written by a version
+	// that keyed the directory by repository alone, is rebuilt.
+	if dir, err := db.CASDir(); err == nil && dir != blobs {
+		s.logger.Printf("golance: index refers to %s; rebuilding", dir)
 		_ = db.Close()
 		return nil, false
 	}
@@ -416,7 +510,7 @@ func findSiblingIndexDB(casDirPath, ownDBPath string) (string, error) {
 	var best string
 	var bestModTime time.Time
 	for _, path := range members {
-		if path == ownDBPath || strings.Contains(path, privateIndexInfix) {
+		if path == ownDBPath || strings.Contains(path, privateIndexInfix) || dbConfigKey(path) != dbConfigKey(ownDBPath) {
 			continue
 		}
 		fi, err := os.Stat(path)
@@ -589,20 +683,7 @@ func (s *Server) revalidateIndex(ctx context.Context, root string) {
 	if action == indexRevalidateNone {
 		return
 	}
-	if idx := s.idx.Load(); idx != nil {
-		s.idx.Store(nil)
-		// Wait for every detached reindex already registered against idx
-		// (documentsync.go's beginReindex/reindexIfStillCurrent) to finish
-		// its own write before closing the database out from under it. Safe
-		// against a new registration racing this wait: beginReindex also
-		// requires s.idxMu, held here for revalidateIndex's entire body, so
-		// nothing can register between the Store(nil) above and the Close
-		// below — see reindexWG's own doc.
-		s.reindexWG.Wait()
-		if err := idx.db.Close(); err != nil {
-			s.logger.Printf("golance: close index before rebuild: %v", err)
-		}
-	}
+	s.dropIndexLocked()
 	// rebuild=true: unlike buildIndex's cold-start call (no warm-opened
 	// index existed to distrust), this branch is discarding one that was
 	// actually open a moment ago, so runIndexBuild must also discard the
@@ -699,18 +780,9 @@ func spawnIndexer(ctx context.Context, exe string) *exec.Cmd {
 	return exec.CommandContext(ctx, exe)
 }
 
-// buildIndex acquires s.idxMu (see its doc) and runs buildIndexLocked.
-// This is the entry point for a cold-start build (no warm-opened index to
-// revalidate); revalidateIndex, which already holds idxMu itself, calls
-// buildIndexLocked directly instead.
-func (s *Server) buildIndex(ctx context.Context, root string) {
-	s.idxMu.Lock()
-	defer s.idxMu.Unlock()
-	// rebuild=false: a cold start has no warm-opened index (and so no
-	// depCache decode resting on one) to distrust — see
-	// shouldDiscardDepCache's own doc.
-	s.buildIndexLocked(ctx, root, false)
-}
+// indexerCommand is spawnIndexer, replaced by tests that need a build to hang
+// or fail.
+var indexerCommand = spawnIndexer
 
 // buildIndexLocked runs one indexer subprocess build against s.dbPath(root)
 // (the shared path in the ordinary case) and installs its result. If that
@@ -732,12 +804,37 @@ func (s *Server) buildIndex(ctx context.Context, root string) {
 // private-path retry is still the same rebuild-or-not operation, only
 // against a different dbPath).
 func (s *Server) buildIndexLocked(ctx context.Context, root string, rebuild bool) {
-	dbPath := s.dbPath(root)
-	if !s.runIndexBuild(ctx, root, dbPath, rebuild) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s.setBuildCancel(cancel)
+	defer s.setBuildCancel(nil)
+	// Checked after registering cancel: a switch starting before this point
+	// is seen here, a later one cancels ctx.
+	if s.configSwitching.Load() {
 		return
 	}
-	s.switchToPrivateIndex()
-	s.runIndexBuild(ctx, root, s.dbPath(root), rebuild)
+	s.indexGivenUp.Store(false)
+	s.indexBuild.begin()
+	dbPath := s.dbPath(root)
+	if s.runIndexBuild(ctx, root, dbPath, rebuild) {
+		s.switchToPrivateIndex()
+		s.runIndexBuild(ctx, root, s.dbPath(root), rebuild)
+	}
+	s.giveUpOnIndexIfMissing(ctx)
+}
+
+// giveUpOnIndexIfMissing lifts the cold-build gate if a build, not canceled
+// for another to follow, has ended without an index. Only a change of
+// configuration starts another, so the open files are checked from source.
+func (s *Server) giveUpOnIndexIfMissing(ctx context.Context) {
+	if ctx.Err() != nil || s.idx.Load() != nil {
+		return
+	}
+	s.indexGivenUp.Store(true)
+	s.indexBuild.release()
+	if ws := s.workspace(); ws != nil {
+		s.recheckOpenFilesAfterIndexReady(ws)
+	}
 }
 
 // runIndexBuild launches the indexer subprocess targeting dbPath, relays
@@ -747,6 +844,12 @@ func (s *Server) buildIndexLocked(ctx context.Context, root string, rebuild bool
 // reacts to; every other failure (reported via warnIndexUnavailable inside)
 // is left as-is; there is nothing a different path would fix.
 func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild bool) (locked bool) {
+	release, ok := s.acquireIndexSlot(ctx)
+	if !ok {
+		return false
+	}
+	defer release()
+
 	cas := casDir(root)
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
 		s.warnIndexUnavailable(fmt.Sprintf("create index directory: %v", err))
@@ -759,14 +862,14 @@ func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild
 		return false
 	}
 
-	cmd := spawnIndexer(ctx, exe)
+	cmd := indexerCommand(ctx, exe)
 	cmd.Env = append(os.Environ(),
 		EnvIndexer+"=1",
 		EnvRoot+"="+root,
 		EnvDB+"="+dbPath,
 		EnvCAS+"="+cas,
 		EnvDepCAS+"="+depExportCASDir(),
-		fmt.Sprintf("GOMAXPROCS=%d", max(1, runtime.NumCPU()-1)),
+		fmt.Sprintf("GOMAXPROCS=%d", s.indexerProcs()),
 	)
 	if s.opts.IndexJobs > 0 {
 		cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%d", EnvIndexJobs, s.opts.IndexJobs))
@@ -776,6 +879,10 @@ func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild
 	}
 	if s.opts.MemLimit != "" {
 		cmd.Env = append(cmd.Env, "GOMEMLIMIT="+s.opts.MemLimit)
+	}
+	if err := s.addLoadConfig(cmd); err != nil {
+		s.warnIndexUnavailable(err.Error())
+		return false
 	}
 
 	stdout, err := cmd.StdoutPipe()
@@ -802,6 +909,12 @@ func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild
 
 	waitErr := cmd.Wait()
 	<-done
+	if ctx.Err() != nil {
+		// Canceled by a configuration switch or shutdown: there is no result
+		// to install and no failure to report.
+		s.notifyIndexProgressEnd(began, summary)
+		return false
+	}
 	// openIndexAfterBuild (which installs s.idx) runs to completion BEFORE
 	// the $/progress "end" notification goes out, not after: a client that
 	// treats "end" as "the index is now queryable" — e.g. an E2E test's own
@@ -815,6 +928,28 @@ func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild
 	}
 	s.notifyIndexProgressEnd(began, summary)
 	return locked
+}
+
+// addLoadConfig gives the indexer subprocess the configuration the current
+// workspace was loaded under: the user's environment, then EnvLoadConfig.
+func (s *Server) addLoadConfig(cmd *exec.Cmd) error {
+	var opts graph.Options
+	if ws := s.workspace(); ws != nil {
+		opts = ws.snap.LoadOptions()
+	}
+	encoded, err := EncodeLoadConfig(&opts)
+	if err != nil {
+		return err
+	}
+	var userEnv []string
+	for k, v := range opts.Env {
+		// golance's own variables, already set, control the subprocess.
+		if !strings.HasPrefix(k, "GOLANCE_") {
+			userEnv = append(userEnv, k+"="+v)
+		}
+	}
+	cmd.Env = append(graph.MergeEnv(cmd.Env, userEnv), EnvLoadConfig+"="+encoded)
+	return nil
 }
 
 // shouldDiscardDepCache reports whether runIndexBuild, having just called
@@ -919,6 +1054,8 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 	// succeeded) the next time s.idx goes nil again.
 	s.indexBuildingWarned.Store(false)
 	s.indexFailedWarned.Store(false)
+	s.indexGivenUp.Store(false)
+	s.indexBuild.release()
 	s.logger.Printf("golance: workspace index is now ready")
 	s.drainDirty(ctx, ws)
 	s.recheckOpenFilesAfterIndexReady(ws)
@@ -927,11 +1064,10 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 
 // recheckOpenFilesAfterIndexReady rechecks every currently open file's
 // package now that the facts index has just become ready (see
-// openIndexAfterBuild). While the index was unavailable, publishDiagnostics
-// suppressed every "could not import" diagnostic the cold-build gate
-// caused (see coldGateSource/isColdGateImportDiag), and each such file's
-// cached CheckedPackage was itself checked against those same unresolved
-// imports — drainDirty alone does not cover this: it only reindexes a
+// openIndexAfterBuild), or that none is coming. Without it, publishDiagnostics
+// published only the syntax errors of a package the cold-build gate left
+// partial, and each such file's cached CheckedPackage was itself checked
+// against those same unresolved imports — drainDirty alone does not cover this: it only reindexes a
 // package handleDidSave explicitly marked dirty while the index was nil
 // (see markDirty/takeDirty's own doc), leaving a file that was opened
 // during the cold build and never subsequently edited or saved stuck
@@ -944,7 +1080,7 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 // to dirs the engine already knows about, which every currently open file
 // already is.
 func (s *Server) recheckOpenFilesAfterIndexReady(ws *workspace) {
-	dirs := openFileDirs(s.overlay.OpenFiles())
+	dirs := openFileDirs(s.openFiles())
 	if len(dirs) == 0 {
 		return
 	}
@@ -998,9 +1134,16 @@ func (s *Server) closePrivateIndex() {
 	if ws == nil {
 		return
 	}
-	path := privateIndexDBFile(ws.root, s.sessionID)
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		s.logger.Printf("golance: remove private index %s: %v", path, err)
+	// One per configuration this session used.
+	paths, err := filepath.Glob(privateDBPath(strings.TrimSuffix(indexDBFile(ws.root), ".db")+"*.db", s.sessionID))
+	if err != nil {
+		s.logger.Printf("golance: glob private indexes: %v", err)
+		return
+	}
+	for _, path := range paths {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			s.logger.Printf("golance: remove private index %s: %v", path, err)
+		}
 	}
 }
 
@@ -1021,14 +1164,14 @@ func (s *Server) closePrivateIndex() {
 // never opened by anything again), so callers run it via s.rpc.Go in the
 // background rather than blocking "initialize" on it.
 func (s *Server) cleanupOrphanedPrivateIndexes(root string) {
-	ownPath := privateIndexDBFile(root, s.sessionID)
+	ownSuffix := privateIndexInfix + s.sessionID + ".db"
 	matches, err := filepath.Glob(privateIndexGlobPattern(root))
 	if err != nil {
 		s.logger.Printf("golance: glob orphaned private indexes: %v", err)
 		return
 	}
 	for _, path := range matches {
-		if path == ownPath {
+		if strings.HasSuffix(path, ownSuffix) {
 			continue // this session's own private index, still in use
 		}
 		if store.TryClaimAbandoned(path) {
@@ -1094,7 +1237,8 @@ func progressPercent(done, total int) uint32 {
 
 // indexProgressToken is the $/progress token relayIndexProgress and
 // notifyIndexProgressEnd report the indexer subprocess's build progress
-// under.
+// under. Each module other than the opened root appends its directory, as
+// builds of different sessions may be reported at once.
 const indexProgressToken = "golance/index"
 
 // relayIndexProgress reads "PROGRESS done total" lines written by the
@@ -1143,11 +1287,15 @@ func (s *Server) relayIndexProgress(r io.Reader) (statsErrors int, began bool, s
 		if _, err := fmt.Sscanf(line, "PROGRESS %d %d", &done, &total); err == nil {
 			if !began {
 				began = true
-				s.notifyProgress(indexProgressToken, &protocol.WorkDoneProgressBegin{Kind: "begin", Title: "golance: building index"})
+				title := "golance: building index"
+				if s.key.root != "" {
+					title += " of " + s.key.root
+				}
+				s.notifyProgress(s.progressToken(), &protocol.WorkDoneProgressBegin{Kind: "begin", Title: title})
 			}
 			pct := progressPercent(done, total)
 			msg := fmt.Sprintf("%d/%d packages", done, total)
-			s.notifyProgress(indexProgressToken, &protocol.WorkDoneProgressReport{Kind: "report", Percentage: &pct, Message: &msg})
+			s.notifyProgress(s.progressToken(), &protocol.WorkDoneProgressReport{Kind: "report", Percentage: &pct, Message: &msg})
 			continue
 		}
 		if msg, errs, ok := indexStatsMessage(line); ok {
@@ -1197,7 +1345,7 @@ func (s *Server) notifyIndexProgressEnd(began bool, summary string) {
 	if summary != "" {
 		end.Message = &summary
 	}
-	s.notifyProgress(indexProgressToken, end)
+	s.notifyProgress(s.progressToken(), end)
 }
 
 // indexStatsMessage turns one "STATS processed=P skipped=S errors=E
@@ -1212,6 +1360,14 @@ func indexStatsMessage(line string) (msg string, errs int, ok bool) {
 	}
 	casHits := processed - typeChecked
 	return fmt.Sprintf("%d type-checked, %d resolved from cache, %d unchanged, %d error(s)", typeChecked, casHits, skipped, errs), errs, true
+}
+
+// progressToken is the $/progress token of s's index builds.
+func (s *Server) progressToken() string {
+	if s.key.root == "" {
+		return indexProgressToken
+	}
+	return indexProgressToken + ":" + s.key.root
 }
 
 func (s *Server) notifyProgress(token string, value any) {

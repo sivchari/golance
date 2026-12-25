@@ -54,7 +54,7 @@ func TestResolverOrWarn_UsesLogMessageNotShowMessage(t *testing.T) {
 
 	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 
-	if _, ok := s.resolverOrWarn(); ok {
+	if _, ok := s.resolverOrWarn(t.Context()); ok {
 		t.Fatal("resolverOrWarn() ok = true, want false: no index has been built yet")
 	}
 
@@ -69,7 +69,7 @@ func TestResolverOrWarn_UsesLogMessageNotShowMessage(t *testing.T) {
 
 	// A second call must not repeat the notice (see indexBuildingWarned).
 	out.Reset()
-	if _, ok := s.resolverOrWarn(); ok {
+	if _, ok := s.resolverOrWarn(t.Context()); ok {
 		t.Fatal("resolverOrWarn() second call ok = true, want false")
 	}
 	if out.Len() != 0 {
@@ -282,7 +282,7 @@ func TestWorkspaceSymbol_TransitionsFromIndexUnavailableToResults(t *testing.T) 
 func TestIndexUnavailableError_DistinguishesFailedFromBuilding(t *testing.T) {
 	s, _ := newTestServerNoIndex(t)
 
-	if err := s.indexUnavailableError("references"); strings.Contains(err.Error(), "failed") {
+	if err := s.indexUnavailableError(t.Context(), "references"); strings.Contains(err.Error(), "failed") {
 		t.Errorf("indexUnavailableError() before any failure = %q, want it to describe an in-flight build, not a failure", err.Error())
 	} else if !strings.Contains(err.Error(), "still building") {
 		t.Errorf("indexUnavailableError() before any failure = %q, want it to mention the build is still in progress", err.Error())
@@ -290,7 +290,7 @@ func TestIndexUnavailableError_DistinguishesFailedFromBuilding(t *testing.T) {
 
 	s.indexFailedWarned.Store(true)
 
-	err := s.indexUnavailableError("references")
+	err := s.indexUnavailableError(t.Context(), "references")
 	if !strings.Contains(err.Error(), "failed") {
 		t.Errorf("indexUnavailableError() after indexFailedWarned = %q, want it to describe a failed build, not a routine still-building state", err.Error())
 	}

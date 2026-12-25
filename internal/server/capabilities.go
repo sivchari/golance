@@ -65,5 +65,11 @@ func (s *Server) capabilities() protocol.ServerCapabilities {
 		ExecuteCommandProvider: protocol.ExecuteCommandOptions{
 			Commands: []string{commandGenerate, commandRegenerateCgo, commandRunTests},
 		},
+		Workspace: &protocol.WorkspaceOptions{
+			WorkspaceFolders: &protocol.WorkspaceFoldersServerCapabilities{
+				Supported:           &resolveProvider,
+				ChangeNotifications: protocol.Boolean(true),
+			},
+		},
 	}
 }

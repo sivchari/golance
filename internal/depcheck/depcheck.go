@@ -37,6 +37,7 @@ import (
 	"golang.org/x/tools/go/types/objectpath"
 
 	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // MetadataSource resolves a package's on-disk metadata: its directory, its
@@ -67,6 +68,31 @@ func NewGraphMetadataSource(snap *graph.Snapshot) GraphMetadataSource {
 	return GraphMetadataSource{snap: snap}
 }
 
+// IsWorkspace reports whether pkgPath is one of the workspace's own packages
+// (a root, or a root's external test package) rather than a dependency. An
+// unknown pkgPath reports true, the answer that keeps a caller from
+// persisting anything about it.
+func (g GraphMetadataSource) IsWorkspace(pkgPath string) bool {
+	pkg, ok := g.lookup(pkgPath)
+	if !ok || pkg.Root {
+		return true
+	}
+	if pkg.ForTest == "" {
+		return false
+	}
+	base, ok := g.snap.Package(pkg.ForTest)
+	return ok && base.Root && base.Dir == pkg.Dir
+}
+
+// lookup returns pkgPath's graph node, falling back to its GOROOT-vendored
+// path (see Package).
+func (g GraphMetadataSource) lookup(pkgPath string) (*graph.Package, bool) {
+	if pkg, ok := g.snap.Package(pkgPath); ok {
+		return pkg, true
+	}
+	return g.snap.Package("vendor/" + pkgPath)
+}
+
 // Package implements MetadataSource.
 //
 // A miss on pkgPath falls back to "vendor/" + pkgPath: cmd/go vendors
@@ -84,10 +110,7 @@ func NewGraphMetadataSource(snap *graph.Snapshot) GraphMetadataSource {
 // the bare and vendor-prefixed path is a genuine "not known to the import
 // graph" — unchanged.
 func (g GraphMetadataSource) Package(pkgPath string) (dir string, goFiles, imports []string, ok bool) {
-	pkg, ok := g.snap.Package(pkgPath)
-	if !ok {
-		pkg, ok = g.snap.Package("vendor/" + pkgPath)
-	}
+	pkg, ok := g.lookup(pkgPath)
 	if !ok {
 		return "", nil, nil, false
 	}
@@ -775,36 +798,9 @@ func (p *Provider) check(ctx context.Context, pkgPath string, withBodies bool, s
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	dir, goFiles, _, ok := p.meta.Package(pkgPath)
-	if !ok {
-		return nil, fmt.Errorf("depcheck: %s is not known to the import graph", pkgPath)
-	}
-	if len(goFiles) == 0 {
-		return nil, fmt.Errorf("depcheck: %s (%s) has no Go files", pkgPath, dir)
-	}
-
-	files := make([]*ast.File, 0, len(goFiles))
-	for _, path := range goFiles {
-		f, err := parser.ParseFile(p.fset, path, nil, parser.ParseComments)
-		if err != nil {
-			return nil, fmt.Errorf("depcheck: parse %s: %w", path, err)
-		}
-		// A cgo file (one importing the pseudo-package "C") cannot be
-		// declaration-checked from raw source: "C" resolves to nothing the
-		// import graph can name, and the file's declarations lean on cgo
-		// preprocessing this checker never runs. Skipping the file loses its
-		// declarations from the checked package — the same bounded
-		// degradation any raw-source check of a cgo package has — instead
-		// of failing the whole package (observed: net/cgo_linux.go marking
-		// net, and transitively net/http and crypto/tls, Incomplete on
-		// GOOS=linux).
-		if importsCgo(f) {
-			continue
-		}
-		files = append(files, f)
-	}
-	if len(files) == 0 {
-		return nil, fmt.Errorf("depcheck: %s (%s) has only cgo files; cannot declaration-check", pkgPath, dir)
+	dir, files, err := p.parsePackage(pkgPath, p.fset, parser.ParseComments, nil)
+	if err != nil {
+		return nil, err
 	}
 
 	info := &types.Info{
@@ -822,6 +818,7 @@ func (p *Provider) check(ctx context.Context, pkgPath string, withBodies bool, s
 	conf := types.Config{
 		Importer:         imp,
 		IgnoreFuncBodies: !withBodies,
+		FakeImportC:      true,
 		// best-effort: a dependency's own source is immutable and assumed to
 		// compile; a type error here (including an unresolved transitive
 		// import) degrades to a possibly-incomplete pkg rather than failing
@@ -847,6 +844,10 @@ func (p *Provider) check(ctx context.Context, pkgPath string, withBodies bool, s
 		// import" report — sample the importer's failure instead so
 		// FirstError still names what degraded this check.
 		firstErr = imp.failedImportErr
+	}
+	if usesCgo(files) {
+		// See CheckDecls on why a cgo package's own type errors do not count.
+		hadErr, firstErr = false, imp.failedImportErr
 	}
 	return &CheckedPackage{
 		pkgPath: pkgPath, dir: dir, files: files, pkg: pkg, info: info,
@@ -1040,8 +1041,7 @@ func (s *closureScope) placeholderFor(pkgPath string) *types.Package {
 	if pkg, ok := s.placeholders[pkgPath]; ok {
 		return pkg
 	}
-	pkg := types.NewPackage(pkgPath, placeholderName(pkgPath))
-	pkg.MarkComplete()
+	pkg := NewPlaceholder(pkgPath)
 	if s.placeholders == nil {
 		s.placeholders = make(map[string]*types.Package)
 	}
@@ -1387,7 +1387,7 @@ func docAt(files []*ast.File, fset *token.FileSet, pos token.Pos) string {
 // cp.Types(). See Decl's doc for the two strategies tried.
 func resolveObject(cp *CheckedPackage, obj types.Object) (types.Object, error) {
 	obj = OriginObject(obj)
-	if path, err := objectpath.For(obj); err == nil {
+	if path, err := typecheck.ObjectPath(obj); err == nil {
 		if target, err := objectpath.Object(cp.pkg, path); err == nil {
 			return target, nil
 		}
@@ -1459,16 +1459,4 @@ func declIdent(files []*ast.File, fset *token.FileSet, pos token.Pos) *ast.Ident
 		}
 	}
 	return nil
-}
-
-// importsCgo reports whether f imports the pseudo-package "C" — the marker
-// of a cgo file, which a raw-source declaration-only check must skip (see
-// the parse loop in check).
-func importsCgo(f *ast.File) bool {
-	for _, imp := range f.Imports {
-		if imp.Path != nil && imp.Path.Value == `"C"` {
-			return true
-		}
-	}
-	return false
 }

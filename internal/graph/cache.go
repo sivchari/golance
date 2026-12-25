@@ -9,8 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // cacheVersion guards against loading a diskCache written by an older
@@ -61,7 +63,11 @@ import (
 // on that check alone; bumping the version anyway makes that one guaranteed
 // reload explicit rather than incidental, per this const's own "bump
 // whenever diskCache's shape changes" policy above.
-const cacheVersion = 6
+//
+// v7: Package gained TestGoFiles and IgnoredFiles, the go command's decision
+// on which files of a directory are part of its package; an older cache
+// would report every package as having no in-package tests.
+const cacheVersion = 7
 
 // diskCache is the on-disk JSON envelope for a persisted Snapshot. Patterns
 // and BuildFlags are folded into the cache key: LoadCache refuses to serve
@@ -82,6 +88,9 @@ type diskCache struct {
 	// existed unmarshals into, self-healing on that cache's next real Load).
 	BuildFlagsFP string              `json:"buildFlagsFP,omitempty"`
 	Packages     map[string]*Package `json:"packages"`
+	// LoadedAt is when the go command that produced Packages started (see
+	// Package.Excluded).
+	LoadedAt time.Time `json:"loadedAt"`
 	// ModuleFiles records, keyed by path RELATIVE to the saving worktree's
 	// own root (mirroring Packages' own relPath treatment — see
 	// cacheVersion's v4 note), which of moduleFiles(root) existed when this
@@ -99,6 +108,9 @@ type diskCache struct {
 	// mtime-only check leaves for two worktrees on different branches with
 	// unrelated module content (see moduleContentDigest's own doc).
 	ModuleDigest string `json:"moduleDigest,omitempty"`
+	// ConfigKey is the saved Snapshot's Options.ConfigKey, "" for the default
+	// configuration.
+	ConfigKey string `json:"configKey,omitempty"`
 }
 
 // RepoKey returns the identity graph's cache uses to decide whether root's
@@ -130,7 +142,17 @@ type diskCache struct {
 // process, since the cause is almost always static for a process's whole
 // lifetime — a missing binary or broken PATH does not change between
 // calls) rather than being indistinguishable from the routine case.
+//
+// Git is asked once per root: starting it takes seconds on a loaded machine,
+// too long for the requests that need the answer, and an answer that changed
+// under a running server would change what its index's paths mean. A git that
+// could not be started is asked again.
 func RepoKey(root string) (key string, shared bool) {
+	if a, ok := repoKeys.Load(root); ok {
+		if a, ok := a.(repoKeyAnswer); ok {
+			return a.key, a.shared
+		}
+	}
 	cmd := exec.Command("git", "rev-parse", "--git-common-dir")
 	cmd.Dir = root
 	out, err := cmd.Output()
@@ -138,10 +160,29 @@ func RepoKey(root string) (key string, shared bool) {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) {
 			warnRepoKeyFailure(root, err)
+			return root, false
 		}
+	}
+	key, shared = commonDirKey(root, string(out), err == nil)
+	repoKeys.Store(root, repoKeyAnswer{key, shared})
+	return key, shared
+}
+
+type repoKeyAnswer struct {
+	key    string
+	shared bool
+}
+
+// repoKeys holds the repoKeyAnswer of each root RepoKey has asked git about.
+var repoKeys sync.Map
+
+// commonDirKey is RepoKey's answer for what git printed for root, ok false if
+// it reported that root is no repository.
+func commonDirKey(root, out string, ok bool) (key string, shared bool) {
+	if !ok {
 		return root, false
 	}
-	dir := strings.TrimSpace(string(out))
+	dir := strings.TrimSpace(out)
 	if dir == "" {
 		return root, false
 	}
@@ -178,6 +219,41 @@ func warnRepoKeyFailure(root string, err error) {
 	})
 }
 
+// SharedKey returns the identity of the cache entries root shares with other
+// worktrees: its repository (see RepoKey) and, for a root below the
+// worktree's top directory, where in the worktree it is. Two modules of one
+// repository therefore keep separate entries, while the same module of two
+// worktrees shares them.
+func SharedKey(root string) string {
+	key, shared := RepoKey(root)
+	if !shared {
+		return key
+	}
+	if prefix := worktreePrefix(root); prefix != "" {
+		return key + "\x00" + prefix
+	}
+	return key
+}
+
+// worktreePrefix returns root's slash-separated path below the top directory
+// of its worktree, "" for the top directory itself.
+func worktreePrefix(root string) string {
+	for dir := filepath.Clean(root); ; {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			rel, err := filepath.Rel(dir, root)
+			if err != nil || rel == "." {
+				return ""
+			}
+			return filepath.ToSlash(rel)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
 // Shared reports whether root's graph cache (see CacheFile) is shared with
 // other worktrees of the same git repository.
 func Shared(root string) bool {
@@ -203,8 +279,8 @@ func defaultCacheBaseDir() string {
 }
 
 // CacheFile returns the on-disk cache path for a workspace root, under
-// cacheBaseDir(). Keyed by RepoKey(root), not root itself: every worktree of
-// the same git repository resolves to the same path, so a graph cache one
+// cacheBaseDir(). Keyed by SharedKey(root), not root itself: every worktree of
+// the same git repository resolves to the same path for the same directory, so a graph cache one
 // worktree already paid to build (see loadMode's doc for that cost on a
 // large monorepo) is directly available to a brand-new sibling worktree
 // instead of that worktree needing its own cold `go list`. A non-git root's
@@ -212,7 +288,7 @@ func defaultCacheBaseDir() string {
 // golance's pre-sharing, private-per-root behavior for that case — the same
 // function, no special casing needed.
 func CacheFile(root string) string {
-	key, _ := RepoKey(root)
+	key := SharedKey(root)
 	h := sha256.Sum256([]byte(key))
 	return filepath.Join(cacheBaseDir(), "golance", fmt.Sprintf("graph-%x.json", h[:8]))
 }
@@ -233,6 +309,13 @@ func CacheFile(root string) string {
 // defense against serving a different worktree's (or a differently
 // configured environment's) contaminated snapshot for.
 func LoadCache(root string, patterns, buildFlags []string) (snap *Snapshot, ok bool) {
+	return LoadCacheFor(Options{Dir: root, BuildFlags: buildFlags}, patterns)
+}
+
+// LoadCacheFor is LoadCache for a configuration that may also set Env or
+// DirectoryFilters: it serves only a cache saved under the same ones.
+func LoadCacheFor(opts Options, patterns []string) (snap *Snapshot, ok bool) {
+	root := opts.Dir
 	data, err := os.ReadFile(filepath.Clean(CacheFile(root)))
 	if err != nil {
 		return nil, false
@@ -241,17 +324,19 @@ func LoadCache(root string, patterns, buildFlags []string) (snap *Snapshot, ok b
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return nil, false
 	}
-	if saved.Version != cacheVersion || !equalStrings(saved.Patterns, patterns) || !equalStrings(saved.BuildFlags, buildFlags) {
+	if saved.Version != cacheVersion || !equalStrings(saved.Patterns, patterns) || !equalStrings(saved.BuildFlags, opts.BuildFlags) || saved.ConfigKey != opts.ConfigKey() {
 		return nil, false
 	}
 	if saved.ModuleDigest != moduleContentDigest(root) {
 		return nil, false
 	}
-	if saved.BuildFlagsFP != buildFlagsFingerprint(buildFlags, os.Environ()) {
+	if saved.BuildFlagsFP != opts.fingerprint(opts.environ()) {
 		return nil, false
 	}
 	snap = newSnapshot(fromDiskPackages(saved.Packages, root), root)
 	snap.buildFlagsFP = saved.BuildFlagsFP
+	snap.setLoadOptions(&opts)
+	snap.setBuildConfig(newBuildConfig(opts.BuildFlags, opts.environ(), saved.LoadedAt))
 	return snap, true
 }
 
@@ -285,8 +370,10 @@ func SaveCache(root string, patterns, buildFlags []string, snap *Snapshot) error
 		BuildFlags:   buildFlags,
 		BuildFlagsFP: snap.BuildFlagsFingerprint(),
 		Packages:     toDiskPackages(snap.Packages, root),
+		LoadedAt:     snap.loadedAt(),
 		ModuleFiles:  existed,
 		ModuleDigest: moduleContentDigest(root),
+		ConfigKey:    snap.ConfigKey(),
 	}
 	b, err := json.Marshal(saved)
 	if err != nil {
@@ -330,6 +417,8 @@ func toDiskPackages(pkgs map[string]*Package, root string) map[string]*Package {
 		cp := *pkg
 		cp.Dir = relPath(root, pkg.Dir)
 		cp.GoFiles = relFiles(root, pkg.GoFiles)
+		cp.TestGoFiles = relFiles(root, pkg.TestGoFiles)
+		cp.IgnoredFiles = relFiles(root, pkg.IgnoredFiles)
 		out[path] = &cp
 	}
 	return out
@@ -346,6 +435,8 @@ func fromDiskPackages(pkgs map[string]*Package, root string) map[string]*Package
 		cp := *pkg
 		cp.Dir = absPath(root, pkg.Dir)
 		cp.GoFiles = absFiles(root, pkg.GoFiles)
+		cp.TestGoFiles = absFiles(root, pkg.TestGoFiles)
+		cp.IgnoredFiles = absFiles(root, pkg.IgnoredFiles)
 		out[path] = &cp
 	}
 	return out
@@ -447,17 +538,29 @@ func moduleFilesExistedAtSave(cacheFile string) map[string]bool {
 }
 
 // moduleFiles lists the module-structural files whose modification implies
-// the dependency graph may have changed.
-//
-// TODO(v0.2): gopls-lazy's moduleFiles also walks go.work `use` directives
-// to cover nested modules; v0.1 is single-module only (see plan-feat-v0.1.md).
+// the dependency graph may have changed: root's own, plus the governing
+// go.work and the go.mod/go.sum of every module it uses.
 func moduleFiles(root string) []string {
-	return []string{
-		filepath.Join(root, "go.mod"),
+	files := []string{
+		filepath.Join(root, goModFile),
 		filepath.Join(root, "go.sum"),
-		filepath.Join(root, "go.work"),
+		filepath.Join(root, goWorkFile),
 		filepath.Join(root, "go.work.sum"),
 	}
+	work := FindWorkFile(root, os.Getenv("GOWORK"))
+	if work == "" {
+		return files
+	}
+	extra := []string{work, work + ".sum"}
+	for _, dir := range WorkModuleDirs(work) {
+		extra = append(extra, filepath.Join(dir, goModFile), filepath.Join(dir, "go.sum"))
+	}
+	for _, f := range extra {
+		if !slices.Contains(files, f) {
+			files = append(files, f)
+		}
+	}
+	return files
 }
 
 // moduleContentDigest returns a SHA-256 digest over the actual bytes of

@@ -219,10 +219,13 @@ func unresolvedSelectorBase(cp *check.CheckedPackage, sel *ast.SelectorExpr) (na
 	if !ok {
 		return "", false
 	}
-	if _, ok := cp.Info().ObjectOf(id).(*types.PkgName); ok {
+	obj := cp.Info().ObjectOf(id)
+	if _, ok := obj.(*types.PkgName); ok {
 		return "", false // already imported; ordinary selectorCompletions handles it
 	}
-	if cp.Info().TypeOf(sel.X) != nil {
+	// Some releases record an undeclared identifier as of the invalid type,
+	// others not at all.
+	if t := cp.Info().TypeOf(sel.X); t != nil && (obj != nil || t != types.Typ[types.Invalid]) {
 		return "", false // resolves to a value (possibly Typ[Invalid]); ordinary member completion handles it
 	}
 	return id.Name, true

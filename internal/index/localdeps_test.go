@@ -1,0 +1,154 @@
+package index
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/store"
+)
+
+const (
+	pkgReplacedUse = "example.com/app/use"
+)
+
+// replacedModule writes a module replacing a dependency with a directory
+// inside it: use imports the dependency, which imports a package of its own,
+// and top only imports use.
+func replacedModule(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeFile(t, dir, "go.mod", "module example.com/app\n\ngo 1.26\n\nrequire example.com/dep v0.0.0\n\nreplace example.com/dep => ./dep\n")
+	writeFile(t, dir, "dep/go.mod", "module example.com/dep\n\ngo 1.26\n")
+	writeFile(t, dir, "dep/dep.go", "package dep\n\nimport \"example.com/dep/inner\"\n\ntype T struct{ In inner.N }\n")
+	writeFile(t, dir, "dep/inner/inner.go", "package inner\n\ntype N struct{}\n")
+	writeFile(t, dir, "use/use.go", "package use\n\nimport \"example.com/dep\"\n\nfunc New() dep.T { return dep.T{} }\n")
+	writeFile(t, dir, "top/top.go", "package top\n\nimport \"example.com/app/use\"\n\nvar V = use.New()\n")
+	writeFile(t, dir, "leaf/leaf.go", "package leaf\n\nimport \"strings\"\n\nvar V = strings.ToUpper(\"a\")\n")
+	return dir
+}
+
+func buildReplaced(t *testing.T, dir string, opts *Options) (*graph.Snapshot, *store.DB, *store.CAS) {
+	t.Helper()
+	snap := loadSnapshot(t, dir)
+	db := openTestDB(t)
+	cas := openTestCAS(t)
+	if _, err := Build(context.Background(), snap, db, cas, opts); err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	return snap, db, cas
+}
+
+func stalePackages(t *testing.T, snap *graph.Snapshot, db *store.DB, relative bool) []string {
+	t.Helper()
+	stale, whole, err := RevalidateStale(context.Background(), snap, db, DefaultToolchainFingerprint(), "", relative)
+	if err != nil {
+		t.Fatalf("RevalidateStale: %v", err)
+	}
+	if whole {
+		t.Fatal("RevalidateStale reports the whole database stale")
+	}
+	return stale
+}
+
+func exportChanged(t *testing.T, snap *graph.Snapshot, db *store.DB) bool {
+	t.Helper()
+	changed, err := PackageExportChanged(context.Background(), snap, db, pkgReplacedUse, DefaultToolchainFingerprint(), "", false)
+	if err != nil {
+		t.Fatalf("PackageExportChanged: %v", err)
+	}
+	return changed
+}
+
+// A replaced module can be edited between two sessions without any file of
+// the packages importing it changing.
+func TestRevalidateStale_ReplacedDependencyChange(t *testing.T) {
+	tests := []struct {
+		name, file, content string
+	}{
+		{"direct import", "dep/dep.go", "package dep\n\nimport \"example.com/dep/inner\"\n\ntype T struct{ In inner.N }\n\nfunc (T) Added() {}\n"},
+		{"import of the dependency", "dep/inner/inner.go", "package inner\n\ntype N struct{}\n\nfunc (N) Added() {}\n"},
+		{"file added", "dep/more.go", "package dep\n\nfunc Added() {}\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := replacedModule(t)
+			snap, db, cas := buildReplaced(t, dir, &Options{})
+			if stale := stalePackages(t, snap, db, false); len(stale) != 0 {
+				t.Fatalf("stale right after Build = %v, want none", stale)
+			}
+
+			writeFile(t, dir, tt.file, tt.content)
+			next := loadSnapshot(t, dir)
+
+			if stale := stalePackages(t, next, db, false); !slices.Equal(stale, []string{pkgReplacedUse}) {
+				t.Errorf("stale after editing %s = %v, want [%s]", tt.file, stale, pkgReplacedUse)
+			}
+			changed, err := PackageChanged(context.Background(), next, db, pkgReplacedUse, DefaultToolchainFingerprint(), "", false)
+			if err != nil {
+				t.Fatalf("PackageChanged: %v", err)
+			}
+			if !changed {
+				t.Errorf("PackageChanged(%s) = false, want true", pkgReplacedUse)
+			}
+			if exportChanged(t, next, db) {
+				t.Errorf("PackageExportChanged(%s) = true, want the export data still usable", pkgReplacedUse)
+			}
+
+			stats, err := Reindex(context.Background(), next, db, cas, pkgReplacedUse, readFileDisk, &Options{})
+			if err != nil {
+				t.Fatalf("Reindex: %v", err)
+			}
+			if stats.TypeChecked == 0 {
+				t.Error("Reindex type-checked nothing, want the package built against the edited dependency")
+			}
+			if stale := stalePackages(t, next, db, false); len(stale) != 0 {
+				t.Errorf("stale after Reindex = %v, want none", stale)
+			}
+		})
+	}
+}
+
+// An edit of the package itself counts whether or not it imports a replaced
+// module.
+func TestPackageExportChanged_OwnSourceChange(t *testing.T) {
+	dir := replacedModule(t)
+	snap, db, _ := buildReplaced(t, dir, &Options{})
+	if exportChanged(t, snap, db) {
+		t.Fatal("PackageExportChanged = true right after Build")
+	}
+
+	writeFile(t, dir, "use/use.go", "package use\n\nimport \"example.com/dep\"\n\nfunc New() dep.T { return dep.T{} }\n\nfunc Added() {}\n")
+
+	if !exportChanged(t, snap, db) {
+		t.Error("PackageExportChanged = false after editing the package, want true")
+	}
+}
+
+// Another checkout of the same content shares the index.
+func TestRevalidateStale_ReplacedDependencyInAnotherCheckout(t *testing.T) {
+	_, db, _ := buildReplaced(t, replacedModule(t), &Options{RelativePaths: true})
+	other := loadSnapshot(t, replacedModule(t))
+
+	if stale := stalePackages(t, other, db, true); len(stale) != 0 {
+		t.Errorf("stale in an identical checkout = %v, want none", stale)
+	}
+}
+
+// A dependency file deleted since the graph was loaded makes its importers
+// stale rather than failing the pass.
+func TestRevalidateStale_ReplacedDependencyFileGone(t *testing.T) {
+	dir := replacedModule(t)
+	writeFile(t, dir, "dep/more.go", "package dep\n\nfunc More() {}\n")
+	snap, db, _ := buildReplaced(t, dir, &Options{})
+	if err := os.Remove(filepath.Join(dir, "dep", "more.go")); err != nil {
+		t.Fatalf("remove more.go: %v", err)
+	}
+
+	if stale := stalePackages(t, snap, db, false); !slices.Equal(stale, []string{pkgReplacedUse}) {
+		t.Errorf("stale = %v, want [%s]", stale, pkgReplacedUse)
+	}
+}
