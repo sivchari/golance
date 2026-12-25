@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -205,5 +206,41 @@ func TestPublishDiagnostics_PartialResultClearsAFixedSyntaxError(t *testing.T) {
 	}
 	if got := published[dot]; len(got) != 0 {
 		t.Errorf("dot.go publications = %q, want none", got)
+	}
+}
+
+// A result for only the edited files of a unit, published ahead of the unit's,
+// must not clear what was published for the others, and the next result for
+// the unit must still clear them.
+func TestPublishDiagnostics_SubsetKeepsTheOtherFiles(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := writeModule(t, coldFiles("app", coldAppFiles))
+	s, _, out := newPublishingServer(t, root)
+	edited := filepath.Join(root, "app", "syntax.go")
+	other := filepath.Join(root, "app", "dot.go")
+	for _, file := range []string{edited, other} {
+		openFromDisk(t, s, file)
+	}
+	s.workspace().engine.Wait()
+	s.idx.Store(&indexState{})
+	before := out.publications(t)
+
+	result := func(subset bool, files []string, diags ...check.Diag) *check.Result {
+		return &check.Result{PkgPath: "example.com/cold/app", Dir: filepath.Dir(edited), Files: files, Diags: diags, Subset: subset}
+	}
+	both := []string{other, edited}
+	s.publishDiagnostics(result(false, both, check.Diag{File: edited, Message: "first"}, check.Diag{File: other, Message: "other"}))
+	s.publishDiagnostics(result(true, []string{edited}))
+	s.publishDiagnostics(result(false, both))
+
+	published := out.publications(t)
+	for file, want := range map[string][]int{edited: {1, 0, 0}, other: {1, 0}} {
+		var got []int
+		for _, diags := range published[file][len(before[file]):] {
+			got = append(got, len(diags))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: diagnostics per publication = %v, want %v", filepath.Base(file), got, want)
+		}
 	}
 }

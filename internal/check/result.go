@@ -126,6 +126,10 @@ type Result struct {
 	BuiltAt time.Time
 	// Partial is CheckedPackage.Partial of the package these describe.
 	Partial bool
+	// Subset is set when Files are only some of the unit's: the ones just
+	// edited, published ahead of the rest. What was published for the other
+	// files stands.
+	Subset bool
 }
 
 // newResult builds a Result from cp and its diagnostics.

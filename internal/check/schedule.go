@@ -283,7 +283,9 @@ func (e *Engine) recheck(ctx context.Context, key unitKey, own **flight) error {
 	if err != nil {
 		return err
 	}
-	e.supersede(key, src.hash, *own)
+	// Before waiting out the superseded flight, which cannot be interrupted.
+	e.publishEdited(ctx, key, pi, src)
+	e.supersede(ctx, key, src.hash, *own)
 	// Canceled while reading or while waiting out the superseded flight:
 	// src.hash may no longer be the current content's.
 	if err := ctx.Err(); err != nil {
@@ -312,19 +314,25 @@ func (e *Engine) recheck(ctx context.Context, key unitKey, own **flight) error {
 
 // supersede cancels own, the worker's previous flight, and waits for it to
 // return, if it no longer answers a recheck of key at hash and no request is
-// waiting on it. Waiting keeps one background check per unit running.
-func (e *Engine) supersede(key unitKey, hash string, own *flight) {
+// waiting on it. Waiting keeps one background check per unit running; it ends
+// with ctx, so that a newer edit's own files are not held up by it.
+func (e *Engine) supersede(ctx context.Context, key unitKey, hash string, own *flight) {
 	if own == nil {
 		return
 	}
 	e.mu.Lock()
-	if own.requested || (own.hash == hash && own.depSeq == e.jobStateLocked(key).depSeq) {
+	// A flight canceled by an earlier attempt that did not wait it out answers
+	// nothing, even for the content it was started for.
+	if own.requested || (!own.canceled && own.hash == hash && own.depSeq == e.jobStateLocked(key).depSeq) {
 		e.mu.Unlock()
 		return
 	}
 	own.cancelLocked()
 	e.mu.Unlock()
-	<-own.done
+	select {
+	case <-own.done:
+	case <-ctx.Done():
+	}
 }
 
 // backgroundFlight returns the flight a background recheck of key at hash

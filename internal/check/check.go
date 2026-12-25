@@ -107,6 +107,10 @@ type Options struct {
 	// GoVersion, if set, returns the Go version of the module enclosing
 	// dir, which checked packages then report to analyzers.
 	GoVersion func(dir string) string
+	// EarlyBytes is how much source a unit must hold beside its edited files
+	// for their diagnostics to be published ahead of the whole unit's (see
+	// Result.Subset). Defaults to 96 KiB.
+	EarlyBytes int
 }
 
 // pkgInfo is what Engine remembers about a unit once it has resolved the
@@ -202,6 +206,9 @@ type dirState struct {
 	// depInvalGen is gen as of the last InvalidateDependency: no check up to
 	// it publishes.
 	depInvalGen uint64
+	// early holds the files published ahead of their unit since its last full
+	// publish, guarded by Engine.mu.
+	early []string
 
 	gen     uint64
 	doneGen uint64
@@ -316,6 +323,9 @@ func New(snap SnapshotSource, reader overlay.FileReader, imp Importer, opts Opti
 	}
 	if opts.MaxOpen <= 0 {
 		opts.MaxOpen = defaultMaxOpen
+	}
+	if opts.EarlyBytes <= 0 {
+		opts.EarlyBytes = defaultEarlyBytes
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	idle := make(chan struct{})
@@ -676,6 +686,9 @@ func (e *Engine) commitPublish(gen uint64, st *dirState, cp *CheckedPackage) {
 		return
 	}
 	st.pubGen = gen
+	e.mu.Lock()
+	st.early = nil
+	e.mu.Unlock()
 	e.opts.OnResult(result)
 }
 
