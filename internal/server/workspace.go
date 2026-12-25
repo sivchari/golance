@@ -733,6 +733,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		depCache     *depCacheHolder
 		engine       *check.Engine
 		rootFallback *check.Engine
+		imports      check.Importer
 	)
 	if reuse {
 		graphSrc = old.graphSrc
@@ -741,6 +742,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		depCache.invalidate(changedExportSet(old.snap, snap))
 		engine = old.engine
 		rootFallback = old.rootFallback
+		imports = old.imports
 	} else {
 		graphSrc = check.NewGraphSource(snap, s.overlay)
 		depCache = newDepCacheHolder(depExports, depProvider, depExportProvider, func() bool {
@@ -770,6 +772,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// two-phase ordering is safe — mirrors engine's own identical
 		// bootstrap just below.
 		ei := &engineImporter{depCache: depCache, graphSrc: graphSrc, rootExport: rootExport, unsaved: s.unsaved}
+		imports = ei.importer
 		engine = check.New(graphSrc, s.overlay, ei.importer, check.Options{
 			OnResult:       s.publishDiagnostics,
 			PartialExpired: s.gateLifted,
@@ -871,6 +874,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	newWS := &workspace{
 		root: root, snap: snap, graphSrc: graphSrc, engine: engine, rootFallback: rootFallback, fileToPkg: fileToPkg, dirToPkg: dirToPkg,
 		depCache: depCache, depProvider: depProvider, pkgNameIndex: pkgNameIndex,
+		imports: imports,
 	}
 	s.ws.Store(newWS)
 	// Any failure failWorkspaceLoad recorded is now moot: requests stop

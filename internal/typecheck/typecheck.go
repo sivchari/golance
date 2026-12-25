@@ -430,16 +430,23 @@ func (imp *Importer) decode(data []byte, path string, size int64) (*types.Packag
 // declaration that depends on C gets an invalid type, and the errors that
 // can follow from that are not returned (see dropCgoFollowUps).
 func CheckPackage(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom) (*types.Package, *types.Info, []types.Error) {
+	return checkPackage(&types.Config{Importer: imp, FakeImportC: true}, fset, files, pkgPath)
+}
+
+// CheckDeclarations is CheckPackage for a package needed only by its
+// importers: function bodies are not checked, so neither are their errors.
+func CheckDeclarations(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom) (*types.Package, *types.Info, []types.Error) {
+	return checkPackage(&types.Config{Importer: imp, FakeImportC: true, IgnoreFuncBodies: true}, fset, files, pkgPath)
+}
+
+// checkPackage checks files as CheckPackage documents, under conf.
+func checkPackage(conf *types.Config, fset *token.FileSet, files []*ast.File, pkgPath string) (*types.Package, *types.Info, []types.Error) {
 	var errs []types.Error
-	conf := types.Config{
-		Importer:    imp,
-		FakeImportC: true,
-		Error: func(err error) {
-			var terr types.Error
-			if errors.As(err, &terr) {
-				errs = append(errs, terr)
-			}
-		},
+	conf.Error = func(err error) {
+		var terr types.Error
+		if errors.As(err, &terr) {
+			errs = append(errs, terr)
+		}
 	}
 	info := &types.Info{
 		Defs:       make(map[*ast.Ident]types.Object),

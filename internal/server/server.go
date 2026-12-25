@@ -85,7 +85,10 @@ type workspace struct {
 	// workspace scale. Reused or rebuilt in lockstep with engine across a
 	// setWorkspace call — see setWorkspace's reuse branch.
 	rootFallback *check.Engine
-	depCache     *depCacheHolder
+	// imports returns the importer engine resolves a check's imports with,
+	// which a rename resolves the packages it does not check with too.
+	imports  check.Importer
+	depCache *depCacheHolder
 	// depProvider resolves non-workspace (standard library, module
 	// dependency, test-only) packages by type-checking their own real
 	// source on demand (internal/depcheck), for navigation consumers that

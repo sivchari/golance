@@ -426,15 +426,33 @@ func docCommentEdits(file string, declLine, declCol uint32, oldName, newName str
 	if id == nil {
 		return nil, nil
 	}
+	tf := fset.File(astFile.Pos())
+	var edits []Edit
+	for _, pos := range DocMentions(fset, astFile, id) {
+		start := tf.Position(pos)
+		end := tf.Position(pos + token.Pos(len(oldName)))
+		edits = append(edits, Edit{
+			Line:    u32pos(start.Line),
+			Col:     u32pos(start.Column),
+			EndCol:  u32pos(end.Column),
+			NewText: newName,
+		})
+	}
+	return edits, nil
+}
+
+// DocMentions returns where the doc comment of the declaration at id names
+// id as a whole word, the mentions a rename of id rewrites. Directive lines
+// are left out.
+func DocMentions(fset *token.FileSet, astFile *ast.File, id *ast.Ident) []token.Pos {
 	path, _ := astutil.PathEnclosingInterval(astFile, id.Pos(), id.End())
 	doc := findDocOwner(fset, astFile, id, path)
 	if doc == nil {
-		return nil, nil
+		return nil
 	}
-
 	tf := fset.File(astFile.Pos())
-	nameRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(oldName) + `\b`)
-	var edits []Edit
+	nameRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(id.Name) + `\b`)
+	var mentions []token.Pos
 	for _, c := range doc.List {
 		if isDirectiveComment(c.Text) {
 			continue
@@ -451,18 +469,11 @@ func docCommentEdits(file string, declLine, declCol uint32, oldName, newName str
 				lineStart = tf.LineStart(firstLine + i)
 			}
 			for _, m := range nameRe.FindAllStringIndex(line, -1) {
-				start := tf.Position(lineStart + token.Pos(m[0]))
-				end := tf.Position(lineStart + token.Pos(m[1]))
-				edits = append(edits, Edit{
-					Line:    u32pos(start.Line),
-					Col:     u32pos(start.Column),
-					EndCol:  u32pos(end.Column),
-					NewText: newName,
-				})
+				mentions = append(mentions, lineStart+token.Pos(m[0]))
 			}
 		}
 	}
-	return edits, nil
+	return mentions
 }
 
 // u32pos converts a go/token.Position's Line or Column (always positive
