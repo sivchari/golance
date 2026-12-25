@@ -435,7 +435,12 @@ func (c *Cache) resolveFromSource(pkgPath string) (data []byte, complete, ok boo
 		if err != nil {
 			return nil, fmt.Errorf("depexport: check %s: %w", pkgPath, err)
 		}
-		blob, err := encode(cp.Types(), c.provider.FileSet(), cp.FirstError())
+		blob, err := encode(cp.Types(), c.provider.FileSet(), cp.FirstError(), func(blob []byte) error {
+			// The imports came from the provider, which may have held two
+			// instances of one: decode against none of them.
+			_, err := typecheck.ReadExport(blob, token.NewFileSet(), pkgPath, typecheck.NewCache())
+			return err
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -452,10 +457,10 @@ func (c *Cache) resolveFromSource(pkgPath string) (data []byte, complete, ok boo
 	return res.blob, res.complete, true, nil
 }
 
-// encode writes pkg's export data, refusing to return a blob that cannot be
-// decoded again. firstErr is the check's first reported error ("" if none),
+// encode writes pkg's export data, refusing to return a blob that verify, which
+// decodes it again, rejects. firstErr is the check's first reported error ("" if none),
 // folded into a failure so the log says what the check itself saw.
-func encode(pkg *types.Package, fset *token.FileSet, firstErr string) ([]byte, error) {
+func encode(pkg *types.Package, fset *token.FileSet, firstErr string, verify func(blob []byte) error) ([]byte, error) {
 	if firstErr == "" {
 		firstErr = "(none)"
 	}
@@ -474,9 +479,9 @@ func encode(pkg *types.Package, fset *token.FileSet, firstErr string) ([]byte, e
 	// evicted and re-checked from scratch partway through resolving a
 	// package's transitive imports (see depcheck.DefaultCap's own doc). The
 	// resulting blob writes without error but panics on decode, so decoding
-	// it into a throwaway fset and cache is what catches the corruption,
-	// whichever mechanism produced it.
-	if _, err := typecheck.ReadExport(blob, token.NewFileSet(), pkgPath, typecheck.NewCache()); err != nil {
+	// it again is what catches the corruption, whichever mechanism produced
+	// it.
+	if err := verify(blob); err != nil {
 		return nil, fmt.Errorf("depexport: export data for %s does not round-trip decode (declaration-only check reported: %s): %w", pkgPath, firstErr, err)
 	}
 	return blob, nil
