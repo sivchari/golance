@@ -238,6 +238,15 @@ func (s *Server) handleDefinition(ctx context.Context, params json.RawMessage) (
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
+	if locs := s.knownDefinition(ctx, p.TextDocument.URI, p.Position); len(locs) > 0 {
+		return locs, nil
+	}
+	return s.searchDefinition(ctx, &p)
+}
+
+// searchDefinition is handleDefinition for what the last check of the package
+// does not tell.
+func (s *Server) searchDefinition(ctx context.Context, p *protocol.DefinitionParams) (any, error) {
 	// The index is built from what is saved, and a position in anything else
 	// is only roughly mapped onto it: there the types of the content held
 	// answer first, and the index what they leave open.
@@ -316,13 +325,75 @@ func (s *Server) handleDefinition(ctx context.Context, params json.RawMessage) (
 // needing no index at all; a standard library or module dependency
 // identifier resolves through dependencyDefinition's depcheck.Provider path
 // instead, exact to the column as well (see internal/depcheck's package
-// doc). A different *workspace* (root) package's identifier is deliberately
-// left unanswered here — see dependencyDefinition's doc for why.
+// doc), as does one of another workspace package the index does not record.
 func (s *Server) definitionFallback(ctx context.Context, u uri.URI, pos protocol.Position) protocol.LocationSlice {
 	cf := s.identifierInFile(ctx, u, pos)
 	if !cf.ok {
 		return nil
 	}
+	return s.definitionFrom(ctx, cf, unmoved, s.dependencyDefinition)
+}
+
+// knownDefinition answers definition from the types of the last check of the
+// package where a check of the content held would answer the same (see
+// check.Engine.Earlier), nil otherwise: nothing is checked, and for a target
+// in the package the index is not read either.
+func (s *Server) knownDefinition(ctx context.Context, u uri.URI, pos protocol.Position) protocol.LocationSlice {
+	ws := s.workspace()
+	if ws == nil {
+		return nil
+	}
+	path := u.FsPath()
+	text, err := s.overlay.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	offset, ok := byteOffsetForPosition(text, pos)
+	if !ok {
+		return nil
+	}
+	phaseTimerFrom(ctx).enter("check.Earlier")
+	earlier, ok := ws.engine.Earlier(path, text, ontoWord(text, offset))
+	if !ok {
+		return nil
+	}
+	was, ok := earlier.Package.FileText(path)
+	if !ok {
+		return nil
+	}
+	cf := checkedFileResult{cp: earlier.Package, path: path, text: was, offset: earlier.Offset, ok: true}
+	locs := s.definitionFrom(ctx, cf, earlier.CurrentRange, s.recordedDefinition)
+	if len(locs) > 0 {
+		ws.engine.CountAnswer("definition", path, check.AnsweredByEarlierCheck)
+	}
+	return locs
+}
+
+// currentRange returns where the content held has the bytes [start, end) a
+// check saw in path, if it still does.
+type currentRange func(path string, start, end int) (from, to int, ok bool)
+
+// unmoved is the currentRange of a check of the content held.
+func unmoved(_ string, start, end int) (from, to int, ok bool) { return start, end, true }
+
+// outsideDefinition finds the declaration of what cf is on in another package.
+type outsideDefinition func(ctx context.Context, cf checkedFileResult) (xref.Location, bool)
+
+// recordedDefinition is dependencyDefinition without reading a package of the
+// workspace from source: what the index does not record of one, it may still
+// answer from its own reading of the position.
+func (s *Server) recordedDefinition(ctx context.Context, cf checkedFileResult) (xref.Location, bool) {
+	pkgPath, _, ok := langfeat.DependencyDefinitionTarget(cf.cp, cf.path, cf.offset)
+	if ws := s.workspace(); ok && ws != nil {
+		if pkg, found := ws.snap.Package(pkgPath); found && pkg.Root {
+			return s.factsIndexDeclaration(ctx, cf)
+		}
+	}
+	return s.dependencyDefinition(ctx, cf)
+}
+
+// definitionFrom answers definition about cf from the types of cf.cp.
+func (s *Server) definitionFrom(ctx context.Context, cf checkedFileResult, current currentRange, outside outsideDefinition) protocol.LocationSlice {
 	if loc, ok := s.importDefinition(cf); ok {
 		return s.toLSPLocations(ctx, []xref.Location{loc})
 	}
@@ -332,15 +403,15 @@ func (s *Server) definitionFallback(ctx context.Context, u uri.URI, pos protocol
 	if info, err := langfeat.PackageNameDefinition(cf.cp, cf.path, cf.offset); err != nil {
 		s.logger.Printf("server: package name definition %s: %v", cf.path, err)
 	} else if info != nil {
-		return s.samePackageDefinitionLocation(info)
+		return s.samePackageDefinitionLocation(info, current)
 	}
 	info, err := langfeat.SamePackageDefinition(cf.cp, cf.path, cf.offset)
 	if err != nil {
 		s.logger.Printf("server: same-package definition %s: %v", cf.path, err)
 	} else if info != nil {
-		return s.samePackageDefinitionLocation(info)
+		return s.samePackageDefinitionLocation(info, current)
 	}
-	if loc, ok := s.dependencyDefinition(ctx, cf); ok {
+	if loc, ok := outside(ctx, cf); ok {
 		return s.toLSPLocations(ctx, []xref.Location{loc})
 	}
 	return nil
@@ -349,13 +420,17 @@ func (s *Server) definitionFallback(ctx context.Context, u uri.URI, pos protocol
 // samePackageDefinitionLocation converts a SamePackageDefInfo (byte offsets
 // against info.File's own current buffer) into an LSP location, the same
 // pattern typeDefinitionSameFile uses for langfeat.TypeDefInfo.
-func (s *Server) samePackageDefinitionLocation(info *langfeat.SamePackageDefInfo) protocol.LocationSlice {
+func (s *Server) samePackageDefinitionLocation(info *langfeat.SamePackageDefInfo, current currentRange) protocol.LocationSlice {
 	text, err := s.overlay.ReadFile(info.File)
 	if err != nil {
 		s.logger.Printf("server: same-package definition read %s: %v", info.File, err)
 		return nil
 	}
-	rng, ok := offsetRangeToLSP(text, info.Range.StartOffset, info.Range.EndOffset)
+	start, end, ok := current(info.File, info.Range.StartOffset, info.Range.EndOffset)
+	if !ok {
+		return nil
+	}
+	rng, ok := offsetRangeToLSP(text, start, end)
 	if !ok {
 		return nil
 	}

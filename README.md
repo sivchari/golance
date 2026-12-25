@@ -82,8 +82,9 @@ index, so switching back does not rebuild it. Other gopls settings are ignored
 and listed in the log.
 
 With `GOLANCE_DEBUG` set in the environment, the log also says how each request
-about one file was answered: from a check of that file alone, or from the check
-of its whole package and why, with a running count of each.
+about one file was answered: from a check of that file alone, from the check of
+its whole package and why, or, for a definition, from the last check of the
+package, with a running count of each.
 
 ## go.mod, go.work and templates
 

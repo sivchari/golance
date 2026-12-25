@@ -17,6 +17,10 @@ const (
 	wholeFileCheckFailed = "whole check, file check failed or incomplete"
 )
 
+// AnsweredByEarlierCheck is told to CountAnswer by a caller that answered
+// from an Earlier.
+const AnsweredByEarlierCheck = "the last check"
+
 // NeedsWholePackage is told to CountAnswer by a caller that found the answer
 // of a file check not to do.
 const NeedsWholePackage = "whole check, a generic instance is ranked"
@@ -26,8 +30,8 @@ const NeedsWholePackage = "whole check, a generic instance is ranked"
 func (e *Engine) SetTrace(log func(format string, args ...any)) { e.trace = log }
 
 // CountAnswer tells the debug log that a request about path, of the kind
-// "file" or "ranked" (see GetFile, GetRanked), was answered as outcome says,
-// and how many requests of that kind have been so far.
+// "file" or "ranked" (see GetFile, GetRanked) or "definition", was answered
+// as outcome says, and how many requests of that kind have been so far.
 func (e *Engine) CountAnswer(kind, path, outcome string) {
 	if e.trace == nil {
 		return
