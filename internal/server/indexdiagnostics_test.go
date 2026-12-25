@@ -54,7 +54,7 @@ func newIndexedWorkspace(t *testing.T, files map[string]string) *indexedWorkspac
 		t.Fatalf("store.OpenCAS: %v", err)
 	}
 	relative := RelativeIndexPaths(root)
-	if _, err := index.Build(context.Background(), snap, db, cas, &index.Options{RelativePaths: relative}); err != nil {
+	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
 		t.Fatalf("index.Build: %v", err)
 	}
 	s.depExportCAS = cas

@@ -431,7 +431,9 @@ type dirLister interface {
 
 // listCandidateFiles lists dir's regular *.go files, skipping names the Go
 // tool itself ignores (leading "." or "_"), unioning disk content with any
-// open overlay documents in dir the reader can report (see dirLister).
+// open overlay documents in dir the reader can report (see dirLister). A
+// directory that does not exist has none on disk: an editor may hold a new
+// file of a directory it has yet to create.
 func (e *Engine) listCandidateFiles(dir string) ([]string, error) {
 	files, err := e.diskGoFiles(dir)
 	if err != nil {
