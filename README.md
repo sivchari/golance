@@ -1,18 +1,55 @@
 # golance
 
-A memory-bounded LSP server for Go, built for large monorepos.
+A fast, memory-bounded language server for Go that takes the place of gopls,
+built for large repositories.
 
-golance keeps its resident memory independent of workspace size. It indexes
-the whole workspace once, persists the analysis to disk (content-hash keyed,
-so editor restarts never re-index), and answers cross-reference queries by
-reading the on-disk index on demand. While you edit, only the package you
-are editing is type-checked, with dependencies resolved from export data.
+golance indexes the workspace once and keeps the result on disk, keyed by
+content, so restarting the editor does not analyze anything again. References,
+implementations and call hierarchies are read from that index on demand. While
+you edit, only the affected packages are type-checked, with dependencies read
+from export data. Parsing and type checking are Go's own `go/parser` and
+`go/types`, so answers follow the compiler.
 
 Inspired by [rust-glancer](https://rust-glancer.github.io/blog/hello-world/)'s
-frozen-analysis design, reusing Go's own `go/parser` + `go/types` for
-correctness. Successor to [gopls-lazy](https://github.com/sivchari/gopls-lazy).
+frozen-analysis design. Successor to
+[gopls-lazy](https://github.com/sivchari/gopls-lazy).
 
-Status: under active development, not yet usable. See `plan-feat-v0.1.md`.
+## Moving from gopls
+
+1. Install golance:
+
+   ```sh
+   go install github.com/sivchari/golance/cmd/golance@latest
+   ```
+
+   Binaries for Linux, macOS and Windows are attached to each
+   [release](https://github.com/sivchari/golance/releases). For Nix, see
+   [below](#nix).
+
+2. Start `golance` where your editor starts `gopls`, and turn gopls off so that
+   the two do not answer side by side. It speaks LSP over standard input and
+   output and needs no arguments.
+
+3. Keep your settings. golance reads the ones listed under
+   [Configuration](#configuration) under the names gopls uses.
+
+golance type-checks with the Go version it was built with. If a project uses a
+newer Go than that, golance says so once: install a newer release, or build
+golance with the newer toolchain.
+
+The first start in a repository builds the index. Diagnostics, completion and
+hover for the files you open work meanwhile; an answer that needs a dependency
+not indexed yet waits for it.
+
+### What is different
+
+- Commands are named `golance.*` instead of `gopls.*`. Editors run them through
+  code lenses and code actions; only key bindings that call a command by its
+  name need a change.
+- Loading a workspace may download modules it is missing, as `go list` does.
+  Start golance with `-offline` to forbid that.
+- A rename that would leave code that does not compile is refused, with the
+  reason.
 
 ## Nix
 
