@@ -94,11 +94,7 @@ func (s *Server) recheckClosed(ctx context.Context, request int) {
 	c := &s.closedRecheck
 	c.run.Lock()
 	defer c.run.Unlock()
-	if s.recheckPass(ctx) {
-		// Put off, it stays unfinished, so that the next edit asks for it
-		// again.
-		return
-	}
+	s.recheckPass(ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.scheduled == request {
@@ -108,16 +104,11 @@ func (s *Server) recheckClosed(ctx context.Context, request int) {
 }
 
 // recheckPass checks what is left to check of what the unsaved content
-// affects, and reports whether it is put off because that content does not
-// parse.
-func (s *Server) recheckPass(ctx context.Context) (putOff bool) {
+// affects.
+func (s *Server) recheckPass(ctx context.Context) {
 	ws := s.workspace()
 	if ctx.Err() != nil || ws == nil || !s.indexDiags.verified.Load() {
-		return false
-	}
-	// The dependents of a file that does not parse keep what they show.
-	if s.unsaved.unparsed() {
-		return true
+		return
 	}
 	c := &s.closedRecheck
 	paths, sig := s.unsaved.changed()
@@ -128,15 +119,11 @@ func (s *Server) recheckPass(ctx context.Context) (putOff bool) {
 	var published time.Time
 	for _, pkgPath := range c.remaining(sig, targets) {
 		if ctx.Err() != nil {
-			return false
+			return
 		}
 		report, ok := s.checkClosed(ctx, ws, pkgPath)
 		if ctx.Err() != nil {
-			return false
-		}
-		// The check may have read an edit whose cancellation is yet to come.
-		if s.unsaved.unparsed() {
-			return true
+			return
 		}
 		if !ok {
 			continue
@@ -148,7 +135,6 @@ func (s *Server) recheckPass(ctx context.Context) (putOff bool) {
 			published = time.Now()
 		}
 	}
-	return false
 }
 
 // remaining returns those of targets not yet checked against the unsaved

@@ -148,22 +148,37 @@ func TestClosedRecheck_Save(t *testing.T) {
 	}
 }
 
-// The parser can lose every declaration behind a half-typed one, which no
-// closed file may be told.
+// Content with syntax errors shows closed dependents what the parser recovers
+// from it, the rest of the package included, as gopls does.
 func TestClosedRecheck_SyntaxError(t *testing.T) {
-	w := newRecheckWorkspace(t, crWorkspace())
-	w.s.closedRecheck.delay = 200 * time.Millisecond
-	w.edit(t, "lib/lib.go", 2, crRenamed)
-	// Before the recheck of the rename has begun.
-	w.edit(t, "lib/lib.go", 3, "package lib\n\nvar x = (\n\ntype T struct{ F int }\n\nfunc New() T { return T{} }\n")
-	time.Sleep(2 * w.s.closedRecheck.delay)
-	w.s.bg.Wait()
+	files := crWorkspace()
+	files["lib/other.go"] = "package lib\n\nfunc Other() {}\n"
+	files["use/use.go"] = "package use\n\nimport \"example.com/ws/lib\"\n\nvar V = lib.Old()\n\nvar _ = lib.Other\n"
+	w := newRecheckWorkspace(t, files)
+
+	// The dangling selector hides nothing: no dependent has anything to say.
+	w.edit(t, "lib/lib.go", 2, crLib+"\nfunc use(t T) {\n\tt.\n\treturn\n}\n\nfunc Last() {}\n")
+	w.waitRechecked(t)
 	if got, ok := w.last(t, "use/use.go"); ok {
-		t.Errorf("use/use.go = %q while lib does not parse, want nothing", got)
+		t.Errorf("use/use.go = %q after a dangling selector, want nothing", got)
 	}
 
-	w.edit(t, "lib/lib.go", 4, crRenamed)
+	w.edit(t, "lib/lib.go", 3, "")
 	w.waitShown(t, "use/use.go", "undefined: lib.Old")
+	if got, _ := w.last(t, "use/use.go"); containsMessage(got, "lib.Other") {
+		t.Errorf("use/use.go = %q, want what lib's other file declares to stay", got)
+	}
+
+	w.edit(t, "lib/lib.go", 4, crLib)
+	w.waitShown(t, "use/use.go", "")
+}
+
+// waitRechecked waits until no recheck of closed packages is waiting or
+// running.
+func (w *indexedWorkspace) waitRechecked(t *testing.T) {
+	t.Helper()
+	waitFor(t, "the closed recheck", w.s.closedRecheck.idle)
+	w.s.bg.Wait()
 }
 
 // The session of a nested module is not built by New.

@@ -31,9 +31,8 @@ import (
 // An edit inside a function body changes nothing they see, and leaves them on
 // the export data, where every package agrees on the types they share.
 //
-// Content with syntax errors keeps the fingerprint of the last content that
-// parsed: the parser can lose every declaration after a half-typed
-// expression, which would be reported in each importer as an undefined name.
+// Content with syntax errors declares what the parser recovers from it, as in
+// gopls: its importers report the names the errors hide as undefined.
 type unsavedAPI struct {
 	overlay *overlay.Overlay
 
@@ -42,16 +41,14 @@ type unsavedAPI struct {
 }
 
 // fileAPI is one file's state in unsavedAPI: the fingerprint of the content
-// the index holds, the one update last saw, and that of the open content as
-// last parsed without errors, for the text hashing to textHash.
+// the index holds, the one update last saw, and that of the open content, for
+// the text hashing to textHash.
 type fileAPI struct {
 	indexed  [sha256.Size]byte
 	reported [sha256.Size]byte
 
 	textHash [sha256.Size]byte
 	open     [sha256.Size]byte
-	// broken reports that the text hashing to textHash has syntax errors.
-	broken bool
 }
 
 func newUnsavedAPI(ov *overlay.Overlay) *unsavedAPI {
@@ -85,11 +82,7 @@ func (u *unsavedAPI) currentLocked(path string, f *fileAPI) ([sha256.Size]byte, 
 	}
 	if textHash != f.textHash {
 		f.textHash = textHash
-		sum, parsed := apiFingerprint(text)
-		if parsed {
-			f.open = sum
-		}
-		f.broken = !parsed
+		f.open, _ = apiFingerprint(repairSelectors(text))
 	}
 	return f.open, true
 }
@@ -120,7 +113,7 @@ func (u *unsavedAPI) reindexed(path string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if f, ok := u.files[path]; ok {
-		if sum, parsed := diskFingerprint(path); parsed {
+		if sum, ok := diskFingerprint(path); ok {
 			f.indexed = sum
 		}
 	}
@@ -164,37 +157,53 @@ func (u *unsavedAPI) changed() (paths []string, sig [sha256.Size]byte) {
 	return paths, sig
 }
 
-// unparsed reports whether an open file the packages importing its package see
-// has syntax errors, which can hide any of what it declares from a check made
-// from source.
-func (u *unsavedAPI) unparsed() bool {
-	if u == nil {
-		return false
-	}
-	open := u.overlay.OpenFiles()
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	for _, path := range open {
-		if !declaresForImporters(path) {
-			continue
-		}
-		f := u.fileLocked(path)
-		u.currentLocked(path, f)
-		if f.broken {
-			return true
-		}
-	}
-	return false
-}
-
 // diskFingerprint returns apiFingerprint of path's on-disk content, or the
 // zero value and false if it cannot be read.
-func diskFingerprint(path string) (sum [sha256.Size]byte, parsed bool) {
+//
+// The content is left unrepaired, as the index reads it: where repairSelectors
+// recovers more than that, the difference has the importers checked from
+// source.
+func diskFingerprint(path string) (sum [sha256.Size]byte, ok bool) {
 	src, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		return sum, false
 	}
-	return apiFingerprint(src)
+	sum, _ = apiFingerprint(src)
+	return sum, true
+}
+
+// repairSelectors returns src with "_" after every "." that a keyword follows,
+// as is the case while a selector is being typed. The parser loses every
+// declaration after such a selector, which gopls repairs the same way.
+func repairSelectors(src []byte) []byte {
+	fset := token.NewFileSet()
+	file := fset.AddFile("", fset.Base(), len(src))
+	var s scanner.Scanner
+	s.Init(file, src, nil, 0)
+	var dots []int // the offsets to repair, ascending
+	for dot := -1; ; {
+		pos, tok, _ := s.Scan()
+		if tok == token.EOF {
+			break
+		}
+		if dot >= 0 && tok.IsKeyword() {
+			dots = append(dots, dot)
+		}
+		dot = -1
+		if tok == token.PERIOD {
+			dot = file.Offset(pos) + 1
+		}
+	}
+	if len(dots) == 0 {
+		return src
+	}
+	out := make([]byte, 0, len(src)+len(dots))
+	from := 0
+	for _, to := range dots {
+		out = append(append(out, src[from:to]...), '_')
+		from = to
+	}
+	return append(out, src[from:]...)
 }
 
 // apiFingerprint hashes what src declares: its package clause and its
@@ -359,9 +368,14 @@ func (ei *engineImporter) checkSource(ctx context.Context, pkgPath string, imp t
 		if err != nil {
 			return nil, err
 		}
-		if f, _ := parser.ParseFile(fset, path, src, parser.SkipObjectResolution); f != nil {
+		// A file whose package clause does not parse declares nothing.
+		f, _ := parser.ParseFile(fset, path, repairSelectors(src), parser.SkipObjectResolution)
+		if f != nil && f.Name != nil && f.Name.Name != "" && f.Name.Name != "_" {
 			files = append(files, f)
 		}
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("server: %s has no file with a package clause", pkgPath)
 	}
 	conf := types.Config{
 		Importer:         imp,
