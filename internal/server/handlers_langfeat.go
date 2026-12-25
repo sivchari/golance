@@ -218,7 +218,7 @@ func (s *Server) crossPackageDoc(ctx context.Context, pkgPath, objPath string) s
 		return ""
 	}
 	if pkg, ok := ws.snap.Packages[pkgPath]; ok && pkg.Root {
-		if resolver, ok := s.resolverOrWarn(); ok {
+		if resolver, ok := s.resolverOrWarn(ctx); ok {
 			if doc, ok := resolver.SymbolDoc(ctx, pkgPath, objPath); ok {
 				return doc
 			}
@@ -247,7 +247,7 @@ func (s *Server) handleCompletion(ctx context.Context, params json.RawMessage) (
 		s.logger.Printf("server: completion %s: %v", cf.path, err)
 		return protocol.CompletionItemSlice(nil), nil
 	}
-	items = s.appendUnimportedCompletions(cf, items)
+	items = s.appendUnimportedCompletions(ctx, cf, items)
 	out := make(protocol.CompletionItemSlice, len(items))
 	for i, it := range items {
 		out[i] = protocol.CompletionItem{

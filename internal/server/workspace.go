@@ -165,6 +165,7 @@ const coldGateMissMarker = "golance: dependency export data not indexed yet (col
 // reports true, the very next importer() call (the next recheck) resolves
 // every import fully again, exactly as before this gate existed.
 func (d *depCacheHolder) importer() types.ImporterFrom {
+	ready := d.indexReady() // may wait, so not under d.mu
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.cache.Bytes() > maxDepCacheBytes {
@@ -172,7 +173,7 @@ func (d *depCacheHolder) importer() types.ImporterFrom {
 		d.cache = typecheck.NewCache()
 	}
 	exports := d.exports
-	if !d.indexReady() {
+	if !ready {
 		if cold, ok := exports.(coldExportSource); ok {
 			exports = coldGateSource{cold}
 		}
@@ -688,7 +689,12 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		rootFallback = old.rootFallback
 	} else {
 		graphSrc = check.NewGraphSource(snap, s.overlay)
-		depCache = newDepCacheHolder(depExports, depProvider, depExportProvider, func() bool { s.warmOpen.wait(); return s.idx.Load() != nil })
+		depCache = newDepCacheHolder(depExports, depProvider, depExportProvider, func() bool {
+			// The wait has no request to end it, and needs none: an open holds
+			// the gate no longer than lockedOpenLimit.
+			_ = s.warmOpen.wait(context.Background())
+			return s.idx.Load() != nil
+		})
 		// rootExport resolves a ROOT package's already-persisted export data
 		// straight from the facts index (see its own doc): built once here,
 		// bound to graphSrc and to a closure reading s.idx live, so it stays

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -26,7 +27,7 @@ const maxUnimportedPackages = 5
 // qualified "pkg.Member" selector whose pkg is not yet imported). Returns
 // items unchanged if the workspace is not ready or no unimported lookup
 // applies at cf's cursor.
-func (s *Server) appendUnimportedCompletions(cf checkedFileResult, items []langfeat.CompletionItem) []langfeat.CompletionItem {
+func (s *Server) appendUnimportedCompletions(ctx context.Context, cf checkedFileResult, items []langfeat.CompletionItem) []langfeat.CompletionItem {
 	ws := s.workspace()
 	if ws == nil {
 		return items
@@ -41,6 +42,10 @@ func (s *Server) appendUnimportedCompletions(cf checkedFileResult, items []langf
 			return items
 		}
 		return langfeat.MergeUnimported(items, langfeat.UnimportedPackageItems(cf.path, cf.text, uctx.Prefix, candidates))
+	}
+	// The import below waits for an index being opened.
+	if s.warmOpen.wait(ctx) != nil {
+		return items
 	}
 	memberItems := s.unimportedMemberItems(ws, cf, uctx)
 	if len(memberItems) == 0 {

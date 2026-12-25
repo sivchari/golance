@@ -273,13 +273,14 @@ func (s *Server) newResolver(db *store.DB, cas *store.CAS, snap *graph.Snapshot,
 }
 
 func (s *Server) tryWarmOpen(root string) (*indexState, bool) {
+	// Whichever way the index is come by, queries wait no longer than this.
+	stop := s.warmOpen.releaseAfter(lockedOpenLimit)
+	defer stop()
 	dbPath := s.dbPath(root)
 	if _, err := os.Stat(dbPath); err != nil {
 		return s.trySeedFromSibling(root, dbPath)
 	}
-	stop := s.warmOpen.releaseAfter(lockedOpenLimit)
 	db, err := store.Open(dbPath)
-	stop()
 	if err != nil {
 		if store.IsLocked(err) {
 			return s.cloneLockedSharedIndex(root, dbPath)

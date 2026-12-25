@@ -418,7 +418,7 @@ func (s *Server) declarationPosition(ctx context.Context, cp *check.CheckedPacka
 	pkgPath := obj.Pkg().Path()
 	objPath, pathErr := objectpath.For(depcheck.OriginObject(obj))
 	if pkg, ok := ws.snap.Packages[pkgPath]; ok && pkg.Root {
-		resolver, ok := s.resolverOrWarn()
+		resolver, ok := s.resolverOrWarn(ctx)
 		if !ok || resolver == nil || pathErr != nil {
 			return token.Position{}, false
 		}

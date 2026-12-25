@@ -67,7 +67,7 @@ func (s *Server) declarationFinder(ctx context.Context) func(types.Object) (lang
 // its package, is declared: parsing that one file costs far less than
 // type-checking the package. fset and files hold what was parsed before.
 func (s *Server) indexedDeclaration(ctx context.Context, obj types.Object, objPath string, fset *token.FileSet, files map[string]*ast.File) (langfeat.Declaration, bool) {
-	resolver, ok := s.resolverOrWarn()
+	resolver, ok := s.resolverOrWarn(ctx)
 	if !ok || resolver == nil {
 		return langfeat.Declaration{}, false
 	}

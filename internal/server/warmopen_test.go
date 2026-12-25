@@ -54,12 +54,14 @@ func TestWarmOpen_ChecksWaitForTheIndexBeingOpened(t *testing.T) {
 func TestWarmOpenGate_ReleaseAfter(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var g warmOpenGate
-		g.wait() // nothing pending
+		if err := g.wait(t.Context()); err != nil { // nothing pending
+			t.Fatalf("wait: %v", err)
+		}
 
 		g.begin()
 		start := time.Now()
 		g.releaseAfter(time.Second)
-		g.wait()
+		_ = g.wait(t.Context())
 		if waited := time.Since(start); waited != time.Second {
 			t.Fatalf("waited %v, want %v", waited, time.Second)
 		}
@@ -70,7 +72,7 @@ func TestWarmOpenGate_ReleaseAfter(t *testing.T) {
 		stop()
 		released := false
 		go func() {
-			g.wait()
+			_ = g.wait(t.Context())
 			released = true
 		}()
 		time.Sleep(2 * time.Second)
@@ -113,7 +115,7 @@ func TestTryWarmOpen_LockedIndexReleasesWaitingQueries(t *testing.T) {
 		}
 	}()
 	// Let tryWarmOpen get to the lock it cannot take before asking.
-	s.warmOpen.wait()
+	_ = s.warmOpen.wait(t.Context())
 	select {
 	case <-opened:
 		t.Error("queries were held until the open of a locked index was over")

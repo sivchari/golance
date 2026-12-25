@@ -1,14 +1,15 @@
 package server
 
 import (
+	"context"
 	"sync/atomic"
 	"time"
 )
 
-// lockedOpenLimit is how long opening an existing index database may take
-// before queries stop waiting for it. It takes milliseconds unless another
-// session holds the database, which store.Open outwaits for seconds before
-// the index is cloned instead.
+// lockedOpenLimit is how long coming by an existing index may take before
+// queries stop waiting for it. It takes milliseconds unless another session
+// holds the database, which store.Open outwaits for seconds before the index
+// is cloned instead, or a large index is cloned from a sibling checkout.
 const lockedOpenLimit = time.Second
 
 // warmOpenGate makes queries arriving while an existing index is being
@@ -37,9 +38,17 @@ func (g *warmOpenGate) releaseAfter(d time.Duration) (stop func() bool) {
 	return time.AfterFunc(d, g.release).Stop
 }
 
-// wait blocks while a warm open is pending.
-func (g *warmOpenGate) wait() {
-	if ch := g.pending.Load(); ch != nil {
-		<-*ch
+// wait blocks while a warm open is pending, or until ctx is done, whose
+// error it then returns.
+func (g *warmOpenGate) wait(ctx context.Context) error {
+	ch := g.pending.Load()
+	if ch == nil {
+		return nil
+	}
+	select {
+	case <-*ch:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
