@@ -291,7 +291,7 @@ func (a *Analysis) selectScope(ctx context.Context, seeds []Position, seedPackag
 			a.paths[root] = true
 		}
 		maps.Copy(a.paths, seedPackages)
-	case found.member && found.method && a.quiet(a.roots):
+	case found.member && found.narrowable() && a.quiet(a.roots, found.field):
 		a.quietly = true
 		a.readQuietly()
 	case found.member:
@@ -362,7 +362,7 @@ func (a *Analysis) scopeOf(prog *program, seeds []Position) (scope, error) {
 	if len(refs) == 0 {
 		return scope{}, ErrNoIdentifier
 	}
-	out := scope{local: true, testOnly: true, method: true}
+	out := scope{local: true, testOnly: true, method: true, field: true}
 	for i := range refs {
 		found, err := a.classify(x, &refs[i])
 		if err != nil {
@@ -378,6 +378,7 @@ func (a *Analysis) scopeOf(prog *program, seeds []Position) (scope, error) {
 		out.local = out.local && found.local
 		out.testOnly = out.testOnly && found.testOnly
 		out.method = out.method && found.method
+		out.field = out.field && found.field
 	}
 	return out, nil
 }
@@ -390,9 +391,13 @@ type scope struct {
 	// package can name it, though the package's own path may declare
 	// another of the same name.
 	testOnly bool
-	// method reports whether the object is a method of a concrete type.
-	method bool
+	// method reports whether the object is a method of a concrete type, and
+	// field whether it is a struct field that no type names.
+	method, field bool
 }
+
+// narrowable reports whether the member is one a quiet rename can be of.
+func (s scope) narrowable() bool { return s.method || s.field }
 
 func (a *Analysis) classify(x *index, r *ref) (scope, error) {
 	own := func() scope { return scope{packages: []string{r.unit.pkg.path}} }
@@ -441,7 +446,7 @@ func (a *Analysis) classifyDeclared(x *index, obj types.Object) (scope, error) {
 		}
 	case *types.Var:
 		if o.IsField() {
-			s.member = true
+			s.member, s.field = true, !o.Embedded()
 			if o.Embedded() {
 				typePackage, err := a.embeddedTypePackage(x, o)
 				if err != nil {
