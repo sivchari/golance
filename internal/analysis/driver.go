@@ -116,15 +116,16 @@ func WithBuildContext(fingerprint string) Option {
 	return func(d *Driver) { d.buildContext = fingerprint }
 }
 
-// WithFactWorkers sets how many dependencies' facts are computed at once. By
-// default one processor is left to other work.
+// WithFactWorkers sets how many dependencies' facts are computed at once. The
+// default is a quarter of the processors, so requests are never starved and
+// few packages' syntax and types are held at a time.
 func WithFactWorkers(n int) Option {
 	return func(d *Driver) { d.factWorkers = n }
 }
 
 // maxFactWorkers bounds the default number of fact workers: each holds the
 // syntax and types of one package.
-const maxFactWorkers = 8
+const maxFactWorkers = 4
 
 // NewDriver returns a Driver.
 func NewDriver(opts ...Option) (*Driver, error) {
@@ -133,14 +134,12 @@ func NewDriver(opts ...Option) (*Driver, error) {
 		return nil, fmt.Errorf("analysis: unknown architecture %q", build.Default.GOARCH)
 	}
 	d := &Driver{
-		logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
-		readFile: os.ReadFile,
-		sizes:    sizes,
-
-		factWorkers: max(1, min(maxFactWorkers, runtime.GOMAXPROCS(0)-1)),
-
-		disabled: make(map[string]map[*goanalysis.Analyzer]bool),
-		facts:    make(map[string]depFacts),
+		logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		readFile:    os.ReadFile,
+		sizes:       sizes,
+		factWorkers: max(1, min(maxFactWorkers, runtime.GOMAXPROCS(0)/4)),
+		disabled:    make(map[string]map[*goanalysis.Analyzer]bool),
+		facts:       make(map[string]depFacts),
 	}
 	for _, opt := range opts {
 		opt(d)
