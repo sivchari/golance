@@ -13,11 +13,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sivchari/golance/internal/overlay"
-	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // runRecheck re-type-checks key's unit: it lists and filters the
@@ -67,34 +67,79 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 	fset := token.NewFileSet()
 	astFiles, texts, parseErrs := parseFiles(fset, e.reader, files)
 
+	pkgPath, excludedFile := pi.pkgPath, ""
+	if base, file, ok := excludedVariant(pi.pkgPath); ok {
+		pkgPath, excludedFile = e.excludedImportPath(base, file), file
+	}
+
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
 	imp := e.newImporter(ctx)
-	pkg, info, typeErrs := typecheck.CheckPackage(fset, astFiles, pi.pkgPath, imp)
+	if p, ok := imp.(prefetcher); ok {
+		p.Prefetch(ctx, importPaths(astFiles))
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	pkg, info, typeErrs := e.checkUnit(key, fset, astFiles, pkgPath, imp)
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
 	cp := &CheckedPackage{
-		pkgPath:     pi.pkgPath,
-		dir:         key.dir,
-		fset:        fset,
-		files:       astFiles,
-		pkg:         pkg,
-		info:        info,
-		parseErrs:   parseErrs,
-		typeErrs:    typeErrs,
-		texts:       texts,
-		contentHash: hash,
-		builtAt:     time.Now(),
+		pkgPath:      pkgPath,
+		excludedFile: excludedFile,
+		dir:          key.dir,
+		fset:         fset,
+		files:        astFiles,
+		pkg:          pkg,
+		info:         info,
+		parseErrs:    parseErrs,
+		typeErrs:     typeErrs,
+		texts:        texts,
+		contentHash:  hash,
+		builtAt:      time.Now(),
+	}
+	if p, ok := imp.(partialImporter); ok {
+		cp.partial = p.Partial()
 	}
 
 	e.commit(key, gen, cp)
 
 	return cp, nil
+}
+
+// partialImporter is implemented by an importer that can leave an import
+// unresolved for now, and says whether it did.
+type partialImporter interface {
+	Partial() bool
+}
+
+// prefetcher is implemented by an importer that can prepare several imports
+// at once, in parallel, before type-checking asks for them one at a time.
+type prefetcher interface {
+	Prefetch(ctx context.Context, paths []string)
+}
+
+// importPaths returns the distinct paths files import, excluding the
+// pseudo-packages "C" and "unsafe".
+func importPaths(files []*ast.File) []string {
+	seen := map[string]bool{"C": true, "unsafe": true}
+	var paths []string
+	for _, f := range files {
+		for _, spec := range f.Imports {
+			path, err := strconv.Unquote(spec.Path.Value)
+			if err != nil || seen[path] {
+				continue
+			}
+			seen[path] = true
+			paths = append(paths, path)
+		}
+	}
+	return paths
 }
 
 // resolvePackage determines key's package by probing SnapshotSource with
@@ -127,7 +172,9 @@ func (e *Engine) resolvePackage(key unitKey) (pkgInfo, error) {
 // those declaring pi's package: for the base variant, the non-test files
 // SnapshotSource already knows about, plus any _test.go file in the same
 // package (the external "_test"-suffixed test package is excluded — see
-// canonicalPackageName); for the external test variant (recognized from
+// canonicalPackageName); files build constraints exclude are left out. For an
+// excluded file's own unit see excludedUnitFiles; for the external test
+// variant (recognized from
 // pi.pkgPath, see externalTestVariant), the reverse — only the "_test"
 // -suffixed package's own files.
 func (e *Engine) resolveFiles(pi pkgInfo, dir string) ([]string, error) {
@@ -135,6 +182,16 @@ func (e *Engine) resolveFiles(pi pkgInfo, dir string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, file, ok := excludedVariant(pi.pkgPath); ok {
+		return e.excludedUnitFiles(file, candidates), nil
+	}
+	built := candidates[:0]
+	for _, path := range candidates {
+		if !e.fileExcluded(path) {
+			built = append(built, path)
+		}
+	}
+	candidates = built
 
 	name, err := e.canonicalPackageName(pi, candidates)
 	if err != nil {

@@ -44,7 +44,7 @@ import (
 // query position) and handleOutgoingCalls (from the item's own declaring
 // position, re-resolving what prepare/incoming already found) share this.
 func (s *Server) callHierarchyTarget(ctx context.Context, u uri.URI, pos protocol.Position) (checkedFileResult, *types.Func, bool) {
-	cf := s.checkedFile(ctx, u, pos)
+	cf := s.identifierAt(ctx, u, pos)
 	if !cf.ok {
 		return cf, nil, false
 	}
@@ -86,7 +86,7 @@ func (s *Server) callHierarchyItem(ctx context.Context, cp *check.CheckedPackage
 		var unavailable bool
 		loc, ok, unavailable = s.crossPackageFuncLocation(ctx, info.PkgPath, info.ObjPath)
 		if unavailable {
-			return protocol.CallHierarchyItem{}, false, s.indexUnavailableError("call hierarchy")
+			return protocol.CallHierarchyItem{}, false, s.indexUnavailableError(ctx, "call hierarchy")
 		}
 	}
 	if !ok {
@@ -135,7 +135,7 @@ func (s *Server) sameFileCallHierarchyLocation(file string, r langfeat.Range) (p
 // mean "no declaration exists" -- see isRootPackage's doc for why this
 // distinction matters to every caller of this method.
 func (s *Server) crossPackageFuncLocation(ctx context.Context, pkgPath, objPath string) (loc protocol.Location, ok, unavailable bool) {
-	resolver, resolverOK := s.resolverOrWarn()
+	resolver, resolverOK := s.resolverOrWarn(ctx)
 	if resolverOK {
 		if loc, ok := resolver.TypeDeclaration(ctx, pkgPath, objPath); ok {
 			if pl, ok := s.correctResultLocation(loc); ok {
@@ -267,16 +267,16 @@ func (s *Server) handleIncomingCalls(ctx context.Context, params json.RawMessage
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	resolver, ok := s.resolverOrWarn()
+	resolver, ok := s.resolverOrWarn(ctx)
 	if !ok {
-		return nil, s.indexUnavailableError("call hierarchy incoming calls")
+		return nil, s.indexUnavailableError(ctx, "call hierarchy incoming calls")
 	}
 	path := p.Item.URI.FsPath()
 	line, col, ok := s.xrefPosition(path, p.Item.Range.Start)
 	if !ok {
 		return []protocol.CallHierarchyIncomingCall(nil), nil
 	}
-	locs, err := resolver.References(ctx, path, line, col, false)
+	locs, err := s.referenceLocations(ctx, resolver, path, line, col, false)
 	if err != nil {
 		s.logger.Printf("server: call hierarchy incoming calls at %s:%d:%d: %v", path, line, col, err)
 		return []protocol.CallHierarchyIncomingCall(nil), nil

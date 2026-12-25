@@ -12,6 +12,7 @@ package typecheck
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -109,6 +110,20 @@ func NewCache() *Cache {
 // which discards every entry, Invalidate keeps every entry changed does
 // not implicate.
 func (c *Cache) Invalidate(changed []string) *Cache {
+	return c.invalidate(changed, false)
+}
+
+// InvalidateClosed is Invalidate for a set closed under importers: changed
+// holds, with each of its packages, every package importing it. Nothing
+// outside such a set can refer to anything in it, so incomplete entries
+// outside it are kept. Dropping them, as Invalidate does, would give what
+// they declare a second identity for every later decode, unequal to the one
+// the surviving entries refer to.
+func (c *Cache) InvalidateClosed(changed []string) *Cache {
+	return c.invalidate(changed, true)
+}
+
+func (c *Cache) invalidate(changed []string, keepIncomplete bool) *Cache {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -123,7 +138,7 @@ func (c *Cache) Invalidate(changed []string) *Cache {
 		failed: make(map[string]error, len(c.failed)),
 	}
 	for path, pkg := range c.pkgs {
-		if stale[path] || !pkg.Complete() || embedsAny(pkg, stale) {
+		if stale[path] || !pkg.Complete() && !keepIncomplete || embedsAny(pkg, stale) {
 			continue
 		}
 		next.pkgs[path] = pkg
@@ -152,6 +167,15 @@ func embedsAny(pkg *types.Package, stale map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// Lookup returns path's fully decoded package, if c holds one, so a caller
+// can skip even reading its export data.
+func (c *Cache) Lookup(path string) (*types.Package, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pkg, ok := c.pkgs[path]
+	return pkg, ok && pkg.Complete()
 }
 
 // Len returns the number of *types.Package values currently cached.
@@ -235,6 +259,32 @@ func (imp *Importer) Import(path string) (*types.Package, error) {
 // export package unsafe").
 const unsafePkgPath = "unsafe"
 
+// prefetcher is implemented by an ExportSource that can prepare several
+// packages' export data at once, in parallel.
+type prefetcher interface {
+	Prefetch(ctx context.Context, pkgPaths []string)
+}
+
+// Prefetch asks the fallback source, if it can, to prepare export data for
+// those of paths not yet decoded, ahead of the ImportFrom calls that will
+// need them one at a time. It is best effort and returns early once ctx is
+// done.
+func (imp *Importer) Prefetch(ctx context.Context, paths []string) {
+	p, ok := imp.fallback.(prefetcher)
+	if !ok {
+		return
+	}
+	var missing []string
+	for _, path := range paths {
+		if _, ok := imp.cacheGet(path); !ok {
+			missing = append(missing, path)
+		}
+	}
+	if len(missing) > 0 {
+		p.Prefetch(ctx, missing)
+	}
+}
+
 // ImportFrom implements types.ImporterFrom. dir and mode are accepted for
 // interface compliance but unused: export data resolution here is keyed
 // purely by import path.
@@ -317,6 +367,11 @@ func (imp *Importer) resolve(path string) (*types.Package, error) {
 func (imp *Importer) decode(data []byte, path string, size int64) (*types.Package, error) {
 	imp.cache.mu.Lock()
 	defer imp.cache.mu.Unlock()
+	// Another Importer sharing this cache may have decoded path meanwhile;
+	// reading it again would rewrite a package already in use.
+	if pkg, ok := imp.cache.pkgs[path]; ok && pkg.Complete() {
+		return pkg, nil
+	}
 	pkg, err := gcexportdata.Read(bytes.NewReader(data), imp.fset, imp.cache.pkgs, path)
 	if err != nil {
 		return nil, fmt.Errorf("typecheck: decode export data for %s: %w", path, err)
@@ -330,11 +385,14 @@ func (imp *Importer) decode(data []byte, path string, size int64) (*types.Packag
 // CheckPackage type-checks files as pkgPath using imp to resolve
 // dependencies, collecting every type error instead of stopping at the
 // first one. info is populated with Defs, Uses, Selections, Types, Scopes,
-// Instances, and Implicits.
+// Instances, and Implicits. Cgo files are checked without preprocessing: a
+// declaration that depends on C gets an invalid type, and the errors that
+// can follow from that are not returned (see dropCgoFollowUps).
 func CheckPackage(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom) (*types.Package, *types.Info, []types.Error) {
 	var errs []types.Error
 	conf := types.Config{
-		Importer: imp,
+		Importer:    imp,
+		FakeImportC: true,
 		Error: func(err error) {
 			var terr types.Error
 			if errors.As(err, &terr) {
@@ -352,5 +410,8 @@ func CheckPackage(fset *token.FileSet, files []*ast.File, pkgPath string, imp ty
 		Implicits:  make(map[ast.Node]types.Object),
 	}
 	pkg, _ := conf.Check(pkgPath, fset, files, info)
+	if pkg != nil {
+		errs = dropCgoFollowUps(pkg, errs)
+	}
 	return pkg, info, errs
 }

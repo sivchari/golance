@@ -15,6 +15,9 @@ import (
 type CheckedPackage struct {
 	pkgPath string
 	dir     string
+	// excludedFile is the file this package was checked for, when build
+	// constraints exclude it from the package of its directory.
+	excludedFile string
 
 	fset  *token.FileSet
 	files []*ast.File
@@ -24,6 +27,10 @@ type CheckedPackage struct {
 	parseErrs scanner.ErrorList
 	typeErrs  []types.Error
 
+	// partial is set when the importer left an import unresolved for now,
+	// which any of typeErrs may follow from.
+	partial bool
+
 	// texts holds the exact source bytes each of files was parsed from,
 	// keyed by path — the same content contentHash hashed and go/types
 	// checked against. See FileText.
@@ -32,6 +39,10 @@ type CheckedPackage struct {
 	contentHash string
 	builtAt     time.Time
 }
+
+// Partial reports whether cp was checked without a dependency that will be
+// there later, so that its type errors and information cannot be relied on.
+func (cp *CheckedPackage) Partial() bool { return cp.partial }
 
 // PkgPath returns the package's import path.
 func (cp *CheckedPackage) PkgPath() string { return cp.pkgPath }
@@ -112,6 +123,8 @@ type Result struct {
 	Files   []string
 	Diags   []Diag
 	BuiltAt time.Time
+	// Partial is CheckedPackage.Partial of the package these describe.
+	Partial bool
 }
 
 // newResult builds a Result from cp and its diagnostics.
@@ -128,5 +141,6 @@ func newResult(cp *CheckedPackage, diags []Diag) *Result {
 		Files:   files,
 		Diags:   diags,
 		BuiltAt: cp.builtAt,
+		Partial: cp.partial,
 	}
 }

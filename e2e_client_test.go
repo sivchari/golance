@@ -78,6 +78,9 @@ type lspClient struct {
 	mu      sync.Mutex
 	seq     int
 	pending map[string]chan *message
+	// configuration is the "gopls" section answered to
+	// workspace/configuration; empty answers null.
+	configuration string
 
 	diagnostics chan diagnosticsNotification
 	progress    chan progressNotification
@@ -411,11 +414,33 @@ func (c *lspClient) dispatchServerRequest(m *message) {
 	case c.requests <- serverRequest{method: m.Method, receivedAt: time.Now()}:
 	default:
 	}
-	raw, err := json.Marshal(message{JSONRPC: jsonrpcVersion, ID: m.ID, Result: json.RawMessage("null")})
+	result := json.RawMessage("null")
+	if m.Method == protocol.MethodWorkspaceConfiguration {
+		result = c.configurationResult()
+	}
+	raw, err := json.Marshal(message{JSONRPC: jsonrpcVersion, ID: m.ID, Result: result})
 	if err != nil {
 		return
 	}
 	_ = c.in.write(raw)
+}
+
+// setConfiguration sets what later workspace/configuration requests get.
+func (c *lspClient) setConfiguration(section string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.configuration = section
+}
+
+// configurationResult is the reply to a one-item workspace/configuration
+// request.
+func (c *lspClient) configurationResult() json.RawMessage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.configuration == "" {
+		return json.RawMessage("[null]")
+	}
+	return json.RawMessage("[" + c.configuration + "]")
 }
 
 // call sends a request and waits for its response, failing t on timeout.
