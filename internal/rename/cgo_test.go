@@ -5,6 +5,8 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 
@@ -73,6 +75,38 @@ func TestSeesC_Imports(t *testing.T) {
 				t.Errorf("seesC = %t, want %t", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestSeesC_LoadedGraph pins that a graph as the go command gives it lists
+// the files that import "C", and none of its imports says so.
+func TestSeesC_LoadedGraph(t *testing.T) {
+	t.Setenv("CGO_ENABLED", "1")
+	root := t.TempDir()
+	for name, content := range map[string]string{
+		"go.mod":       "module example.com/g\n\ngo 1.26\n",
+		"binding/b.go": "package binding\n\nimport \"C\"\n\nconst N = 1\n",
+		"wrapper/w.go": "package wrapper\n\nimport \"example.com/g/binding\"\n\nconst N = binding.N\n",
+		"plain/p.go":   "package plain\n",
+	} {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatalf("mkdir for %s: %v", name, err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	snap, err := graph.Load(graph.Options{Dir: root}, "./...")
+	if err != nil {
+		t.Fatalf("graph.Load: %v", err)
+	}
+
+	for path, want := range map[string]bool{"example.com/g/plain": false, "example.com/g/binding": true, "example.com/g/wrapper": true} {
+		src := &Source{Snapshot: snap, ReadFile: os.ReadFile}
+		if got := seesC(src, importing(t, path)); got != want {
+			t.Errorf("seesC of a file importing %s = %t, want %t", path, got, want)
+		}
 	}
 }
 

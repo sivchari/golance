@@ -27,13 +27,15 @@ type T struct {
 	«free»Mike    int
 	«hidden»Nova  int
 	«via»Oscar    int
+	«typed»Yankee int
 }
 
 func (T) «generic»Tag() int { return 0 }
 
 type Tagger interface{ Tag() int }
 
-func Tagged[A any, S Tagger](_ A, s S) int { return s.Tag() }
+// Only the slice's element is asked to be a Tagger, by inference alone.
+func Tagged[A any, S Tagger](_ A, s []S) int { return s[0].Tag() }
 
 func (T) «method»Sum() int { return 0 }
 
@@ -77,6 +79,9 @@ func I() { both(lib.Same{}, C.struct_fourth{}) }
 // Value returns a value of a C type.
 func Value() C.int { return 1 }
 
+// Handle is a C struct.
+var Handle C.struct_handle
+
 func F(t lib.T) int {
 	n, err := C.twice(C.int(t.Mike + t.Sum() + lib.Use()))
 	_ = err
@@ -87,7 +92,7 @@ func F(t lib.T) int {
 
 func G(t *lib.T) int { return pass(C.int(1), t).Nova }
 
-func H(t lib.T) int { return lib.Tagged(C.int(1), t) }
+func H(t lib.T) int { return lib.Tagged(C.int(1), []lib.T{t}) }
 `,
 	// No cgo of its own, and the same blind spot.
 	"via/via.go": `package via
@@ -99,7 +104,12 @@ import (
 
 func pass[A, B any](_ A, b B) B { return b }
 
-func H(t *lib.T) int { return pass(bycgo.Value(), t).Oscar }
+// A field of a C value has no type to infer from, so neither has the result.
+func H(t *lib.T) int { return pass(bycgo.Handle.Lima, t).Oscar }
+
+// The type of a C result is missing, but the argument is one: inference goes
+// through, and the field resolves.
+func I(t *lib.T) int { return pass(bycgo.Value(), t).Yankee }
 `,
 
 	// golance finds no error here at all, and renames from the open file's
@@ -146,12 +156,14 @@ func TestRename_NextToCgo(t *testing.T) {
 		{label: "method", newName: "Total", edits: 2},
 		{label: "func", newName: "Apply", edits: 2},
 		{label: "dfree", newName: "width", edits: 2},
+		{label: "typed", newName: "Zulu", edits: 2},
 		{label: "conv", newName: "Romeo", refused: true},
 		{label: "out", newName: "Victor", refused: true},
 		{label: "assign", newName: "Whisky", refused: true},
 		{label: "same", newName: "Uniform", refused: true},
 		{label: "hidden", newName: "Omega", refused: true},
 		{label: "via", newName: "Xray", refused: true},
+		// Only the inference that C stops asks T to be a Tagger.
 		{label: "generic", newName: "Label", refused: true},
 		{label: "dcount", newName: "total", refused: true},
 		{label: "dview", newName: "gram", refused: true},

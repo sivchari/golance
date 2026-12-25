@@ -20,8 +20,8 @@ import (
 // argument from one gives up before checking the constraints. A rename
 // tolerates the complaints and trusts the checker with none of the rest: it
 // is refused where an identifier of either name is unresolved, where a value
-// with the field meets one from C, or where one with the method goes to such a
-// generic call.
+// with the field meets one from C, or where a constraint that was not checked
+// asks for a member of the old name.
 
 // fromC reports whether e can be the checker's ignorance of C.
 func fromC(e types.Error) bool { return typecheck.OfUntyped(e.Msg) }
@@ -118,7 +118,7 @@ func (r renaming) meets(file *ast.File, info *types.Info) ast.Expr {
 	var found ast.Expr
 	ast.Inspect(file, func(n ast.Node) bool {
 		for _, f := range flows(n, info) {
-			if found == nil && r.breaks(f) && (untypedType(f.from) && r.holds(f.to) || r.holds(f.from) && untypedType(f.to)) {
+			if found == nil && r.breaks(f) {
 				found = f.at
 			}
 		}
@@ -127,16 +127,21 @@ func (r renaming) meets(file *ast.File, info *types.Info) ast.Expr {
 	return found
 }
 
-// breaks reports whether the rename can stop f from compiling, its types
-// permitting: a field wherever its struct's value goes, a method only where a
-// skipped constraint asks it of one. A skipped inference can also give a
+// breaks reports whether the rename can stop f from compiling, which the
+// checker does not tell. A constraint it skipped can ask for the member of a
+// type the value is only made of, such as a slice's element, so asking for one
+// of that name is enough. Beyond that only a field is concerned, where a value
+// of its struct meets an untyped one. A skipped inference can also give a
 // struct written out a C struct's type, which takes it only while the fields
 // match.
 func (r renaming) breaks(f flow) bool {
-	if f.skipped == nil {
-		return r.field
+	if f.skipped != nil && r.required(f.skipped) {
+		return true
 	}
-	return r.required(f.skipped) || r.field && literal(f.from)
+	if !r.field || f.skipped != nil && !literal(f.from) {
+		return false
+	}
+	return untypedType(f.from) && r.holds(f.to) || r.holds(f.from) && untypedType(f.to)
 }
 
 // literal reports whether t is, or points to, a struct type written out.
@@ -395,18 +400,14 @@ func untypedType(t types.Type) bool {
 	return false
 }
 
-// holds reports whether the rename concerns a value of t: it, or what it
-// points to, has the field or the method of the old name, or for a field t is
-// a type parameter that can be such a type.
+// holds reports whether t, or what it points to, is a struct with a field of
+// the old name, or a type parameter that can be one.
 func (r renaming) holds(t types.Type) bool {
 	if t == nil {
 		return false
 	}
 	if p, ok := types.Unalias(t).(*types.Pointer); ok {
 		t = p.Elem()
-	}
-	if !r.field {
-		return r.hasMethod(t)
 	}
 	switch u := t.Underlying().(type) {
 	case *types.Struct:
@@ -432,20 +433,6 @@ func (r renaming) required(params *types.TypeParamList) bool {
 			if !r.field && m.Name() == r.old {
 				return true
 			}
-		}
-	}
-	return false
-}
-
-// hasMethod reports whether a value of t or a pointer to it has a method of
-// the old name that a rename of a concrete method can take away.
-func (r renaming) hasMethod(t types.Type) bool {
-	if types.IsInterface(t) {
-		return false
-	}
-	for m := range types.NewMethodSet(types.NewPointer(t)).Methods() {
-		if m.Obj().Name() == r.old {
-			return true
 		}
 	}
 	return false
@@ -493,7 +480,7 @@ func (a *Analysis) checkUntyped(found *renamed) error {
 			}
 			if met != nil {
 				pos := a.prog.fset.PositionFor(met.Pos(), false)
-				return refusef("cannot rename %s: a value that has it meets one from C at %s:%d, which golance cannot check without running cgo", a.old, filepath.Base(pos.Filename), pos.Line)
+				return refusef("cannot rename %s: golance does not run cgo, and cannot check what it would break where a C value is used at %s:%d", a.old, filepath.Base(pos.Filename), pos.Line)
 			}
 		}
 	}
@@ -551,7 +538,7 @@ func (s *Source) cgoAmong(paths []string) bool {
 		case !ok:
 			return true
 		case std != "" && strings.HasPrefix(meta.Dir, std) && !s.owned(path):
-		case s.usesCgo(meta):
+		case s.usesCgo(path, meta):
 			return true
 		default:
 			paths = append(paths, meta.Imports...)
@@ -573,23 +560,23 @@ func (s *Source) standardDir() string {
 	return filepath.Dir(p.Dir) + string(filepath.Separator)
 }
 
-// usesCgo reports whether a file of meta imports "C", or cannot be read. The
-// answer is kept with the graph, but not for a package with a file open, which
-// may change.
-func (s *Source) usesCgo(meta *graph.Package) bool {
+// usesCgo reports whether a file of meta, the graph's package at path, imports
+// "C", or cannot be read. The answer is kept with the graph, but not for a
+// package with a file open, which may change.
+func (s *Source) usesCgo(path string, meta *graph.Package) bool {
 	if s.Cache == nil {
 		s.Cache = &Cache{}
 	}
 	open := slices.ContainsFunc(meta.GoFiles, func(path string) bool { return slices.Contains(s.OpenFiles, path) })
-	if uses, ok := s.Cache.cgoUse(s.Snapshot, meta.ImportPath); ok && !open {
+	if uses, ok := s.Cache.cgoUse(s.Snapshot, path); ok && !open {
 		return uses
 	}
-	uses := slices.ContainsFunc(meta.GoFiles, func(path string) bool {
-		data, err := s.ReadFile(path)
-		return err != nil || slices.Contains(readHeader(path, data).imports, "C")
+	uses := slices.ContainsFunc(meta.GoFiles, func(file string) bool {
+		data, err := s.ReadFile(file)
+		return err != nil || slices.Contains(readHeader(file, data).imports, "C")
 	})
 	if !open {
-		s.Cache.setCgoUse(s.Snapshot, meta.ImportPath, uses)
+		s.Cache.setCgoUse(s.Snapshot, path, uses)
 	}
 	return uses
 }
