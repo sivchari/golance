@@ -181,6 +181,33 @@ func (w *indexedWorkspace) waitRechecked(t *testing.T) {
 	w.s.bg.Wait()
 }
 
+// What a _test.go file declares is seen by its directory's external test.
+func TestClosedRecheck_ExportTest(t *testing.T) {
+	const export = "package lib\n\nvar Exported = Old\n"
+	const renamed = "package lib\n\nvar Renamed = Old\n"
+	restore := map[string]func(t *testing.T, w *indexedWorkspace){
+		"undone":               func(t *testing.T, w *indexedWorkspace) { w.edit(t, "lib/export_test.go", 3, export) },
+		"closed without saving": func(t *testing.T, w *indexedWorkspace) { w.close(t, "lib/export_test.go") },
+	}
+	for how, restore := range restore {
+		t.Run(how, func(t *testing.T) {
+			files := crWorkspace()
+			files["lib/export_test.go"] = export
+			files["lib/external_test.go"] = "package lib_test\n\nimport \"example.com/ws/lib\"\n\nvar external = lib.Exported()\n"
+			w := newIndexedWorkspace(t, files)
+			w.s.closedRecheck.delay = 10 * time.Millisecond
+			w.s.revalidateIndex(context.Background(), w.root)
+			w.openUnsaved(t, "lib/export_test.go", export)
+
+			w.edit(t, "lib/export_test.go", 2, renamed)
+			w.waitShown(t, "lib/external_test.go", "undefined: lib.Exported")
+
+			restore(t, w)
+			w.waitShown(t, "lib/external_test.go", "")
+		})
+	}
+}
+
 // The session of a nested module is not built by New.
 func TestClosedRecheck_ZeroValue(t *testing.T) {
 	w := newIndexedWorkspace(t, crWorkspace())

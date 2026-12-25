@@ -55,10 +55,11 @@ func newUnsavedAPI(ov *overlay.Overlay) *unsavedAPI {
 	return &unsavedAPI{overlay: ov, files: make(map[string]*fileAPI)}
 }
 
-// declaresForImporters reports whether path's declarations are visible to
-// the packages importing its package.
-func declaresForImporters(path string) bool {
-	return strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go")
+// declaresForOthers reports whether the checks of other packages can see what
+// path declares: its importers', or, for a _test.go file, that of the external
+// test of its directory.
+func declaresForOthers(path string) bool {
+	return strings.HasSuffix(path, ".go")
 }
 
 // fileLocked returns path's state, taking its on-disk content as what the
@@ -90,7 +91,7 @@ func (u *unsavedAPI) currentLocked(path string, f *fileAPI) ([sha256.Size]byte, 
 // update records path's content after it was opened, changed or closed, and
 // reports whether what it declares changed since the last call.
 func (u *unsavedAPI) update(path string) bool {
-	if u == nil || !declaresForImporters(path) {
+	if u == nil || !declaresForOthers(path) {
 		return false
 	}
 	u.mu.Lock()
@@ -107,7 +108,7 @@ func (u *unsavedAPI) update(path string) bool {
 
 // reindexed records that the index now holds path's saved content.
 func (u *unsavedAPI) reindexed(path string) {
-	if u == nil || !declaresForImporters(path) {
+	if u == nil || !declaresForOthers(path) {
 		return
 	}
 	u.mu.Lock()
@@ -141,7 +142,7 @@ func (u *unsavedAPI) changed() (paths []string, sig [sha256.Size]byte) {
 	defer u.mu.Unlock()
 	h := sha256.New()
 	for _, path := range open {
-		if !declaresForImporters(path) {
+		if !declaresForOthers(path) {
 			continue
 		}
 		f := u.fileLocked(path)

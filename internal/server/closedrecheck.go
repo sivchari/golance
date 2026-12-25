@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -188,7 +189,15 @@ func (s *Server) recheckTargets(ws *workspace, paths []string, limit int) []stri
 	seen := make(map[string]bool)
 	for _, path := range paths {
 		pkgPath, _, goFiles, ok := ws.graphSrc.PackageForFile(path)
-		if ok && ws.graphSrc.IsRoot(pkgPath) && slices.Contains(goFiles, path) && !seen[pkgPath] {
+		if !ok || !ws.graphSrc.IsRoot(pkgPath) {
+			continue
+		}
+		if strings.HasSuffix(path, "_test.go") {
+			pkgPath, ok = externalTestOf(ws.snap, pkgPath)
+		} else {
+			ok = slices.Contains(goFiles, path)
+		}
+		if ok && !seen[pkgPath] {
 			seen[pkgPath] = true
 			queue = append(queue, pkgPath)
 		}
@@ -207,6 +216,17 @@ func (s *Server) recheckTargets(ws *workspace, paths []string, limit int) []stri
 		}
 	}
 	return targets
+}
+
+// externalTestOf returns the external test package of pkgPath's directory.
+func externalTestOf(snap *graph.Snapshot, pkgPath string) (string, bool) {
+	for _, importer := range snap.Importers(pkgPath) {
+		pkg, ok := snap.Package(importer)
+		if ok && pkg.ForTest == pkgPath && isExternalTestOfRoot(snap, pkg) {
+			return importer, true
+		}
+	}
+	return "", false
 }
 
 // allSpokenFor reports whether open packages' checks speak for every file of
