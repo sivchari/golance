@@ -218,6 +218,30 @@ func TestCache_DoesNotPersistOutsideImmutableDirs(t *testing.T) {
 	}
 }
 
+// TestCache_ResolveUnmemoized_AlreadyMemoized_WritesNoSecondExport covers a
+// flight that ends between a caller missing the memo and asking for the flight:
+// the caller gets the memoized bytes instead of writing the export data again.
+func TestCache_ResolveUnmemoized_AlreadyMemoized_WritesNoSecondExport(t *testing.T) {
+	dir, goFile := writeLocalPackage(t)
+	const pkgPath = "example.com/local"
+	meta := fakeMetadataSource{pkgPath: pkgPath, dir: dir, goFiles: []string{goFile}}
+	provider := depcheck.NewProvider(meta, depcheck.Options{})
+	cache := NewCache(newTestCAS(t), meta, provider, Options{MemoizeForRun: true})
+	first, ok, err := cache.ExportData(pkgPath)
+	if err != nil || !ok || len(first) == 0 {
+		t.Fatalf("ExportData(%s): len=%d ok=%v err=%v", pkgPath, len(first), ok, err)
+	}
+
+	got, complete, ok, err := cache.resolveUnmemoized(pkgPath)
+
+	if err != nil || !ok || !complete || len(got) == 0 {
+		t.Fatalf("resolveUnmemoized(%s): len=%d complete=%v ok=%v err=%v", pkgPath, len(got), complete, ok, err)
+	}
+	if &got[0] != &first[0] {
+		t.Error("resolveUnmemoized wrote the export data again, want the memoized bytes")
+	}
+}
+
 // TestCache_NilCASStillResolves verifies a Cache constructed with cas=nil
 // (e.g. because the machine-global cache directory could not be opened —
 // see NewCache's own doc) still resolves export data correctly on every

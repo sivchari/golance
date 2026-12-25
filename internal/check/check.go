@@ -235,7 +235,7 @@ type Engine struct {
 	// pendingWG counts every recheck that has been armed or started but not
 	// yet resolved: debounce-triggered ones (armDebounceLocked Adds under
 	// e.mu, fireRecheck Dones via defer) and request-driven flights alike
-	// (getOrStartFlight Adds, runFlight Dones via defer). Wait blocks on it;
+	// (cachedOrFlight Adds, runFlight Dones via defer). Wait blocks on it;
 	// Stop does not, by design (see Stop's own doc), so this exists to give
 	// a caller that must know no recheck can still be touching anything — a
 	// test cleanup about to delete the temp directories one could still be
@@ -311,7 +311,7 @@ func (e *Engine) SetFocus(filePath string) {
 // Because a request-driven flight and a background recheck for the same
 // directory can finish in either order, and because two flights racing an
 // in-place edit (a new contentHash starts a fresh flight rather than
-// joining a stale one — see getOrStartFlight) can also finish in either
+// joining a stale one — see cachedOrFlight) can also finish in either
 // order, a flight's result is still gated by the generation guard in
 // commit before it is cached or published; a waiter that does not hit
 // ctx.Done() first always gets back the CheckedPackage its flight
@@ -378,16 +378,10 @@ func (e *Engine) getUnit(ctx context.Context, key unitKey, pi pkgInfo, dir strin
 		return nil, err
 	}
 
-	e.mu.Lock()
-	if entry, ok := e.cache[key]; ok && entry.pkg.contentHash == hash {
-		entry.lastUsed = time.Now()
-		cp := entry.pkg
-		e.mu.Unlock()
+	cp, fl := e.cachedOrFlight(key, hash)
+	if cp != nil {
 		return cp, nil
 	}
-	e.mu.Unlock()
-
-	fl := e.getOrStartFlight(key, hash)
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -396,36 +390,39 @@ func (e *Engine) getUnit(ctx context.Context, key unitKey, pi pkgInfo, dir strin
 	}
 }
 
-// getOrStartFlight returns the in-flight recheck for key+hash, joining it
-// if one is already running, or starting a fresh one (see runFlight)
-// otherwise. hash is checked, not just key, because Get computes it before
-// this call: an edit that lands mid-flight changes hash, and must start its
-// own fresh flight rather than join one already committed to stale
-// content — the flight it finds here, if any, could be running against
-// content an edit has since superseded. A flight already running for a
-// different (necessarily older) hash is left alone to run to completion
-// undisturbed; callers simply do not join it, and its eventual commit loses
-// to the newer flight's via commit's generation guard (see Get's doc).
-func (e *Engine) getOrStartFlight(key unitKey, hash string) *flight {
+// cachedOrFlight returns key's cached package if it holds hash, and otherwise
+// the flight checking hash: the running one, or a new one (see runFlight).
+//
+// The cache and the flights are consulted under one lock. A flight commits
+// before it is removed, so a caller that looked them up separately could miss
+// both and check the package a second time.
+//
+// hash is checked, not just key, because an edit that lands mid-flight changes
+// it, and must start its own flight rather than join one committed to stale
+// content. A flight for an older hash is left to run to completion, and its
+// commit loses to the newer flight's by commit's generation guard.
+func (e *Engine) cachedOrFlight(key unitKey, hash string) (*CheckedPackage, *flight) {
 	e.mu.Lock()
+	defer e.mu.Unlock()
+	if entry, ok := e.cache[key]; ok && entry.pkg.contentHash == hash {
+		entry.lastUsed = time.Now()
+		return entry.pkg, nil
+	}
 	if fl, ok := e.flights[key]; ok && fl.hash == hash {
-		e.mu.Unlock()
-		return fl
+		return nil, fl
 	}
 	fl := &flight{hash: hash, done: make(chan struct{})}
 	e.flights[key] = fl
-	e.mu.Unlock()
-
 	e.pendingWG.Add(1)
 	go e.runFlight(key, fl)
-	return fl
+	return nil, fl
 }
 
 // runFlight runs key's recheck to completion on e.ctx — the engine's own
 // lifecycle context, canceled only by Stop, never by any individual Get
 // caller's request ctx — and broadcasts the result to every Get waiting on
 // fl.done, then removes fl from e.flights unless a newer flight has since
-// replaced it there (see getOrStartFlight). Recovers a panic from the
+// replaced it there (see cachedOrFlight). Recovers a panic from the
 // recheck so a bug there fails every current waiter with an error instead
 // of crashing the whole process: unlike a synchronous per-request call,
 // this goroutine is not covered by rpc.Server.callRequestHandler's own
