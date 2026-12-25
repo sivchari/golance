@@ -11,14 +11,16 @@ package server
 //     with settings in it. A newer one replaces the whole layer, so a
 //     removed setting falls back to initializationOptions or the default.
 //
-// Between the layers, "hints", "buildFlags", and "directoryFilters" are
-// replaced as a whole, while "codelenses" and "env" are merged key by key.
+// Between the layers, "codelenses", "env", and "analyses" are merged key by
+// key, while every other setting is replaced as a whole.
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -44,6 +46,23 @@ type userSettings struct {
 	directoryFilters *[]string
 	// templateExtensions are the file name extensions of Go templates.
 	templateExtensions *[]string
+
+	// features is nil while none of them is set.
+	features *featureSettings
+}
+
+// featureSettings are the settings of editor features, none of which changes
+// what is loaded. A nil field is unset.
+type featureSettings struct {
+	hoverKind    *string
+	linkTarget   *string
+	linksInHover *bool // "gopls" counts as true
+
+	usePlaceholders *bool
+	postfix         *bool // "experimentalPostfixCompletions"
+
+	analyses    map[string]bool
+	staticcheck *bool
 }
 
 // parsedSettings is the outcome of reading one configuration payload.
@@ -129,6 +148,9 @@ func (p *parsedSettings) readSection(section map[string]json.RawMessage, reportU
 		case "env":
 			p.settings.env = p.stringMap(name, raw)
 		default:
+			if p.readFeature(name, raw) {
+				break
+			}
 			if reportUnknown {
 				p.ignored = append(p.ignored, key)
 			}
@@ -136,6 +158,73 @@ func (p *parsedSettings) readSection(section map[string]json.RawMessage, reportU
 		}
 		p.present = true
 	}
+}
+
+// readFeature applies the setting name to p if it is one of featureSettings,
+// and reports whether it is.
+func (p *parsedSettings) readFeature(name string, raw json.RawMessage) bool {
+	var f featureSettings
+	switch name {
+	case "hoverKind":
+		f.hoverKind = p.oneOf(name, raw, hoverFull, hoverNoDocumentation, hoverSynopsis, hoverSingleLine)
+	case "linkTarget":
+		f.linkTarget = p.text(name, raw)
+	case "linksInHover":
+		f.linksInHover = p.linksInHover(name, raw)
+	case "usePlaceholders":
+		f.usePlaceholders = p.boolean(name, raw)
+	case "experimentalPostfixCompletions":
+		f.postfix = p.boolean(name, raw)
+	case "staticcheck":
+		f.staticcheck = p.boolean(name, raw)
+	case "analyses":
+		f.analyses, _ = p.boolMap(name, raw)
+	default:
+		return false
+	}
+	p.settings = p.settings.overlay(userSettings{features: &f})
+	return true
+}
+
+// decodeValue decodes raw into a T, reporting a problem, described by want,
+// for any other value. A nil result leaves the setting unset.
+func decodeValue[T any](p *parsedSettings, name, want string, raw json.RawMessage) *T {
+	if string(bytes.TrimSpace(raw)) == jsonNull {
+		return nil
+	}
+	v := new(T)
+	if err := json.Unmarshal(raw, v); err != nil {
+		p.problems = append(p.problems, fmt.Sprintf("%q is not %s", name, want))
+		return nil
+	}
+	return v
+}
+
+func (p *parsedSettings) boolean(name string, raw json.RawMessage) *bool {
+	return decodeValue[bool](p, name, "a boolean", raw)
+}
+
+func (p *parsedSettings) text(name string, raw json.RawMessage) *string {
+	return decodeValue[string](p, name, "a string", raw)
+}
+
+// oneOf is text restricted to values.
+func (p *parsedSettings) oneOf(name string, raw json.RawMessage, values ...string) *string {
+	v := p.text(name, raw)
+	if v != nil && !slices.Contains(values, *v) {
+		p.problems = append(p.problems, fmt.Sprintf("%q does not support %q", name, *v))
+		return nil
+	}
+	return v
+}
+
+// linksInHover reads gopls's linksInHover, a boolean or "gopls".
+func (p *parsedSettings) linksInHover(name string, raw json.RawMessage) *bool {
+	if string(bytes.TrimSpace(raw)) == `"gopls"` {
+		on := true
+		return &on
+	}
+	return p.boolean(name, raw)
 }
 
 // object decodes raw as an object, reporting a problem for any other value.
@@ -241,6 +330,37 @@ func (base userSettings) overlay(over userSettings) userSettings {
 	}
 	if over.templateExtensions != nil {
 		out.templateExtensions = over.templateExtensions
+	}
+	if over.features != nil {
+		// A payload of nulls leaves the features unset.
+		if merged := base.editorFeatures().overlay(over.editorFeatures()); !reflect.ValueOf(merged).IsZero() {
+			out.features = &merged
+		}
+	}
+	return out
+}
+
+// editorFeatures returns base's feature settings, all unset if it has none.
+func (base userSettings) editorFeatures() featureSettings {
+	if base.features == nil {
+		return featureSettings{}
+	}
+	return *base.features
+}
+
+// overlay returns base with over's settings applied.
+func (base featureSettings) overlay(over featureSettings) featureSettings {
+	out := featureSettings{
+		hoverKind:       cmp.Or(over.hoverKind, base.hoverKind),
+		linkTarget:      cmp.Or(over.linkTarget, base.linkTarget),
+		linksInHover:    cmp.Or(over.linksInHover, base.linksInHover),
+		usePlaceholders: cmp.Or(over.usePlaceholders, base.usePlaceholders),
+		postfix:         cmp.Or(over.postfix, base.postfix),
+		staticcheck:     cmp.Or(over.staticcheck, base.staticcheck),
+		analyses:        base.analyses,
+	}
+	if over.analyses != nil {
+		out.analyses = mergeMaps(base.analyses, over.analyses)
 	}
 	return out
 }

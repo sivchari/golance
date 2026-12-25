@@ -92,7 +92,8 @@ func isTrue(b *bool) bool { return b != nil && *b }
 // completionClientOf returns the recorded client capabilities. A server that
 // has not been initialized serves the plainest client there is.
 func (s *Server) completionClientOf() completionClient {
-	if c := s.completionClient.Load(); c != nil {
+	// The primary session holds what the client said of itself.
+	if c := s.primary().completionClient.Load(); c != nil {
 		return *c
 	}
 	return completionClient{}
@@ -103,7 +104,7 @@ func (s *Server) completionClientOf() completionClient {
 // snippets on by default, as in gopls.
 func (s *Server) completionSnippetOptions() langfeat.CompletionOptions {
 	opts := langfeat.CompletionOptions{Snippets: s.completionClientOf().snippets, Postfix: true}
-	if prefs := s.completionPrefs.Load(); prefs != nil {
+	if prefs := s.primary().completionPrefs.Load(); prefs != nil {
 		opts.Placeholders = isTrue(prefs.usePlaceholders)
 		opts.Postfix = prefs.postfix == nil || *prefs.postfix
 	}

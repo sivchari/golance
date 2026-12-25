@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -503,7 +504,7 @@ func TestParseSettings(t *testing.T) {
 		{name: "nested empty", raw: `{"gopls":[]}`, present: true},
 		{name: "hierarchical key", raw: `{"build.buildFlags":["-tags=a"]}`, present: true, flags: []string{"-tags=a"}},
 		{name: "lua empty tables as values", raw: `{"buildFlags":{},"env":[],"hints":[]}`, present: true, flags: []string{}, env: "map[]", hints: "map[]"},
-		{name: "unknown keys", raw: `{"gofumpt":true,"staticcheck":true}`, ignored: []string{"gofumpt", "staticcheck"}},
+		{name: "unknown keys", raw: `{"gofumpt":true,"semanticTokens":true}`, ignored: []string{"gofumpt", "semanticTokens"}},
 		{name: "not an object", raw: `"x"`, problems: 1},
 		{name: "not JSON", raw: `{not`, problems: 1},
 		{name: "section not an object", raw: `{"gopls":3}`, present: true, problems: 1},
@@ -649,5 +650,47 @@ func TestRunGoTests_UsesBuildFlagsAndEnv(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}
+	}
+}
+
+func TestParseSettings_EditorFeatures(t *testing.T) {
+	yes, no := true, false
+	str := func(s string) *string { return &s }
+	tests := []struct {
+		name, raw string
+		want      userSettings
+		problems  int
+	}{
+		{name: "hover", raw: `{"gopls":{"hoverKind":"SingleLine","linkTarget":"","linksInHover":false}}`,
+			want: userSettings{features: &featureSettings{hoverKind: str("SingleLine"), linkTarget: str(""), linksInHover: &no}}},
+		{name: "links of gopls's own", raw: `{"ui.documentation.linksInHover":"gopls"}`, want: userSettings{features: &featureSettings{linksInHover: &yes}}},
+		{name: "completion", raw: `{"usePlaceholders":true,"experimentalPostfixCompletions":false}`,
+			want: userSettings{features: &featureSettings{usePlaceholders: &yes, postfix: &no}}},
+		{name: "analyzers", raw: `{"staticcheck":true,"analyses":{"printf":false}}`,
+			want: userSettings{features: &featureSettings{staticcheck: &yes, analyses: map[string]bool{"printf": false}}}},
+		{name: "null is unset", raw: `{"hoverKind":null,"staticcheck":null}`},
+		{name: "malformed", raw: `{"hoverKind":"Structured","usePlaceholders":"yes","linksInHover":1,"linkTarget":true}`, problems: 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := parseSettings(protocol.LSPAny(tt.raw))
+			if !reflect.DeepEqual(got.settings, tt.want) {
+				t.Errorf("settings = %+v, want %+v", got.settings, tt.want)
+			}
+			if len(got.problems) != tt.problems || len(got.ignored) != 0 {
+				t.Errorf("problems = %v, ignored = %v, want %d problems and nothing ignored", got.problems, got.ignored, tt.problems)
+			}
+		})
+	}
+}
+
+// The later layer wins, setting by setting; "analyses" is merged by name.
+func TestUserSettings_OverlayEditorFeatures(t *testing.T) {
+	yes, no := true, false
+	base := userSettings{features: &featureSettings{usePlaceholders: &yes, staticcheck: &yes, analyses: map[string]bool{"printf": false, "shadow": true}}}
+	got := base.overlay(userSettings{features: &featureSettings{staticcheck: &no, analyses: map[string]bool{"shadow": false}}})
+	want := userSettings{features: &featureSettings{usePlaceholders: &yes, staticcheck: &no, analyses: map[string]bool{"printf": false, "shadow": false}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("overlay = %+v, want %+v", got, want)
 	}
 }
