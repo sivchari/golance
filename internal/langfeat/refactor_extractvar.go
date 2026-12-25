@@ -72,6 +72,9 @@ func (c *actionContext) planExtractVariable(path []ast.Node) (extractVarPlan, bo
 		return extractVarPlan{}, false
 	}
 	tv := c.info.Types[expr]
+	if c.movesIota(path) {
+		return extractVarPlan{}, false
+	}
 	plan := extractVarPlan{expr: expr, constant: tv.Value != nil, results: 1}
 	if tuple, ok := tv.Type.(*types.Tuple); ok {
 		plan.results = tuple.Len()
@@ -90,6 +93,50 @@ func (c *actionContext) planExtractVariable(path []ast.Node) (extractVarPlan, bo
 		return extractVarPlan{}, false
 	}
 	return plan, true
+}
+
+// movesIota reports whether naming the expression at path[0] elsewhere would
+// change what iota means in it. iota counts the lines of its declaration and
+// a new one starts over, so only the first line keeps its value, and only if
+// the line below does not repeat the expression.
+func (c *actionContext) movesIota(path []ast.Node) bool {
+	expr, ok := path[0].(ast.Expr)
+	if !ok || !c.usesIota(expr) {
+		return false
+	}
+	for i := range len(path) - 1 {
+		spec, isValue := path[i].(*ast.ValueSpec)
+		decl, inDecl := path[i+1].(*ast.GenDecl)
+		if !isValue || !inDecl {
+			continue
+		}
+		if decl.Specs[0] != ast.Spec(spec) {
+			return true
+		}
+		if len(decl.Specs) == 1 {
+			return false
+		}
+		next, ok := decl.Specs[1].(*ast.ValueSpec)
+		return !ok || len(next.Values) == 0
+	}
+	return true
+}
+
+// usesIota reports whether e reads the iota of a declaration around it.
+func (c *actionContext) usesIota(e ast.Expr) bool {
+	universe := types.Universe.Lookup("iota")
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.GenDecl:
+			// A constant declaration inside e moves along with it.
+			return n.Tok != token.CONST
+		case *ast.Ident:
+			found = found || c.info.Uses[n] == universe
+		}
+		return !found
+	})
+	return found
 }
 
 // instantiatedByUse reports whether e names a generic function whose type

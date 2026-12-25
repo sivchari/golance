@@ -11,6 +11,43 @@ func program(src string) map[string]string {
 	return map[string]string{"p/p.go": "package main\n\nimport \"fmt\"\n\n" + src}
 }
 
+// iota counts the lines of its declaration, so it cannot move off any but the
+// first, nor off one the following lines repeat.
+func TestRefactorings_ExtractIota(t *testing.T) {
+	consts := func(specs string) map[string]string {
+		return program("func main() {\n\tconst (\n" + specs + "\t)\n\tfmt.Println(a, b)\n}\n")
+	}
+	runActionCases(t, []actionCase{
+		{
+			name: "a later line",
+			kind: langfeat.KindExtractConstant, absent: true,
+			files: consts("\t\ta = iota\n\t\tb = ⟪iota * 2⟫\n"),
+		},
+		{
+			name: "the first line, repeated by the next",
+			kind: langfeat.KindExtractConstant, absent: true,
+			files: consts("\t\ta = ⟪iota * 2⟫\n\t\tb\n"),
+		},
+		{
+			name: "as a function body",
+			kind: langfeat.KindExtractFunction, absent: true,
+			files: consts("\t\ta = iota\n\t\tb = ⟪iota * 2⟫\n"),
+		},
+		{
+			name: "the first line, not repeated", run: true,
+			kind:     langfeat.KindExtractConstant,
+			files:    consts("\t\ta = ⟪iota + 1⟫\n\t\tb = 5\n"),
+			contains: map[string][]string{"p/p.go": {"const newConst = iota + 1\n", "a = newConst"}},
+		},
+		{
+			name: "a declaration of its own", run: true,
+			kind:     langfeat.KindExtractVariable,
+			files:    program("func main() {\n\ta := ⟪func() int {\n\t\tconst b = iota + 1\n\t\treturn b\n\t}()⟫\n\tfmt.Println(a)\n}\n"),
+			contains: map[string][]string{"p/p.go": {"newVar := func() int {"}},
+		},
+	})
+}
+
 func TestRefactorings_ExtractVariable(t *testing.T) {
 	runActionCases(t, []actionCase{
 		{
