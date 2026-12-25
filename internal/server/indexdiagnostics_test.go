@@ -3,10 +3,12 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -425,5 +427,60 @@ func TestIndexDiagnostics_ImportWithoutPackageClause(t *testing.T) {
 			w.changedOnDisk(t, "one/one.go", one)
 			w.waitShown(t, "use/use.go", "cannot use")
 		})
+	}
+}
+
+// A file's type error and an analyzer's finding in it are published by
+// different runs, and for a closed file by the index or the package's check:
+// none of them takes the type error away, and the finding is there while the
+// file is open.
+func TestIndexDiagnostics_FindingAndTypeErrorAcrossCloseAndOpen(t *testing.T) {
+	const (
+		typed, found = "cannot use", "unreachable code"
+		b            = "package p\n\nfunc B() {}\n"
+	)
+	w := newIndexedWorkspace(t, map[string]string{
+		"p/a.go": "package p\n\nvar Wrong int = \"s\"\n\nfunc F() int {\n\treturn 1\n\tprintln()\n\treturn 2\n}\n",
+		"p/b.go": b,
+	})
+	w.s.analyzers.quiet = 20 * time.Millisecond
+	w.s.revalidateIndex(context.Background(), w.root)
+	w.waitShown(t, "p/a.go", typed)
+
+	settled := func() {
+		t.Helper()
+		w.s.bg.Wait()
+		w.s.workspace().engine.Wait()
+		waitFor(t, "the analyzers to finish", w.s.analyzers.idle)
+	}
+	shows := func(when string, wantFinding bool) {
+		t.Helper()
+		settled()
+		waitFor(t, fmt.Sprintf("p/a.go, %s, to show the type error and the finding: %t", when, wantFinding), func() bool {
+			messages, _ := w.last(t, "p/a.go")
+			return containsMessage(messages, typed) && containsMessage(messages, found) == wantFinding
+		})
+	}
+
+	openFromDisk(t, w.s, w.paths["p/b.go"])
+	openFromDisk(t, w.s, w.paths["p/a.go"])
+	w.waitShown(t, "p/a.go", found)
+	shows("open", true)
+
+	w.close(t, "p/a.go")
+	shows("closed", false)
+
+	// The open package's check speaks for the closed file again.
+	w.edit(t, "p/b.go", 2, b+"\nfunc C() {}\n")
+	shows("closed, its package checked again", false)
+
+	openFromDisk(t, w.s, w.paths["p/a.go"])
+	w.waitShown(t, "p/a.go", found)
+	shows("open again", true)
+
+	for i, messages := range w.out.publications(t)[w.paths["p/a.go"]] {
+		if !containsMessage(messages, typed) {
+			t.Errorf("publication %d of p/a.go is %q, without the type error", i, messages)
+		}
 	}
 }
