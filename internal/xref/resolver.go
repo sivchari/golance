@@ -257,11 +257,9 @@ func New(db *store.DB, cas *store.CAS, snap *graph.Snapshot, relative bool, opts
 // os.ReadFile plus decode a cache hit then goes on to skip.
 func (r *Resolver) unitBlob(ctx context.Context, pkgHash uint64) (store.UnitBlob, error) {
 	pin, pinned := ctx.Value(exportCachePinKey{}).(exportCachePin)
-	if pinned {
-		if key, ok := pin.blobKeys.Load(pkgHash); ok && ctx.Err() == nil {
-			if u, ok := r.units.get(key.(uint64)); ok {
-				return u, nil
-			}
+	if pinned && ctx.Err() == nil {
+		if u, ok := r.pinnedBlob(pin, pkgHash); ok {
+			return u, nil
 		}
 	}
 	ptr, err := r.db.GetUnit(ctx, pkgHash)
@@ -283,6 +281,17 @@ func (r *Resolver) unitBlob(ctx context.Context, pkgHash uint64) (store.UnitBlob
 	}
 	r.units.put(ptr.BlobKey, &u)
 	return u, nil
+}
+
+// pinnedBlob returns the blob pin's query already resolved pkgHash to, if it
+// is still cached.
+func (r *Resolver) pinnedBlob(pin exportCachePin, pkgHash uint64) (store.UnitBlob, bool) {
+	loaded, _ := pin.blobKeys.Load(pkgHash)
+	key, ok := loaded.(uint64)
+	if !ok {
+		return store.UnitBlob{}, false
+	}
+	return r.units.get(key)
 }
 
 // decodeUnitBlob fetches and decodes blobKey's blob straight from r.cas,

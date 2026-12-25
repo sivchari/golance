@@ -205,6 +205,28 @@ func answers(t *testing.T, ranked, file *check.CheckedPackage, path string) map[
 	return out
 }
 
+// compareAnswers asserts that got, from a file check of a file of size bytes,
+// says what want, from the whole check, does.
+func compareAnswers(t *testing.T, got, want map[string]string, size int) {
+	t.Helper()
+	completions, differs := 0, false
+	for key, answer := range got {
+		if strings.HasPrefix(key, "completion") {
+			completions++
+		}
+		// The first difference is enough to read.
+		if answer != want[key] && !differs {
+			differs = true
+			t.Errorf("%s from the file check:\n%s\nfrom the whole check:\n%s", key, answer, want[key])
+		}
+	}
+	// A few positions offer what a generic instance declares, which only the
+	// whole package ranks.
+	if completions < size*9/10 {
+		t.Errorf("completion answered from the file check at %d of %d positions", completions, size+1)
+	}
+}
+
 // TestFileCheck_AnswersAsTheWholeCheck asserts that hover, signature help,
 // completion, semantic tokens and inlay hints read the same from a check of
 // the edited file as from the check of its package, at every position.
@@ -254,22 +276,7 @@ func TestFileCheck_AnswersAsTheWholeCheck(t *testing.T) {
 			}
 			want := answers(t, whole, whole, path)
 
-			completions, differs := 0, false
-			for key, answer := range got {
-				if strings.HasPrefix(key, "completion") {
-					completions++
-				}
-				// The first difference is enough to read.
-				if answer != want[key] && !differs {
-					differs = true
-					t.Errorf("%s from the file check:\n%s\nfrom the whole check:\n%s", key, answer, want[key])
-				}
-			}
-			// A few positions offer what a generic instance declares, which
-			// only the whole package ranks.
-			if completions < len(text)*9/10 {
-				t.Errorf("completion answered from the file check at %d of %d positions", completions, len(text)+1)
-			}
+			compareAnswers(t, got, want, len(text))
 		})
 	}
 }

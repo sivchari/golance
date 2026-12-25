@@ -238,7 +238,7 @@ func TestEngine_Invalidate_CancelsOutdatedChecks(t *testing.T) {
 		e.Invalidate(root)
 		var ctx context.Context
 		ctx, cancel = context.WithCancel(context.Background())
-		defer cancel()
+		t.Cleanup(cancel)
 		last := i == keystrokes-1
 		for _, request := range []func() (*CheckedPackage, error){
 			func() (*CheckedPackage, error) { return e.GetFile(ctx, path) },

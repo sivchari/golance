@@ -66,13 +66,15 @@ func (e *Engine) publishEdited(ctx context.Context, key unitKey, pi pkgInfo, src
 	}
 	cp := fl.cp
 
-	result := &Result{PkgPath: pi.pkgPath, Dir: key.dir, Files: edited, BuiltAt: time.Now(), Subset: true}
-	for _, d := range Diagnostics(cp, e.reader) {
-		if slices.Contains(edited, d.File) {
-			result.Diags = append(result.Diags, d)
-		}
-	}
+	e.publishSubset(ctx, st, cp, e.subsetResult(pi.pkgPath, key.dir, cp, edited), unitSeen{published, invalGen, depSeq})
+}
 
+// unitSeen is what of a unit's dirState a subset of it was checked against.
+type unitSeen struct{ pubGen, invalGen, depSeq uint64 }
+
+// publishSubset publishes result, taken from cp, unless a newer edit or check
+// of the unit than seen has overtaken it.
+func (e *Engine) publishSubset(ctx context.Context, st *dirState, cp *CheckedPackage, result *Result, seen unitSeen) {
 	st.pubMu.Lock()
 	defer st.pubMu.Unlock()
 	if ctx.Err() != nil || e.outdated(cp) {
@@ -82,14 +84,25 @@ func (e *Engine) publishEdited(ctx context.Context, key unitKey, pi pkgInfo, src
 	// A unit's result published or a change recorded meanwhile speaks for
 	// these files. A superseded check that merely committed does not: its
 	// result is dropped, as the one of a content no longer open.
-	current := st.pubGen == published && st.invalGen == invalGen && st.depSeq == depSeq
+	current := seen == unitSeen{st.pubGen, st.invalGen, st.depSeq}
 	if current {
-		st.early = edited
+		st.early = result.Files
 	}
 	e.mu.Unlock()
 	if current {
 		e.opts.OnResult(result)
 	}
+}
+
+// subsetResult is what cp says about the files in edited alone.
+func (e *Engine) subsetResult(pkgPath, dir string, cp *CheckedPackage, edited []string) *Result {
+	result := &Result{PkgPath: pkgPath, Dir: dir, Files: edited, BuiltAt: time.Now(), Subset: true}
+	for _, d := range Diagnostics(cp, e.reader) {
+		if slices.Contains(edited, d.File) {
+			result.Diags = append(result.Diags, d)
+		}
+	}
+	return result
 }
 
 // editedFiles returns the files of src to publish ahead of their unit: those

@@ -64,7 +64,8 @@ func (c *actionContext) coveredStatements(path []ast.Node, start, end token.Pos)
 		return nil, false
 	}
 	sel := &selection{from: start, to: end, path: path[at:]}
-	return sel, sel.cover(list)
+	covered := sel.cover(list)
+	return sel, covered
 }
 
 // beforeUnopened returns where the first bracket of [start, end) closing one

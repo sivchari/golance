@@ -206,8 +206,14 @@ func (e *Engine) getFile(ctx context.Context, filePath string, usable func(reque
 	if !worthwhile {
 		return e.waitUnit(ctx, req.key, whole)
 	}
+	return e.firstCheck(ctx, &req, filePath, whole, finish)
+}
 
-	fl := e.joinFileCheck(req.key, req.pi, src, []string{filePath})
+// firstCheck returns whichever answers first: a file check of filePath, which
+// finish completes or turns down, or whole, the flight checking req's unit, if
+// there is one yet.
+func (e *Engine) firstCheck(ctx context.Context, req *request, filePath string, whole *flight, finish func(*CheckedPackage) (*CheckedPackage, bool)) (*CheckedPackage, error) {
+	fl := e.joinFileCheck(req.key, req.pi, req.src, []string{filePath})
 	defer e.leaveFileCheck(req.key, fl)
 	var wholeDone <-chan struct{}
 	if whole != nil {
@@ -229,7 +235,7 @@ func (e *Engine) getFile(ctx context.Context, filePath string, usable func(reque
 	}
 	e.mu.Lock()
 	if whole == nil {
-		whole = e.requestFlightLocked(req.key, src.hash)
+		whole = e.requestFlightLocked(req.key, req.src.hash)
 	}
 	e.mu.Unlock()
 	return e.waitUnit(ctx, req.key, whole)
