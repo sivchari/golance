@@ -151,7 +151,7 @@ func TestHandleDidSave_TestFileReindexesNewSymbol(t *testing.T) {
 			t.Fatalf("store.OpenCAS: %v", err)
 		}
 		relative := RelativeIndexPaths(dir)
-		if _, err := index.Build(context.Background(), snap, db, cas, &index.Options{RelativePaths: relative}); err != nil {
+		if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
 			t.Fatalf("index.Build: %v", err)
 		}
 
@@ -355,7 +355,7 @@ func Echo(name string) string {
 		t.Fatalf("store.OpenCAS: %v", err)
 	}
 	relative := RelativeIndexPaths(dir)
-	if _, err := index.Build(context.Background(), snap, db, cas, &index.Options{RelativePaths: relative}); err != nil {
+	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
 		t.Fatalf("index.Build: %v", err)
 	}
 
@@ -415,7 +415,7 @@ func Run(name string) string {
 		t.Fatalf("store.OpenCAS: %v", err)
 	}
 	relative := RelativeIndexPaths(dir)
-	if _, err := index.Build(context.Background(), snap, db, cas, &index.Options{RelativePaths: relative}); err != nil {
+	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
 		t.Fatalf("index.Build: %v", err)
 	}
 
@@ -798,7 +798,7 @@ func TestHandleDidOpen_SelfHealsMissingFacts(t *testing.T) {
 			t.Fatalf("store.Open: %v", err)
 		}
 		relative := RelativeIndexPaths(dir)
-		if _, err := index.Build(context.Background(), snapBeforeB, db, cas, &index.Options{RelativePaths: relative}); err != nil {
+		if _, err := index.Build(context.Background(), snapBeforeB, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
 			t.Fatalf("index.Build: %v", err)
 		}
 		if err := db.Close(); err != nil {
@@ -901,7 +901,7 @@ func TestHandleDidOpen_NoSelfHealWhenFresh(t *testing.T) {
 			t.Fatalf("store.OpenCAS: %v", err)
 		}
 		relative := RelativeIndexPaths(dir)
-		if _, err := index.Build(context.Background(), snap, db, cas, &index.Options{RelativePaths: relative}); err != nil {
+		if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
 			t.Fatalf("index.Build: %v", err)
 		}
 

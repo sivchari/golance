@@ -127,8 +127,18 @@ func TestDefaultSettings_GoplsParity(t *testing.T) {
 			goplsStaticcheck = append(goplsStaticcheck, a.Name)
 		}
 	}
+	// An analyzer this gopls does not have has no default to compare with;
+	// TestDefaultSettings_ExplicitDefaultSet still holds golance's own.
+	known := make(map[string]bool, len(api.Analyzers))
+	for _, a := range api.Analyzers {
+		known[a.Name] = true
+	}
 	var golance, golanceStaticcheck []string
 	for _, a := range Enabled(nil) {
+		if !known[a.Name()] {
+			t.Logf("not compared, this gopls has no such analyzer: %s", a.Name())
+			continue
+		}
 		golance = append(golance, a.Name())
 	}
 	for _, a := range Analyzers() {

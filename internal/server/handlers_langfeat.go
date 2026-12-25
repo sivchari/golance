@@ -215,7 +215,11 @@ func (s *Server) hover(ctx context.Context, p *protocol.HoverParams) (hover *pro
 		return nil, false
 	}
 	find := s.declarationFinder(ctx)
-	info, err := langfeat.Hover(cf.cp, cf.path, cf.offset, langfeat.WithDeclarations(find))
+	opts := []langfeat.HoverOption{langfeat.WithDeclarations(find)}
+	if ws := s.workspace(); ws != nil {
+		opts = append(opts, langfeat.WithArch(ws.snap.BuildContext().GOARCH))
+	}
+	info, err := langfeat.Hover(cf.cp, cf.path, cf.offset, opts...)
 	if err != nil {
 		s.logger.Printf("server: hover %s: %v", cf.path, err)
 		return nil, false

@@ -18,7 +18,7 @@ func (a *Analysis) confined(packages []string) bool {
 		return false
 	}
 	for _, path := range packages {
-		p := a.ws.packages[path]
+		p := a.ws.pkg(path)
 		if p == nil {
 			return false
 		}

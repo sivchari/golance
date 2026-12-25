@@ -142,6 +142,9 @@ type Analysis struct {
 	// member reports whether a method or field name changes, which method
 	// sets, and so interfaces, depend on.
 	member bool
+	// quietly is set for a quiet rename, fresh if no dependent spells its
+	// new name, and certain once nothing is left for Verify to check.
+	quietly, fresh, certain bool
 	// roots are the packages declaring what the seeds name.
 	roots []string
 	// elsewhere, if set, is what the packages not type-checked say of the
@@ -201,7 +204,7 @@ func checkName(old, next string) error {
 
 // identifier returns the package of seed's file and the name at seed.
 func (a *Analysis) identifier(seed Position) (*dirPackage, string, error) {
-	p := a.ws.byDir[filepath.Dir(seed.File)]
+	p := a.ws.packageIn(filepath.Dir(seed.File))
 	if p == nil {
 		return nil, "", refusef("cannot rename in %s: it is not a package of the workspace", filepath.Dir(seed.File))
 	}
@@ -269,7 +272,7 @@ func (a *Analysis) selectScope(ctx context.Context, seeds []Position, seedPackag
 	for _, s := range seeds {
 		files = append(files, s.File)
 	}
-	sel := selection{only: true, names: names, files: files}
+	sel := selection{only: true, names: names, files: files, whole: map[string]bool{}}
 	prog, err := load(ctx, a.src, a.ws, seedPackages, sel)
 	if err != nil {
 		return err
@@ -282,12 +285,15 @@ func (a *Analysis) selectScope(ctx context.Context, seeds []Position, seedPackag
 	a.roots = slices.Compact(slices.Sorted(slices.Values(found.packages)))
 	switch {
 	case found.member && a.confined(a.roots):
-		a.sel = selection{only: true, names: names}
+		a.sel = selection{only: true, names: names, whole: map[string]bool{}}
 		a.paths = make(map[string]bool)
 		for _, root := range a.roots {
 			a.paths[root] = true
 		}
 		maps.Copy(a.paths, seedPackages)
+	case found.member && found.narrowable() && a.quiet(a.roots, found.field):
+		a.quietly = true
+		a.readQuietly()
 	case found.member:
 		a.checkDependents()
 	case found.shared && !found.testOnly:
@@ -306,6 +312,7 @@ func (a *Analysis) selectScope(ctx context.Context, seeds []Position, seedPackag
 // type-checked.
 func (a *Analysis) checkDependents() {
 	a.elsewhere = nil
+	a.quietly, a.fresh = false, false
 	a.sel = selection{all: true, names: []string{a.old, a.next}}
 	a.paths = maps.Clone(a.seedPackages)
 	for _, root := range a.roots {
@@ -341,12 +348,11 @@ func (a *Analysis) readImporters() {
 // selectionFor returns the units a rename of the unshared object found
 // examines, files being those holding the seeds.
 func selectionFor(found scope, names, files []string) selection {
-	switch {
-	case found.local:
-		return selection{only: true, names: names, files: files}
-	default:
-		return selection{only: true, names: names}
+	out := selection{only: true, names: names, whole: map[string]bool{}}
+	if found.local {
+		out.files = files
 	}
+	return out
 }
 
 // scopeOf combines the scopes of every resolution of the seeds in prog.
@@ -356,7 +362,7 @@ func (a *Analysis) scopeOf(prog *program, seeds []Position) (scope, error) {
 	if len(refs) == 0 {
 		return scope{}, ErrNoIdentifier
 	}
-	out := scope{local: true, testOnly: true}
+	out := scope{local: true, testOnly: true, method: true, field: true}
 	for i := range refs {
 		found, err := a.classify(x, &refs[i])
 		if err != nil {
@@ -371,6 +377,8 @@ func (a *Analysis) scopeOf(prog *program, seeds []Position) (scope, error) {
 		out.member = out.member || found.member
 		out.local = out.local && found.local
 		out.testOnly = out.testOnly && found.testOnly
+		out.method = out.method && found.method
+		out.field = out.field && found.field
 	}
 	return out, nil
 }
@@ -383,7 +391,13 @@ type scope struct {
 	// package can name it, though the package's own path may declare
 	// another of the same name.
 	testOnly bool
+	// method reports whether the object is a method of a concrete type, and
+	// field whether it is a struct field that no type names.
+	method, field bool
 }
+
+// narrowable reports whether the member is one a quiet rename can be of.
+func (s scope) narrowable() bool { return s.method || s.field }
 
 func (a *Analysis) classify(x *index, r *ref) (scope, error) {
 	own := func() scope { return scope{packages: []string{r.unit.pkg.path}} }
@@ -423,6 +437,8 @@ func (a *Analysis) classifyDeclared(x *index, obj types.Object) (scope, error) {
 	case *types.Func:
 		if o.Signature().Recv() != nil {
 			s.member = true
+			_, abstract := interfaceMethod(o)
+			s.method = !abstract
 			return s, nil
 		}
 		if err := checkFunc(o, a.old, a.next); err != nil {
@@ -430,7 +446,7 @@ func (a *Analysis) classifyDeclared(x *index, obj types.Object) (scope, error) {
 		}
 	case *types.Var:
 		if o.IsField() {
-			s.member = true
+			s.member, s.field = true, !o.Embedded()
 			if o.Embedded() {
 				typePackage, err := a.embeddedTypePackage(x, o)
 				if err != nil {
@@ -465,7 +481,7 @@ func (a *Analysis) embeddedTypePackage(x *index, field *types.Var) (string, erro
 // declaringPackage returns the workspace package declaring obj.
 func (a *Analysis) declaringPackage(x *index, obj types.Object) (string, error) {
 	path := strings.TrimSuffix(obj.Pkg().Path(), "_test")
-	if a.ws.packages[path] != nil {
+	if a.ws.owns(path) {
 		return path, nil
 	}
 	if x.p.own[obj.Pkg()] {
@@ -482,17 +498,22 @@ func outside(path string) string {
 	return "a dependency"
 }
 
+// The names of the functions the runtime calls.
+const (
+	initName = "init"
+	mainName = "main"
+)
+
 // checkFunc refuses to rename the function fn from old to next if either name
 // makes the runtime call it. next is empty if not yet known.
 func checkFunc(fn *types.Func, old, next string) error {
-	const mainName = "main"
 	main := fn.Pkg() != nil && fn.Pkg().Name() == mainName
 	switch {
-	case old == "init":
+	case old == initName:
 		return refusef("cannot rename func init")
 	case old == mainName && main:
 		return refusef("cannot rename func main of a command")
-	case next == "init":
+	case next == initName:
 		return refusef("renaming %s to init would run it at program start instead of where it is called", old)
 	case next == mainName && main:
 		return refusef("renaming %s to main would make it the command's entry point", old)
@@ -543,6 +564,7 @@ func (a *Analysis) widen(ctx context.Context, seeds []Position) error {
 		if !a.sel.all {
 			a.sel = selection{all: true, names: a.sel.names}
 		}
+		a.quietly, a.fresh = false, false
 	}
 }
 
@@ -599,7 +621,8 @@ func (a *Analysis) targets(x *index, seeds []Position) (targets, error) {
 	if len(refs) == 0 {
 		return targets{}, ErrNoIdentifier
 	}
-	l, err := x.links(a.old, a.member)
+	// A quiet rename has no requirement to follow.
+	l, err := x.links(a.old, a.member && !a.quietly)
 	if err != nil {
 		return targets{}, err
 	}
@@ -643,7 +666,7 @@ func (c *follower) follow(k objectKey, via *constraint) error {
 	}
 	if !k.source() {
 		path := k.pkg
-		if c.a.ws.packages[path] != nil {
+		if c.a.ws.owns(path) {
 			c.missing[path] = true
 			return nil
 		}
@@ -682,7 +705,7 @@ func (c *follower) required(via *constraint) error {
 	pkg := via.required.Pkg()
 	switch {
 	case pkg == nil:
-	case c.a.ws.packages[strings.TrimSuffix(pkg.Path(), "_test")] != nil:
+	case c.a.ws.owns(strings.TrimSuffix(pkg.Path(), "_test")):
 		message += fmt.Sprintf(" (rename %s.%s.%s if you intend to change both)", pkg.Path(), name, via.required.Name())
 	default:
 		message += fmt.Sprintf(" (declared in %s, %s)", pkg.Path(), outside(pkg.Path()))
@@ -820,6 +843,7 @@ func (a *Analysis) collect(keys map[objectKey]bool) error {
 		}
 	}
 	a.addElsewhere(found)
+	a.certain = a.fresh && a.unclashed(found)
 	for file, offsets := range found.edits {
 		for _, offset := range slices.Sorted(maps.Keys(offsets)) {
 			a.Edits[file] = append(a.Edits[file], Edit{Start: offset, End: offset + len(a.old), NewText: a.next})
@@ -834,7 +858,7 @@ func (a *Analysis) addElsewhere(found *renamed) {
 		return
 	}
 	for file, offsets := range a.elsewhere.refs {
-		if p := a.ws.byDir[filepath.Dir(file)]; p != nil && a.paths[p.path] {
+		if a.paths[a.ws.dirs[filepath.Dir(file)]] {
 			continue // checked, so its references are found already
 		}
 		for _, offset := range offsets {
@@ -874,7 +898,7 @@ func (a *Analysis) checkOutsideGo(found *renamed) error {
 	if err := a.checkPulled(found); err != nil {
 		return err
 	}
-	linkname := regexp.MustCompile(`(?m)^//go:linkname\s.*\b` + regexp.QuoteMeta(a.old) + `\b`)
+	linkname := linknameOf(a.old)
 	for _, u := range a.prog.units {
 		for _, f := range u.files {
 			// Looking for the directive first is far cheaper than the
@@ -910,12 +934,17 @@ func exportsToC(doc *ast.CommentGroup) bool {
 	return doc != nil && slices.ContainsFunc(doc.List, func(c *ast.Comment) bool { return strings.HasPrefix(c.Text, "//export ") })
 }
 
+// linknameOf matches a //go:linkname directive naming name.
+func linknameOf(name string) *regexp.Regexp {
+	return regexp.MustCompile(`(?m)^//go:linkname\s.*\b` + regexp.QuoteMeta(name) + `\b`)
+}
+
 // checkAssembly refuses to rename what an assembly file of its package names:
 // a symbol, or a macro of the go_asm.h generated for the package.
 func (a *Analysis) checkAssembly(found *renamed) error {
 	names := make(map[string][]string) // by directory
 	for _, p := range found.targets {
-		names[filepath.Dir(p.File)] = []string{"·" + regexp.QuoteMeta(a.old)}
+		names[filepath.Dir(p.File)] = []string{asmSymbol(a.old)}
 	}
 	for i := range found.uses {
 		r := &found.uses[i]
@@ -923,26 +952,42 @@ func (a *Analysis) checkAssembly(found *renamed) error {
 			names[dir] = append(names[dir], asmMacros(r.declares)...)
 		}
 	}
+	file, err := assemblyNaming(a.src, names)
+	if err != nil {
+		return err
+	}
+	if file != "" {
+		return refusef("cannot rename %s: %s refers to it by name", a.old, filepath.Base(file))
+	}
+	return nil
+}
+
+// asmSymbol is the pattern of a symbol of its package in assembly.
+func asmSymbol(name string) string { return "·" + regexp.QuoteMeta(name) }
+
+// assemblyNaming returns an assembly file of one of the directories that
+// matches a pattern given for it, or "".
+func assemblyNaming(src *Source, names map[string][]string) (string, error) {
 	for _, dir := range slices.Sorted(maps.Keys(names)) {
 		files, err := filepath.Glob(filepath.Join(dir, "*.s"))
 		if err != nil {
-			return fmt.Errorf("rename: assembly files of %s: %w", dir, err)
+			return "", fmt.Errorf("rename: assembly files of %s: %w", dir, err)
 		}
 		if len(files) == 0 {
 			continue
 		}
 		pattern := regexp.MustCompile(`(?:` + strings.Join(names[dir], "|") + `)\b`)
 		for _, file := range files {
-			data, err := a.src.ReadFile(file)
+			data, err := src.ReadFile(file)
 			if err != nil {
-				return fmt.Errorf("rename: read %s: %w", file, err)
+				return "", fmt.Errorf("rename: read %s: %w", file, err)
 			}
 			if pattern.Match(data) {
-				return refusef("cannot rename %s: %s refers to it by name", a.old, filepath.Base(file))
+				return file, nil
 			}
 		}
 	}
-	return nil
+	return "", nil
 }
 
 // asmMacros returns patterns of the go_asm.h macros whose names contain obj's:
@@ -989,20 +1034,58 @@ func asmMacros(obj types.Object) []string {
 // in the workspace reaches by its full name, whether or not the package
 // holding it is one the rename reads otherwise.
 func (a *Analysis) checkPulled(found *renamed) error {
-	declaring := make(map[string]bool)
-	for _, path := range found.declaredIn {
-		declaring[regexp.QuoteMeta(path)] = true
-	}
-	if len(declaring) == 0 {
-		return nil
-	}
-	pulled := regexp.MustCompile(`(?m)^//go:linkname\s+\S+\s+(?:` + strings.Join(sortedKeys(declaring), "|") + `)\.(?:\S*\.)?` + regexp.QuoteMeta(a.old) + `\b`)
-	for _, path := range sortedKeys(a.ws.packages) {
-		for _, f := range a.ws.packages[path].files {
-			if bytes.Contains(f.data, []byte("//go:linkname")) && pulled.Match(f.data) {
-				return refusef("cannot rename %s: %s refers to it in a //go:linkname directive", a.old, filepath.Base(f.path))
-			}
+	var declaring []string
+	for i := range found.uses {
+		r := &found.uses[i]
+		if path, ok := found.declaredIn[r.key]; ok && pullable(r.declares) {
+			declaring = append(declaring, path)
 		}
 	}
+	file, err := linkPulling(a.ws, declaring, a.old)
+	if err != nil {
+		return err
+	}
+	if file != "" {
+		return refusef("cannot rename %s: %s refers to it in a //go:linkname directive", a.old, filepath.Base(file))
+	}
 	return nil
+}
+
+// linkPulling returns a file of the workspace with a //go:linkname directive
+// reaching name in one of the packages declaring, or "".
+func linkPulling(ws *workspace, declaring []string, name string) (string, error) {
+	if len(declaring) == 0 {
+		return "", nil
+	}
+	paths := make([]string, len(declaring))
+	for i, path := range declaring {
+		paths[i] = regexp.QuoteMeta(path)
+	}
+	slices.Sort(paths)
+	// A method is reached as path.T.name or path.(*T).name.
+	pulled := regexp.MustCompile(`(?m)^//go:linkname\s+\S+\s+(?:` + strings.Join(slices.Compact(paths), "|") + `)\.(?:\S*[.*])?` + regexp.QuoteMeta(name) + `\b`)
+	for _, path := range ws.linknamed() {
+		data, err := ws.src.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("rename: read %s: %w", path, err)
+		}
+		if pulled.Match(data) {
+			return path, nil
+		}
+	}
+	return "", nil
+}
+
+// pullable reports whether obj is, or names the methods of, a symbol
+// //go:linkname can reach: a function, or a package-level variable or type.
+func pullable(obj types.Object) bool {
+	switch o := obj.(type) {
+	case *types.Func:
+		return true
+	case *types.Var:
+		return !o.IsField() && o.Parent() == o.Pkg().Scope()
+	case *types.TypeName:
+		return o.Parent() == o.Pkg().Scope()
+	}
+	return false
 }

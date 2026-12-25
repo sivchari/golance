@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -37,6 +38,11 @@ func newBuildConfig(buildFlags, env []string, loadedAt time.Time) *buildConfig {
 		ctx.CgoEnabled = false
 	case "1":
 		ctx.CgoEnabled = true
+	default:
+		// The go command's rule: a cross build has no cgo unless asked for.
+		if ctx.GOOS != runtime.GOOS || ctx.GOARCH != runtime.GOARCH {
+			ctx.CgoEnabled = false
+		}
 	}
 	flags := append(strings.Fields(envLookup(env, "GOFLAGS")), buildFlags...)
 	ctx.BuildTags = tagsFromFlags(flags)

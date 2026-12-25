@@ -96,7 +96,7 @@ func (f coldFixture) open(t *testing.T) {
 	}
 	snap := f.s.workspace().snap
 	relative := RelativeIndexPaths(f.root)
-	if _, err := index.Build(context.Background(), snap, db, cas, &index.Options{RelativePaths: relative}); err != nil {
+	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
 		t.Fatalf("index.Build: %v", err)
 	}
 	f.s.installWarmIndex(&indexState{db: db, cas: cas, resolver: xref.New(db, cas, snap, relative)})

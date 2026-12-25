@@ -87,8 +87,8 @@ type selection struct {
 	files []string
 	// whole, if set, are the only packages whose every function body is
 	// checked: elsewhere the bodies mentioning neither name are left out. It
-	// is set only for an object that is no member, which such a body can
-	// neither refer to nor rely on.
+	// is set only for an object such a body can neither refer to nor rely on:
+	// one that is no member, or a member confined to its package.
 	whole map[string]bool
 }
 
@@ -139,7 +139,7 @@ func load(ctx context.Context, src *Source, ws *workspace, paths map[string]bool
 		own: make(map[*types.Package]bool),
 	}
 	for _, path := range sortedKeys(paths) {
-		p.addUnits(ws.packages[path], sel)
+		p.addUnits(ws.pkg(path), sel)
 	}
 	p.requireDeps()
 	key := p.key()
@@ -346,7 +346,9 @@ func (p *program) checkUnit(u *unit, position map[*unit]int, index int) {
 			imp.resolved[d.path] = d.types
 		}
 	}
-	if u.path != u.pkg.path && p.test[u.pkg.path] != nil {
+	// With no other package checked from source there is nothing to check
+	// again.
+	if u.path != u.pkg.path && p.test[u.pkg.path] != nil && len(p.paths) > 1 {
 		imp.under = u.pkg.path
 		imp.resolved[imp.under] = p.test[imp.under].types
 		imp.rebase = p.ws.closure(imp.under)
@@ -357,8 +359,18 @@ func (p *program) checkUnit(u *unit, position map[*unit]int, index int) {
 	if !u.bodies {
 		check = typecheck.CheckDeclarations
 	}
-	u.types, u.info, u.errs = check(p.fset, u.asts, u.path, imp)
+	u.types, u.info, u.errs = check(p.fset, u.asts, u.path, imp, p.goVersion(u.pkg.dir))
 	p.record(u.types)
+}
+
+// goVersion returns the option checking the package in dir with the Go
+// version its module declares.
+func (p *program) goVersion(dir string) typecheck.Option {
+	var version string
+	if p.src.GoVersion != nil {
+		version = typecheck.LangVersion(p.src.GoVersion(dir))
+	}
+	return typecheck.WithGoVersion(version)
 }
 
 func (p *program) record(pkg *types.Package) {
@@ -415,7 +427,7 @@ func (i *unitImporter) rebased(path string) (*types.Package, error) {
 		return nil, fmt.Errorf("rename: package %s is not checked", path)
 	}
 	i.copies[path] = nil
-	pkg, _, _ := typecheck.CheckDeclarations(i.p.fset, u.asts, path, i)
+	pkg, _, _ := typecheck.CheckDeclarations(i.p.fset, u.asts, path, i, i.p.goVersion(u.pkg.dir))
 	i.p.record(pkg)
 	i.copies[path] = pkg
 	return pkg, nil

@@ -116,6 +116,17 @@ func WithBuildContext(fingerprint string) Option {
 	return func(d *Driver) { d.buildContext = fingerprint }
 }
 
+// WithArch sizes types as on goarch rather than on the architecture this
+// binary was built for. An architecture go/types does not know changes
+// nothing.
+func WithArch(goarch string) Option {
+	return func(d *Driver) {
+		if sizes := types.SizesFor("gc", goarch); sizes != nil {
+			d.sizes = sizes
+		}
+	}
+}
+
 // WithFactWorkers sets how many dependencies' facts are computed at once. The
 // default is a quarter of the processors, so requests are never starved and
 // few packages' syntax and types are held at a time.
