@@ -154,3 +154,39 @@ func TestFilterAssembly(t *testing.T) {
 		t.Errorf("the initializer listing:\n%s", initializer)
 	}
 }
+
+// Documentation is rendered without test files, so nothing declared in one
+// is offered.
+func TestDocTargetAt_TestFiles(t *testing.T) {
+	const (
+		internalTest = "package p\n\nfunc helper() int { return Max }\n"
+		externalTest = "package p_test\n\nimport \"example.com/m/p\"\n\nfunc other() int { return p.Max }\n"
+	)
+	root := writeModule(t, map[string]string{"p/p.go": browsed, "p/p_test.go": internalTest, "p/x_test.go": externalTest})
+	engine := moduleEngine(t, root)
+	for _, tc := range []struct{ name, file, src, at, title string }{
+		{"a test helper stands for the package", "p_test.go", internalTest, "func help", "package p"},
+		{"a documented constant used by a test", "p_test.go", internalTest, "return Ma", "const Max"},
+		{"a constant used by an external test", "x_test.go", externalTest, "p.Ma", "const example.com/m/p.Max"},
+		{"an external test helper", "x_test.go", externalTest, "func oth", ""},
+		{"an external test package", "x_test.go", externalTest, "package p_te", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(root, "p", tc.file)
+			cp := checkModuleFile(t, engine, path)
+			got, err := langfeat.DocTargetAt(cp, path, strings.Index(tc.src, tc.at)+len(tc.at))
+			if tc.title == "" {
+				if err == nil {
+					t.Errorf("got %q, want no documentation", got.Title)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("DocTargetAt: %v", err)
+			}
+			if got.Title != tc.title {
+				t.Errorf("got %q, want %q", got.Title, tc.title)
+			}
+		})
+	}
+}

@@ -27,7 +27,8 @@ type DocTarget struct {
 
 // DocTargetAt returns what the position at offset in file refers to: the
 // package-level symbol named there, the imported package, else the
-// enclosing declaration or the file's package.
+// enclosing declaration or the file's package. It fails where there is
+// nothing to show: documentation is rendered without test files.
 func DocTargetAt(cp *check.CheckedPackage, file string, offset int) (DocTarget, error) {
 	f, tf, err := astFileByName(cp, file)
 	if err != nil {
@@ -40,37 +41,52 @@ func DocTargetAt(cp *check.CheckedPackage, file string, offset int) (DocTarget, 
 	pkg := cp.Package()
 	path := enclosingPath(f, pos, pos)
 	for i, n := range path {
+		var id *ast.Ident
 		switch n := n.(type) {
 		case *ast.ImportSpec:
 			if p, err := strconv.Unquote(n.Path.Value); err == nil {
 				return DocTarget{PkgPath: p, Title: "package " + p}, nil
 			}
 		case *ast.Ident:
-			info := cp.Info()
-			obj := info.Uses[n]
-			if obj == nil {
-				obj = info.Defs[n]
-			}
-			if name, ok := obj.(*types.PkgName); ok {
-				p := name.Imported().Path()
-				return DocTarget{PkgPath: p, Title: "package " + p}, nil
-			}
-			if t, ok := objectTarget(obj, pkg); ok {
-				return t, nil
-			}
+			id = n
 		case *ast.FuncDecl:
-			if t, ok := objectTarget(cp.Info().Defs[n.Name], pkg); ok {
-				return t, nil
-			}
+			id = n.Name
 		case *ast.ValueSpec, *ast.TypeSpec:
 			if _, ok := path[i+1].(*ast.GenDecl); ok {
-				if t, ok := objectTarget(cp.Info().Defs[specName(n)], pkg); ok {
-					return t, nil
-				}
+				id = specName(n)
 			}
 		}
+		if t, ok := identTarget(cp, id); ok {
+			return t, nil
+		}
+	}
+	// An external test package has no other files.
+	if isTestFile(file) && strings.HasSuffix(pkg.Name(), "_test") {
+		return DocTarget{}, fmt.Errorf("langfeat: %s has nothing to document", file)
 	}
 	return DocTarget{PkgPath: pkg.Path(), Title: "package " + pkg.Name()}, nil
+}
+
+func isTestFile(name string) bool { return strings.HasSuffix(name, "_test.go") }
+
+// identTarget returns the documentation of what id, which may be nil, names.
+func identTarget(cp *check.CheckedPackage, id *ast.Ident) (DocTarget, bool) {
+	if id == nil {
+		return DocTarget{}, false
+	}
+	info := cp.Info()
+	obj := info.Uses[id]
+	if obj == nil {
+		obj = info.Defs[id]
+	}
+	switch name, imported := obj.(*types.PkgName); {
+	case imported:
+		p := name.Imported().Path()
+		return DocTarget{PkgPath: p, Title: "package " + p}, true
+	case obj != nil && isTestFile(cp.FileSet().Position(obj.Pos()).Filename):
+		return DocTarget{}, false
+	}
+	return objectTarget(obj, cp.Package())
 }
 
 func specName(n ast.Node) *ast.Ident {
@@ -244,7 +260,7 @@ type AssemblyTarget struct {
 func AssemblyTargetAt(cp *check.CheckedPackage, file string, offset int) (AssemblyTarget, bool) {
 	none := AssemblyTarget{}
 	f, tf, err := astFileByName(cp, file)
-	if err != nil || strings.HasSuffix(file, "_test.go") {
+	if err != nil || isTestFile(file) {
 		return none, false
 	}
 	pos, err := posForOffset(tf, offset)
