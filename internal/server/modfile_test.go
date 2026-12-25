@@ -1,9 +1,12 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -165,5 +168,50 @@ func TestExecuteCommand_ModuleOutsideWorkspace(t *testing.T) {
 	// the refusal.
 	if !strings.Contains(string(raw), "outside the workspace root") {
 		t.Errorf("tidy outside the workspace %s = %s, want it refused", root, raw)
+	}
+}
+
+// What does not come from the type checker shows while a cold build holds the
+// type errors back, and stays once they are published.
+func TestModFile_DiagnosticsDuringAColdBuild(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	files := maps.Clone(untidyModule)
+	files["main.go"] += "\nvar _ int = \"real\"\n"
+	files["bad.tmpl"] = "{{ if }}x{{ end }}\n"
+	root := writeModule(t, files)
+
+	// The index build hangs until release exists, then fails.
+	release := filepath.Join(t.TempDir(), "release")
+	original := indexerCommand
+	t.Cleanup(func() { indexerCommand = original })
+	indexerCommand = func(ctx context.Context, _ string) *exec.Cmd {
+		return exec.CommandContext(ctx, "sh", "-c", `while [ ! -f "$0" ]; do sleep 0.05; done; exit 1`, release) //nolint:gosec // a fixed script; release is a test temp path
+	}
+
+	c := newSessionClient(t)
+	c.startFolders(root)
+	main, tmpl := filepath.Join(root, "main.go"), filepath.Join(root, "bad.tmpl")
+	const tidy = "example.com/dep is not in your go.mod file"
+	c.open(main)
+	c.openAs(tmpl, "gotmpl")
+	c.awaitDiagnostic(main, tidy)
+	c.awaitDiagnostic(tmpl, "missing value for if")
+	for _, messages := range c.history(main) {
+		for _, message := range messages {
+			if !strings.Contains(message, tidy) {
+				t.Errorf("main.go was published with %q before there was an index", message)
+			}
+		}
+	}
+
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatalf("release the indexer: %v", err)
+	}
+	c.awaitDiagnostic(main, `"real"`)
+	if messages, _ := c.published(main); !containsMessage(messages, tidy) {
+		t.Errorf("main.go lost its module diagnostic: %q", messages)
+	}
+	if messages, _ := c.published(tmpl); !containsMessage(messages, "missing value for if") {
+		t.Errorf("the template lost its diagnostic: %q", messages)
 	}
 }
