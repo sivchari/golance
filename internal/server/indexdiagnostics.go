@@ -33,6 +33,13 @@ type indexDiagnostics struct {
 	// unsaved holds, by package, the reports made from unsaved content of the
 	// packages nothing is open in, which stand in for the index's.
 	unsaved map[string]index.Report
+	// updating counts, by package, the reindexes under way that affect it, and
+	// pending those of them that have yet to check it. ended counts the
+	// reindexes over. See reindexProgress.
+	updating, pending map[string]int
+	ended             int
+	// onChecked, set by tests, is called once a reindex has checked a package.
+	onChecked func(pkgPath string)
 	// verified reports that the open index has been compared with the files on
 	// disk, before which what it records may describe content long gone.
 	verified atomic.Bool
@@ -152,7 +159,8 @@ func (s *Server) spawnIndexDiagnostics() {
 
 // publishIndexDiagnostics brings what the client shows for the files no open
 // package speaks for in line with what the index records, sending only the
-// files that changed. The caller keeps the index from being closed meanwhile.
+// files that changed. A package a reindex has yet to check stays as it is
+// shown. The caller keeps the index from being closed meanwhile.
 func (s *Server) publishIndexDiagnostics() {
 	d := &s.indexDiags
 	if !d.verified.Load() {
@@ -174,8 +182,13 @@ func (s *Server) publishIndexDiagnostics() {
 		}
 		return
 	}
-	want := closedFileDiagnostics(ws.snap, withUnsaved(reports, d.unsaved))
+	s.publishFromIndexLocked(closedFileDiagnostics(ws.snap, withUnsaved(reports, d.unsaved)), d.pendingFilesLocked(ws.snap))
+}
 
+// publishFromIndexLocked sends what differs between want and what was last
+// sent, leaving the files of held alone. s.indexDiags.mu must be held.
+func (s *Server) publishFromIndexLocked(want map[string][]check.Diag, held map[string]bool) {
+	d := &s.indexDiags
 	if d.published == nil {
 		d.published = make(map[string][]check.Diag)
 	}
@@ -184,14 +197,14 @@ func (s *Server) publishIndexDiagnostics() {
 			delete(d.published, file)
 			continue
 		}
-		if old, ok := d.published[file]; ok && reflect.DeepEqual(old, diags) {
+		if old, ok := d.published[file]; held[file] || ok && reflect.DeepEqual(old, diags) {
 			continue
 		}
 		d.published[file] = diags
 		s.notifyDiagnostics(file, groupDiagsByFile(diags)[file])
 	}
 	for file := range d.published {
-		if _, ok := want[file]; ok {
+		if _, ok := want[file]; ok || held[file] {
 			continue
 		}
 		delete(d.published, file)

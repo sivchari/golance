@@ -122,14 +122,14 @@ func (s *Server) recheckPass(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		ended := s.reindexesEnded()
 		report, ok := s.checkClosed(ctx, ws, pkgPath)
 		if ctx.Err() != nil {
 			return
 		}
-		if !ok {
+		if !ok || !s.setUnsavedReport(&report, ended) {
 			continue
 		}
-		s.setUnsavedReport(&report)
 		c.checked(sig, pkgPath)
 		if time.Since(published) >= closedPublishInterval {
 			s.publishUnderIndex()
@@ -244,18 +244,23 @@ func (s *Server) allSpokenFor(pkg *graph.Package) bool {
 	return true
 }
 
-func (s *Server) setUnsavedReport(r *index.Report) {
+// setUnsavedReport records r, made by a check begun when ended reindexes were
+// over, and reports whether it could be. One that a reindex of the package
+// overlapped may have read the states before and after a change at once; the
+// end of that reindex asks for the check again.
+func (s *Server) setUnsavedReport(r *index.Report, ended int) bool {
 	d := &s.indexDiags
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	// Checked under mu, which clearing the reports holds too.
-	if !d.verified.Load() {
-		return
+	if !d.verified.Load() || d.updating[r.PkgPath] > 0 || d.ended != ended {
+		return false
 	}
 	if d.unsaved == nil {
 		d.unsaved = make(map[string]index.Report)
 	}
 	d.unsaved[r.PkgPath] = *r
+	return true
 }
 
 // keepUnsavedReports drops the reports of the packages not in pkgPaths.

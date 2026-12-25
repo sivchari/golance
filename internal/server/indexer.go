@@ -694,8 +694,8 @@ func (s *Server) revalidateIndex(ctx context.Context, root string) {
 	s.buildIndexLocked(ctx, root, true)
 }
 
-// repairIndexPackagesLocked reindexes each of pkgs in place, via the same
-// s.reindex call handleDidSave makes for a saved package — including its
+// repairIndexPackagesLocked reindexes pkgs in place, as handleDidSave does a
+// saved package (see reindexPackages) — including its
 // reverse-dependency-closure fan-out and depCache/resolver invalidation.
 // Unlike buildIndexLocked's close-and-rebuild path, s.idx is never touched:
 // cross-reference queries keep answering throughout, from increasingly
@@ -703,8 +703,8 @@ func (s *Server) revalidateIndex(ctx context.Context, root string) {
 // index-unavailable for however long a full subprocess rebuild would take.
 // Called only from revalidateIndex, which already holds s.idxMu.
 //
-// A package s.reindex fails to repair is left exactly as stale as it was
-// before this call (reindex writes nothing on failure), same as always, but
+// A package the reindex fails to repair is left exactly as stale as it was
+// before this call (a reindex writes nothing on failure), same as always, but
 // unlike before this now tells the client about it via one window/
 // logMessage listing every such package, instead of only s.reindex's own
 // server-side log line: revalidateIndex's repair pass runs at most once per
@@ -718,11 +718,12 @@ func (s *Server) revalidateIndex(ctx context.Context, root string) {
 // next edit to any of these packages repairs it) rather than a failure
 // severe enough to warrant a modal.
 func (s *Server) repairIndexPackagesLocked(ctx context.Context, ws *workspace, idx *indexState, pkgs []string) {
+	// All at once: one by one, what imports two of them would be checked and
+	// shown against one as it is now and the other as it was.
 	var failed []string
-	for _, pkgPath := range pkgs {
-		if err := s.reindex(ctx, ws, idx, pkgPath); err != nil {
-			failed = append(failed, pkgPath)
-		}
+	err := s.reindexPackages(ctx, ws, idx, pkgs, func(pkgPath string) { failed = append(failed, pkgPath) })
+	if err != nil && len(failed) == 0 {
+		failed = pkgs
 	}
 	if len(failed) > 0 {
 		s.logMessage(fmt.Sprintf("golance: %d package(s) failed to self-heal during startup index revalidation and remain stale until next edited: %s", len(failed), strings.Join(failed, ", ")))

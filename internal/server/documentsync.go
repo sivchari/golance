@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -484,21 +485,38 @@ func reindexDBClosedUnderfoot(err error) bool {
 // to drop a self-heal failure silently, uses it to report the failure to
 // the client instead of only to this log.
 func (s *Server) reindex(ctx context.Context, ws *workspace, idx *indexState, pkgPath string) error {
+	return s.reindexPackages(ctx, ws, idx, []string{pkgPath}, nil)
+}
+
+// reindexPackages is reindex for several packages changed at once, which
+// publishes what each package they affect turns out to hold as soon as it has
+// been checked. failed, if not nil, is called with each that could not be.
+func (s *Server) reindexPackages(ctx context.Context, ws *workspace, idx *indexState, pkgPaths []string, failed func(pkgPath string)) error {
 	// What an unsaved edit breaks is relative to what is saved.
 	defer s.invalidateClosedRecheck()
 	// Even a failed run may have dropped what was recorded.
 	defer s.publishIndexDiagnostics()
-	stats, err := index.Reindex(ctx, ws.snap, idx.db, idx.cas, pkgPath, s.overlay.ReadFile, &index.Options{RelativePaths: RelativeIndexPaths(ws.root), DepCAS: s.depExportCAS})
+	progress := s.startReindexProgress(index.Affected(ws.snap, pkgPaths))
+	defer progress.end()
+	opts := &index.Options{RelativePaths: RelativeIndexPaths(ws.root), DepCAS: s.depExportCAS, Checked: func(pkgPath string, err error) {
+		if err != nil && failed != nil {
+			failed(pkgPath)
+		}
+		progress.checked(pkgPath)
+	}}
+	stats, err := index.ReindexPackages(ctx, ws.snap, idx.db, idx.cas, pkgPaths, s.overlay.ReadFile, opts)
 	if err != nil {
 		if reindexDBClosedUnderfoot(err) {
 			return nil
 		}
-		s.logger.Printf("server: reindex %s: %v", pkgPath, err)
-		return err
+		s.logger.Printf("server: reindex %s%s: %v", pkgPaths[0], others(pkgPaths), err)
 	}
 	changed := stats.Changed
 	if len(changed) == 0 {
-		changed = []string{pkgPath}
+		if err != nil {
+			return err
+		}
+		changed = pkgPaths
 	}
 	ws.depCache.invalidate(changed)
 	ws.rootFallback.Forget(closureDirs(ws, withImporters(ws.snap, changed)))
@@ -511,7 +529,16 @@ func (s *Server) reindex(ctx context.Context, ws *workspace, idx *indexState, pk
 	s.analyzers.dependenciesChanged(dirs)
 	ws.engine.InvalidateDependency(dirs)
 	idx.resolver.Invalidate(changed)
-	return nil
+	return err
+}
+
+// others says how many packages a log line naming the first of pkgPaths left
+// out.
+func others(pkgPaths []string) string {
+	if len(pkgPaths) < 2 {
+		return ""
+	}
+	return fmt.Sprintf(" and %d more", len(pkgPaths)-1)
 }
 
 // withImporters returns paths and every package importing one of them.
