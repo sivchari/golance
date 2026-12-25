@@ -37,25 +37,14 @@ func TestHandleReferences_WaitsForTheRepair(t *testing.T) {
 			if err != nil {
 				t.Fatalf("EvalSymlinks: %v", err)
 			}
-			write := func(name, content string) string {
-				t.Helper()
-				path := filepath.Join(root, filepath.FromSlash(name))
-				if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-					t.Fatalf("mkdir: %v", err)
-				}
-				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-					t.Fatalf("write %s: %v", name, err)
-				}
-				return path
-			}
-			write("go.mod", "module example.com/late\n\ngo 1.26\n")
+			writeModuleFile(t, root, "go.mod", "module example.com/late\n\ngo 1.26\n")
 			for name, content := range tt.indexed {
-				write(name, content)
+				writeModuleFile(t, root, name, content)
 			}
 			s, idx := newWarmServer(t, root)
 
-			greet := write("greet/greet.go", greetSrc)
-			use := write("use/use.go", "package use\n\nimport \"example.com/late/greet\"\n\nfunc Use() { greet.Greet() }\n")
+			greet := writeModuleFile(t, root, "greet/greet.go", greetSrc)
+			use := writeModuleFile(t, root, "use/use.go", "package use\n\nimport \"example.com/late/greet\"\n\nfunc Use() { greet.Greet() }\n")
 			snap, err := graph.Load(graph.Options{Dir: root}, "./...")
 			if err != nil {
 				t.Fatalf("graph.Load: %v", err)

@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"go/types"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,7 +11,9 @@ import (
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 
+	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/store"
 )
 
@@ -54,5 +57,29 @@ func TestSession_SizesFollowTheBuildArch(t *testing.T) {
 		fmt.Sprintf(`{"textDocument":{"uri":%q},"position":{"line":2,"character":6}}`, uri.File(n)))
 	if !strings.Contains(string(hover), "size=8") {
 		t.Errorf("hover = %s, want the size of two 32-bit ints", hover)
+	}
+}
+
+// The check of a dependency from the editor's content is sized like any other.
+func TestEngineImporter_UnsavedSourceSizesFollowTheArch(t *testing.T) {
+	root := writeModule(t, map[string]string{
+		"go.mod": "module example.com/narrow\n\ngo 1.26\n",
+		"w/w.go": "package w\n\nimport \"unsafe\"\n\nconst Word = unsafe.Sizeof(uintptr(0))\n",
+	})
+	snap, err := graph.Load(graph.Options{Dir: root, Env: map[string]string{"GOARCH": "386"}}, "./...")
+	if err != nil {
+		t.Fatalf("graph.Load: %v", err)
+	}
+	ov := overlay.New()
+	graphSrc := check.NewGraphSource(snap, ov)
+	ei := &engineImporter{graphSrc: graphSrc, rootExport: newRootExportSource(graphSrc, ov, func() *indexState { return nil }, false)}
+
+	pkg, err := ei.checkSource(t.Context(), "example.com/narrow/w", nil)
+	if err != nil {
+		t.Fatalf("checkSource: %v", err)
+	}
+	word, ok := pkg.Scope().Lookup("Word").(*types.Const)
+	if !ok || word.Val().String() != "4" {
+		t.Errorf("Word = %v, want the constant 4", word)
 	}
 }

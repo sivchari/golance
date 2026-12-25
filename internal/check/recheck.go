@@ -117,7 +117,8 @@ func (e *Engine) typeCheck(ctx context.Context, key unitKey, pi pkgInfo, keepPar
 			return nil, err
 		}
 	}
-	pkg, info, typeErrs := e.checkUnit(key, fset, astFiles, pkgPath, cancelable(ctx, guard(imp, problems, e.opts.ImportFailed)), typecheck.WithGoVersion(src.goVersion))
+	pkg, info, typeErrs := e.checkUnit(key, fset, astFiles, pkgPath, cancelable(ctx, guard(imp, problems, e.opts.ImportFailed)),
+		typecheck.WithGoVersion(src.goVersion), typecheck.WithArch(e.opts.Arch))
 	typeErrs, notes, pending := applyImportProblems(astFiles, typeErrs, problems)
 
 	if err := ctx.Err(); err != nil {
