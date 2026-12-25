@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -97,14 +98,13 @@ func TestEngine_Get_SyntaxErrorPartialAST(t *testing.T) {
 	}
 }
 
-// TestEngine_Get_UnusedImportIsSoftWarning pins Diagnostics' soft-error
-// downgrade (diagnostics.go) for go/types' "imported and not used" error: it
-// must surface as a Diag with SeverityWarning, not SeverityError, whenever
-// the import itself resolves successfully. The unused import lives in an
+// TestEngine_Get_UnusedImportIsError pins the severity of go/types' "imported
+// and not used" error, which it calls soft: it is an error, as the compiler
+// and gopls have it. The unused import lives in an
 // overlay-only file (rather than a committed testdata fixture) because a
 // local gofmt/goimports-on-write hook otherwise strips it before the test
 // ever runs.
-func TestEngine_Get_UnusedImportIsSoftWarning(t *testing.T) {
+func TestEngine_Get_UnusedImportIsError(t *testing.T) {
 	ov := overlay.New()
 	e, root := newTestEngine(t, ov, Options{})
 	path := filepath.Join(root, "unusedimport", "extra.go")
@@ -125,8 +125,8 @@ func TestEngine_Get_UnusedImportIsSoftWarning(t *testing.T) {
 	if found == nil {
 		t.Fatalf("no \"imported and not used\" diagnostic among %+v", diags)
 	}
-	if found.Severity != SeverityWarning {
-		t.Errorf("severity = %v, want SeverityWarning", found.Severity)
+	if found.Severity != SeverityError {
+		t.Errorf("severity = %v, want SeverityError", found.Severity)
 	}
 }
 
@@ -521,7 +521,6 @@ func TestEngine_Invalidate_InvalidatesBothVariants(t *testing.T) {
 		seen := make(map[string]bool)
 
 		e, root := newTestEngine(t, overlay.New(), Options{
-			DebounceDelay: 20 * time.Millisecond,
 			OnResult: func(r *Result) {
 				mu.Lock()
 				seen[r.PkgPath] = true
@@ -569,4 +568,42 @@ func testEngineSnapshot(t *testing.T, e *Engine) (*graph.Snapshot, bool) {
 		return nil, false
 	}
 	return gs.idx.Load().snap, true
+}
+
+// A file whose package clause does not parse is in no package, but its syntax
+// error is still reported, by the unit of its directory.
+func TestEngine_Get_FileWithoutPackageClause(t *testing.T) {
+	const broken = "packag x\n\nimport \"example.com/nowhere\"\n\nfunc F() {}\n"
+	tests := []struct {
+		name, dir, file string
+		pkg             string // the name of what is left of the package
+	}{
+		{"beside another file", "basic", "extra.go", "basic"},
+		{"alone", "overlaypkg", "overlaypkg.go", ""},
+		{"in a directory the graph never loaded", "later", "new.go", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ov := overlay.New()
+			e, root := newTestEngine(t, ov, Options{})
+			path := filepath.Join(root, tt.dir, tt.file)
+			openOverlayOnly(ov, path, broken)
+
+			cp, err := e.Get(context.Background(), path)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+
+			diags := Diagnostics(cp, e.reader)
+			if len(diags) != 1 || diags[0].File != path || diags[0].Source != SourceSyntax || !strings.HasPrefix(diags[0].Message, "expected 'package'") {
+				t.Errorf("diagnostics = %+v, want the clause's syntax error of %s", diags, path)
+			}
+			if files := newResult(cp, diags).Files; !slices.Contains(files, path) {
+				t.Errorf("result speaks for %v, want %s among them", files, path)
+			}
+			if got := cp.Package().Name(); got != tt.pkg {
+				t.Errorf("package name = %q, want %q", got, tt.pkg)
+			}
+		})
+	}
 }

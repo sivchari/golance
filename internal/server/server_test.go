@@ -29,14 +29,14 @@ import (
 
 // testLogWriter forwards log output to t.Logf so it appears alongside the
 // test's own output only when the test fails or -v is set.
-type testLogWriter struct{ t *testing.T }
+type testLogWriter struct{ t testing.TB }
 
 func (w testLogWriter) Write(p []byte) (int, error) {
 	w.t.Logf("%s", p)
 	return len(p), nil
 }
 
-func newTestLogger(t *testing.T) *log.Logger {
+func newTestLogger(t testing.TB) *log.Logger {
 	return log.New(testLogWriter{t}, "", 0)
 }
 
@@ -57,9 +57,11 @@ func newTestLogger(t *testing.T) *log.Logger {
 // goroutine after Test... has completed". Reads s.workspace() at cleanup
 // time, not a captured pointer, since a later setWorkspace call in the same
 // test may have swapped it.
-func stopWorkspaceEngineOnCleanup(t *testing.T, s *Server) {
+func stopWorkspaceEngineOnCleanup(t testing.TB, s *Server) {
 	t.Helper()
 	t.Cleanup(func() {
+		// First: a running analysis resolves packages through the engine.
+		s.analyzers.close()
 		if ws := s.workspace(); ws != nil {
 			ws.engine.Stop()
 			ws.engine.Wait()
@@ -134,6 +136,12 @@ func newTestServerNoIndex(t *testing.T) (*Server, *graph.Snapshot) {
 	if err != nil {
 		t.Fatalf("abs testdata root: %v", err)
 	}
+	return newServerNoIndexOver(t, root)
+}
+
+// newServerNoIndexOver is newTestServerNoIndex over the module at root.
+func newServerNoIndexOver(t *testing.T, root string) (*Server, *graph.Snapshot) {
+	t.Helper()
 	snap, err := graph.Load(graph.Options{Dir: root}, "./...")
 	if err != nil {
 		t.Fatalf("graph.Load: %v", err)
@@ -188,7 +196,7 @@ func identPositionIn(t *testing.T, path string, data []byte, name string, occurr
 	return pos
 }
 
-func mustMarshal(t *testing.T, v any) json.RawMessage {
+func mustMarshal(t testing.TB, v any) json.RawMessage {
 	t.Helper()
 	b, err := protocol.Marshal(v)
 	if err != nil {

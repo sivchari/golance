@@ -14,6 +14,7 @@ import (
 	"runtime/debug"
 	"runtime/pprof"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -323,14 +324,50 @@ func writeHeapProfile(stderr io.Writer, path string) {
 	}
 }
 
+// loadIndexerGraph loads root's import graph under the configuration the
+// server passed this subprocess (see server.EnvLoadConfig).
+func loadIndexerGraph(root string, stderr io.Writer) (snap *graph.Snapshot, fromCache bool, err error) {
+	opts := graph.Options{Dir: root, Offline: envBool(server.EnvOffline, false)}
+	if err := server.DecodeLoadConfig(os.Getenv(server.EnvLoadConfig), &opts); err != nil {
+		return nil, false, err
+	}
+	return loadGraph(opts, graph.WorkspacePatterns(opts), stderr)
+}
+
+// maxReportLine bounds the report of a package the indexer writes out.
+const maxReportLine = 512 << 10
+
+// indexerOutput writes the lines the server reads while the index is built.
+// index.Build calls it concurrently, and a line must go out whole.
+type indexerOutput struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (o *indexerOutput) progress(done, total int) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, _ = fmt.Fprintf(o.w, "PROGRESS %d %d\n", done, total)
+}
+
+// report writes what is wrong with a package. The server reads lines of a
+// bounded length; a longer report it reads from the database once the build
+// ends.
+func (o *indexerOutput) report(encoded []byte) {
+	if len(encoded) > maxReportLine {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, _ = fmt.Fprintf(o.w, "REPORT %s\n", encoded)
+}
+
 // buildIndex loads the import graph, opens the on-disk database and CAS,
 // and runs index.Build, reporting progress to stdout and errors to
 // stderr. It returns runIndexer's exit code.
 func buildIndex(stdout, stderr io.Writer, root, dbPath, casPath, depCASPath string) int {
 	loadStart := time.Now()
-	patterns := []string{"./..."}
-	loadOpts := graph.Options{Dir: root, Offline: envBool(server.EnvOffline, false)}
-	snap, fromCache, err := loadGraph(loadOpts, patterns, stderr)
+	snap, fromCache, err := loadIndexerGraph(root, stderr)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "golance: indexer: load graph: %v\n", err)
 		return 1
@@ -375,13 +412,13 @@ func buildIndex(stdout, stderr io.Writer, root, dbPath, casPath, depCASPath stri
 		defer cancel()
 	}
 
+	out := &indexerOutput{w: stdout}
 	stats, err := index.Build(ctx, snap, db, cas, &index.Options{
 		Parallelism:   envInt(server.EnvIndexJobs),
 		RelativePaths: server.RelativeIndexPaths(root),
 		DepCAS:        depCAS,
-		Progress: func(done, total int) {
-			_, _ = fmt.Fprintf(stdout, "PROGRESS %d %d\n", done, total)
-		},
+		Progress:      out.progress,
+		Recorded:      out.report,
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "golance: indexer: build: %v\n", err)
@@ -466,7 +503,7 @@ func buildIndex(stdout, stderr io.Writer, root, dbPath, casPath, depCASPath stri
 // fromCache reports which path was taken, for the caller's own logging.
 func loadGraph(opts graph.Options, patterns []string, stderr io.Writer) (snap *graph.Snapshot, fromCache bool, err error) {
 	if !graph.Shared(opts.Dir) && !graph.Stale(opts.Dir) {
-		if cached, ok := graph.LoadCache(opts.Dir, patterns, opts.BuildFlags); ok {
+		if cached, ok := graph.LoadCacheFor(opts, patterns); ok {
 			return cached, true, nil
 		}
 	}

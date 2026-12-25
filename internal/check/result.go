@@ -5,6 +5,7 @@ import (
 	"go/scanner"
 	"go/token"
 	"go/types"
+	"slices"
 	"time"
 )
 
@@ -15,14 +16,30 @@ import (
 type CheckedPackage struct {
 	pkgPath string
 	dir     string
+	// excludedFile is the file this package was checked for, when build
+	// constraints exclude it from the package of its directory.
+	excludedFile string
 
 	fset  *token.FileSet
 	files []*ast.File
-	pkg   *types.Package
-	info  *types.Info
+	// clauseless are the files reported on for their syntax errors only, their
+	// package clause not parsing; files does not have them.
+	clauseless []string
+	pkg        *types.Package
+	info       *types.Info
 
 	parseErrs scanner.ErrorList
 	typeErrs  []types.Error
+
+	// partial is set when the importer left an import unresolved for now,
+	// which any of typeErrs may follow from.
+	partial bool
+	// notes are the diagnostics about import specs that are not among
+	// typeErrs.
+	notes []importNote
+	// pending is set while an import is being looked up, and what depends on
+	// it is left unchecked.
+	pending bool
 
 	// texts holds the exact source bytes each of files was parsed from,
 	// keyed by path — the same content contentHash hashed and go/types
@@ -30,8 +47,13 @@ type CheckedPackage struct {
 	texts map[string][]byte
 
 	contentHash string
+	gen         uint64 // the unit's generation this check read its content at, see nextGen
 	builtAt     time.Time
 }
+
+// Partial reports whether cp was checked without a dependency that will be
+// there later, so that its type errors and information cannot be relied on.
+func (cp *CheckedPackage) Partial() bool { return cp.partial }
 
 // PkgPath returns the package's import path.
 func (cp *CheckedPackage) PkgPath() string { return cp.pkgPath }
@@ -54,6 +76,22 @@ func (cp *CheckedPackage) Package() *types.Package { return cp.pkg }
 // Info returns the *types.Info populated by the check (Defs, Uses,
 // Selections, Types, Scopes, Instances, Implicits).
 func (cp *CheckedPackage) Info() *types.Info { return cp.info }
+
+// TypeErrors returns the errors go/types reported in files without a syntax
+// error, those Diagnostics reports, in its order. The caller must not modify
+// them.
+func (cp *CheckedPackage) TypeErrors() []types.Error {
+	if len(cp.parseErrs) == 0 {
+		return cp.typeErrs
+	}
+	unparsed := make(map[string]bool, len(cp.parseErrs))
+	for _, e := range cp.parseErrs {
+		unparsed[e.Pos.Filename] = true
+	}
+	return slices.DeleteFunc(slices.Clone(cp.typeErrs), func(e types.Error) bool {
+		return unparsed[cp.fset.Position(e.Pos).Filename]
+	})
+}
 
 // FromSource builds a CheckedPackage from an already source-type-checked,
 // non-workspace package (internal/depcheck.Provider's real-source pipeline)
@@ -112,11 +150,15 @@ type Result struct {
 	Files   []string
 	Diags   []Diag
 	BuiltAt time.Time
+	// Partial is CheckedPackage.Partial of the package these describe.
+	Partial bool
+	// Pending is set while an import of the package is being looked up.
+	Pending bool
 }
 
 // newResult builds a Result from cp and its diagnostics.
 func newResult(cp *CheckedPackage, diags []Diag) *Result {
-	files := make([]string, 0, len(cp.files))
+	files := slices.Clone(cp.clauseless)
 	for _, f := range cp.files {
 		if tf := cp.fset.File(f.Pos()); tf != nil {
 			files = append(files, tf.Name())
@@ -128,5 +170,7 @@ func newResult(cp *CheckedPackage, diags []Diag) *Result {
 		Files:   files,
 		Diags:   diags,
 		BuiltAt: cp.builtAt,
+		Partial: cp.partial,
+		Pending: cp.pending,
 	}
 }

@@ -26,6 +26,14 @@ func newRootExportTestServer(t *testing.T) (s *Server, aFile string) {
 	if err != nil {
 		t.Fatalf("abs testdata root: %v", err)
 	}
+	s, _ = newRootExportTestServerAt(t, root)
+	return s, filepath.Join(root, "a", "a.go")
+}
+
+// newRootExportTestServerAt is newRootExportTestServer over the module at
+// root, also returning the directory holding the index's CAS blobs.
+func newRootExportTestServerAt(t *testing.T, root string) (s *Server, casDir string) {
+	t.Helper()
 	snap, err := graph.Load(graph.Options{Dir: root}, "./...")
 	if err != nil {
 		t.Fatalf("graph.Load: %v", err)
@@ -41,7 +49,8 @@ func newRootExportTestServer(t *testing.T) (s *Server, aFile string) {
 			t.Errorf("db.Close: %v", err)
 		}
 	})
-	cas, err := store.OpenCAS(filepath.Join(t.TempDir(), "cas"))
+	casDir = filepath.Join(t.TempDir(), "cas")
+	cas, err := store.OpenCAS(casDir)
 	if err != nil {
 		t.Fatalf("store.OpenCAS: %v", err)
 	}
@@ -55,7 +64,7 @@ func newRootExportTestServer(t *testing.T) (s *Server, aFile string) {
 	stopWorkspaceEngineOnCleanup(t, s)
 	s.idx.Store(&indexState{db: db, cas: cas, resolver: xref.New(db, cas, snap, relative)})
 
-	return s, filepath.Join(root, "a", "a.go")
+	return s, casDir
 }
 
 // TestEngineImporter_RootToRootImport_DecodesViaFactsIndexExportData is the
