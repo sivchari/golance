@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -814,6 +815,7 @@ func (s *Server) buildIndexLocked(ctx context.Context, root string, rebuild bool
 		return
 	}
 	s.indexGivenUp.Store(false)
+	s.indexBuild.begin()
 	dbPath := s.dbPath(root)
 	if s.runIndexBuild(ctx, root, dbPath, rebuild) {
 		s.switchToPrivateIndex()
@@ -830,6 +832,7 @@ func (s *Server) giveUpOnIndexIfMissing(ctx context.Context) {
 		return
 	}
 	s.indexGivenUp.Store(true)
+	s.indexBuild.release()
 	if ws := s.workspace(); ws != nil {
 		s.recheckOpenFilesAfterIndexReady(ws)
 	}
@@ -1053,6 +1056,7 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 	s.indexBuildingWarned.Store(false)
 	s.indexFailedWarned.Store(false)
 	s.indexGivenUp.Store(false)
+	s.indexBuild.release()
 	s.logger.Printf("golance: workspace index is now ready")
 	s.drainDirty(ctx, ws)
 	s.recheckOpenFilesAfterIndexReady(ws)
@@ -1077,7 +1081,7 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 // to dirs the engine already knows about, which every currently open file
 // already is.
 func (s *Server) recheckOpenFilesAfterIndexReady(ws *workspace) {
-	dirs := openFileDirs(s.openFiles())
+	dirs := openFileDirs(slices.DeleteFunc(s.openFiles(), func(path string) bool { return s.kindOf(path) != kindGo }))
 	if len(dirs) == 0 {
 		return
 	}

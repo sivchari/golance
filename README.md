@@ -46,7 +46,7 @@ and keep the settings, flat or nested under `gopls`.
 ```lua
 vim.lsp.config("golance", {
   cmd = { "golance" },
-  filetypes = { "go", "gomod", "gowork" },
+  filetypes = { "go", "gomod", "gowork", "gotmpl" },
   root_markers = { "go.work", "go.mod", ".git" },
   settings = {
     gopls = {
@@ -58,13 +58,14 @@ vim.lsp.config("golance", {
 vim.lsp.enable("golance")
 ```
 
-| Setting            | Effect                                                                              |
-| ------------------ | ----------------------------------------------------------------------------------- |
-| `buildFlags`       | Passed to the go command for loading, indexing, and the test and generate lenses.   |
-| `env`              | Added to the environment of the same go commands.                                   |
-| `directoryFilters` | `+dir` / `-dir` entries (default `-**/node_modules`); imported packages are kept.    |
-| `hints`            | Inlay hint kinds. Every kind is on unless set to `false`.                           |
-| `codelenses`       | `generate`, `regenerate_cgo` (on by default) and `test` (off).                      |
+| Setting              | Effect                                                                                                                        |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `buildFlags`         | Passed to the go command for loading, indexing, and the test and generate lenses.                                             |
+| `env`                | Added to the environment of the same go commands.                                                                             |
+| `directoryFilters`   | `+dir` / `-dir` entries (default `-**/node_modules`); imported packages are kept.                                             |
+| `templateExtensions` | Extensions of workspace files that are Go templates, such as `["tmpl"]`.                                                      |
+| `hints`              | Inlay hint kinds. Every kind is on unless set to `false`.                                                                     |
+| `codelenses`         | `generate`, `regenerate_cgo`, `tidy`, `upgrade_dependency`, `vendor` and `run_govulncheck` (on by default), and `test` (off). |
 
 Settings are read from `initializationOptions` and, on top of those, from the
 client's configuration (`workspace/configuration` or
@@ -72,6 +73,19 @@ client's configuration (`workspace/configuration` or
 `directoryFilters` reloads the workspace; each configuration keeps its own
 index, so switching back does not rebuild it. Other gopls settings are ignored
 and listed in the log.
+
+## go.mod, go.work and templates
+
+These work as in gopls: diagnostics while typing, hover, formatting, document
+links, code lenses and quick fixes for go.mod; diagnostics, hover, path
+completion and formatting for go.work; and diagnostics, navigation, completion
+and semantic tokens for Go templates.
+
+- The go commands behind diagnostics and hover work on a copy of go.mod and
+  never use the network. Only a command you run yourself does.
+- The commands are named `golance.*`, not `gopls.*`.
+- `run_govulncheck` needs `govulncheck` on the `PATH`.
+- Diagnostics are reported for open files only.
 
 ## Development
 

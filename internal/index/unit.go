@@ -448,7 +448,7 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 	// source-checking pkgPath itself — see depcheck.GraphMetadataSource's
 	// doc for why this works for a root package too) instead of decoding
 	// corrupt bytes or failing outright on an empty ones.
-	exportBlob, roundTripErr := writeAndValidateExport(tpkg, fset)
+	exportBlob, roundTripErr := writeAndValidateExport(tpkg, fset, imp.DuplicateImportPath)
 	if roundTripErr != nil {
 		exportBlob = nil
 		incomplete = true
@@ -480,12 +480,13 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 	return checkResult{Facts: factsBlob, Export: exportBlob, Index: idx, Incomplete: incomplete, FirstError: firstError}, nil
 }
 
-// writeAndValidateExport first refuses tpkg outright if
-// typecheck.DuplicateImportPath finds it — the confirmed cause of every
-// production round-trip-decode failure so far (see its own doc for the
-// x/tools decode-site) — then encodes tpkg's exported API and immediately
-// decodes it back (into a throwaway fset/cache, never one a real caller
-// shares — mirroring internal/depexport.Cache.checkAndPersist's identical
+// writeAndValidateExport first refuses tpkg outright if duplicate, which is
+// typecheck.DuplicateImportPath under the lock of the cache tpkg was checked
+// against, finds it — the confirmed cause of every production
+// round-trip-decode failure so far (see its own doc for the x/tools
+// decode-site) — then encodes tpkg's exported API and immediately decodes it
+// back (into a throwaway fset/cache, never one a real caller shares —
+// mirroring internal/depexport.Cache.checkAndPersist's identical
 // self-check) before trusting the result, so a write that silently produced
 // bytes gcexportdata.Read cannot reliably decode is caught here instead of
 // persisted to cas and served to every dependent that imports pkgPath.
@@ -516,7 +517,7 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 // Incomplete instead — the facts extractFacts produces from tpkg/info never
 // go through gcexportdata at all, so they are unaffected by whatever made
 // Write panic and remain safe to keep.
-func writeAndValidateExport(tpkg *types.Package, fset *token.FileSet) (blob []byte, err error) {
+func writeAndValidateExport(tpkg *types.Package, fset *token.FileSet, duplicate func(*types.Package) string) (blob []byte, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			// The stack is logged, not folded into err, the same split
@@ -529,7 +530,7 @@ func writeAndValidateExport(tpkg *types.Package, fset *token.FileSet) (blob []by
 			err = fmt.Errorf("index: write export data for %s panicked: %v", tpkg.Path(), r)
 		}
 	}()
-	if dup := typecheck.DuplicateImportPath(tpkg); dup != "" {
+	if dup := duplicate(tpkg); dup != "" {
 		return nil, fmt.Errorf("index: export data for %s would reference two non-identical packages both named %q (an identity split somewhere in its dependency resolution — see typecheck.DuplicateImportPath's doc)", tpkg.Path(), dup)
 	}
 	blob, err = typecheck.WriteExport(tpkg, fset)

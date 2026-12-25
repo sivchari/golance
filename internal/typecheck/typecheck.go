@@ -285,6 +285,15 @@ func (imp *Importer) Import(path string) (*types.Package, error) {
 	return imp.ImportFrom(path, "", 0)
 }
 
+// DuplicateImportPath is the function DuplicateImportPath for a package
+// checked against imp, safe while imp's cache is being decoded into: a decode
+// writes the Imports of the placeholders the walk goes through.
+func (imp *Importer) DuplicateImportPath(tpkg *types.Package) string {
+	imp.cache.mu.Lock()
+	defer imp.cache.mu.Unlock()
+	return DuplicateImportPath(tpkg)
+}
+
 // unsafePkgPath is the predeclared "unsafe" pseudo-package. go/types has no
 // built-in handling for it (see go/types.Checker.importPackage: it calls
 // Config.Importer.ImportFrom("unsafe", ...) exactly like any other import

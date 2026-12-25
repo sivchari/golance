@@ -38,6 +38,8 @@ const (
 	TokenString
 	TokenNumber
 	TokenOperator
+	// TokenMacro is a template action.
+	TokenMacro
 )
 
 // TokenKindNames are the LSP token type names for each TokenKind, in index
@@ -58,6 +60,7 @@ var TokenKindNames = []string{
 	"string",
 	"number",
 	"operator",
+	"macro",
 }
 
 // TokenModifier is a bitset of modifiers on a Token. Bit N corresponds to

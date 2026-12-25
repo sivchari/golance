@@ -14,8 +14,8 @@ import (
 	"github.com/sivchari/golance/internal/index"
 )
 
-// handleDidOpen tracks the document's overlay content, focuses its
-// package in the check engine (exempting it from LRU eviction), and
+// handleDidOpen tracks the document's overlay content and, for Go source,
+// focuses its package in the check engine (exempting it from LRU eviction), and
 // schedules a recheck so diagnostics are published for a freshly opened
 // file even before any edit. A file inside a graph-known NON-workspace
 // package (GOROOT/module-cache — see workspace.nonWorkspacePackageForFile)
@@ -44,6 +44,12 @@ func (s *Server) handleDidOpen(ctx context.Context, params json.RawMessage) erro
 	}
 	s.overlay.DidOpen(&p)
 	path := p.TextDocument.URI.FsPath()
+	s.scheduleModuleDiagnostics()
+	if s.kindOf(path) != kindGo {
+		// Syntax errors show at once, without a workspace.
+		s.republishDiagnostics(path)
+		return nil
+	}
 	ws := s.workspace()
 	if ws == nil {
 		s.markPendingOpen(path)
@@ -115,11 +121,16 @@ func (s *Server) handleDidChange(_ context.Context, params json.RawMessage) erro
 	if err := s.overlay.DidChange(&p); err != nil {
 		return err
 	}
+	path := p.TextDocument.URI.FsPath()
+	s.scheduleModuleDiagnostics()
+	if s.kindOf(path) != kindGo {
+		s.republishDiagnostics(path)
+		return nil
+	}
 	ws := s.workspace()
 	if ws == nil {
 		return nil
 	}
-	path := p.TextDocument.URI.FsPath()
 	if _, ok := ws.nonWorkspacePackageForFile(path); ok {
 		return nil
 	}
@@ -184,11 +195,20 @@ func (s *Server) handleDidSave(_ context.Context, params json.RawMessage) error 
 		return err
 	}
 	s.imports.stale()
+	path := p.TextDocument.URI.FsPath()
+	if s.kindOf(path) != kindGo {
+		s.scheduleModuleDiagnostics()
+		s.republishDiagnostics(path)
+		return nil
+	}
+	s.modules.mu.Lock()
+	s.modules.saves++
+	s.modules.mu.Unlock()
+	s.scheduleModuleDiagnostics()
 	ws := s.workspace()
 	if ws == nil {
 		return nil
 	}
-	path := p.TextDocument.URI.FsPath()
 	// A save inside a graph-known non-workspace package (GOROOT/module-cache
 	// — see handleDidOpen's doc) needs neither an Engine recheck nor
 	// reindexing: dependency source outside the workspace is never a facts
@@ -315,6 +335,8 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	defer s.analyzers.publishMu.Unlock()
 	s.analyzers.closed(path)
 	s.clearDiagnosticsForClosedFile(path)
+	// Withdraws what only the module diagnostics published.
+	s.republishDiagnostics(path)
 	return nil
 }
 
@@ -417,8 +439,11 @@ func reindexDBClosedUnderfoot(err error) bool {
 }
 
 // reindex re-type-checks pkgPath (and, if its export data changed, its
-// reverse-dependency closure) and persists the result to idx.db. On
-// success, it also drops pkgPath and every reverse-dependency-closure hop
+// reverse-dependency closure) and persists the result to idx.db. It reads
+// the files on disk, never the editor's buffers: queries map the index's
+// positions from the saved file to the buffer (see dirtyLines), and importers
+// read its export data long after an unsaved buffer is gone. On success, it
+// also drops pkgPath and every reverse-dependency-closure hop
 // Reindex actually reprocessed (Stats.Changed) from the check engine's
 // persistent dependency cache, from ws.engine's own per-unit cache, and from
 // idx.resolver's own export-data cache, so a later recheck of an open
@@ -447,7 +472,12 @@ func reindexDBClosedUnderfoot(err error) bool {
 // to drop a self-heal failure silently, uses it to report the failure to
 // the client instead of only to this log.
 func (s *Server) reindex(ctx context.Context, ws *workspace, idx *indexState, pkgPath string) error {
-	stats, err := index.Reindex(ctx, ws.snap, idx.db, idx.cas, pkgPath, s.overlay.ReadFile, &index.Options{RelativePaths: RelativeIndexPaths(ws.root)})
+	// Without the dependency export cache every dependency is checked from
+	// source and held, syntax trees and all.
+	stats, err := index.Reindex(ctx, ws.snap, idx.db, idx.cas, pkgPath, diskReadFile, &index.Options{
+		RelativePaths: RelativeIndexPaths(ws.root),
+		DepCAS:        s.depExportCAS,
+	})
 	if err != nil {
 		if reindexDBClosedUnderfoot(err) {
 			return nil

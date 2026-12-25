@@ -21,7 +21,7 @@ import (
 // registerCodeActionHandlers registers textDocument/codeAction and
 // codeAction/resolve on s.rpc.
 func (s *Server) registerCodeActionHandlers() {
-	s.rpc.Handle(protocol.MethodTextDocumentCodeAction, rpc.Interactive, s.routed((*Server).handleCodeAction))
+	s.rpc.Handle(protocol.MethodTextDocumentCodeAction, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentCodeAction, (*Server).handleCodeAction))
 	s.rpc.Handle(protocol.MethodCodeActionResolve, rpc.Interactive, s.routed((*Server).handleCodeActionResolve))
 }
 
@@ -75,6 +75,8 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 	if kindRequested(only, protocol.CodeActionKindQuickFix) {
 		out = append(out, unrepeated(s.quickFixActions(path, text, p.Context.Diagnostics), refactored)...)
 		out = append(out, unrepeated(s.analyzers.actions(path, text, p.Context.Diagnostics), refactored)...)
+		out = append(out, s.fixActions(path, text, p.Range, s.importDiagnostics(path, text))...)
+		out = append(out, s.goGetActions(path, p.Context.Diagnostics)...)
 	}
 	out = append(out, s.sourceActions(ctx, &p, only)...)
 	return append(out, refactored...), nil

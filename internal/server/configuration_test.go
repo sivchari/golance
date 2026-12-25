@@ -40,6 +40,7 @@ type sessionClient struct {
 	registrations []string
 	diagnostics   map[string][]string   // uri to the last published messages
 	publishedLog  map[string][][]string // uri to every publication
+	edits         []string              // workspace/applyEdit params
 }
 
 func newSessionClient(t *testing.T) *sessionClient {
@@ -145,6 +146,9 @@ func (c *sessionClient) answer(id json.RawMessage, method string, params json.Ra
 		}
 	case protocol.MethodClientRegisterCapability:
 		c.registrations = append(c.registrations, string(params))
+	case protocol.MethodWorkspaceApplyEdit:
+		c.edits = append(c.edits, string(params))
+		result = `{"applied":true}`
 	}
 	c.mu.Unlock()
 	go c.write(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":%s}`, id, result))
