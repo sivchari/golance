@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"go.lsp.dev/protocol"
@@ -249,5 +251,69 @@ func TestIndexDiagnostics_UnresolvedImport(t *testing.T) {
 	}
 	if messages, _ := w.last(t, "syntax/syntax.go"); containsMessage(messages, "import") {
 		t.Errorf("syntax/syntax.go shows %q, want syntax errors only", messages)
+	}
+}
+
+// raw returns the diagnostics of the latest publication for rel, encoded, and
+// how many publications there were.
+func (w *indexedWorkspace) raw(t *testing.T, rel string) (diagnostics string, publications int) {
+	t.Helper()
+	for frame := range strings.SplitSeq(w.out.String(), "Content-Length:") {
+		_, body, ok := strings.Cut(frame, "\r\n\r\n")
+		if !ok {
+			continue
+		}
+		var m struct {
+			Method string `json:"method"`
+			Params struct {
+				URI         uri.URI         `json:"uri"`
+				Diagnostics json.RawMessage `json:"diagnostics"`
+			} `json:"params"`
+		}
+		if json.Unmarshal([]byte(body), &m) != nil || m.Method != protocol.MethodTextDocumentPublishDiagnostics || m.Params.URI.FsPath() != w.paths[rel] {
+			continue
+		}
+		diagnostics = string(m.Params.Diagnostics)
+		publications++
+	}
+	return diagnostics, publications
+}
+
+func TestIndexDiagnostics_SameAsOpen(t *testing.T) {
+	files := map[string]string{
+		goModName:          "module example.com/ws\n\ngo 1.21\n",
+		"unused/unused.go": "package unused\n\nimport \"os\"\n\nfunc F() {\n\tx := 1\n}\n",
+		"twice/twice.go":   "package twice\n\nvar X int\n\nvar X string\n",
+		"broken/broken.go": "package broken\n\nfunc F( {}\n\nvar _ int = \"s\"\n\nfunc G() { x := }\n",
+		"loop/loop.go":     "package loop\n\nfunc F() {\n\tfor range 10 {\n\t}\n}\n",
+	}
+	w := newIndexedWorkspace(t, files)
+	w.s.revalidateIndex(context.Background(), w.root)
+
+	for rel, text := range files {
+		if rel == goModName {
+			continue
+		}
+		var closed string
+		var before int
+		waitFor(t, rel+" to be published closed", func() bool {
+			closed, before = w.raw(t, rel)
+			return before > 0
+		})
+		params := mustMarshal(t, &protocol.DidOpenTextDocumentParams{TextDocument: protocol.TextDocumentItem{
+			URI: uri.File(w.paths[rel]), LanguageID: "go", Version: 1, Text: text,
+		}})
+		if err := w.s.handleDidOpen(context.Background(), params); err != nil {
+			t.Fatalf("handleDidOpen: %v", err)
+		}
+		var open string
+		waitFor(t, rel+" to be published open", func() bool {
+			latest, n := w.raw(t, rel)
+			open = latest
+			return n > before
+		})
+		if open != closed {
+			t.Errorf("%s: open and closed diagnostics differ\nclosed: %s\nopen:   %s", rel, closed, open)
+		}
 	}
 }
