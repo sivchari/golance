@@ -68,6 +68,7 @@ func (s *Server) discardDerived(ws *workspace, paths []string) {
 	ws.depCache.invalidate(paths)
 	dirs := closureDirs(ws, paths)
 	ws.rootFallback.Forget(dirs)
+	s.analyzers.dependenciesChanged(dirs)
 	ws.engine.InvalidateDependency(dirs)
 }
 

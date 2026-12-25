@@ -208,8 +208,8 @@ func (s *Server) handleDeclaration(ctx context.Context, params json.RawMessage) 
 	return s.handleDefinition(ctx, params)
 }
 
-// handleDocumentHighlight answers textDocument/documentHighlight: every
-// occurrence, within the same file, of the symbol at the cursor.
+// handleDocumentHighlight answers textDocument/documentHighlight with what
+// langfeat.DocumentHighlight relates to the cursor within the same file.
 func (s *Server) handleDocumentHighlight(ctx context.Context, params json.RawMessage) (any, error) {
 	var p protocol.DocumentHighlightParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
@@ -236,8 +236,11 @@ func (s *Server) handleDocumentHighlight(ctx context.Context, params json.RawMes
 }
 
 func documentHighlightKind(k langfeat.HighlightKind) protocol.DocumentHighlightKind {
-	if k == langfeat.HighlightWrite {
+	switch k {
+	case langfeat.HighlightWrite:
 		return protocol.DocumentHighlightKindWrite
+	case langfeat.HighlightText:
+		return protocol.DocumentHighlightKindText
 	}
 	return protocol.DocumentHighlightKindRead
 }

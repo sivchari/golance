@@ -25,6 +25,9 @@ const refreshSemanticTokensTimeout = 5 * time.Second
 // refreshInlayHintsTimeout's reasoning.
 const refreshCodeLensTimeout = 5 * time.Second
 
+// diagnosticSource names golance as the origin of a parse or type error.
+const diagnosticSource = "golance"
+
 // publishDiagnostics is registered as check.Options.OnResult: it converts a
 // recheck's diagnostics into textDocument/publishDiagnostics notifications,
 // one per file. Every open file res is authoritative for — res.Files, the
@@ -51,6 +54,14 @@ func (s *Server) publishDiagnostics(res *check.Result) {
 
 func (s *Server) publishComplete(res *check.Result) {
 	byFile := groupDiagsByFile(res.Diags)
+
+	// Type errors go out at once, together with whatever analyzers already
+	// found for this exact content.
+	s.analyzers.publishMu.Lock()
+	defer s.analyzers.publishMu.Unlock()
+	for file, found := range s.analyzers.checked(res, byFile) {
+		byFile[file] = mergeFindings(byFile[file], found)
+	}
 
 	owned := make(map[string]bool, len(res.Files))
 	for _, f := range res.Files {
@@ -82,6 +93,12 @@ func (s *Server) publishPartial(res *check.Result) {
 		}
 	}
 	byFile := groupDiagsByFile(syntax)
+
+	// An analysis of what was checked before must not publish over these.
+	s.analyzers.publishMu.Lock()
+	defer s.analyzers.publishMu.Unlock()
+	s.analyzers.superseded(res.PkgPath)
+
 	fixed := s.updateSyntaxFiles(res.PkgPath, res.Files, byFile)
 
 	for _, file := range fixed {
@@ -139,7 +156,7 @@ func groupDiagsByFile(diags []check.Diag) map[string][]protocol.Diagnostic {
 				End:   protocol.Position{Line: d.EndLine, Character: d.EndCol},
 			},
 			Severity: diagnosticSeverity(d.Severity),
-			Source:   protocol.NewOptional("golance"),
+			Source:   protocol.NewOptional(diagnosticSource),
 			Message:  protocol.String(d.Message),
 		})
 	}

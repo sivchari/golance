@@ -74,6 +74,7 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 	s.inlayHintRefreshSupport.Store(clientSupportsInlayHintRefresh(&p))
 	s.semanticTokensRefreshSupport.Store(clientSupportsSemanticTokensRefresh(&p))
 	s.codeLensRefreshSupport.Store(clientSupportsCodeLensRefresh(&p))
+	s.actionClient.Store(codeActionClientFrom(&p))
 	root, err := rootFromInitializeParams(&p, params)
 	if err != nil {
 		return nil, err
