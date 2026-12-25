@@ -161,7 +161,9 @@ func TestExecuteCommand_ModuleOutsideWorkspace(t *testing.T) {
 	outside := writeModule(t, map[string]string{"go.mod": "module example.com/other\n\ngo 1.26\n"})
 	raw := c.call(protocol.MethodWorkspaceExecuteCommand,
 		fmt.Sprintf(`{"command":"golance.tidy","arguments":[{"URIs":[%q]}]}`, uri.File(filepath.Join(outside, "go.mod"))))
-	if !strings.Contains(string(raw), `"code"`) {
-		t.Errorf("tidy outside the workspace %s = %s, want an error", root, raw)
+	// Any server answers an error to a command it does not know, so it must be
+	// the refusal.
+	if !strings.Contains(string(raw), "outside the workspace root") {
+		t.Errorf("tidy outside the workspace %s = %s, want it refused", root, raw)
 	}
 }
