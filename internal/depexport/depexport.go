@@ -137,10 +137,6 @@ type Options struct {
 	// instance lives, regardless of persist/immutability — see Cache's own
 	// doc for why this matters and why it defaults to off.
 	MemoizeForRun bool
-	// ReadFile reads the Go files Cache keys and checks, os.ReadFile if nil.
-	// A caller that keys its own results by the same files passes the reader
-	// it hashes them with, so that both see one content.
-	ReadFile func(path string) ([]byte, error)
 }
 
 // Cache resolves and persists export data for non-root packages, backed by
@@ -211,7 +207,7 @@ type Cache struct {
 	gomodcache string
 	memoizeRun bool
 	unsaved    func(path string) ([]byte, bool)
-	read       func(path string) ([]byte, error) // see Options.ReadFile
+	read       func(path string) ([]byte, error) // see ReadThrough
 
 	sf    singleflight.Group
 	slots chan struct{} // bounds concurrent package checks across all resolutions
@@ -254,12 +250,8 @@ func NewCache(cas *store.CAS, meta depcheck.MetadataSource, provider *depcheck.P
 	if gomodcache == "" {
 		gomodcache = defaultGOModCache()
 	}
-	read := opts.ReadFile
-	if read == nil {
-		read = readDisk
-	}
 	return &Cache{
-		cas: cas, meta: meta, provider: provider, read: read,
+		cas: cas, meta: meta, provider: provider, read: readDisk,
 		goVersion: goVersion, buildFP: opts.BuildFlagsFingerprint,
 		goroot: goroot, gomodcache: gomodcache,
 		memoizeRun: opts.MemoizeForRun,
@@ -276,6 +268,14 @@ func NewCache(cas *store.CAS, meta depcheck.MetadataSource, provider *depcheck.P
 // c is used.
 func (c *Cache) PreferUnsaved(source func(path string) (content []byte, ok bool)) {
 	c.unsaved = source
+}
+
+// ReadThrough makes c read the Go files it keys and checks with read rather
+// than from disk. A caller that keys its own results by the same files passes
+// the reader it hashes them with, so that both see one content. It must be
+// called before c is used.
+func (c *Cache) ReadThrough(read func(path string) ([]byte, error)) {
+	c.read = read
 }
 
 // ExportData implements typecheck.ExportSource: resolves pkgPath's export

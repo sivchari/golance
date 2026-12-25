@@ -257,7 +257,8 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 	// instances of the same import path woven into one dependent's own
 	// exported API). depExp is fresh per Build call, so memoizing every
 	// resolved path for its lifetime costs nothing beyond this run.
-	depExp := depexport.NewCache(o.DepCAS, depMeta, depProvider, depexport.Options{BuildFlagsFingerprint: o.BuildFlagsFingerprint, MemoizeForRun: true, ReadFile: depRead})
+	depExp := depexport.NewCache(o.DepCAS, depMeta, depProvider, depexport.Options{BuildFlagsFingerprint: o.BuildFlagsFingerprint, MemoizeForRun: true})
+	depExp.ReadThrough(depRead)
 	gens := newCacheGenerations(o.DecodeCacheBudget, func() *cacheGeneration {
 		fset := token.NewFileSet()
 		cache := typecheck.NewCache()
