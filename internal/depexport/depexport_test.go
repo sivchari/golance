@@ -222,23 +222,33 @@ func TestCache_DoesNotPersistOutsideImmutableDirs(t *testing.T) {
 // flight that ends between a caller missing the memo and asking for the flight:
 // the caller gets the memoized bytes instead of writing the export data again.
 func TestCache_ResolveUnmemoized_AlreadyMemoized_WritesNoSecondExport(t *testing.T) {
-	dir, goFile := writeLocalPackage(t)
-	const pkgPath = "example.com/local"
-	meta := fakeMetadataSource{pkgPath: pkgPath, dir: dir, goFiles: []string{goFile}}
-	provider := depcheck.NewProvider(meta, depcheck.Options{})
-	cache := NewCache(newTestCAS(t), meta, provider, Options{MemoizeForRun: true})
-	first, ok, err := cache.ExportData(pkgPath)
-	if err != nil || !ok || len(first) == 0 {
-		t.Fatalf("ExportData(%s): len=%d ok=%v err=%v", pkgPath, len(first), ok, err)
-	}
+	for _, tt := range []struct {
+		name string
+		cas  func(*testing.T) *store.CAS
+	}{
+		{name: "with a CAS", cas: newTestCAS},
+		{name: "without a CAS", cas: func(*testing.T) *store.CAS { return nil }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, goFile := writeLocalPackage(t)
+			const pkgPath = "example.com/local"
+			meta := fakeMetadataSource{pkgPath: pkgPath, dir: dir, goFiles: []string{goFile}}
+			provider := depcheck.NewProvider(meta, depcheck.Options{})
+			cache := NewCache(tt.cas(t), meta, provider, Options{MemoizeForRun: true})
+			first, ok, err := cache.ExportData(pkgPath)
+			if err != nil || !ok || len(first) == 0 {
+				t.Fatalf("ExportData(%s): len=%d ok=%v err=%v", pkgPath, len(first), ok, err)
+			}
 
-	got, complete, ok, err := cache.resolveUnmemoized(pkgPath)
+			got, complete, ok, err := cache.resolveUnmemoized(pkgPath)
 
-	if err != nil || !ok || !complete || len(got) == 0 {
-		t.Fatalf("resolveUnmemoized(%s): len=%d complete=%v ok=%v err=%v", pkgPath, len(got), complete, ok, err)
-	}
-	if &got[0] != &first[0] {
-		t.Error("resolveUnmemoized wrote the export data again, want the memoized bytes")
+			if err != nil || !ok || !complete || len(got) == 0 {
+				t.Fatalf("resolveUnmemoized(%s): len=%d complete=%v ok=%v err=%v", pkgPath, len(got), complete, ok, err)
+			}
+			if &got[0] != &first[0] {
+				t.Error("resolveUnmemoized wrote the export data again, want the memoized bytes")
+			}
+		})
 	}
 }
 
