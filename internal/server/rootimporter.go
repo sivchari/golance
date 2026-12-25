@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"go/token"
 	"go/types"
 	"maps"
@@ -196,6 +198,19 @@ func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
 		return ei.decodeRoot(ctx, pkgPath, target)
 	}
 	imp := &rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: decodeRoot, rootBlob: ei.rootExport.blob}
+	// checking holds the packages this check is type-checking from the
+	// editor's content: one reached again round an import cycle would be
+	// checked without end. Waits between checks are Engine's to watch.
+	checking := make(map[string]bool)
+	fromContent := func(pkgPath string, typeCheck func() (*types.Package, error)) (*types.Package, bool, error) {
+		if checking[pkgPath] {
+			return nil, true, fmt.Errorf("server: %s: %w", pkgPath, check.ErrImportCycle)
+		}
+		checking[pkgPath] = true
+		defer delete(checking, pkgPath)
+		pkg, err := typeCheck()
+		return pkg, true, err
+	}
 	// view is the check's, from its first import that needs one on.
 	var view *sourcedView
 	imp.sourceRoot = func(ctx context.Context, pkgPath string) (*types.Package, bool, error) {
@@ -206,15 +221,13 @@ func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
 		if view == nil {
 			view = ei.sourcedView(sourcedView{sig: sig, snap: ei.graphSrc.Snapshot(), cache: target.cache})
 		}
-		pkg, err := ei.source(ctx, pkgPath, view, imp)
-		return pkg, true, err
+		return fromContent(pkgPath, func() (*types.Package, error) { return ei.source(ctx, pkgPath, view, imp) })
 	}
 	imp.checkRoot = func(ctx context.Context, pkgPath string, with types.ImporterFrom) (*types.Package, bool, error) {
 		if _, ok := ei.affected(pkgPath); !ok {
 			return nil, false, nil
 		}
-		pkg, err := ei.checkSource(ctx, pkgPath, with)
-		return pkg, true, err
+		return fromContent(pkgPath, func() (*types.Package, error) { return ei.checkSource(ctx, pkgPath, with) })
 	}
 	imp.importsRoot = func(pkgPath, target string) bool {
 		return imports(ei.graphSrc.Snapshot(), pkgPath, target)
@@ -413,9 +426,14 @@ func (r *rootAwareImporter) importRoot(path string) (pkg *types.Package, resolve
 	if pkg, ok := r.decodeRoot(r.ctx, path); ok {
 		return pkg, true, nil
 	}
-	if cp, err := r.getRoot(r.ctx, path); err == nil {
+	cp, err := r.getRoot(r.ctx, path)
+	if err == nil {
 		r.partial = r.partial || cp.Partial()
 		return cp.Package(), true, nil
+	}
+	// base would go round the cycle again, from the sources on disk.
+	if errors.Is(err, check.ErrImportCycle) {
+		return nil, true, err
 	}
 	// A canceled recheck must not go on to base's far slower from-source
 	// resolution of a root package.

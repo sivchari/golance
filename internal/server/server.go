@@ -276,6 +276,9 @@ type Server struct {
 	// moduleVersions tells checked packages their module's Go version.
 	moduleVersions analysis.ModuleVersions
 
+	// imports explains failed imports and looks up new ones.
+	imports *importResolver
+
 	diagMu sync.Mutex
 	// diagFiles is keyed by check.Result.PkgPath, not directory: a directory
 	// can hold two independent units (its base package and, separately, its
@@ -441,6 +444,7 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 	s.wire()
 	s.analyzers = newAnalyzerScheduler(s)
 	s.newerGo = newGoVersionNotice()
+	s.imports = newImportResolver(s)
 	return s
 }
 
@@ -565,6 +569,7 @@ func (s *Server) closeDocumentsAndAnalyzers() {
 		s.logger.Printf("server: remove the document directory: %v", err)
 	}
 	s.analyzers.close()
+	s.imports.close()
 }
 
 // workspace returns the current workspace bundle, or nil before the

@@ -115,6 +115,9 @@ type Package struct {
 	TestGoFiles []string `json:"testGoFiles,omitempty"`
 	// IgnoredFiles are the .go files in Dir that build constraints exclude.
 	IgnoredFiles []string `json:"ignoredFiles,omitempty"`
+	// Errors are the go command's complaints about this package, such as
+	// that nothing provides it or that it closes an import cycle.
+	Errors []string `json:"errors,omitempty"`
 
 	// build is the owning Snapshot's build configuration; see Excluded.
 	build *buildConfig
@@ -163,6 +166,11 @@ type Snapshot struct {
 	// the disk cache serializes Packages, not Snapshot): a snapshot served
 	// from the cache never reports it.
 	UsedTempModFile bool `json:"-"`
+
+	// extra holds the packages With added, looked up while the module files
+	// had the content extraDigest.
+	extra       map[string]*Package
+	extraDigest string
 }
 
 // Options configures a Load call.
@@ -349,6 +357,7 @@ func fromPackages(pkgs []*packages.Package, rootSet map[string]bool) map[string]
 			Root:       rootSet[p.PkgPath],
 
 			IgnoredFiles: goFilesOnly(p.IgnoredFiles),
+			Errors:       errorMessages(p),
 		}
 	}
 
@@ -398,7 +407,17 @@ func fromPackages(pkgs []*packages.Package, rootSet map[string]bool) map[string]
 			ForTest:    p.ForTest,
 
 			IgnoredFiles: goFilesOnly(p.IgnoredFiles),
+			Errors:       errorMessages(p),
 		}
+	}
+	return out
+}
+
+// errorMessages returns the messages of p's errors.
+func errorMessages(p *packages.Package) []string {
+	var out []string
+	for _, e := range p.Errors {
+		out = append(out, e.Msg)
 	}
 	return out
 }
