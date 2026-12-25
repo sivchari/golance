@@ -149,7 +149,7 @@ type parsedFile struct {
 // parsed at different times therefore do not have positions in file order,
 // which go/types only observes in which member of a declaration cycle
 // spanning files it reports the cycle at.
-func (e *Engine) parseUnit(key unitKey, src unitSource) (*token.FileSet, []*ast.File, map[string][]byte, scanner.ErrorList) {
+func (e *Engine) parseUnit(key unitKey, src unitSource, keep bool) (*token.FileSet, []*ast.File, map[string][]byte, scanner.ErrorList) {
 	e.mu.Lock()
 	prev, epoch := e.parsed[key], e.baseEpoch
 	e.mu.Unlock()
@@ -194,9 +194,11 @@ func (e *Engine) parseUnit(key unitKey, src unitSource) (*token.FileSet, []*ast.
 	}
 	errs.Sort()
 
-	e.mu.Lock()
-	e.parsed[key] = next
-	e.mu.Unlock()
+	if keep {
+		e.mu.Lock()
+		e.parsed[key] = next
+		e.mu.Unlock()
+	}
 
 	fset := token.NewFileSet()
 	fset.AddExistingFiles(toks...)

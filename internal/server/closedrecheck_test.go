@@ -1,0 +1,167 @@
+package server
+
+import (
+	"context"
+	"slices"
+	"testing"
+	"time"
+
+	"go.lsp.dev/protocol"
+	"go.lsp.dev/uri"
+)
+
+const (
+	crLib      = "package lib\n\ntype T struct{ F int }\n\nfunc Old() T { return T{} }\n"
+	crRenamed  = "package lib\n\ntype T struct{ F int }\n\nfunc New() T { return T{} }\n"
+	crNewField = "package lib\n\ntype T struct{ G int }\n\nfunc Old() T { return T{} }\n"
+)
+
+// crWorkspace is a lib with direct importers, among them a test file and an
+// external test package, and a package that only sees lib's type through
+// another one.
+func crWorkspace() map[string]string {
+	return map[string]string{
+		"lib/lib.go":            crLib,
+		"lib/external_test.go":  "package lib_test\n\nimport \"example.com/ws/lib\"\n\nvar external = lib.Old()\n",
+		"use/use.go":            "package use\n\nimport \"example.com/ws/lib\"\n\nvar V = lib.Old()\n",
+		"intest/intest.go":      "package intest\n",
+		"intest/intest_test.go": "package intest\n\nimport \"example.com/ws/lib\"\n\nvar inTest = lib.Old()\n",
+		"far/far.go":            "package far\n\nimport \"example.com/ws/use\"\n\nvar F = use.V.F\n",
+	}
+}
+
+// openUnsaved opens rel with the content it has on disk and waits for its
+// check.
+func (w *indexedWorkspace) openUnsaved(t *testing.T, rel, text string) {
+	t.Helper()
+	params := mustMarshal(t, &protocol.DidOpenTextDocumentParams{TextDocument: protocol.TextDocumentItem{
+		URI: uri.File(w.paths[rel]), LanguageID: "go", Version: 1, Text: text,
+	}})
+	if err := w.s.handleDidOpen(context.Background(), params); err != nil {
+		t.Fatalf("handleDidOpen: %v", err)
+	}
+	waitFor(t, rel+" to be published", func() bool {
+		_, ok := w.last(t, rel)
+		return ok
+	})
+}
+
+func newRecheckWorkspace(t *testing.T, files map[string]string) *indexedWorkspace {
+	t.Helper()
+	w := newIndexedWorkspace(t, files)
+	w.s.closedRecheck.delay = 10 * time.Millisecond
+	w.s.revalidateIndex(context.Background(), w.root)
+	w.openUnsaved(t, "lib/lib.go", files["lib/lib.go"])
+	return w
+}
+
+func TestClosedRecheck_UnsavedRename(t *testing.T) {
+	w := newRecheckWorkspace(t, crWorkspace())
+	dependents := []string{"use/use.go", "intest/intest_test.go", "lib/external_test.go"}
+
+	w.edit(t, "lib/lib.go", 2, crRenamed)
+	for _, rel := range dependents {
+		w.waitShown(t, rel, "undefined: lib.Old")
+	}
+
+	w.edit(t, "lib/lib.go", 3, crLib)
+	for _, rel := range dependents {
+		w.waitShown(t, rel, "")
+	}
+}
+
+func TestClosedRecheck_TypeReachedThroughAnotherPackage(t *testing.T) {
+	w := newRecheckWorkspace(t, crWorkspace())
+	w.edit(t, "lib/lib.go", 2, crNewField)
+	w.waitShown(t, "far/far.go", "use.V.F undefined")
+}
+
+// An edit that repairs a saved error clears it before the save.
+func TestClosedRecheck_UnsavedFix(t *testing.T) {
+	files := crWorkspace()
+	files["lib/lib.go"] = crRenamed
+	w := newRecheckWorkspace(t, files)
+	w.waitShown(t, "use/use.go", "undefined: lib.Old")
+
+	w.edit(t, "lib/lib.go", 2, crLib)
+	w.waitShown(t, "use/use.go", "")
+	w.edit(t, "lib/lib.go", 3, crRenamed)
+	w.waitShown(t, "use/use.go", "undefined: lib.Old")
+}
+
+func TestClosedRecheck_CloseWithoutSaving(t *testing.T) {
+	w := newRecheckWorkspace(t, crWorkspace())
+	w.edit(t, "lib/lib.go", 2, crRenamed)
+	w.waitShown(t, "use/use.go", "undefined: lib.Old")
+	w.close(t, "lib/lib.go")
+	w.waitShown(t, "use/use.go", "")
+}
+
+func TestClosedRecheck_UnresolvedImport(t *testing.T) {
+	files := crWorkspace()
+	files["gone/gone.go"] = "package gone\n\nimport (\n\t\"example.com/nowhere\"\n\t\"example.com/ws/lib\"\n)\n\nvar V, W = nowhere.V, lib.Old()\n"
+	w := newRecheckWorkspace(t, files)
+	w.edit(t, "lib/lib.go", 2, crRenamed)
+	w.waitShown(t, "use/use.go", "undefined: lib.Old")
+	w.s.bg.Wait()
+	if got, ok := w.last(t, "gone/gone.go"); ok && slices.ContainsFunc(got, func(m string) bool { return m != "" }) {
+		t.Errorf("gone/gone.go = %q, want nothing for a package with an unresolved import", got)
+	}
+}
+
+// Past the bound, the direct importers are the ones rechecked.
+func TestClosedRecheck_Bounded(t *testing.T) {
+	w := newRecheckWorkspace(t, crWorkspace())
+	// use, intest and lib's external test package.
+	w.s.closedRecheck.limit = 3
+	w.edit(t, "lib/lib.go", 2, "package lib\n\ntype T struct{ G int }\n\nfunc New() T { return T{} }\n")
+	for _, rel := range []string{"use/use.go", "intest/intest_test.go", "lib/external_test.go"} {
+		w.waitShown(t, rel, "undefined: lib.Old")
+	}
+	waitFor(t, "the recheck to finish", w.s.closedRecheck.idle)
+	if got, ok := w.last(t, "far/far.go"); ok {
+		t.Errorf("far/far.go = %q, want it left alone past the bound", got)
+	}
+}
+
+// Saving hands the errors over to the index without clearing them in between.
+func TestClosedRecheck_Save(t *testing.T) {
+	w := newRecheckWorkspace(t, crWorkspace())
+	w.edit(t, "lib/lib.go", 2, crRenamed)
+	w.waitShown(t, "use/use.go", "undefined: lib.Old")
+	before := len(w.out.publications(t)[w.paths["use/use.go"]])
+
+	writeModuleFile(t, w.root, "lib/lib.go", crRenamed)
+	params := mustMarshal(t, &protocol.DidSaveTextDocumentParams{
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(w.paths["lib/lib.go"])},
+	})
+	if err := w.s.handleDidSave(context.Background(), params); err != nil {
+		t.Fatalf("handleDidSave: %v", err)
+	}
+	waitFor(t, "the reports of unsaved content to be dropped", func() bool {
+		return !w.s.hasUnsavedReports() && w.s.closedRecheck.idle()
+	})
+	for _, messages := range w.out.publications(t)[w.paths["use/use.go"]][before-1:] {
+		if !containsMessage(messages, "undefined: lib.Old") {
+			t.Errorf("use/use.go was published with %q while its error stood", messages)
+		}
+	}
+}
+
+// The parser can lose every declaration behind a half-typed one, which no
+// closed file may be told.
+func TestClosedRecheck_SyntaxError(t *testing.T) {
+	w := newRecheckWorkspace(t, crWorkspace())
+	w.s.closedRecheck.delay = 200 * time.Millisecond
+	w.edit(t, "lib/lib.go", 2, crRenamed)
+	// Before the recheck of the rename has begun.
+	w.edit(t, "lib/lib.go", 3, "package lib\n\nvar x = (\n\ntype T struct{ F int }\n\nfunc New() T { return T{} }\n")
+	time.Sleep(2 * w.s.closedRecheck.delay)
+	w.s.bg.Wait()
+	if got, ok := w.last(t, "use/use.go"); ok {
+		t.Errorf("use/use.go = %q while lib does not parse, want nothing", got)
+	}
+
+	w.edit(t, "lib/lib.go", 4, crRenamed)
+	w.waitShown(t, "use/use.go", "undefined: lib.Old")
+}

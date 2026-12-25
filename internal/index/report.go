@@ -4,10 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
-	"go/types"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/store"
@@ -22,6 +20,21 @@ type Report struct {
 	Unresolved bool `json:"unresolved,omitempty"`
 	// Cgo reports an import of "C", which is checked without preprocessing.
 	Cgo bool `json:"cgo,omitempty"`
+	// Fresh reports a check made against the dependencies as they are now,
+	// for which the order of the index's build says nothing.
+	Fresh bool `json:"-"`
+}
+
+// NewReport returns the report of cp, a check of pkgPath made now, which found
+// diags.
+func NewReport(pkgPath string, cp *check.CheckedPackage, diags []check.Diag) Report {
+	return Report{
+		PkgPath:     pkgPath,
+		Diagnostics: diags,
+		Unresolved:  cp.Partial() || cp.UnresolvedImport(),
+		Cgo:         slices.ContainsFunc(cp.Files(), importsC),
+		Fresh:       true,
+	}
 }
 
 // Reports returns what db records as wrong with the workspace's packages. root
@@ -99,13 +112,6 @@ func mapFiles(diags []check.Diag, to func(string) string) {
 			diags[i].Related[j].File = to(diags[i].Related[j].File)
 		}
 	}
-}
-
-// unresolvedImport reports whether errs hold an import that did not resolve.
-func unresolvedImport(errs []types.Error) bool {
-	return slices.ContainsFunc(errs, func(e types.Error) bool {
-		return strings.HasPrefix(e.Msg, "could not import ")
-	})
 }
 
 func importsC(f *ast.File) bool {

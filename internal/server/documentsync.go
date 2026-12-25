@@ -142,6 +142,10 @@ func (s *Server) recheckChanged(ws *workspace, path string) {
 	if declarations {
 		s.recheckImporters(ws, path)
 	}
+	// An edit also puts off a recheck under way.
+	if declarations || !s.closedRecheck.idle() {
+		s.scheduleClosedRecheck()
+	}
 }
 
 // recheckImporters drops the engine's checks of every package importing
@@ -321,6 +325,8 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	defer s.analyzers.publishMu.Unlock()
 	s.analyzers.closed(path)
 	s.releaseDiagnostics(path)
+	// What was discarded, or is no longer open, is for the closed recheck.
+	s.invalidateClosedRecheck()
 	return nil
 }
 
@@ -478,6 +484,8 @@ func reindexDBClosedUnderfoot(err error) bool {
 // to drop a self-heal failure silently, uses it to report the failure to
 // the client instead of only to this log.
 func (s *Server) reindex(ctx context.Context, ws *workspace, idx *indexState, pkgPath string) error {
+	// What an unsaved edit breaks is relative to what is saved.
+	defer s.invalidateClosedRecheck()
 	// Even a failed run may have dropped what was recorded.
 	defer s.publishIndexDiagnostics()
 	stats, err := index.Reindex(ctx, ws.snap, idx.db, idx.cas, pkgPath, s.overlay.ReadFile, &index.Options{RelativePaths: RelativeIndexPaths(ws.root), DepCAS: s.depExportCAS})

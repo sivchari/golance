@@ -50,6 +50,8 @@ type fileAPI struct {
 
 	textHash [sha256.Size]byte
 	open     [sha256.Size]byte
+	// broken reports that the text hashing to textHash has syntax errors.
+	broken bool
 }
 
 func newUnsavedAPI(ov *overlay.Overlay) *unsavedAPI {
@@ -83,9 +85,11 @@ func (u *unsavedAPI) currentLocked(path string, f *fileAPI) ([sha256.Size]byte, 
 	}
 	if textHash != f.textHash {
 		f.textHash = textHash
-		if sum, parsed := apiFingerprint(text); parsed {
+		sum, parsed := apiFingerprint(text)
+		if parsed {
 			f.open = sum
 		}
+		f.broken = !parsed
 	}
 	return f.open, true
 }
@@ -158,6 +162,29 @@ func (u *unsavedAPI) changed() (paths []string, sig [sha256.Size]byte) {
 	}
 	h.Sum(sig[:0])
 	return paths, sig
+}
+
+// unparsed reports whether an open file the packages importing its package see
+// has syntax errors, which can hide any of what it declares from a check made
+// from source.
+func (u *unsavedAPI) unparsed() bool {
+	if u == nil {
+		return false
+	}
+	open := u.overlay.OpenFiles()
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, path := range open {
+		if !declaresForImporters(path) {
+			continue
+		}
+		f := u.fileLocked(path)
+		u.currentLocked(path, f)
+		if f.broken {
+			return true
+		}
+	}
+	return false
 }
 
 // diskFingerprint returns apiFingerprint of path's on-disk content, or the

@@ -30,6 +30,9 @@ type indexDiagnostics struct {
 	// published holds what the client was last sent from the index for a file.
 	// A nil entry marks a file the client may show something else for.
 	published map[string][]check.Diag
+	// unsaved holds, by package, the reports made from unsaved content of the
+	// packages nothing is open in, which stand in for the index's.
+	unsaved map[string]index.Report
 	// verified reports that the open index has been compared with the files on
 	// disk, before which what it records may describe content long gone.
 	verified atomic.Bool
@@ -171,7 +174,7 @@ func (s *Server) publishIndexDiagnostics() {
 		}
 		return
 	}
-	want := closedFileDiagnostics(ws.snap, reports)
+	want := closedFileDiagnostics(ws.snap, withUnsaved(reports, d.unsaved))
 
 	if d.published == nil {
 		d.published = make(map[string][]check.Diag)
@@ -219,7 +222,7 @@ func (s *Server) clearIndexDiagnostics() {
 	for file := range d.published {
 		s.notifyDiagnostics(file, nil)
 	}
-	d.published, d.checked = nil, nil
+	d.published, d.checked, d.unsaved = nil, nil, nil
 }
 
 // closedFileDiagnostics returns, by file, what of reports holds for the files
@@ -242,10 +245,7 @@ func closedFileDiagnostics(snap *graph.Snapshot, reports []index.Report) map[str
 		if !ok || !inWorkspace(snap, pkg) {
 			continue
 		}
-		trusted := !r.Cgo && !unresolved[r.PkgPath] && !doubt.any(r.PkgPath, pkg.Imports) && !doubt.any(r.PkgPath, pkg.TestImports)
-		// A package checked before one its test files import was checked
-		// against whatever that one was at the time.
-		testsTrusted := !slices.ContainsFunc(pkg.TestImports, func(imp string) bool { return checkedAfter(snap, pkg, imp) })
+		trusted, testsTrusted := doubt.trust(r, pkg)
 		current := currentFiles{pkg: pkg, seen: make(map[string]bool)}
 		for _, diag := range r.Diagnostics {
 			if diag.Source != check.SourceSyntax && (!trusted || !testsTrusted && strings.HasSuffix(diag.File, "_test.go")) {
@@ -278,6 +278,16 @@ type doubtfulImports struct {
 	snap       *graph.Snapshot
 	unresolved map[string]bool
 	seen       map[string]bool // package path -> whether it or a dependency is unresolved
+}
+
+// trust reports whether the type errors r holds for pkg can be published, and
+// whether those in its test files can.
+func (d *doubtfulImports) trust(r *index.Report, pkg *graph.Package) (all, tests bool) {
+	all = !r.Cgo && !d.unresolved[r.PkgPath] && !d.any(r.PkgPath, pkg.Imports) && !d.any(r.PkgPath, pkg.TestImports)
+	// A package checked before one its test files import was checked against
+	// whatever that one was at the time.
+	tests = r.Fresh || !slices.ContainsFunc(pkg.TestImports, func(imp string) bool { return checkedAfter(d.snap, pkg, imp) })
+	return all, tests
 }
 
 // any reports whether one of imports of path leads to an unresolved import.

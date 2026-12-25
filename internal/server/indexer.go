@@ -737,6 +737,7 @@ func (s *Server) publishVerifiedDiagnostics() {
 	}
 	s.indexDiags.verified.Store(true)
 	s.publishIndexDiagnostics()
+	s.invalidateClosedRecheck()
 }
 
 // staleIndexPackages reports which of the currently warm-opened index's

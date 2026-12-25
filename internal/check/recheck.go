@@ -39,6 +39,39 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 
 	gen := e.nextGen(key)
 
+	cp, err := e.typeCheck(ctx, key, pi, true)
+	if err != nil {
+		return nil, err
+	}
+	cp.gen = gen
+
+	e.commit(key, gen, cp)
+
+	return cp, nil
+}
+
+// CheckDetached type-checks the unit of dir's package, or of its external test
+// package, from what the reader holds now, without caching or publishing the
+// result: for a package nothing is open in.
+func (e *Engine) CheckDetached(ctx context.Context, dir string, externalTest bool) (*CheckedPackage, error) {
+	if e.retired.Load() {
+		return nil, context.Canceled
+	}
+	key := unitKey{dir: dir, variant: variantBase}
+	if externalTest {
+		key.variant = variantExternalTest
+	}
+	// Resolved anew: the snapshot may list other files by now.
+	pi, err := e.resolvePackage(key)
+	if err != nil {
+		return nil, err
+	}
+	return e.typeCheck(ctx, key, pi, false)
+}
+
+// typeCheck builds key's unit. keepParsed retains the parsed files for the
+// unit's next check.
+func (e *Engine) typeCheck(ctx context.Context, key unitKey, pi pkgInfo, keepParsed bool) (*CheckedPackage, error) {
 	src, err := e.readUnit(pi, key.dir)
 	if err != nil {
 		return nil, err
@@ -48,7 +81,7 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 		return nil, err
 	}
 
-	fset, astFiles, texts, parseErrs := e.parseUnit(key, src)
+	fset, astFiles, texts, parseErrs := e.parseUnit(key, src, keepParsed)
 
 	pkgPath, excludedFile := pi.pkgPath, ""
 	if base, file, ok := excludedVariant(pi.pkgPath); ok {
@@ -84,15 +117,11 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 		typeErrs:     typeErrs,
 		texts:        texts,
 		contentHash:  src.hash,
-		gen:          gen,
 		builtAt:      time.Now(),
 	}
 	if p, ok := imp.(partialImporter); ok {
 		cp.partial = p.Partial()
 	}
-
-	e.commit(key, gen, cp)
-
 	return cp, nil
 }
 

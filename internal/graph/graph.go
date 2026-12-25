@@ -700,6 +700,10 @@ func (s *Snapshot) Dir() string { return s.dir }
 // s's packages under (see buildFlagsFingerprint).
 func (s *Snapshot) BuildFlagsFingerprint() string { return s.buildFlagsFP }
 
+// Importers returns the packages directly importing pkgPath, from their
+// production or in-package test files, sorted. The caller must not modify it.
+func (s *Snapshot) Importers(pkgPath string) []string { return s.revDeps[pkgPath] }
+
 // ClosureUnits returns pkgPath plus the import path of every package in the
 // graph that (transitively) imports pkgPath — the set of packages whose
 // type check result can depend on pkgPath's public API — via either a

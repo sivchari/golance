@@ -285,6 +285,8 @@ type Server struct {
 	syntaxOnly map[string]bool
 	// indexDiags publishes for the files diagFiles does not cover.
 	indexDiags indexDiagnostics
+	// closedRecheck checks for indexDiags what unsaved edits affect.
+	closedRecheck closedRecheck
 
 	indexBuildingWarned atomic.Bool // one-time window/logMessage while the index is still building
 	indexFailedWarned   atomic.Bool // one-time window/showMessage after an indexer failure
@@ -432,6 +434,7 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 	s.watchFP = newWatchFingerprints()
 	s.wire()
 	s.analyzers = newAnalyzerScheduler(s)
+	s.closedRecheck.delay, s.closedRecheck.limit = closedRecheckDelay, closedRecheckLimit
 	s.newerGo = newGoVersionNotice()
 	return s
 }

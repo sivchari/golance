@@ -470,7 +470,7 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 		incomplete = true
 		firstError = roundTripErr.Error()
 	}
-	reported, unresolved := errs, unresolvedImport(errs)
+	reported, unresolved := errs, check.UnresolvedImport(errs)
 	if len(testFiles) > 0 {
 		testASTs, testFileList, testParseErrs := parseSources(fset, testFiles, readFile, texts)
 		parseErrs = append(parseErrs, testParseErrs...)
@@ -482,7 +482,7 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 		}
 		factsTpkg, factsInfo = ftpkg, finfo
 		// The pass with the test files sees all the package declares.
-		reported, unresolved = testErrs, unresolved || unresolvedImport(testErrs)
+		reported, unresolved = testErrs, unresolved || check.UnresolvedImport(testErrs)
 		if firstError == "" && len(testErrs) > 0 {
 			firstError = testErrs[0].Error()
 		}
