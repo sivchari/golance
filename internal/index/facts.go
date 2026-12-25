@@ -8,10 +8,9 @@ import (
 	"math"
 	"sort"
 
-	"golang.org/x/tools/go/types/objectpath"
-
 	"github.com/sivchari/golance/internal/depcheck"
 	"github.com/sivchari/golance/internal/store"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // Symbol kinds recorded in [store.SymbolInput.Kind].
@@ -63,7 +62,7 @@ func extractFacts(fset *token.FileSet, pkgHash uint64, tpkg *types.Package, info
 		collectDocsInto(f, docs)
 	}
 
-	enc := new(objectpath.Encoder)
+	enc := new(typecheck.PathEncoder)
 	var idx store.PackageIndexEntries
 
 	addDefs(fset, pkgHash, tpkg, info, fileIdx, docs, enc, b, &idx)
@@ -80,7 +79,7 @@ type defEntry struct {
 
 // addDefs adds one store symbol per definition in info.Defs, in source
 // position order.
-func addDefs(fset *token.FileSet, pkgHash uint64, tpkg *types.Package, info *types.Info, fileIdx map[string]uint32, docs map[*ast.Ident]string, enc *objectpath.Encoder, b *store.Builder, idx *store.PackageIndexEntries) {
+func addDefs(fset *token.FileSet, pkgHash uint64, tpkg *types.Package, info *types.Info, fileIdx map[string]uint32, docs map[*ast.Ident]string, enc *typecheck.PathEncoder, b *store.Builder, idx *store.PackageIndexEntries) {
 	defs := make([]defEntry, 0, len(info.Defs))
 	for id, obj := range info.Defs {
 		if obj == nil || isSkippedObject(obj) {
@@ -97,7 +96,7 @@ func addDefs(fset *token.FileSet, pkgHash uint64, tpkg *types.Package, info *typ
 
 // addDef records one symbol definition, its name/method indexing, and (for
 // a non-interface named type) its method set.
-func addDef(fset *token.FileSet, pkgHash uint64, tpkg *types.Package, fileIdx map[string]uint32, docs map[*ast.Ident]string, enc *objectpath.Encoder, b *store.Builder, idx *store.PackageIndexEntries, ident *ast.Ident, obj types.Object) {
+func addDef(fset *token.FileSet, pkgHash uint64, tpkg *types.Package, fileIdx map[string]uint32, docs map[*ast.Ident]string, enc *typecheck.PathEncoder, b *store.Builder, idx *store.PackageIndexEntries, ident *ast.Ident, obj types.Object) {
 	pos := fset.Position(ident.Pos())
 	fi, ok := fileIdx[pos.Filename]
 	if !ok {
@@ -171,7 +170,7 @@ func u32pos(n int) uint32 {
 // because a posting is stored independently of any one package's facts
 // blob and so cannot resolve a bare FileIdx back to a path itself the way
 // [store.View.FileAt] does.
-func addRefs(fset *token.FileSet, info *types.Info, fileIdx map[string]uint32, storedFiles []string, enc *objectpath.Encoder, b *store.Builder, idx *store.PackageIndexEntries) {
+func addRefs(fset *token.FileSet, info *types.Info, fileIdx map[string]uint32, storedFiles []string, enc *typecheck.PathEncoder, b *store.Builder, idx *store.PackageIndexEntries) {
 	for id, obj := range info.Uses {
 		addRef(fset, fileIdx, storedFiles, enc, b, idx, fset.Position(id.Pos()), fset.Position(id.End()), obj)
 	}
@@ -180,7 +179,7 @@ func addRefs(fset *token.FileSet, info *types.Info, fileIdx map[string]uint32, s
 	}
 }
 
-func addRef(fset *token.FileSet, fileIdx map[string]uint32, storedFiles []string, enc *objectpath.Encoder, b *store.Builder, idx *store.PackageIndexEntries, pos, end token.Position, obj types.Object) {
+func addRef(fset *token.FileSet, fileIdx map[string]uint32, storedFiles []string, enc *typecheck.PathEncoder, b *store.Builder, idx *store.PackageIndexEntries, pos, end token.Position, obj types.Object) {
 	if obj == nil || isSkippedObject(obj) {
 		return
 	}
@@ -234,7 +233,7 @@ func addRef(fset *token.FileSet, fileIdx map[string]uint32, storedFiles []string
 // fingerprinted, must fall back to decoding this candidate instead",
 // exactly the pre-fix confirmation path, unaffected for this (rare, already
 // working) case.
-func registerMethodSet(idx *store.PackageIndexEntries, pkgHash, typeIDHash uint64, named *types.Named, enc *objectpath.Encoder, fset *token.FileSet) {
+func registerMethodSet(idx *store.PackageIndexEntries, pkgHash, typeIDHash uint64, named *types.Named, enc *typecheck.PathEncoder, fset *token.FileSet) {
 	generic := named.TypeParams().Len() > 0
 	ms := types.NewMethodSet(types.NewPointer(named))
 	for i := 0; i < ms.Len(); i++ {
@@ -258,7 +257,7 @@ func registerMethodSet(idx *store.PackageIndexEntries, pkgHash, typeIDHash uint6
 // interfaces it satisfies) share the same name-based first pass. See
 // registerMethodSet's doc for methodEntrySelf/Fingerprint/the generic
 // exclusion, applied identically here for an interface's own methods.
-func registerInterfaceMethodSet(idx *store.PackageIndexEntries, pkgHash, typeIDHash uint64, named *types.Named, enc *objectpath.Encoder, fset *token.FileSet) {
+func registerInterfaceMethodSet(idx *store.PackageIndexEntries, pkgHash, typeIDHash uint64, named *types.Named, enc *typecheck.PathEncoder, fset *token.FileSet) {
 	iface, ok := named.Underlying().(*types.Interface)
 	if !ok {
 		return
@@ -297,7 +296,7 @@ func registerInterfaceMethodSet(idx *store.PackageIndexEntries, pkgHash, typeIDH
 // registerInterfaceMethodSet's callers. The Fingerprint is unaffected too:
 // it is computed from fn's signature alone (no package involved for
 // Error() string) and remains valid for confirming a real implementer.
-func methodEntrySelf(pkgHash, typeIDHash uint64, fn *types.Func, generic bool, enc *objectpath.Encoder, fset *token.FileSet) store.MethodEntry {
+func methodEntrySelf(pkgHash, typeIDHash uint64, fn *types.Func, generic bool, enc *typecheck.PathEncoder, fset *token.FileSet) store.MethodEntry {
 	e := store.MethodEntry{
 		PkgHash:          pkgHash,
 		TypeSymbolIDHash: typeIDHash,
@@ -372,7 +371,7 @@ func isSkippedObject(obj types.Object) bool {
 // declaration's own SymbolID lookup. See OriginObject's own doc for why
 // this call is a no-op for every other kind of object (the overwhelming
 // common case).
-func symbolID(obj types.Object, enc *objectpath.Encoder, fset *token.FileSet) string {
+func symbolID(obj types.Object, enc *typecheck.PathEncoder, fset *token.FileSet) string {
 	obj = depcheck.OriginObject(obj)
 	pkgPath := obj.Pkg().Path()
 	if path, err := enc.For(obj); err == nil {
