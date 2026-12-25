@@ -369,7 +369,7 @@ func (c *actionContext) removeVariable(site diagnosticSite) {
 		return
 	}
 	if guard, ok := typeSwitchGuard(site.path); ok {
-		c.fixNow(site, "Remove unused variable "+id.Name, c.edit(id.Pos(), guard.Rhs[0].Pos(), ""))
+		c.fixNow(site, "Remove variable "+id.Name, c.edit(id.Pos(), guard.Rhs[0].Pos(), ""))
 		return
 	}
 	v, ok := c.info.Defs[id].(*types.Var)

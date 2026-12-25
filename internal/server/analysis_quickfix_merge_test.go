@@ -12,8 +12,8 @@ import (
 	"go.lsp.dev/uri"
 )
 
-// An analyzer and a refactoring may both fix a type error, and the list must
-// not offer the change twice.
+// A type error may be fixed by an analyzer, a refactoring and a fix made from
+// the syntax alone, and the list must not offer the same thing twice.
 func TestAnalysis_OneQuickFixPerResult(t *testing.T) {
 	tests := []struct {
 		name string
@@ -38,6 +38,22 @@ func TestAnalysis_OneQuickFixPerResult(t *testing.T) {
 		{
 			name: "returned call", src: "package m\n\nfunc g() int { return 1 }\n\nfunc F() {\n\treturn g()\n}\n",
 			want: "\tg()\n\treturn\n", titles: []string{"Delete return values"},
+		},
+		{
+			name: "unused variable", src: "package m\n\nfunc F() {\n\tx := 1\n}\n",
+			want: "func F() {\n}\n", titles: []string{"Remove variable x"},
+		},
+		{
+			name: "unused declaration", src: "package m\n\nfunc F() {\n\tvar x int\n}\n",
+			want: "func F() {\n}\n", titles: []string{"Remove variable x"},
+		},
+		{
+			name: "unused result of a call", src: "package m\n\nfunc g() int { return 1 }\n\nfunc F() {\n\tx := g()\n}\n",
+			want: "\t_ = g()\n", titles: []string{"Remove variable x"},
+		},
+		{
+			name: "unused variable assigned again", src: "package m\n\nfunc F() {\n\tx := 1\n\tx = 2\n}\n",
+			want: "\t_ = 1\n\t_ = 2\n", titles: []string{"Remove variable x"},
 		},
 		{
 			name: "returned receive", src: "package m\n\nfunc F(c chan int) {\n\treturn <-c\n}\n",

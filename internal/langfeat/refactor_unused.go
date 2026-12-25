@@ -74,7 +74,7 @@ func (c *actionContext) blankVariable(site diagnosticSite, id *ast.Ident, v *typ
 		return true
 	})
 	if !b.unsafe && len(b.edits) > 0 {
-		c.fixNow(site, "Remove unused variable "+id.Name, b.edits...)
+		c.fixNow(site, "Remove variable "+id.Name, b.edits...)
 	}
 }
 

@@ -73,16 +73,17 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 	}
 	refactored := s.refactorActions(ctx, &p, only)
 	if kindRequested(only, protocol.CodeActionKindQuickFix) {
-		out = append(out, s.quickFixActions(path, text, p.Context.Diagnostics)...)
+		out = append(out, unrepeated(s.quickFixActions(path, text, p.Context.Diagnostics), refactored)...)
 		out = append(out, unrepeated(s.analyzers.actions(path, text, p.Context.Diagnostics), refactored)...)
 	}
 	out = append(out, s.sourceActions(ctx, &p, only)...)
 	return append(out, refactored...), nil
 }
 
-// unrepeated returns the analyzer fixes that no action in others already
-// offers under the same title for the same diagnostic. The other action is
-// the one kept: it is offered before the analyzers have run.
+// unrepeated returns the fixes that no action in others already offers under
+// the same title for the same diagnostic. The other action is the one kept: it
+// knows the types, so it can remove what a fix made from the syntax can only
+// blank, and it is offered before the analyzers have run.
 func unrepeated(fixes, others []protocol.CodeAction) []protocol.CodeAction {
 	return slices.DeleteFunc(fixes, func(fix protocol.CodeAction) bool {
 		return slices.ContainsFunc(others, func(other protocol.CodeAction) bool {

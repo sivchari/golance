@@ -247,7 +247,7 @@ func UnusedVarFix(file string, text []byte, offset int) (CodeAction, bool, error
 		return CodeAction{}, false, nil
 	}
 	return CodeAction{
-		Title: fmt.Sprintf("Remove unused variable %s", id.Name),
+		Title: fmt.Sprintf("Remove variable %s", id.Name),
 		Kind:  ActionQuickFix,
 		Edits: edits,
 	}, true, nil

@@ -263,19 +263,19 @@ func TestRefactorings_QuickFixes(t *testing.T) {
 		},
 		{
 			name: "unused variable assigned again", broken: true,
-			kind: langfeat.KindQuickFix, title: "Remove unused variable x",
+			kind: langfeat.KindQuickFix, title: "Remove variable x",
 			files: one("package p\n\nfunc g() (int, error) { return 0, nil }\n\nfunc f() error {\n\tx‸ := 1\n\tx = 2\n\tx, err := g()\n\treturn err\n}\n"),
 			want:  map[string]string{"p/p.go": "package p\n\nfunc g() (int, error) { return 0, nil }\n\nfunc f() error {\n\t_ = 1\n\t_ = 2\n\t_, err := g()\n\treturn err\n}\n"},
 		},
 		{
 			name: "unused range variable assigned again", broken: true,
-			kind: langfeat.KindQuickFix, title: "Remove unused variable i",
+			kind: langfeat.KindQuickFix, title: "Remove variable i",
 			files: one("package p\n\nfunc f(s []int) {\n\tfor i‸ := range s {\n\t\ti = 0\n\t}\n}\n"),
 			want:  map[string]string{"p/p.go": "package p\n\nfunc f(s []int) {\n\tfor _ = range s {\n\t\t_ = 0\n\t}\n}\n"},
 		},
 		{
 			name: "unused type switch variable", broken: true,
-			kind: langfeat.KindQuickFix, title: "Remove unused variable x",
+			kind: langfeat.KindQuickFix, title: "Remove variable x",
 			files: one("package p\n\nfunc f(v any) {\n\tswitch x‸ := v.(type) {\n\tcase int:\n\t}\n}\n"),
 			want:  map[string]string{"p/p.go": "package p\n\nfunc f(v any) {\n\tswitch v.(type) {\n\tcase int:\n\t}\n}\n"},
 		},
