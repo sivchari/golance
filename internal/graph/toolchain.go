@@ -30,8 +30,9 @@ func (t Toolchain) ID() string {
 	return fmt.Sprintf("%016x", h.Sum64())
 }
 
-// fingerprintSuffix is what a toolchain adds to a build fingerprint, so that
-// nothing derived under one is taken for derived under another.
+// fingerprintSuffix is what a toolchain adds to the key of something derived
+// from a load, so that nothing derived under one is taken for derived under
+// another.
 func (t Toolchain) fingerprintSuffix() string {
 	if id := t.ID(); id != "" {
 		return "-go" + id

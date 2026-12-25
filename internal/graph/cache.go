@@ -339,7 +339,7 @@ func LoadCacheFor(opts Options, patterns []string) (snap *Snapshot, ok bool) {
 		return nil, false
 	}
 	env := opts.environ()
-	if saved.BuildFlagsFP != opts.fingerprint(env)+saved.Toolchain.fingerprintSuffix() || !saved.Toolchain.current(root, env) {
+	if saved.BuildFlagsFP != opts.fingerprint(env) || !saved.Toolchain.current(root, env) {
 		return nil, false
 	}
 	snap = newSnapshot(fromDiskPackages(saved.Packages, root), root)

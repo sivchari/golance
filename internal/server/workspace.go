@@ -379,7 +379,7 @@ func depsKey(snap *graph.Snapshot) string {
 
 	h := sha256.New()
 	// The same files type-check differently under another configuration.
-	_, _ = h.Write([]byte(snap.BuildFlagsFingerprint()))
+	_, _ = h.Write([]byte(snap.BuildFingerprint()))
 	_, _ = h.Write([]byte{'\n'})
 	for _, path := range paths {
 		pkg := snap.Packages[path]
@@ -456,11 +456,11 @@ func depsKey(snap *graph.Snapshot) string {
 // nothing in correctness. Rebuilding it — correctly, from scratch —
 // whenever depsKey differs is what keeps that safe.
 func (s *Server) ensureDepProvider(snap *graph.Snapshot) (navProvider, exportProvider *depcheck.Provider, exports *depexport.Cache) {
-	// The build flags fingerprint is part of every export data key, and must
+	// The build fingerprint is part of every export data key, and must
 	// be the one the indexer used (index.Build derives it from its own
 	// snapshot the same way) for its blobs to be found here. depsKey already
 	// covers it, so a configuration change also rebuilds the providers.
-	buildFP := snap.BuildFlagsFingerprint()
+	buildFP := snap.BuildFingerprint()
 	key := depsKey(snap)
 
 	s.depProviderMu.Lock()

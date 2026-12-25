@@ -37,11 +37,11 @@ func TestEnsureDepProvider_ReadsBlobsTheIndexerWrote(t *testing.T) {
 		t.Fatalf("OpenCAS: %v", err)
 	}
 
-	// The indexer keys every blob with the snapshot's own build flags
-	// fingerprint (index.Build's resolveBuildFlagsFingerprint).
+	// The indexer keys every blob with the snapshot's own build fingerprint
+	// (see index.Build).
 	meta := depcheck.NewGraphMetadataSource(snap)
 	indexer := depexport.NewCache(cas, meta, depcheck.NewProvider(meta, depcheck.Options{}),
-		depexport.Options{BuildFlagsFingerprint: snap.BuildFlagsFingerprint()})
+		depexport.Options{BuildFlagsFingerprint: snap.BuildFingerprint()})
 	if _, ok, err := indexer.ExportData("errors"); err != nil || !ok {
 		t.Fatalf("ExportData(errors): ok=%v err=%v", ok, err)
 	}

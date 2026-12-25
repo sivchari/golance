@@ -126,7 +126,8 @@ func singlePackageChanged(ctx context.Context, snap *graph.Snapshot, db *store.D
 	}
 
 	keys := newKeyTable(ctx, db)
-	return packageChanged(ctx, db, cas, keys, snap, pkg, path, toolchainFP, resolveBuildFlagsFingerprint(snap, buildFlagsFP), snap.Dir(), relative, exportOnly)
+	buildFlagsFP = snap.WithToolchain(resolveBuildFlagsFingerprint(snap, buildFlagsFP))
+	return packageChanged(ctx, db, cas, keys, snap, pkg, path, toolchainFP, buildFlagsFP, snap.Dir(), relative, exportOnly)
 }
 
 // blobCAS opens the *store.CAS db's own [store.UnitPointer.BlobKey] values
@@ -162,7 +163,7 @@ func blobCAS(db *store.DB) (*store.CAS, error) {
 // (see packageChanged), short-circuiting only on the cheap whole-database
 // build-fingerprint check both public entry points document.
 func revalidateImpl(ctx context.Context, snap *graph.Snapshot, db *store.DB, toolchainFP, buildFlagsFP string, relative bool) (stale []string, wholeDBStale bool, err error) {
-	toolchainFP = withToolchain(toolchainFP, snap)
+	toolchainFP, buildFlagsFP = withToolchain(toolchainFP, snap), snap.WithToolchain(buildFlagsFP)
 	// Cheap whole-database short-circuit: if db was never fully built under
 	// the running toolchain at all (see index.Build's PutBuildFingerprint),
 	// every package needs rechecking, so there is no point fanning out a

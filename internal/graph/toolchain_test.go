@@ -83,7 +83,7 @@ func TestLoadCache_ServesOnlyTheToolchainItWasLoadedWith(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
-			if before.BuildFlagsFingerprint() == after.BuildFlagsFingerprint() {
+			if before.BuildFingerprint() == after.BuildFingerprint() {
 				t.Error("both toolchains have the same fingerprint")
 			}
 		})

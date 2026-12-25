@@ -249,7 +249,7 @@ func Load(opts Options, patterns ...string) (*Snapshot, error) {
 	// opts.BuildFlags, not the temp-file flags the fallback added: those carry
 	// a per-call temp path and would change the fingerprint on every Load.
 	snap.toolchain = <-found
-	snap.buildFlagsFP = opts.fingerprint(cfg.Env) + snap.toolchain.fingerprintSuffix()
+	snap.buildFlagsFP = opts.fingerprint(cfg.Env)
 	snap.UsedTempModFile = usedTempModFile
 	return snap, nil
 }
@@ -738,6 +738,13 @@ func (s *Snapshot) Dir() string { return s.dir }
 // (build flags plus GOFLAGS/GOOS/GOARCH/CGO_ENABLED) Load actually resolved
 // s's packages under (see buildFlagsFingerprint).
 func (s *Snapshot) BuildFlagsFingerprint() string { return s.buildFlagsFP }
+
+// WithToolchain qualifies fp with the toolchain s was loaded with.
+func (s *Snapshot) WithToolchain(fp string) string { return fp + s.toolchain.fingerprintSuffix() }
+
+// BuildFingerprint returns what everything derived from s is keyed by:
+// BuildFlagsFingerprint qualified with the toolchain.
+func (s *Snapshot) BuildFingerprint() string { return s.WithToolchain(s.buildFlagsFP) }
 
 // Toolchain returns the toolchain s was loaded with.
 func (s *Snapshot) Toolchain() Toolchain { return s.toolchain }
