@@ -83,7 +83,7 @@ func (e *Engine) typeCheck(ctx context.Context, key unitKey, pi pkgInfo, keepPar
 		return nil, err
 	}
 
-	fset, astFiles, texts, parseErrs := e.parseUnit(key, src, keepParsed)
+	fset, astFiles, texts, parseErrs := e.parseUnit(key, src.files, keepParsed)
 	clauseless := make([]string, 0, len(src.clauseless))
 	for _, f := range src.clauseless {
 		clauseless = append(clauseless, f.path)

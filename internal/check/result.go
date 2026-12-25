@@ -25,8 +25,8 @@ type CheckedPackage struct {
 	// clauseless are the files reported on for their syntax errors only, their
 	// package clause not parsing; files does not have them.
 	clauseless []string
-	pkg   *types.Package
-	info  *types.Info
+	pkg        *types.Package
+	info       *types.Info
 
 	parseErrs scanner.ErrorList
 	typeErrs  []types.Error

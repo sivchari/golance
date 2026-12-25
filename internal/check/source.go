@@ -34,7 +34,7 @@ type unitSource struct {
 	// parse: in no package, but the unit's to report the syntax errors of.
 	clauseless []sourceFile
 	goVersion  string
-	hash      string
+	hash       string
 }
 
 // readUnit reads pi's files in dir (see resolveFiles) and hashes their
@@ -152,7 +152,7 @@ type parsedFile struct {
 	epoch uint64
 }
 
-// parseUnit returns the ASTs of src's files and a FileSet resolving them,
+// parseUnit returns the ASTs of sources and a FileSet resolving them,
 // parsing only the files whose content differs from key's previous parse,
 // with every parse error sorted by position.
 //
@@ -162,7 +162,7 @@ type parsedFile struct {
 // parsed at different times therefore do not have positions in file order,
 // which go/types only observes in which member of a declaration cycle
 // spanning files it reports the cycle at.
-func (e *Engine) parseUnit(key unitKey, src unitSource, keep bool) (*token.FileSet, []*ast.File, map[string][]byte, scanner.ErrorList) {
+func (e *Engine) parseUnit(key unitKey, sources []sourceFile, keep bool) (*token.FileSet, []*ast.File, map[string][]byte, scanner.ErrorList) {
 	e.mu.Lock()
 	prev, epoch := e.parsed[key], e.baseEpoch
 	e.mu.Unlock()
@@ -170,9 +170,9 @@ func (e *Engine) parseUnit(key unitKey, src unitSource, keep bool) (*token.FileS
 	var next map[string]*parsedFile
 	var base int
 	for {
-		next = make(map[string]*parsedFile, len(src.files))
+		next = make(map[string]*parsedFile, len(sources))
 		need := 0
-		for _, f := range src.files {
+		for _, f := range sources {
 			if p, ok := prev[f.path]; ok && p.epoch == epoch && bytes.Equal(p.src, f.data) {
 				next[f.path] = p
 				continue
@@ -187,10 +187,10 @@ func (e *Engine) parseUnit(key unitKey, src unitSource, keep bool) (*token.FileS
 	}
 
 	var errs scanner.ErrorList
-	files := make([]*ast.File, 0, len(src.files))
-	toks := make([]*token.File, 0, len(src.files))
-	texts := make(map[string][]byte, len(src.files))
-	for _, f := range src.files {
+	files := make([]*ast.File, 0, len(sources))
+	toks := make([]*token.File, 0, len(sources))
+	texts := make(map[string][]byte, len(sources))
+	for _, f := range sources {
 		p, ok := next[f.path]
 		if !ok {
 			p = parseAt(base, f.path, f.data)
