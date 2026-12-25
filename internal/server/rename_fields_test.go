@@ -182,5 +182,5 @@ func TestRename_QuietFieldAndCgo(t *testing.T) {
 
 	mark := marks["cgo"]
 	edit, err := renameAt(t, s, paths[mark.file], mark.pos, "Romeo")
-	checkRefused(t, edit, err, "has errors")
+	checkRefused(t, edit, err, "cgo")
 }

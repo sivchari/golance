@@ -38,6 +38,24 @@ type direct struct {
 	refs      []*ast.Ident
 }
 
+// direct returns the object id denotes if it is one a direct rename to newName
+// can be of, nil otherwise.
+func (cp *Checked) direct(id *ast.Ident, newName string) types.Object {
+	obj := cp.Info.Defs[id]
+	if obj == nil {
+		obj = cp.Info.Uses[id]
+	}
+	// An embedded field's identifier names its type too.
+	if v, ok := obj.(*types.Var); ok && v.Embedded() {
+		return nil
+	}
+	// A type switch's symbol is a variable of its own in each clause.
+	if obj == nil || obj.Pkg() != cp.Package || checkName(id.Name, newName) != nil || cp.implicit(obj) {
+		return nil
+	}
+	return obj
+}
+
 // FromChecked renames the identifier at seed to newName from cp alone,
 // without type-checking anything again. ok is false unless that can vouch for
 // the result, which it does only for what nothing outside cp's files can
@@ -51,23 +69,16 @@ func FromChecked(src *Source, cp *Checked, seed Position, newName string) (Direc
 	if id == nil || file == nil {
 		return Direct{}, false
 	}
-	obj := cp.Info.Defs[id]
+	obj := cp.direct(id, newName)
 	if obj == nil {
-		obj = cp.Info.Uses[id]
-	}
-	// An embedded field's identifier names its type too.
-	if v, ok := obj.(*types.Var); ok && v.Embedded() {
-		return Direct{}, false
-	}
-	if obj == nil || obj.Pkg() != cp.Package || checkName(id.Name, newName) != nil {
-		return Direct{}, false
-	}
-	// A type switch's symbol is a variable of its own in each clause.
-	if cp.implicit(obj) {
 		return Direct{}, false
 	}
 	d := &direct{src: src, cp: cp, old: id.Name, next: newName}
 	obj = origin(obj)
+	// What has no type here is for the full analysis, which says why.
+	if d.untyped(obj) {
+		return Direct{}, false
+	}
 	if !isLocal(obj, cp.Package) {
 		if !d.unseenSafe(obj, d.collect(obj)) {
 			return Direct{}, false
@@ -315,6 +326,18 @@ func (d *direct) otherFilesSilent(names ...string) bool {
 		}
 	}
 	return true
+}
+
+// untyped reports whether a file leaves renaming obj to the compiler.
+func (d *direct) untyped(obj types.Object) bool {
+	v, isVar := obj.(*types.Var)
+	fn, isFunc := obj.(*types.Func)
+	r := renaming{old: d.old, next: d.next, field: isVar && v.IsField()}
+	r.member = r.field || isFunc && fn.Signature().Recv() != nil
+	return slices.ContainsFunc(d.cp.Files, func(f *ast.File) bool {
+		node, _ := r.beyond(f, d.cp.Info)
+		return node != nil
+	})
 }
 
 // namedOutsideGo reports whether assembly, C or a linker directive may refer

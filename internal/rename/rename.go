@@ -587,13 +587,13 @@ func (a *Analysis) dropBrokenExcluded(prog *program) (*program, error) {
 
 // firstError returns the first error of u that hides what an identifier
 // means: a parse error, or a type error other than an unused variable or
-// import.
+// import, and than one that can come from C.
 func firstError(u *unit) error {
 	if u.parseErr != nil {
 		return u.parseErr
 	}
 	for _, e := range u.errs {
-		if !e.Soft {
+		if !e.Soft && !fromC(e) {
 			return e
 		}
 	}
@@ -826,6 +826,9 @@ func (a *Analysis) find(keys map[objectKey]bool) *renamed {
 func (a *Analysis) collect(keys map[objectKey]bool) error {
 	found := a.find(keys)
 	if err := a.checkOutsideGo(found); err != nil {
+		return err
+	}
+	if err := a.checkUntyped(found); err != nil {
 		return err
 	}
 	if err := a.checkUnexport(found); err != nil {
