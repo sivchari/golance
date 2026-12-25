@@ -10,10 +10,12 @@ import (
 	"go/token"
 	"go/types"
 	"io/fs"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -53,6 +55,14 @@ type Plan struct {
 	Positions []Position `json:"positions"`
 	// Symbols are workspace/symbol queries.
 	Symbols []string `json:"symbols"`
+	// Calls are positions just inside the parentheses of a call, and Dots
+	// just after the dot of a selector.
+	Calls []Position `json:"calls,omitempty"`
+	Dots  []Position `json:"dots,omitempty"`
+	// Common are uses of the imported symbols the corpus uses most.
+	Common []Position `json:"common,omitempty"`
+	// Large are the largest hand-written files that are not tests.
+	Large []Position `json:"large,omitempty"`
 }
 
 type sourceFile struct {
@@ -63,6 +73,15 @@ type sourceFile struct {
 	idents []Position
 	// exported are the exported top-level declarations, in source order.
 	exported []Position
+	calls    []Position
+	dots     []Position
+	// qualified are the uses of imported symbols, by "path.Name".
+	qualified []qualifiedUse
+}
+
+type qualifiedUse struct {
+	symbol string
+	at     Position
 }
 
 type pickOptions struct {
@@ -100,7 +119,59 @@ func pickPlan(root string, modules []string, opts pickOptions) (Plan, error) {
 	default:
 		plan.Startup, plan.EditFile = positions[0], positions[0].File
 	}
+	plan.addRequests(rng, files)
 	return plan, nil
+}
+
+const (
+	// commonCount is how many of the most used imported symbols are queried,
+	// and largeCount how many of the largest files.
+	commonCount = 5
+	largeCount  = 3
+)
+
+// addRequests chooses what the repeated requests add to the positions: calls
+// and selectors from the files that hold positions, and the most used imported
+// symbols and largest files of the corpus.
+func (p *Plan) addRequests(rng *rand.Rand, files []*sourceFile) {
+	used := map[string]bool{}
+	for i := range p.Positions {
+		used[p.Positions[i].File] = true
+	}
+	uses := map[string]int{}
+	first := map[string]Position{}
+	for _, f := range files {
+		if used[f.rel] {
+			p.Calls = append(p.Calls, f.calls...)
+			p.Dots = append(p.Dots, f.dots...)
+		}
+		for _, q := range f.qualified {
+			if uses[q.symbol] == 0 {
+				first[q.symbol] = q.at
+			}
+			uses[q.symbol]++
+		}
+	}
+	for _, list := range []*[]Position{&p.Calls, &p.Dots} {
+		rng.Shuffle(len(*list), func(i, j int) { (*list)[i], (*list)[j] = (*list)[j], (*list)[i] })
+		*list = (*list)[:min(len(p.Positions), len(*list))]
+	}
+
+	symbols := slices.SortedFunc(maps.Keys(uses), func(a, b string) int {
+		return cmp.Or(cmp.Compare(uses[b], uses[a]), strings.Compare(a, b))
+	})
+	for _, symbol := range symbols[:min(commonCount, len(symbols))] {
+		p.Common = append(p.Common, first[symbol])
+	}
+
+	bySize := slices.SortedFunc(slices.Values(files), func(a, b *sourceFile) int {
+		return cmp.Or(cmp.Compare(b.size, a.size), strings.Compare(a.rel, b.rel))
+	})
+	for _, f := range bySize {
+		if len(p.Large) < largeCount && !f.test {
+			p.Large = append(p.Large, Position{File: f.rel, Package: f.pkg})
+		}
+	}
 }
 
 // pickPositions takes up to opts.perPackage positions from each of enough
@@ -302,9 +373,25 @@ func parseSource(root, path string) (*sourceFile, error) {
 			Name: id.Name, Package: f.pkg, Decl: declared[id],
 		}
 	}
+	imports := importNames(file)
+	after := func(pos token.Pos, name string) Position {
+		return position(&ast.Ident{NamePos: pos, Name: name})
+	}
 	ast.Inspect(file, func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok && id != file.Name && queryable(id.Name) {
-			f.idents = append(f.idents, position(id))
+		switch n := n.(type) {
+		case *ast.Ident:
+			if n != file.Name && queryable(n.Name) {
+				f.idents = append(f.idents, position(n))
+			}
+		case *ast.CallExpr:
+			if len(n.Args) > 0 {
+				f.calls = append(f.calls, after(n.Lparen+1, ""))
+			}
+		case *ast.SelectorExpr:
+			f.dots = append(f.dots, after(n.Sel.Pos(), n.Sel.Name))
+			if x, ok := n.X.(*ast.Ident); ok && imports[x.Name] != "" {
+				f.qualified = append(f.qualified, qualifiedUse{imports[x.Name] + "." + n.Sel.Name, position(n.Sel)})
+			}
 		}
 		return true
 	})
@@ -312,6 +399,24 @@ func parseSource(root, path string) (*sourceFile, error) {
 		f.exported = append(f.exported, position(id))
 	}
 	return f, nil
+}
+
+// importNames maps the names file's imports are used by to their paths,
+// taking the last element of a path as the name of its package.
+func importNames(file *ast.File) map[string]string {
+	out := map[string]string{}
+	for _, spec := range file.Imports {
+		path, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			continue
+		}
+		name := path[strings.LastIndex(path, "/")+1:]
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		out[name] = path
+	}
+	return out
 }
 
 // queryable reports whether an identifier names something a server can resolve.

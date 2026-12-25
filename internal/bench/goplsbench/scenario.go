@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -78,6 +79,13 @@ type runConfig struct {
 	budget  time.Duration
 	settle  time.Duration
 
+	// rounds is how often the repeated requests of each group are sent; 0
+	// leaves them out. only limits the groups, and dump is the directory
+	// their results are written to.
+	rounds int
+	only   *regexp.Regexp
+	dump   string
+
 	log io.Writer
 }
 
@@ -87,6 +95,8 @@ type session struct {
 	client  *client
 	sampler *rssSampler
 	run     *Run
+	pid     int
+	logPath string
 	// open holds the on-disk text of every open document.
 	open    map[string]string
 	version int
@@ -124,6 +134,9 @@ func runServer(ctx context.Context, cfg *runConfig, spec *serverSpec, mode strin
 	cmd := exec.Command(spec.path, spec.args...)
 	cmd.Dir = cfg.root
 	cmd.Env = serverEnv(os.Environ(), home, &cfg.env)
+	if cfg.rounds > 0 {
+		cmd.Env = append(cmd.Env, "GODEBUG=gctrace=1")
+	}
 	cmd.Stderr = stderr
 	cmd.WaitDelay = exitTimeout
 	ownProcessGroup(cmd)
@@ -145,6 +158,8 @@ func runServer(ctx context.Context, cfg *runConfig, spec *serverSpec, mode strin
 		client:  newClient(stdout, stdin, cfg.settings),
 		sampler: startSampler(cmd.Process.Pid),
 		run:     &run,
+		pid:     cmd.Process.Pid,
+		logPath: stderr.Name(),
 		open:    map[string]string{},
 		version: 1,
 	}
@@ -194,6 +209,7 @@ func (s *session) scenario(ctx context.Context, started time.Time) error {
 		{"edits", s.edits},
 		{"completion after edit", s.typedCompletion},
 		{"settle", s.finish},
+		{"repeated requests", s.repeat},
 	} {
 		s.logf("%s %s +%.1fs: %s", s.run.Server, s.run.Mode, time.Since(started).Seconds(), step.name)
 		err := step.run(ctx)

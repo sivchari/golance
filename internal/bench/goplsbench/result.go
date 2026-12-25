@@ -119,9 +119,11 @@ type Run struct {
 	Memory  Memory             `json:"memory"`
 	// Unsettled reports that background work was still running when the
 	// server was shut down.
-	Unsettled bool     `json:"unsettled,omitempty"`
-	Answers   []Answer `json:"answers,omitempty"`
-	Seconds   float64  `json:"seconds"`
+	Unsettled bool `json:"unsettled,omitempty"`
+	// Costs are what the repeated requests of each group cost.
+	Costs   map[string]Cost `json:"costs,omitempty"`
+	Answers []Answer        `json:"answers,omitempty"`
+	Seconds float64         `json:"seconds"`
 }
 
 func (r *Run) series(name string) *Series {
