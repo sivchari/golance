@@ -56,6 +56,9 @@ const (
 	keyURI          = "uri"
 	keyVersion      = "version"
 	keyName         = "name"
+	keyRange        = "range"
+	keyContext      = "context"
+	keyQuery        = "query"
 )
 
 var errRunBudget = errors.New("goplsbench: run exceeded its time budget")
@@ -423,7 +426,7 @@ func typed(name string) string {
 }
 
 func withDeclaration(position map[string]any) map[string]any {
-	params := map[string]any{"context": map[string]any{"includeDeclaration": true}}
+	params := map[string]any{keyContext: map[string]any{"includeDeclaration": true}}
 	maps.Copy(params, position)
 	return params
 }
@@ -458,7 +461,7 @@ func (s *session) record(pos int, method string, r reply) {
 
 func (s *session) workspaceSymbols(ctx context.Context) error {
 	for _, q := range s.cfg.plan.Symbols {
-		r := s.request(ctx, mWorkspaceSymbol, map[string]any{"query": q})
+		r := s.request(ctx, mWorkspaceSymbol, map[string]any{keyQuery: q})
 		s.run.series(mWorkspaceSymbol).add(r.outcome, r.elapsed)
 		s.run.Answers = append(s.run.Answers, Answer{Pos: -1, Method: mWorkspaceSymbol, Outcome: r.outcome, Count: listLen(r.result)})
 	}
@@ -498,7 +501,7 @@ func (s *session) fileRequest(ctx context.Context, p *Position) error {
 		{mSemantic, map[string]any{keyTextDocument: s.document(path)}},
 		{mCodeAction, map[string]any{
 			keyTextDocument: s.document(path),
-			"range":         lspRange{Start: cursor, End: cursor},
+			keyRange:        lspRange{Start: cursor, End: cursor},
 			"context":       map[string]any{"diagnostics": []any{}},
 		}},
 	} {

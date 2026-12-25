@@ -381,7 +381,7 @@ func (s *Server) completionDocumentation(doc string) protocol.InlayHintTooltip {
 // arriving during golance's async initial graph load still gets a real
 // answer, bounded by ctx, instead of an empty result for the window's whole
 // duration.
-func (s *Server) handleDocumentSymbol(ctx context.Context, params json.RawMessage) (any, error) {
+func (s *Server) handleDocumentSymbol(_ context.Context, params json.RawMessage) (any, error) {
 	var p protocol.DocumentSymbolParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err

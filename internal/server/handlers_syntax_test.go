@@ -43,7 +43,6 @@ func TestSyntaxRequests_BeforeTheWorkspaceLoads_AnswerFromSyntax(t *testing.T) {
 		t.Errorf("handleFoldingRange = %#v, want the import block and the body of Lone", ranges)
 	}
 
-
 	lenses, err := s.handleCodeLens(ctx, mustMarshal(t, &protocol.CodeLensParams{TextDocument: doc}))
 	if err != nil {
 		t.Fatalf("handleCodeLens: %v", err)

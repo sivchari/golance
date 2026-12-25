@@ -223,19 +223,19 @@ func (s *session) groups(ctx context.Context) ([]group, error) {
 		return func(path string, p *Position) any {
 			return map[string]any{
 				keyTextDocument: s.document(path),
-				"range":         lspRange{Start: start(p), End: end(p)},
-				"context":       map[string]any{"diagnostics": []any{}},
+				keyRange:        lspRange{Start: start(p), End: end(p)},
+				keyContext:      map[string]any{"diagnostics": []any{}},
 			}
 		}
 	}
 	cursor := func(p *Position) lspPosition { return lspPosition{Line: p.Line, Character: p.Char} }
 	below := func(p *Position) lspPosition { return lspPosition{Line: p.Line + 3} }
 	start := func(p *Position) lspPosition { return lspPosition{Line: p.Line} }
-	wholeFile := func(path string, p *Position) any {
+	wholeFile := func(path string, _ *Position) any {
 		lines := strings.Count(s.open[path], "\n")
 		return map[string]any{
 			keyTextDocument: s.document(path),
-			"range":         lspRange{End: lspPosition{Line: lines}},
+			keyRange:        lspRange{End: lspPosition{Line: lines}},
 		}
 	}
 
@@ -245,24 +245,24 @@ func (s *session) groups(ctx context.Context) ([]group, error) {
 		positions    []Position
 		params       func(string, *Position) any
 	}{
-		{mHover, "textDocument/hover", plan.Positions, plain},
-		{mDefinition, "textDocument/definition", plan.Positions, plain},
+		{mHover, lspMethods[mHover], plan.Positions, plain},
+		{mDefinition, lspMethods[mDefinition], plan.Positions, plain},
 		{"type_definition", "textDocument/typeDefinition", plan.Positions, plain},
-		{mReferences, "textDocument/references", plan.Positions, references},
-		{"references_common", "textDocument/references", plan.Common, references},
-		{mImplementation, "textDocument/implementation", plan.Positions, plain},
-		{mHighlight, "textDocument/documentHighlight", plan.Positions, plain},
+		{mReferences, lspMethods[mReferences], plan.Positions, references},
+		{"references_common", lspMethods[mReferences], plan.Common, references},
+		{mImplementation, lspMethods[mImplementation], plan.Positions, plain},
+		{mHighlight, lspMethods[mHighlight], plan.Positions, plain},
 		{"prepare_rename", "textDocument/prepareRename", plan.Positions, plain},
-		{mCompletion, "textDocument/completion", plan.Positions, func(path string, p *Position) any {
+		{mCompletion, lspMethods[mCompletion], plan.Positions, func(path string, p *Position) any {
 			return s.at(path, p.Line, p.Char+utf16Len([]byte(typed(p.Name))))
 		}},
-		{"completion_dot", "textDocument/completion", plan.Dots, plain},
+		{"completion_dot", lspMethods[mCompletion], plan.Dots, plain},
 		{"signature_help", "textDocument/signatureHelp", plan.Calls, plain},
-		{mDocumentSymbol, "textDocument/documentSymbol", files, document},
-		{mSemantic, "textDocument/semanticTokens/full", files, document},
-		{mSemantic + "_large", "textDocument/semanticTokens/full", large, document},
-		{mCodeAction, "textDocument/codeAction", plan.Positions, codeAction(cursor, cursor)},
-		{"code_action_selection", "textDocument/codeAction", plan.Positions, codeAction(start, below)},
+		{mDocumentSymbol, lspMethods[mDocumentSymbol], files, document},
+		{mSemantic, lspMethods[mSemantic], files, document},
+		{mSemantic + "_large", lspMethods[mSemantic], large, document},
+		{mCodeAction, lspMethods[mCodeAction], plan.Positions, codeAction(cursor, cursor)},
+		{"code_action_selection", lspMethods[mCodeAction], plan.Positions, codeAction(start, below)},
 		{"inlay_hint", "textDocument/inlayHint", files, wholeFile},
 		{"folding_range", "textDocument/foldingRange", files, document},
 		{"code_lens", "textDocument/codeLens", files, document},
@@ -274,13 +274,13 @@ func (s *session) groups(ctx context.Context) ([]group, error) {
 		}
 		out = append(out, g)
 	}
-	symbols := group{name: mWorkspaceSymbol, method: "workspace/symbol"}
+	symbols := group{name: mWorkspaceSymbol, method: lspMethods[mWorkspaceSymbol]}
 	for _, q := range plan.Symbols {
-		symbols.params = append(symbols.params, map[string]any{"query": q})
+		symbols.params = append(symbols.params, map[string]any{keyQuery: q})
 	}
-	common := group{name: mWorkspaceSymbol + "_common", method: "workspace/symbol"}
+	common := group{name: mWorkspaceSymbol + "_common", method: lspMethods[mWorkspaceSymbol]}
 	for _, q := range commonQueries {
-		common.params = append(common.params, map[string]any{"query": q})
+		common.params = append(common.params, map[string]any{keyQuery: q})
 	}
 	return append(out, symbols, common), nil
 }
