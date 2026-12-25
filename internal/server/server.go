@@ -217,6 +217,9 @@ type Server struct {
 	// never registered (and so never attempted) at all.
 	reindexWG sync.WaitGroup
 
+	// analyzers runs go/analysis analyzers over checked packages.
+	analyzers *analyzerScheduler
+
 	diagMu sync.Mutex
 	// diagFiles is keyed by check.Result.PkgPath, not directory: a directory
 	// can hold two independent units (its base package and, separately, its
@@ -236,6 +239,14 @@ type Server struct {
 	inlayHintRefreshSupport      atomic.Bool // client declared workspace.inlayHint.refreshSupport at initialize (see refreshInlayHints)
 	semanticTokensRefreshSupport atomic.Bool // client declared workspace.semanticTokens.refreshSupport at initialize (see refreshSemanticTokens)
 	codeLensRefreshSupport       atomic.Bool // client declared workspace.codeLens.refreshSupport at initialize (see refreshCodeLens)
+
+	calleeWait   time.Duration                    // how long listing code actions waits for another package
+	browse       browseFiles                      // documents written for the editor to show, removed by Stop
+	actionClient atomic.Pointer[codeActionClient] // what the client takes back from a code action, set at initialize
+	// planRefactorings and loadPackage are where listing code actions spends
+	// its time. They are fields so that tests can see when that happens.
+	planRefactorings func(*langfeat.ActionQuery) ([]langfeat.Refactoring, error)
+	loadPackage      func(context.Context, *workspace, string) (*check.CheckedPackage, error)
 
 	// clientInitialized reports whether the client's "initialized"
 	// notification has been received (set by handleInitialized). The LSP
@@ -337,6 +348,11 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 		diagFiles: make(map[string]map[string]bool),
 		sessionID: newSessionID(),
 		wsReady:   make(chan struct{}),
+
+		calleeWait: defaultCalleeWait,
+
+		planRefactorings: langfeat.Refactorings,
+		loadPackage:      enginePackage,
 	}
 	// depExportCAS is opened once, here, for this Server's entire lifetime
 	// (see its own doc): best-effort, since a failure here must not stop
@@ -351,6 +367,7 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 	s.watch = newWatchDebouncer(opts.WatchDebounce, s.revalidateWorkspace)
 	s.watchFP = newWatchFingerprints()
 	s.wire()
+	s.analyzers = newAnalyzerScheduler(s)
 	return s
 }
 
@@ -458,6 +475,10 @@ func (s *Server) instrument(method string, h rpc.RequestHandler) rpc.RequestHand
 // runs nothing is still reading s.idx concurrently. Callers should call
 // this after Serve returns.
 func (s *Server) Stop() {
+	if err := s.browse.close(); err != nil {
+		s.logger.Printf("server: remove the document directory: %v", err)
+	}
+	s.analyzers.close()
 	s.watch.Stop()
 	s.closePrivateIndex()
 }

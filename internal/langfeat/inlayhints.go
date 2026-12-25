@@ -227,7 +227,7 @@ func parameterNameHints(info *types.Info, tf *token.File, call *ast.CallExpr) []
 		}
 		label := param.Name()
 		if sig.Variadic() && i == params.Len()-1 {
-			label += "..."
+			label += ellipsis
 		}
 		hints = append(hints, Hint{
 			Offset:       tf.Offset(arg.Pos()),
