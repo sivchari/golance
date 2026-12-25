@@ -21,7 +21,7 @@ func TestSyntaxRequests_BeforeTheWorkspaceLoads_AnswerFromSyntax(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	path := filepath.Join(t.TempDir(), "lone.go")
-	src := "package lone\n\nimport (\n\t\"fmt\"\n)\n\nfunc Lone() {\n\tfmt.Println()\n}\n"
+	src := "//go:generate echo lone\npackage lone\n\nimport (\n\t\"fmt\"\n)\n\nfunc Lone() {\n\tfmt.Println()\n}\n"
 	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
@@ -43,4 +43,12 @@ func TestSyntaxRequests_BeforeTheWorkspaceLoads_AnswerFromSyntax(t *testing.T) {
 		t.Errorf("handleFoldingRange = %#v, want the import block and the body of Lone", ranges)
 	}
 
+
+	lenses, err := s.handleCodeLens(ctx, mustMarshal(t, &protocol.CodeLensParams{TextDocument: doc}))
+	if err != nil {
+		t.Fatalf("handleCodeLens: %v", err)
+	}
+	if got, ok := lenses.([]protocol.CodeLens); !ok || len(got) != 2 {
+		t.Errorf("handleCodeLens = %#v, want the two go generate lenses", lenses)
+	}
 }

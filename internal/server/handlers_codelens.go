@@ -122,18 +122,8 @@ func (s *Server) handleCodeLens(ctx context.Context, params json.RawMessage) (an
 		return nil, err
 	}
 	path := p.TextDocument.URI.FsPath()
-	ws := s.waitWorkspace(ctx)
-	if ws == nil {
-		return []protocol.CodeLens(nil), nil
-	}
-	cp, err := s.resolveCheckedPackage(ctx, ws, path)
-	if err != nil {
-		s.logger.Printf("server: checked package for %s: %v", path, err)
-		return []protocol.CodeLens(nil), nil
-	}
-	text, ok := cp.FileText(path)
+	cp, text, ok := s.codeLensPackage(ctx, path)
 	if !ok {
-		s.logger.Printf("server: %s has no text in its checked package %s", path, cp.PkgPath())
 		return []protocol.CodeLens(nil), nil
 	}
 	var out []protocol.CodeLens
@@ -147,6 +137,29 @@ func (s *Server) handleCodeLens(ctx context.Context, params json.RawMessage) (an
 		out = append(out, s.testCodeLenses(cp, path, text)...)
 	}
 	return out, nil
+}
+
+// codeLensPackage returns what path's code lenses are read from, and its text.
+// Only the test lenses need types, so without them path is parsed alone.
+func (s *Server) codeLensPackage(ctx context.Context, path string) (*check.CheckedPackage, []byte, bool) {
+	if !s.codeLensEnabled(codeLensTest) {
+		return s.parsedPackage(path)
+	}
+	ws := s.waitWorkspace(ctx)
+	if ws == nil {
+		return nil, nil, false
+	}
+	cp, err := s.resolveCheckedPackage(ctx, ws, path)
+	if err != nil {
+		s.logger.Printf("server: checked package for %s: %v", path, err)
+		return nil, nil, false
+	}
+	text, ok := cp.FileText(path)
+	if !ok {
+		s.logger.Printf("server: %s has no text in its checked package %s", path, cp.PkgPath())
+		return nil, nil, false
+	}
+	return cp, text, true
 }
 
 // generateCodeLenses returns path's go:generate lenses: a recursive and a
