@@ -3,6 +3,7 @@ package golance_test
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -62,6 +63,7 @@ type progressNotification struct {
 // reply this minimal client has no other reason to send.
 type serverRequest struct {
 	method     string
+	params     json.RawMessage
 	receivedAt time.Time
 }
 
@@ -78,6 +80,9 @@ type lspClient struct {
 	mu      sync.Mutex
 	seq     int
 	pending map[string]chan *message
+	// configuration is the "gopls" section answered to
+	// workspace/configuration; empty answers null.
+	configuration string
 
 	diagnostics chan diagnosticsNotification
 	progress    chan progressNotification
@@ -156,11 +161,8 @@ func buildGolanceBinary(t *testing.T) string {
 // caches (internal/graph.CacheFile, internal/server.indexDBFile) never leak
 // into the developer's real cache directory.
 //
-// golance runs in its own process group (Setpgid) so teardown can kill it
-// together with the indexer subprocess it launches; both are SIGKILLed and
-// reaped before the fake home is removed, with errors ignored (an indexer
-// still exiting could otherwise race the cleanup and fail the test with
-// "directory not empty").
+// golance runs in its own process group (Setpgid) so teardown can end it
+// together with everything it launches (see killGroup).
 func startClient(t *testing.T, root string) *lspClient {
 	t.Helper()
 	return startClientIn(t, root, t.TempDir())
@@ -202,10 +204,7 @@ func startClientIn(t *testing.T, root, fakeHome string) *lspClient {
 		t.Fatalf("start golance: %v", err)
 	}
 	t.Cleanup(func() {
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		_ = cmd.Wait()
+		killGroup(t, cmd)
 		_ = stderrFile.Close()
 		if t.Failed() {
 			logFileContent(t, "golance stderr (server logs go here by default; no -log flag)", stderrPath)
@@ -225,6 +224,30 @@ func startClientIn(t *testing.T, root, fakeHome string) *lspClient {
 	return c
 }
 
+// killGroup kills cmd's process group, reaps cmd, and waits for the rest of
+// the group to end: a process still exiting could write into the directories
+// the test is about to remove, failing it with "directory not empty".
+func killGroup(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	if cmd.Process == nil {
+		return
+	}
+	group := -cmd.Process.Pid
+	_ = syscall.Kill(group, syscall.SIGKILL)
+	_ = cmd.Wait()
+	deadline := time.After(10 * time.Second)
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for !errors.Is(syscall.Kill(group, 0), syscall.ESRCH) {
+		select {
+		case <-deadline:
+			t.Errorf("golance's process group %d outlived SIGKILL", -group)
+			return
+		case <-tick.C:
+		}
+	}
+}
+
 // runGolance starts bin with no arguments. bin is a function parameter, so
 // gosec's "subprocess launched with variable" check exempts it as the
 // executable name (its own rule carves out parameters/receivers used in
@@ -235,8 +258,8 @@ func runGolance(bin string) *exec.Cmd {
 	return exec.Command(bin)
 }
 
-// e2eEnv isolates the child process. HOME/XDG_CACHE_HOME point at a fake
-// home so golance's own caches stay inside it; GOCACHE points at this test
+// e2eEnv isolates the child process. HOME and the XDG directories point at a
+// fake home so golance's own caches stay inside it; GOCACHE points at this test
 // process's dedicated e2eGocache dir (see its doc for why); GOPATH and
 // GOMODCACHE are pinned to their real values because the fake HOME would
 // otherwise reroute their defaults too, and go/packages.Load (which golance
@@ -248,10 +271,13 @@ func e2eEnv(t *testing.T, fakeHome string) []string {
 	if err := os.MkdirAll(cache, 0o750); err != nil {
 		t.Fatalf("mkdir %s: %v", cache, err)
 	}
+	config := filepath.Join(fakeHome, ".config")
+	disableTelemetry(t, config, filepath.Join(fakeHome, "Library", "Application Support"))
 	overrides := map[string]string{
-		"HOME":           fakeHome,
-		"XDG_CACHE_HOME": cache,
-		"GOCACHE":        e2eGocache(t),
+		"HOME":            fakeHome,
+		"XDG_CACHE_HOME":  cache,
+		"XDG_CONFIG_HOME": config,
+		"GOCACHE":         e2eGocache(t),
 	}
 	if v := realGoPath(); v != "" {
 		overrides["GOPATH"] = v
@@ -271,6 +297,23 @@ func e2eEnv(t *testing.T, fakeHome string) []string {
 		env = append(env, k+"="+v)
 	}
 	return env
+}
+
+// disableTelemetry switches Go telemetry off under each of the user
+// configuration directories. A go command finding an empty one starts a
+// telemetry process, detached from its process group, that goes on writing
+// there after the test has killed the group.
+func disableTelemetry(t *testing.T, configDirs ...string) {
+	t.Helper()
+	for _, config := range configDirs {
+		dir := filepath.Join(config, "go", "telemetry")
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "mode"), []byte("off"), 0o600); err != nil {
+			t.Fatalf("switch telemetry off: %v", err)
+		}
+	}
 }
 
 // realGoPath returns the developer's real GOPATH, or "" if it cannot be
@@ -402,20 +445,46 @@ func (c *lspClient) dispatchProgress(m *message) {
 	c.progress <- progressNotification{token: string(token), kind: kv.Kind, message: msg}
 }
 
-// dispatchServerRequest records m's arrival time and answers it with a null
-// result, so a server-initiated request this minimal client has no
+// dispatchServerRequest records m and answers it with the configuration for
+// workspace/configuration, success for window/showDocument and a null result
+// otherwise, so a server-initiated request this minimal client has no
 // domain-specific handling for (e.g. workspace/inlayHint/refresh) never
 // blocks the server's own s.rpc.Request waiting on a reply.
 func (c *lspClient) dispatchServerRequest(m *message) {
 	select {
-	case c.requests <- serverRequest{method: m.Method, receivedAt: time.Now()}:
+	case c.requests <- serverRequest{method: m.Method, params: m.Params, receivedAt: time.Now()}:
 	default:
 	}
-	raw, err := json.Marshal(message{JSONRPC: jsonrpcVersion, ID: m.ID, Result: json.RawMessage("null")})
+	result := json.RawMessage("null")
+	switch m.Method {
+	case protocol.MethodWorkspaceConfiguration:
+		result = c.configurationResult()
+	case protocol.MethodWindowShowDocument:
+		result = json.RawMessage(`{"success":true}`)
+	}
+	raw, err := json.Marshal(message{JSONRPC: jsonrpcVersion, ID: m.ID, Result: result})
 	if err != nil {
 		return
 	}
 	_ = c.in.write(raw)
+}
+
+// setConfiguration sets what later workspace/configuration requests get.
+func (c *lspClient) setConfiguration(section string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.configuration = section
+}
+
+// configurationResult is the reply to a one-item workspace/configuration
+// request.
+func (c *lspClient) configurationResult() json.RawMessage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.configuration == "" {
+		return json.RawMessage("[null]")
+	}
+	return json.RawMessage("[" + c.configuration + "]")
 }
 
 // call sends a request and waits for its response, failing t on timeout.

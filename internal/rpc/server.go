@@ -84,6 +84,9 @@ type Server struct {
 	// abandoning them, set by NewServer to defaultDrainTimeout.
 	drainTimeout time.Duration
 
+	// sessionEnd is WithSessionEnd's function, nil if none.
+	sessionEnd func() (canceled func())
+
 	// requestTimeout bounds how long a single Background-priority request
 	// (see dispatchRequest) may run before its context is canceled with
 	// context.DeadlineExceeded; Interactive requests are never bounded by
@@ -113,6 +116,20 @@ func WithBackgroundWorkers(n int) Option {
 // concurrently. n <= 0 means unbounded, which is the default.
 func WithInteractiveWorkers(n int) Option {
 	return func(s *Server) { s.pools[Interactive] = newPool(n) }
+}
+
+// WithDrainTimeout bounds how long Serve waits, once the session has ended,
+// for handlers and background work before abandoning them. The default is
+// defaultDrainTimeout.
+func WithDrainTimeout(d time.Duration) Option {
+	return func(s *Server) { s.drainTimeout = d }
+}
+
+// WithSessionEnd sets a function Serve runs as the session ends, before it
+// cancels Context. The function that one returns runs after the cancellation
+// and before the drain.
+func WithSessionEnd(f func() (canceled func())) Option {
+	return func(s *Server) { s.sessionEnd = f }
 }
 
 // defaultBackgroundWorkers is WithBackgroundWorkers' default pool size.
@@ -235,7 +252,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	// promptly, so drain's own wait does not block on work that would
 	// otherwise never stop on its own.
 	defer s.drain()
-	defer cancel()
+	defer s.endSession(cancel)
 	br := bufio.NewReaderSize(r, 1<<20)
 	for {
 		raw, err := readFrame(br)
@@ -268,6 +285,18 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 			return s.exitErr
 		}
 	}
+}
+
+// endSession cancels the session context, between the two halves of
+// sessionEnd.
+func (s *Server) endSession(cancel context.CancelFunc) {
+	if s.sessionEnd == nil {
+		cancel()
+		return
+	}
+	canceled := s.sessionEnd()
+	cancel()
+	canceled()
 }
 
 // drain waits for wg — every in-flight request/notification handler plus
@@ -640,7 +669,7 @@ func (s *Server) Request(ctx context.Context, method string, params any) (json.R
 }
 
 func (s *Server) writeMessage(m *message) error {
-	b, err := json.Marshal(m)
+	b, err := m.encode()
 	if err != nil {
 		return fmt.Errorf("rpc: marshal message: %w", err)
 	}
