@@ -366,12 +366,9 @@ func LoadCacheFor(opts Options, patterns []string) (snap *Snapshot, ok bool) {
 // instead of failing with ENOENT because a sibling caller already renamed
 // (and thereby removed) the shared fixed name out from under it.
 func SaveCache(root string, patterns, buildFlags []string, snap *Snapshot) error {
-	files := moduleFiles(root)
-	existed := make(map[string]bool, len(files))
-	for _, f := range files {
-		if _, err := os.Stat(f); err == nil {
-			existed[relPath(root, f)] = true
-		}
+	modules := snap.modules
+	if modules == nil || modules.root != root {
+		modules = readModuleState(root)
 	}
 	saved := diskCache{
 		Version:      cacheVersion,
@@ -381,8 +378,8 @@ func SaveCache(root string, patterns, buildFlags []string, snap *Snapshot) error
 		Toolchain:    snap.toolchain,
 		Packages:     toDiskPackages(snap.Packages, root),
 		LoadedAt:     snap.loadedAt(),
-		ModuleFiles:  existed,
-		ModuleDigest: moduleContentDigest(root),
+		ModuleFiles:  modules.existed,
+		ModuleDigest: modules.digest,
 		ConfigKey:    snap.ConfigKey(),
 	}
 	b, err := json.Marshal(saved)

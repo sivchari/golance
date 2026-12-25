@@ -301,6 +301,9 @@ type Options struct {
 	// Arch is the GOARCH packages are sized for, "" for go/types' own
 	// assumption of amd64.
 	Arch string
+	// ReadFile reads the Go files Package and PackageWithBodies parse; nil
+	// reads the disk. CheckDecls takes its own.
+	ReadFile func(path string) ([]byte, error)
 }
 
 // Provider resolves non-workspace packages on demand, type-checking each
@@ -332,7 +335,8 @@ type Provider struct {
 	meta         MetadataSource
 	capacity     int
 	fullCapacity int
-	arch         string // see Options.Arch
+	arch         string                            // see Options.Arch
+	readFile     func(path string) ([]byte, error) // see Options.ReadFile
 
 	fset *token.FileSet
 
@@ -375,7 +379,7 @@ func NewProvider(meta MetadataSource, opts Options) *Provider {
 		fullCapacity = FullBodyDefaultCap
 	}
 	return &Provider{
-		meta: meta, capacity: capacity, fullCapacity: fullCapacity, arch: opts.Arch,
+		meta: meta, capacity: capacity, fullCapacity: fullCapacity, arch: opts.Arch, readFile: opts.ReadFile,
 		fset: token.NewFileSet(), lru: newLRUCache(capacity), fullLRU: newLRUCache(fullCapacity),
 		waiters: make(map[string]int32), fullWaiters: make(map[string]int32),
 	}
@@ -799,7 +803,7 @@ func (p *Provider) check(ctx context.Context, pkgPath string, withBodies bool, s
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	dir, files, err := p.parsePackage(pkgPath, p.fset, parser.ParseComments, nil)
+	dir, files, err := p.parsePackage(pkgPath, p.fset, parser.ParseComments, p.readFile)
 	if err != nil {
 		return nil, err
 	}

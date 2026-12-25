@@ -51,6 +51,8 @@ type factNode struct {
 	key string
 	// sourcesRead is false if a source could not be hashed into key.
 	sourcesRead bool
+	// sources is what was hashed of a mutable package, until it is analyzed.
+	sources map[string][]byte
 	// deps are the imports, but for those that would close a cycle, which
 	// leave the node incomplete.
 	deps  []*factNode
@@ -177,7 +179,7 @@ func (b *factBatch) plan(ctx context.Context, pkgPath string) (*factNode, error)
 
 	h := sha256.New()
 	writeHash(h, b.fingerprint, pkgPath, b.d.dependencyModule(dir).GoVersion)
-	n.sourcesRead = b.hashSources(h, dir, goFiles)
+	n.sources, n.sourcesRead = b.hashSources(h, dir, goFiles)
 	imports = slices.Clone(imports)
 	slices.Sort(imports)
 	for _, imp := range imports {
@@ -302,25 +304,29 @@ func (d *Driver) immutable(dir string) bool {
 	})
 }
 
-// hashSources adds the identity of a package's sources to h.
-func (b *factBatch) hashSources(h hash.Hash, dir string, goFiles []string) bool {
+// hashSources adds the identity of a package's sources to h. It returns what
+// it read of them, for the check to work on the very bytes the key is of.
+func (b *factBatch) hashSources(h hash.Hash, dir string, goFiles []string) (sources map[string][]byte, clean bool) {
 	if b.d.immutable(dir) {
 		writeHash(h, dir)
-		return true
+		return nil, true
 	}
+	sources = make(map[string][]byte, len(goFiles))
 	files := slices.Clone(goFiles)
 	slices.Sort(files)
 	ok := true
 	for _, name := range files {
-		content, err := b.d.readFile(sourcePath(dir, name))
+		path := sourcePath(dir, name)
+		content, err := b.d.readFile(path)
 		if err != nil {
 			ok = false
 			continue
 		}
+		sources[path] = content
 		sum := sha256.Sum256(content)
 		writeHash(h, name, string(sum[:]))
 	}
-	return ok
+	return sources, ok
 }
 
 // lookup returns the set already computed for key, from memory or the store.
@@ -431,7 +437,11 @@ func (b *factBatch) analyzeDependency(ctx context.Context, n *factNode) (set *fa
 		}
 	}()
 
-	sources, clean := b.readSources(n.dir, n.goFiles)
+	sources, clean := n.sources, n.sourcesRead
+	if sources == nil || !clean {
+		sources, clean = b.readSources(n.dir, n.goFiles)
+	}
+	n.sources = nil
 	passes := passesFor(b.passes, sources)
 	if len(passes) == 0 {
 		return newFactSet(), clean

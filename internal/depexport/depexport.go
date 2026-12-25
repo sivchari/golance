@@ -207,6 +207,7 @@ type Cache struct {
 	gomodcache string
 	memoizeRun bool
 	unsaved    func(path string) ([]byte, bool)
+	read       func(path string) ([]byte, error) // see ReadThrough
 
 	sf    singleflight.Group
 	slots chan struct{} // bounds concurrent package checks across all resolutions
@@ -250,7 +251,7 @@ func NewCache(cas *store.CAS, meta depcheck.MetadataSource, provider *depcheck.P
 		gomodcache = defaultGOModCache()
 	}
 	return &Cache{
-		cas: cas, meta: meta, provider: provider,
+		cas: cas, meta: meta, provider: provider, read: readDisk,
 		goVersion: goVersion, buildFP: opts.BuildFlagsFingerprint,
 		goroot: goroot, gomodcache: gomodcache,
 		memoizeRun: opts.MemoizeForRun,
@@ -267,6 +268,14 @@ func NewCache(cas *store.CAS, meta depcheck.MetadataSource, provider *depcheck.P
 // c is used.
 func (c *Cache) PreferUnsaved(source func(path string) (content []byte, ok bool)) {
 	c.unsaved = source
+}
+
+// ReadThrough makes c read the Go files it keys and checks with read rather
+// than from disk. A caller that keys its own results by the same files passes
+// the reader it hashes them with, so that both see one content. It must be
+// called before c is used.
+func (c *Cache) ReadThrough(read func(path string) ([]byte, error)) {
+	c.read = read
 }
 
 // ExportData implements typecheck.ExportSource: resolves pkgPath's export

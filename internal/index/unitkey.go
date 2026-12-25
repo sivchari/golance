@@ -13,10 +13,12 @@ import (
 	"github.com/sivchari/golance/internal/typecheck"
 )
 
-// depExportEntry is one direct workspace dependency's contribution to a
-// package's [computeUnitKey]: its import path and its current export data
-// hash (see [store.UnitPointer].ExportHash's doc for why export hash, not
-// content hash or blob key, is what must be folded in here).
+// depExportEntry is one dependency's contribution to a package's
+// [computeUnitKey]: its import path and a hash that changes with what the
+// package is checked against, for a workspace dependency its current export
+// data hash (see [store.UnitPointer].ExportHash's doc for why export hash, not
+// content hash or blob key) unless the export data is withheld (see
+// [unitKeyRecord.apiHash]).
 type depExportEntry struct {
 	path       string
 	exportHash uint64
@@ -104,11 +106,12 @@ const factsSchemaVersion uint16 = 7
 //     itself), or a real re-type-check otherwise.
 //
 // Workspace (root) dependencies contribute their export hash, which changes
-// with any type their API refers to, whichever package declares it. Each of the
-// others contributes a hash of the directories and mutable content in its
-// import closure (see localDeps): a new version of a module, or an edit of a
-// module replaced by a local directory, changes no file of the packages
-// importing it.
+// with any type their API refers to, whichever package declares it, or their
+// unit key while their export data is withheld. Each of the others
+// contributes a hash of the directories and mutable content in its import
+// closure (see localDeps): a new version of a module, or an edit of a module
+// replaced by a local directory, changes no file of the packages importing
+// it.
 func computeUnitKey(ownContentHash uint64, deps []depExportEntry) uint64 {
 	sorted := append([]depExportEntry(nil), deps...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].path < sorted[j].path })
@@ -148,6 +151,24 @@ type unitKeyRecord struct {
 	exportHash uint64
 }
 
+// withheldExport is the export hash of a package whose export data was not
+// written (see writeAndValidateExport); written export data is never empty.
+var withheldExport = store.NoExportHash
+
+// apiHash returns what the package of rec contributes to its importers' unit
+// keys.
+//
+// With the export data withheld the export hash is the same whatever the
+// package declares, and importers are checked against its source, so its own
+// unit key stands for it: that changes with its content and with what its
+// dependencies export.
+func (rec unitKeyRecord) apiHash() uint64 {
+	if rec.exportHash == withheldExport {
+		return rec.blobKey
+	}
+	return rec.exportHash
+}
+
 // keyTable resolves each root package's current unitKeyRecord, memoizing
 // lookups across one Build, Reindex, or Revalidate run: a package processed
 // earlier in this same (topologically-ordered) run has its freshly computed
@@ -173,6 +194,9 @@ type keyTable struct {
 	m      map[string]unitKeyRecord
 	failed map[string]error
 	local  localDeps // the run's dependencies that have no unitKeyRecord
+	// refresh collects the file stats found out of date; nil if the run
+	// records none.
+	refresh *StatRefresh
 
 	versions analysis.ModuleVersions
 }

@@ -78,11 +78,12 @@ type engineImporter struct {
 	goVersion func(dir string) string
 
 	// mu guards the memos below: decodeRoot's successful results by import
-	// path, the current sourcedView, and closure's results by import path for
-	// closureSnap.
+	// path, the current sourcedView, withheld's last result, and closure's
+	// results by import path for closureSnap.
 	mu          sync.Mutex
 	decoded     map[string]rootDecode
 	sourced     *sourcedView
+	routes      *withheldRoutes
 	closureSnap *graph.Snapshot
 	closures    map[string]map[string]bool
 }
@@ -213,18 +214,21 @@ func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
 	}
 	// view is the check's, from its first import that needs one on.
 	var view *sourcedView
+	// What is checked from source for want of export data is settled for the
+	// whole check: deciding again could give one package both identities.
+	withheld := ei.withheld()
 	imp.sourceRoot = func(ctx context.Context, pkgPath string) (*types.Package, bool, error) {
-		sig, ok := ei.affected(pkgPath)
-		if !ok {
+		sig, unsaved := ei.affected(pkgPath)
+		if !unsaved && !withheld.covers(pkgPath) {
 			return nil, false, nil
 		}
 		if view == nil {
-			view = ei.sourcedView(sourcedView{sig: sig, snap: ei.graphSrc.Snapshot(), cache: target.cache})
+			view = ei.sourcedView(sourcedView{sig: sig, snap: ei.graphSrc.Snapshot(), cache: target.cache, withheld: withheld.units()})
 		}
 		return fromContent(pkgPath, func() (*types.Package, error) { return ei.source(ctx, pkgPath, view, imp) })
 	}
 	imp.checkRoot = func(ctx context.Context, pkgPath string, with types.ImporterFrom) (*types.Package, bool, error) {
-		if _, ok := ei.affected(pkgPath); !ok {
+		if _, unsaved := ei.affected(pkgPath); !unsaved && !withheld.covers(pkgPath) {
 			return nil, false, nil
 		}
 		return fromContent(pkgPath, func() (*types.Package, error) { return ei.checkSource(ctx, pkgPath, with) })
@@ -363,7 +367,8 @@ type rootAwareImporter struct {
 	getRoot    func(ctx context.Context, pkgPath string) (*check.CheckedPackage, error)
 	decodeRoot func(ctx context.Context, pkgPath string) (*types.Package, bool)
 	// sourceRoot, if set, answers for a root package whose export data
-	// unsaved edits have made out of date, see engineImporter.affected.
+	// unsaved edits have made out of date, see engineImporter.affected, or is
+	// not to be had, see withheldRoutes.
 	sourceRoot func(ctx context.Context, pkgPath string) (pkg *types.Package, handled bool, err error)
 	// checkRoot is sourceRoot resolving imports through with and remembering
 	// nothing, and rootBlob returns the export data decodeRoot decodes; see

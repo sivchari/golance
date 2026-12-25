@@ -664,10 +664,13 @@ func (s *Server) revalidateIndex(ctx context.Context, root string) {
 	lag := s.indexLag.fallBehind()
 	s.idxMu.Lock()
 	defer s.idxMu.Unlock()
+	// Deferred calls run last first: queries go on, then the diagnostics are
+	// published, then what the comparison has to record is written.
+	var refresh *index.StatRefresh
+	defer func() { s.writeStatRefresh(refresh) }()
 	defer s.publishVerifiedDiagnostics()
-	// Deferred last to run first: queries need not wait for the diagnostics.
 	defer s.indexLag.caughtUp(lag)
-	pkgs, wholeDBStale := s.staleIndexPackages(ctx)
+	pkgs, wholeDBStale, refresh := s.compareIndex(ctx)
 	seeded := false
 	if idx := s.idx.Load(); idx != nil {
 		seeded = idx.seeded
@@ -699,6 +702,7 @@ func (s *Server) revalidateIndex(ctx context.Context, root string) {
 		return
 	}
 	s.indexLag.abandon()
+	refresh = nil // of the database about to be replaced
 	s.dropIndexLocked()
 	// rebuild=true: unlike buildIndex's cold-start call (no warm-opened
 	// index existed to distrust), this branch is discarding one that was
@@ -765,20 +769,27 @@ func (s *Server) publishVerifiedDiagnostics() {
 // keep serving what is already open rather than force a rebuild on every
 // transient error).
 func (s *Server) staleIndexPackages(ctx context.Context) (pkgs []string, wholeDBStale bool) {
+	pkgs, wholeDBStale, _ = s.compareIndex(ctx)
+	return pkgs, wholeDBStale
+}
+
+// compareIndex is staleIndexPackages, also returning what the comparison has to
+// record.
+func (s *Server) compareIndex(ctx context.Context) (pkgs []string, wholeDBStale bool, refresh *index.StatRefresh) {
 	idx := s.idx.Load()
 	if idx == nil {
-		return nil, false
+		return nil, false, nil
 	}
 	ws := s.workspace()
 	if ws == nil {
-		return nil, false
+		return nil, false, nil
 	}
-	pkgs, wholeDBStale, err := index.RevalidateStale(ctx, ws.snap, idx.db, index.DefaultToolchainFingerprint(), "", RelativeIndexPaths(ws.root))
+	pkgs, wholeDBStale, refresh, err := index.CompareStale(ctx, ws.snap, idx.db, index.DefaultToolchainFingerprint(), "", RelativeIndexPaths(ws.root))
 	if err != nil {
 		s.logger.Printf("golance: revalidate index: %v", err)
-		return nil, false
+		return nil, false, nil
 	}
-	return pkgs, wholeDBStale
+	return pkgs, wholeDBStale, refresh
 }
 
 // buildIndex launches the indexer subprocess for root, relays its build
