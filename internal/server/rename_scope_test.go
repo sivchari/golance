@@ -71,10 +71,14 @@ func (s S) «helper»helper() int { return s.secret }
 
 func (S) «pulled»pulled() {}
 
+func «lonely»lonely() {}
+
 func Get(s S) int { return s.helper() }
 `,
 	"ownpull/pull.go": "package ownpull\n\nimport (\n\t\"example.com/scope/own\"\n\t_ \"unsafe\"\n)\n\n//go:linkname pulled example.com/scope/own.S.pulled\nfunc pulled(own.S)\n",
-	"ownuse/use.go":   "package ownuse\n\nimport \"example.com/scope/own\"\n\nvar _ = own.Get(own.S{})\n",
+	// Reaching a symbol takes no import of its package.
+	"stray/stray.go": "package stray\n\nimport _ \"unsafe\"\n\n//go:linkname reach example.com/scope/own.lonely\nfunc reach()\n",
+	"ownuse/use.go":  "package ownuse\n\nimport \"example.com/scope/own\"\n\nvar _ = own.Get(own.S{})\n",
 
 	// Dependents whose other function bodies play no part.
 	"lib/lib.go": "package lib\n\nfunc «load»Load() int { return 1 }\n",
@@ -134,6 +138,7 @@ func TestRename_ReachBeyondTheName(t *testing.T) {
 		{label: "secret", newName: "hidden", edits: 2},
 		{label: "helper", newName: "read", edits: 2},
 		{label: "pulled", newName: "drawn", refused: "go:linkname"},
+		{label: "lonely", newName: "alone", refused: "go:linkname"},
 		{label: "load", newName: "Fetch", edits: 2},
 	} {
 		t.Run(tt.label+"_"+tt.newName, func(t *testing.T) {
