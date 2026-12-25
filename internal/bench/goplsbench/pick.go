@@ -49,6 +49,9 @@ type Position struct {
 type Plan struct {
 	// EditFile is opened first and receives every edit.
 	EditFile string `json:"edit_file"`
+	// PeerFile is another file of EditFile's package, where an edit that only
+	// the whole package can judge shows. It is empty if there is none.
+	PeerFile string `json:"peer_file,omitempty"`
 	// Startup is the position in EditFile that readiness is measured with.
 	Startup Position `json:"startup"`
 	// Positions are grouped by package.
@@ -119,6 +122,7 @@ func pickPlan(root string, modules []string, opts pickOptions) (Plan, error) {
 	default:
 		plan.Startup, plan.EditFile = positions[0], positions[0].File
 	}
+	plan.PeerFile = pickPeerFile(files, plan.EditFile)
 	plan.addRequests(rng, files)
 	return plan, nil
 }
@@ -261,6 +265,28 @@ func pickEditFile(files []*sourceFile, chosen map[string]bool) *sourceFile {
 		}
 	}
 	return files[0]
+}
+
+// pickPeerFile returns the smallest other non-test file of the package of
+// edit, or "".
+func pickPeerFile(files []*sourceFile, edit string) string {
+	i := slices.IndexFunc(files, func(f *sourceFile) bool { return f.rel == edit })
+	if i < 0 {
+		return ""
+	}
+	var peer *sourceFile
+	for _, f := range files {
+		if f.test || f.pkg != files[i].pkg || f.rel == edit {
+			continue
+		}
+		if peer == nil || cmp.Or(cmp.Compare(f.size, peer.size), strings.Compare(f.rel, peer.rel)) < 0 {
+			peer = f
+		}
+	}
+	if peer == nil {
+		return ""
+	}
+	return peer.rel
 }
 
 // pickSymbols chooses workspace/symbol queries among the exported

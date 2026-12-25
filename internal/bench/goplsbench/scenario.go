@@ -211,6 +211,7 @@ func (s *session) scenario(ctx context.Context, started time.Time) error {
 		{"file requests", s.fileRequests},
 		{"edits", s.edits},
 		{"completion after edit", s.typedCompletion},
+		{"completion after keystroke", s.keystrokeCompletion},
 		{"settle", s.finish},
 		{"repeated requests", s.repeat},
 	} {
@@ -530,20 +531,72 @@ func hasMessage(diags []diagnostic, substr string) bool {
 	return slices.ContainsFunc(diags, func(d diagnostic) bool { return strings.Contains(d.Message, substr) })
 }
 
+// peerFunc is the function of the edited file that the peer file refers to.
+const peerFunc = "gbPeer"
+
+// peerDecl declares peerFunc returning typ, which is wrong for the peer file
+// unless typ is string.
+func peerDecl(typ string) string {
+	zero := `""`
+	if typ != "string" {
+		zero = "0"
+	}
+	return fmt.Sprintf("\nfunc %s() %s { return %s }\n", peerFunc, typ, zero)
+}
+
 // edits measures how long a type error takes to be reported and to disappear.
+// With a peer file the edit also changes the type of a function the peer uses,
+// and the time until the peer shows it is that of the package's diagnostics.
 func (s *session) edits(ctx context.Context) error {
 	path := s.path(s.cfg.plan.EditFile)
 	text := s.open[path]
+	base, bad := text, text
+	var peer string
+	hasPeerError := func(d []diagnostic) bool { return hasMessage(d, peerFunc) }
+	noPeerError := func(d []diagnostic) bool { return !hasPeerError(d) }
+	if s.cfg.plan.PeerFile != "" {
+		var err error
+		if peer, err = s.openDocument(ctx, s.cfg.plan.PeerFile); err != nil {
+			return err
+		}
+		base, bad = text+peerDecl("string"), text+peerDecl("int")
+		// The peer is wrong until the function is there, which tells when the
+		// server has taken in both changes.
+		since := time.Now()
+		if err := s.change(ctx, peer, s.open[peer]+"\nvar _ string = "+peerFunc+"()\n"); err != nil {
+			return err
+		}
+		s.client.waitDiagnostics(ctx, peer, since, since.Add(s.cfg.request), hasPeerError)
+		since = time.Now()
+		if err := s.change(ctx, path, base); err != nil {
+			return err
+		}
+		s.client.waitDiagnostics(ctx, peer, since, since.Add(s.cfg.request), noPeerError)
+	}
 	for i := 1; i <= editRounds; i++ {
 		marker := fmt.Sprintf("%s%dz", brokenMarker, i)
-		if err := s.timeDiagnostics(ctx, sEditDiag, path, broken(text, i), func(d []diagnostic) bool { return hasMessage(d, marker) }); err != nil {
+		since := time.Now()
+		if err := s.timeDiagnostics(ctx, sEditDiag, path, broken(bad, i), func(d []diagnostic) bool { return hasMessage(d, marker) }); err != nil {
 			return err
 		}
-		if err := s.timeDiagnostics(ctx, sEditClear, path, text, isClean); err != nil {
+		if peer != "" {
+			s.sampleDiagnostics(ctx, sEditPackage, peer, since, hasPeerError)
+		}
+		since = time.Now()
+		if err := s.timeDiagnostics(ctx, sEditClear, path, base, isClean); err != nil {
 			return err
+		}
+		if peer != "" {
+			s.client.waitDiagnostics(ctx, peer, since, since.Add(s.cfg.request), noPeerError)
 		}
 	}
-	return nil
+	if peer == "" {
+		return nil
+	}
+	if err := s.change(ctx, path, text); err != nil {
+		return err
+	}
+	return s.change(ctx, peer, s.open[peer])
 }
 
 func (s *session) timeDiagnostics(ctx context.Context, series, path, text string, match func([]diagnostic) bool) error {
@@ -551,13 +604,19 @@ func (s *session) timeDiagnostics(ctx context.Context, series, path, text string
 	if err := s.change(ctx, path, text); err != nil {
 		return err
 	}
+	s.sampleDiagnostics(ctx, series, path, since, match)
+	return nil
+}
+
+// sampleDiagnostics adds to series the time from since until path has
+// diagnostics that match.
+func (s *session) sampleDiagnostics(ctx context.Context, series, path string, since time.Time, match func([]diagnostic) bool) {
 	at, ok := s.client.waitDiagnostics(ctx, path, since, since.Add(s.cfg.request), match)
 	if ok {
 		s.run.series(series).add(outcomeOK, at.Sub(since))
 	} else {
 		s.run.series(series).add(outcomeTimeout, 0)
 	}
-	return nil
 }
 
 // typedCompletion asks for completion right after an edit that declares a
@@ -579,6 +638,56 @@ func (s *session) typedCompletion(ctx context.Context) error {
 		s.run.Answers = append(s.run.Answers, Answer{Pos: -1, Method: sComplTyped, Outcome: r.outcome, Present: fresh})
 	}
 	// Nothing is timed after this, so there is no diagnostic to wait for.
+	return s.change(ctx, path, text)
+}
+
+// keystrokeCompletion asks for completion right after a keystroke inside a
+// function body, without waiting for the diagnostics of it.
+func (s *session) keystrokeCompletion(ctx context.Context) error {
+	const (
+		local = "gbLocalValue"
+		typed = "gbLoc"
+		round = "gbRound"
+		use   = "\t_ = "
+	)
+	path := s.path(s.cfg.plan.EditFile)
+	text := s.open[path]
+	head := fmt.Sprintf("%s\nfunc gbKeystrokes() {\n\tvar %s int\n", text, local)
+	// The declaration of a local named for the round, which is never used,
+	// makes the diagnostics of each round tell themselves apart.
+	body := func(i int, expr string) string {
+		return fmt.Sprintf("%s\tvar %s%dz int\n%s%s\n}\n", head, round, i, use, expr)
+	}
+	await := func(i int, since time.Time) {
+		marker := fmt.Sprintf("%s%dz", round, i)
+		s.client.waitDiagnostics(ctx, path, since, since.Add(s.cfg.request), func(d []diagnostic) bool { return hasMessage(d, marker) })
+	}
+
+	since := time.Now()
+	if err := s.change(ctx, path, body(0, "0")); err != nil {
+		return err
+	}
+	await(0, since)
+	// The function is new: let the server finish with it, as it has long
+	// done with a function being typed in.
+	select {
+	case <-ctx.Done():
+		return nil
+	case <-time.After(quietPeriod):
+	}
+
+	line := strings.Count(head, "\n") + 1
+	for i := 1; i <= editRounds; i++ {
+		since := time.Now()
+		if err := s.change(ctx, path, body(i, typed)); err != nil {
+			return err
+		}
+		r := s.request(ctx, mCompletion, s.at(path, line, len(use)+len(typed)))
+		s.run.series(sComplKey).add(r.outcome, r.elapsed)
+		fresh := r.outcome == outcomeOK && completionRank(completionItems(r.result), typed, local) >= 0
+		s.run.Answers = append(s.run.Answers, Answer{Pos: -1, Method: sComplKey, Outcome: r.outcome, Present: fresh})
+		await(i, since)
+	}
 	return s.change(ctx, path, text)
 }
 

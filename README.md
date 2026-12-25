@@ -117,6 +117,13 @@ go run ./internal/bench/goplsbench -compare bin/bench-gopls.json
   the first hover, that error's diagnostic and the first references arrive;
   `first_edit_clear` is how long the diagnostic then takes to go away.
   Requests that time out or fail are counted apart from the latencies.
+- After an edit, `edit_diagnostics` is the time until the edited file shows the
+  error, and `edit_package_diagnostics` until another file of the same package
+  shows the one the edit makes there, which takes a check of the whole package.
+  golance publishes the edited file ahead of its package, so quote both.
+- `completion_after_edit` completes a declaration the preceding edit added, and
+  `completion_after_keystroke` completes right after a keystroke inside a
+  function body. Neither waits for diagnostics.
 - The first request in each package is reported on its own row, and the
   method that goes first rotates.
 - `-check` compares p50, p95, timeouts, errors, memory and answers, not the
