@@ -27,9 +27,9 @@ func TestEngineImporter_Withheld_ReadsNoUnit(t *testing.T) {
 	ask := func(want bool) {
 		t.Helper()
 		before := db.UnitReads()
-		routes := ei.withheld()
+		routes := ei.sourceRoutes()
 		if got := routes != nil; got != want {
-			t.Errorf("withheld() != nil = %v, want %v", got, want)
+			t.Errorf("sourceRoutes() != nil = %v, want %v", got, want)
 		}
 		// b imports c, and a imports b.
 		for _, pkgPath := range []string{pkgA, pkgB, pkgC} {

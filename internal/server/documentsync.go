@@ -108,6 +108,7 @@ func (s *Server) selfHealFactsIfStale(ctx context.Context, ws *workspace, path s
 	if !changed {
 		return
 	}
+	s.pending.mark(pkgPath)
 	s.spawn(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath) })
 }
 
@@ -231,6 +232,8 @@ func (s *Server) handleDidSave(_ context.Context, params json.RawMessage) error 
 	if !ok {
 		return nil
 	}
+	// Until the reindex below, or a later one, has read it.
+	s.pending.mark(pkgPath)
 	idx := s.idx.Load()
 	if idx == nil {
 		s.markDirty(pkgPath)
@@ -531,8 +534,14 @@ func (s *Server) reindexPackages(ctx context.Context, ws *workspace, idx *indexS
 	defer s.publishIndexDiagnostics()
 	progress := s.startReindexProgress(index.Affected(ws.snap, pkgPaths))
 	defer progress.end()
+	// An event later than this may be of a state the run does not read.
+	upTo := s.pending.latest()
+	var read []string
 	opts := &index.Options{RelativePaths: RelativeIndexPaths(ws.root), DepCAS: s.depExportCAS, Checked: func(pkgPath string, err error) {
-		if err != nil && failed != nil {
+		switch {
+		case err == nil:
+			read = append(read, pkgPath)
+		case failed != nil:
 			failed(pkgPath)
 		}
 		progress.checked(pkgPath)
@@ -553,6 +562,9 @@ func (s *Server) reindexPackages(ctx context.Context, ws *workspace, idx *indexS
 	}
 	ws.depCache.invalidate(changed)
 	ws.rootFallback.Forget(closureDirs(ws, withImporters(ws.snap, changed)))
+	// After what was decoded from the old records is gone, and before the
+	// rechecks below.
+	s.pending.done(upTo, read)
 	for _, path := range s.overlay.OpenFiles() {
 		if pkg, ok := s.pkgPathForFile(path); ok && slices.Contains(changed, pkg) {
 			s.unsaved.reindexed(path)

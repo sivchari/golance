@@ -73,17 +73,20 @@ type engineImporter struct {
 	// unsaved names the open files whose declarations the index does not
 	// hold, see affected.
 	unsaved *unsavedAPI
+	// pending names the packages whose files changed since the index read
+	// them, see sourceRoutes. A nil one names none.
+	pending *pendingPackages
 	// goVersion, if set, returns the Go version of the module enclosing a
 	// directory, as check.Options.GoVersion does.
 	goVersion func(dir string) string
 
 	// mu guards the memos below: decodeRoot's successful results by import
-	// path, the current sourcedView, withheld's last result, and closure's
+	// path, the current sourcedView, sourceRoutes' last result, and closure's
 	// results by import path for closureSnap.
 	mu          sync.Mutex
 	decoded     map[string]rootDecode
 	sourced     *sourcedView
-	routes      *withheldRoutes
+	routes      *sourceRoutes
 	closureSnap *graph.Snapshot
 	closures    map[string]map[string]bool
 }
@@ -214,21 +217,21 @@ func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
 	}
 	// view is the check's, from its first import that needs one on.
 	var view *sourcedView
-	// What is checked from source for want of export data is settled for the
-	// whole check: deciding again could give one package both identities.
-	withheld := ei.withheld()
+	// What the index cannot serve is settled for the whole check: deciding
+	// again could give one package both identities.
+	routes := ei.sourceRoutes()
 	imp.sourceRoot = func(ctx context.Context, pkgPath string) (*types.Package, bool, error) {
 		sig, unsaved := ei.affected(pkgPath)
-		if !unsaved && !withheld.covers(pkgPath) {
+		if !unsaved && !routes.covers(pkgPath) {
 			return nil, false, nil
 		}
 		if view == nil {
-			view = ei.sourcedView(sourcedView{sig: sig, snap: ei.graphSrc.Snapshot(), cache: target.cache, withheld: withheld.units()})
+			view = ei.sourcedView(sourcedView{sig: sig, snap: ei.graphSrc.Snapshot(), cache: target.cache, unindexed: routes.key()})
 		}
 		return fromContent(pkgPath, func() (*types.Package, error) { return ei.source(ctx, pkgPath, view, imp) })
 	}
 	imp.checkRoot = func(ctx context.Context, pkgPath string, with types.ImporterFrom) (*types.Package, bool, error) {
-		if _, unsaved := ei.affected(pkgPath); !unsaved && !withheld.covers(pkgPath) {
+		if _, unsaved := ei.affected(pkgPath); !unsaved && !routes.covers(pkgPath) {
 			return nil, false, nil
 		}
 		return fromContent(pkgPath, func() (*types.Package, error) { return ei.checkSource(ctx, pkgPath, with) })
@@ -368,7 +371,7 @@ type rootAwareImporter struct {
 	decodeRoot func(ctx context.Context, pkgPath string) (*types.Package, bool)
 	// sourceRoot, if set, answers for a root package whose export data
 	// unsaved edits have made out of date, see engineImporter.affected, or is
-	// not to be had, see withheldRoutes.
+	// not to be decoded, see sourceRoutes.
 	sourceRoot func(ctx context.Context, pkgPath string) (pkg *types.Package, handled bool, err error)
 	// checkRoot is sourceRoot resolving imports through with and remembering
 	// nothing, and rootBlob returns the export data decodeRoot decodes; see

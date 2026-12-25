@@ -8,16 +8,32 @@ import (
 	"github.com/sivchari/golance/internal/store"
 )
 
-// withheldRoutes tells which workspace packages are, or import directly or not
-// outside their tests, one the index holds no export data for, as of one set of
-// those and one graph. A nil *withheldRoutes covers none.
+// unindexed is the workspace packages the index cannot serve at one moment:
+// those it holds no export data for, and those whose files changed since it
+// read them.
+type unindexed struct {
+	withheld *store.UnitSet
+	pending  *pendingSet
+}
+
+// empty reports whether the index serves every package.
+func (u unindexed) empty() bool { return u.withheld.Len() == 0 && u.pending == nil }
+
+// has reports whether pkgPath is one of those the index cannot serve.
+func (u unindexed) has(pkgPath string) bool {
+	return u.pending.has(pkgPath) || u.withheld.Len() > 0 && u.withheld.Has(store.Hash(pkgPath))
+}
+
+// sourceRoutes tells which workspace packages are, or import directly or not
+// outside their tests, one the index cannot serve, as of one unindexed and one
+// graph. A nil *sourceRoutes covers none.
 //
 // Such packages are checked from source together, in one sourcedView: the
-// export data of one that imports a package without any refers to other types
-// than that package checked from source declares, so decoding it would give
-// the types they share a second identity.
-type withheldRoutes struct {
-	set    *store.UnitSet
+// export data of one that imports a package checked from source refers to
+// other types than that check declares, so decoding it would give the types
+// they share a second identity.
+type sourceRoutes struct {
+	of     unindexed
 	snap   *graph.Snapshot
 	isRoot func(pkgPath string) bool
 
@@ -26,59 +42,59 @@ type withheldRoutes struct {
 	memo map[string]bool
 }
 
-// covers reports whether pkgPath is checked from source for what w was made of.
-func (w *withheldRoutes) covers(pkgPath string) bool {
-	if w == nil {
+// covers reports whether pkgPath is checked from source for what r was made of.
+func (r *sourceRoutes) covers(pkgPath string) bool {
+	if r == nil {
 		return false
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.reaches(pkgPath)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.reaches(pkgPath)
 }
 
-// reaches is covers for a caller holding w.mu.
-func (w *withheldRoutes) reaches(pkgPath string) bool {
+// reaches is covers for a caller holding r.mu.
+func (r *sourceRoutes) reaches(pkgPath string) bool {
 	// Dependencies do not import workspace packages.
-	if !w.isRoot(pkgPath) {
+	if !r.isRoot(pkgPath) {
 		return false
 	}
-	if found, ok := w.memo[pkgPath]; ok {
+	if found, ok := r.memo[pkgPath]; ok {
 		return found
 	}
-	w.memo[pkgPath] = false // ends an import cycle
-	found := w.set.Has(store.Hash(pkgPath))
+	r.memo[pkgPath] = false // ends an import cycle
+	found := r.of.has(pkgPath)
 	if !found {
-		pkg, ok := w.snap.Package(pkgPath)
-		found = ok && slices.ContainsFunc(pkg.Imports, w.reaches)
+		pkg, ok := r.snap.Package(pkgPath)
+		found = ok && slices.ContainsFunc(pkg.Imports, r.reaches)
 	}
-	w.memo[pkgPath] = found
+	r.memo[pkgPath] = found
 	return found
 }
 
-// units returns the set w was made of, nil for a nil w.
-func (w *withheldRoutes) units() *store.UnitSet {
-	if w == nil {
-		return nil
+// key returns what r was made of, the zero value for a nil r.
+func (r *sourceRoutes) key() unindexed {
+	if r == nil {
+		return unindexed{}
 	}
-	return w.set
+	return r.of
 }
 
-// withheld returns the routes of what the index now records without export
-// data, nil if there is none of that. It reads nothing from the index.
-func (ei *engineImporter) withheld() *withheldRoutes {
+// sourceRoutes returns the routes of what the index cannot serve now, nil if it
+// serves everything. It reads nothing from the index.
+func (ei *engineImporter) sourceRoutes() *sourceRoutes {
 	idx := ei.rootExport.idx()
 	if idx == nil || idx.db == nil {
 		return nil
 	}
-	set := idx.db.Withheld()
-	if set.Len() == 0 {
+	of := unindexed{withheld: idx.db.Withheld(), pending: ei.pending.current()}
+	if of.empty() {
 		return nil
 	}
 	snap := ei.graphSrc.Snapshot()
 	ei.mu.Lock()
 	defer ei.mu.Unlock()
-	if ei.routes == nil || ei.routes.set != set || ei.routes.snap != snap {
-		ei.routes = &withheldRoutes{set: set, snap: snap, isRoot: ei.graphSrc.IsRoot, memo: make(map[string]bool)}
+	if ei.routes == nil || ei.routes.of != of || ei.routes.snap != snap {
+		ei.routes = &sourceRoutes{of: of, snap: snap, isRoot: ei.graphSrc.IsRoot, memo: make(map[string]bool)}
 	}
 	return ei.routes
 }

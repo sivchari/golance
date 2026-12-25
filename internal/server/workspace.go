@@ -772,7 +772,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// synchronously, only later during an actual recheck, so this
 		// two-phase ordering is safe — mirrors engine's own identical
 		// bootstrap just below.
-		ei := &engineImporter{depCache: depCache, graphSrc: graphSrc, rootExport: rootExport, unsaved: s.unsaved, goVersion: s.moduleVersions.GoVersion}
+		ei := &engineImporter{depCache: depCache, graphSrc: graphSrc, rootExport: rootExport, unsaved: s.unsaved, pending: &s.pending, goVersion: s.moduleVersions.GoVersion}
 		imports = ei.importer
 		engine = check.New(graphSrc, s.overlay, ei.importer, check.Options{
 			OnResult:       s.publishDiagnostics,
@@ -1170,6 +1170,7 @@ func (s *Server) watchedFilesChanged(changes []protocol.FileEvent) {
 	s.imports.stale()
 	for _, ch := range changes {
 		if isModuleFile(ch.URI.FsPath()) {
+			s.markChanged(changes)
 			// s.rpc.Go, not a raw goroutine: tracks this reload the same way
 			// as the server's other detached background work, so Serve's
 			// shutdown-time wg.Wait (see Stop's doc) drains it instead of
@@ -1207,8 +1208,26 @@ func (s *Server) watchedFilesChanged(changes []protocol.FileEvent) {
 		}
 	}
 	if sawGoFile {
+		// Before the pass is under way, which tells which of these changed.
+		s.markChanged(changes)
 		s.watch.onEvent(ws.root, reload)
 	}
+}
+
+// markChanged records the packages of the Go files among changes as pending,
+// until the revalidation that has to follow settles them.
+func (s *Server) markChanged(changes []protocol.FileEvent) {
+	var pkgPaths []string
+	for _, ch := range changes {
+		path := ch.URI.FsPath()
+		if !strings.HasSuffix(path, ".go") {
+			continue
+		}
+		if pkgPath, ok := s.pkgPathForFile(path); ok {
+			pkgPaths = append(pkgPaths, pkgPath)
+		}
+	}
+	s.pending.mark(pkgPaths...)
 }
 
 // retryFailedWorkspaceLoad re-runs the whole initial load (import graph, then

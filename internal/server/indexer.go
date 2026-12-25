@@ -711,6 +711,9 @@ func (s *Server) revalidateIndex(ctx context.Context, root string) {
 	// shouldDiscardDepCache's own doc for why a full rebuild needs this and
 	// a targeted repair (the branch just above, in the caller) does not.
 	s.buildIndexLocked(ctx, root, true)
+	// Settles what is pending by what was built, which may be the old index
+	// again.
+	s.compareIndex(ctx)
 }
 
 // repairIndexPackagesLocked reindexes pkgs in place, as handleDidSave does a
@@ -784,10 +787,17 @@ func (s *Server) compareIndex(ctx context.Context) (pkgs []string, wholeDBStale 
 	if ws == nil {
 		return nil, false, nil
 	}
+	// Taken before the files are read: a later event is of a state they may
+	// not show.
+	upTo := s.pending.latest()
 	pkgs, wholeDBStale, refresh, err := index.CompareStale(ctx, ws.snap, idx.db, index.DefaultToolchainFingerprint(), "", RelativeIndexPaths(ws.root))
 	if err != nil {
 		s.logger.Printf("golance: revalidate index: %v", err)
 		return nil, false, nil
+	}
+	// A database stale as a whole says nothing about single packages.
+	if !wholeDBStale {
+		s.pending.settle(upTo, pkgs)
 	}
 	return pkgs, wholeDBStale, refresh
 }

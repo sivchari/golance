@@ -278,6 +278,9 @@ type Server struct {
 	// never registered (and so never attempted) at all.
 	reindexWG sync.WaitGroup
 
+	// pending is the packages changed since the index read them.
+	pending pendingPackages
+
 	// analyzers runs go/analysis analyzers over checked packages.
 	analyzers *analyzerScheduler
 
