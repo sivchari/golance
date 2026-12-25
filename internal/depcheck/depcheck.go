@@ -464,6 +464,13 @@ func (p *Provider) packageScoped(ctx context.Context, pkgPath string, scope *clo
 		return cp, nil
 	}
 
+	// A package still being checked in this closure is one an import cycle
+	// came back to: joining its flight would wait for itself.
+	if !scope.enter(pkgPath) {
+		return nil, fmt.Errorf("depcheck: %s is part of an import cycle", pkgPath)
+	}
+	defer scope.leave(pkgPath)
+
 	p.enterWait(pkgPath)
 	v, err, _ := p.sf.Do(pkgPath, func() (any, error) {
 		if cp, ok := p.getFull(pkgPath); ok {
@@ -1011,6 +1018,28 @@ type closureScope struct {
 	// consistent; never caching a placeholder-carrying result (see
 	// CheckedPackage.importFailed) keeps it from outliving the closure.
 	placeholders map[string]*types.Package
+	// checking holds the paths this closure is resolving right now.
+	checking map[string]bool
+}
+
+// enter marks pkgPath as being resolved, and reports false if it already is.
+func (s *closureScope) enter(pkgPath string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.checking[pkgPath] {
+		return false
+	}
+	if s.checking == nil {
+		s.checking = make(map[string]bool)
+	}
+	s.checking[pkgPath] = true
+	return true
+}
+
+func (s *closureScope) leave(pkgPath string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.checking, pkgPath)
 }
 
 // newClosureScope returns an empty closureScope.
