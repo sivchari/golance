@@ -82,6 +82,12 @@ func Diagnostics(cp *CheckedPackage, reader overlay.FileReader) []Diag {
 			out = append(out, d)
 		}
 	}
+	for _, n := range cp.notes {
+		if d, ok := spanDiag(reader, cp.fset.Position(n.pos), cp.fset.Position(n.end), n.msg, SeverityError); ok && !unparsed[d.File] {
+			d.Source = n.source
+			out = append(out, d)
+		}
+	}
 	for _, group := range groupTypeErrors(cp.typeErrs) {
 		for _, d := range typeDiags(reader, cp.fset, group) {
 			if !unparsed[d.File] {

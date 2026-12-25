@@ -98,6 +98,13 @@ type Options struct {
 	// GoVersion, if set, returns the Go version of the module enclosing
 	// dir, such as "go1.26", which packages there are type-checked with.
 	GoVersion func(dir string) string
+	// CheckImports, if set, returns the problems among paths, the imports of
+	// the unit of package pkgPath in dir, before it is type-checked. An import
+	// with a problem is not resolved. It must not call into Engine.
+	CheckImports func(dir, pkgPath string, paths []string) map[string]ImportProblem
+	// ImportFailed, if set, is told why resolving path failed, which the
+	// diagnostic then leaves out.
+	ImportFailed func(path string, err error)
 }
 
 // pkgInfo is what Engine remembers about a unit once it has resolved the
