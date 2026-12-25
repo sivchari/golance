@@ -25,6 +25,7 @@ package graph
 
 import (
 	"fmt"
+	"go/build"
 	"hash/fnv"
 	"maps"
 	"slices"
@@ -665,6 +666,18 @@ func (s *Snapshot) setLoadOptions(opts *Options) {
 		cp := slices.Clone(filters)
 		s.loadOpts.DirectoryFilters = &cp
 	}
+}
+
+// BuildContext returns the build context s was loaded under: go/build's
+// default, with GOOS, GOARCH, CGO_ENABLED and the tags that the load's build
+// flags and environment set.
+func (s *Snapshot) BuildContext() build.Context {
+	if s.build == nil {
+		return build.Default
+	}
+	ctx := s.build.ctx
+	ctx.BuildTags = slices.Clone(ctx.BuildTags)
+	return ctx
 }
 
 // LoadOptions returns the BuildFlags, Env, and DirectoryFilters s was loaded
