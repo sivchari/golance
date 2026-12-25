@@ -155,6 +155,13 @@ type unitKeyRecord struct {
 // written (see writeAndValidateExport); written export data is never empty.
 var withheldExport = hashExport(nil)
 
+// ExportWithheld reports whether db records pkgPath as a package whose export
+// data was not written.
+func ExportWithheld(ctx context.Context, db *store.DB, pkgPath string) bool {
+	p, err := db.GetUnit(ctx, store.Hash(pkgPath))
+	return err == nil && p.ExportHash == withheldExport
+}
+
 // apiHash returns what the package of rec contributes to its importers' unit
 // keys.
 //

@@ -197,7 +197,7 @@ func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
 	decodeRoot := func(ctx context.Context, pkgPath string) (*types.Package, bool) {
 		return ei.decodeRoot(ctx, pkgPath, target)
 	}
-	imp := &rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: decodeRoot, rootBlob: ei.rootExport.blob}
+	imp := &rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: decodeRoot, rootBlob: ei.rootExport.blob, withheld: ei.rootExport.refersToWithheld}
 	// checking holds the packages this check is type-checking from the
 	// editor's content: one reached again round an import cycle would be
 	// checked without end. Waits between checks are Engine's to watch.
@@ -241,11 +241,11 @@ func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
 // package a root import re-exports and a non-root import also reaches keeps
 // a single *types.Package identity regardless of which tier resolved it
 // first, even if ei.depCache replaces its pair meanwhile. ok is false
-// whenever
-// rootExport.blob itself reports ok=false, or the blob it did return fails
-// to decode (e.g. a schema mismatch from an index built by an older
-// golance) — either way the caller falls back to a full check via
-// fallback.GetPackage, never to an error.
+// whenever rootExport.blob itself reports ok=false, the blob it did return
+// fails to decode (e.g. a schema mismatch from an index built by an older
+// golance), or what it decodes to has to be checked from source (see
+// rootExportSource.refersToWithheld) — in each case the caller falls back to a
+// full check via fallback.GetPackage, never to an error.
 //
 // Every recheck of an open file asks for all of its imports again, and
 // validating a blob against the index costs far more than the recheck
@@ -276,7 +276,7 @@ func (ei *engineImporter) decodeRoot(ctx context.Context, pkgPath string, target
 	}
 	ei.preloadLocalDeps(pkgPath, ei.depCache.importerInto(target))
 	pkg, err := typecheck.ReadExport(data, target.fset, pkgPath, target.cache)
-	if err != nil {
+	if err != nil || ei.rootExport.refersToWithheld(ctx, pkg) {
 		return nil, false
 	}
 	if stamped {
@@ -370,6 +370,9 @@ type rootAwareImporter struct {
 	// With.
 	checkRoot func(ctx context.Context, pkgPath string, with types.ImporterFrom) (pkg *types.Package, handled bool, err error)
 	rootBlob  func(ctx context.Context, pkgPath string) ([]byte, bool)
+	// withheld, set with rootBlob, reports that what was decoded from it has
+	// to be checked from source instead.
+	withheld func(ctx context.Context, pkg *types.Package) bool
 	// importsRoot, set with checkRoot, reports whether a package imports
 	// another, directly or not, outside its tests.
 	importsRoot func(pkgPath, target string) bool
