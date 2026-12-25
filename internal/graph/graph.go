@@ -149,6 +149,9 @@ type Snapshot struct {
 	// buildFlagsFingerprint and BuildFlagsFingerprint).
 	buildFlagsFP string
 
+	// toolchain is what the load used (see Toolchain).
+	toolchain Toolchain
+
 	// loadOpts holds the user-controlled configuration this Snapshot was
 	// loaded under (see LoadOptions).
 	loadOpts Options
@@ -203,6 +206,9 @@ func Load(opts Options, patterns ...string) (*Snapshot, error) {
 		// builds a package specially "for" a test unless asked to.
 		Tests: true,
 	}
+	// Asked alongside the load, which takes far longer.
+	found := make(chan Toolchain, 1)
+	go func(dir string, env []string) { found <- findToolchain(dir, env) }(cfg.Dir, cfg.Env)
 	roots, err := packages.Load(cfg, patterns...)
 	usedTempModFile := false
 	if err != nil {
@@ -242,7 +248,8 @@ func Load(opts Options, patterns ...string) (*Snapshot, error) {
 	snap.setBuildConfig(newBuildConfig(opts.BuildFlags, cfg.Env, started))
 	// opts.BuildFlags, not the temp-file flags the fallback added: those carry
 	// a per-call temp path and would change the fingerprint on every Load.
-	snap.buildFlagsFP = opts.fingerprint(cfg.Env)
+	snap.toolchain = <-found
+	snap.buildFlagsFP = opts.fingerprint(cfg.Env) + snap.toolchain.fingerprintSuffix()
 	snap.UsedTempModFile = usedTempModFile
 	return snap, nil
 }
@@ -731,6 +738,9 @@ func (s *Snapshot) Dir() string { return s.dir }
 // (build flags plus GOFLAGS/GOOS/GOARCH/CGO_ENABLED) Load actually resolved
 // s's packages under (see buildFlagsFingerprint).
 func (s *Snapshot) BuildFlagsFingerprint() string { return s.buildFlagsFP }
+
+// Toolchain returns the toolchain s was loaded with.
+func (s *Snapshot) Toolchain() Toolchain { return s.toolchain }
 
 // ClosureUnits returns pkgPath plus the import path of every package in the
 // graph that (transitively) imports pkgPath — the set of packages whose

@@ -70,7 +70,10 @@ import (
 //
 // v8: Package gained Errors, without which an import cycle and a package
 // whose files are all excluded could not be told apart from other failures.
-const cacheVersion = 8
+//
+// v9: the toolchain of the load is recorded, without which a cache was served
+// with the standard library of a toolchain no longer in use.
+const cacheVersion = 9
 
 // diskCache is the on-disk JSON envelope for a persisted Snapshot. Patterns
 // and BuildFlags are folded into the cache key: LoadCache refuses to serve
@@ -90,6 +93,7 @@ type diskCache struct {
 	// reverting to "" (the empty value a cache written before this field
 	// existed unmarshals into, self-healing on that cache's next real Load).
 	BuildFlagsFP string              `json:"buildFlagsFP,omitempty"`
+	Toolchain    Toolchain           `json:"toolchain"`
 	Packages     map[string]*Package `json:"packages"`
 	// LoadedAt is when the go command that produced Packages started (see
 	// Package.Excluded).
@@ -303,9 +307,10 @@ func CacheFile(root string) string {
 // repository saved loads correctly for this one. ok is false when there is
 // no cache file, it is corrupt, it was built for different patterns or
 // BuildFlags than requested, its ModuleDigest does not match root's current
-// go.mod/go.sum/go.work/go.work.sum content (see moduleContentDigest), or
-// its BuildFlagsFP does not match a freshly recomputed fingerprint for the
-// CURRENT process environment. The latter two checks are what let a caller
+// go.mod/go.sum/go.work/go.work.sum content (see moduleContentDigest), its
+// toolchain is no longer the one in use (see Toolchain), or its BuildFlagsFP
+// does not match a freshly recomputed fingerprint for the CURRENT process
+// environment. The latter two checks are what let a caller
 // (see internal/server's loadWorkspaceAsync) trust a SHARED cache (see
 // CacheFile/Shared) immediately, without waiting for the background
 // revalidateGraph pass Shared/Stale alone would otherwise be the only
@@ -333,11 +338,12 @@ func LoadCacheFor(opts Options, patterns []string) (snap *Snapshot, ok bool) {
 	if saved.ModuleDigest != moduleContentDigest(root) {
 		return nil, false
 	}
-	if saved.BuildFlagsFP != opts.fingerprint(opts.environ()) {
+	env := opts.environ()
+	if saved.BuildFlagsFP != opts.fingerprint(env)+saved.Toolchain.fingerprintSuffix() || !saved.Toolchain.current(root, env) {
 		return nil, false
 	}
 	snap = newSnapshot(fromDiskPackages(saved.Packages, root), root)
-	snap.buildFlagsFP = saved.BuildFlagsFP
+	snap.buildFlagsFP, snap.toolchain = saved.BuildFlagsFP, saved.Toolchain
 	snap.setLoadOptions(&opts)
 	snap.setBuildConfig(newBuildConfig(opts.BuildFlags, opts.environ(), saved.LoadedAt))
 	return snap, true
@@ -372,6 +378,7 @@ func SaveCache(root string, patterns, buildFlags []string, snap *Snapshot) error
 		Patterns:     patterns,
 		BuildFlags:   buildFlags,
 		BuildFlagsFP: snap.BuildFlagsFingerprint(),
+		Toolchain:    snap.toolchain,
 		Packages:     toDiskPackages(snap.Packages, root),
 		LoadedAt:     snap.loadedAt(),
 		ModuleFiles:  existed,

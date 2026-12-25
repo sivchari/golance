@@ -216,6 +216,7 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 	// Options parameter copy at each hop (gocritic hugeParam).
 	o := opts.withDefaults()
 	o.BuildFlagsFingerprint = resolveBuildFlagsFingerprint(snap, o.BuildFlagsFingerprint)
+	o.ToolchainFingerprint = withToolchain(o.ToolchainFingerprint, snap)
 	start := time.Now()
 
 	keys := newKeyTable(ctx, db)

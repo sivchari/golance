@@ -105,6 +105,7 @@ func PackageExportChanged(ctx context.Context, snap *graph.Snapshot, db *store.D
 
 // singlePackageChanged is PackageChanged and PackageExportChanged (exportOnly).
 func singlePackageChanged(ctx context.Context, snap *graph.Snapshot, db *store.DB, path, toolchainFP, buildFlagsFP string, relative, exportOnly bool) (bool, error) {
+	toolchainFP = withToolchain(toolchainFP, snap)
 	fp, err := db.BuildFingerprint()
 	notFound := errors.Is(err, store.ErrNotFound)
 	if err != nil && !notFound {
@@ -161,6 +162,7 @@ func blobCAS(db *store.DB) (*store.CAS, error) {
 // (see packageChanged), short-circuiting only on the cheap whole-database
 // build-fingerprint check both public entry points document.
 func revalidateImpl(ctx context.Context, snap *graph.Snapshot, db *store.DB, toolchainFP, buildFlagsFP string, relative bool) (stale []string, wholeDBStale bool, err error) {
+	toolchainFP = withToolchain(toolchainFP, snap)
 	// Cheap whole-database short-circuit: if db was never fully built under
 	// the running toolchain at all (see index.Build's PutBuildFingerprint),
 	// every package needs rechecking, so there is no point fanning out a

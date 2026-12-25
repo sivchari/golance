@@ -444,6 +444,11 @@ func (s *Server) openWarmIndexState(root string, db *store.DB) (*indexState, boo
 		_ = db.Close()
 		return nil, false
 	}
+	if index.OtherToolchain(db, ws.snap) {
+		s.logger.Printf("golance: index was built with another Go toolchain; rebuilding")
+		_ = db.Close()
+		return nil, false
+	}
 	return &indexState{db: db, cas: cas, resolver: s.newResolver(db, cas, ws.snap, RelativeIndexPaths(root))}, true
 }
 

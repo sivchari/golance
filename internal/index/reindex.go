@@ -35,6 +35,7 @@ func Reindex(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store
 	// the call chain in place of a second Options parameter copy per hop).
 	o := opts.withDefaults()
 	o.BuildFlagsFingerprint = resolveBuildFlagsFingerprint(snap, o.BuildFlagsFingerprint)
+	o.ToolchainFingerprint = withToolchain(o.ToolchainFingerprint, snap)
 	start := time.Now()
 
 	if _, ok := snap.Package(changedPkg); !ok {
