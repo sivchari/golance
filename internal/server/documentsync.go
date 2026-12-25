@@ -562,7 +562,8 @@ func (s *Server) reindexPackages(ctx context.Context, ws *workspace, idx *indexS
 		changed = pkgPaths
 	}
 	ws.depCache.invalidate(changed)
-	ws.rootFallback.Forget(closureDirs(ws, withImporters(ws.snap, changed)))
+	importers := closureDirs(ws, withImporters(ws.snap, changed))
+	ws.rootFallback.Forget(importers)
 	// After what was decoded from the old records is gone, and before the
 	// rechecks below.
 	s.pending.done(upTo, read)
@@ -574,6 +575,8 @@ func (s *Server) reindexPackages(ctx context.Context, ws *workspace, idx *indexS
 	dirs := closureDirs(ws, changed)
 	s.analyzers.dependenciesChanged(dirs)
 	ws.engine.InvalidateDependency(dirs)
+	// The importers left as they were are not checked again.
+	s.analyzers.reanalyze(importers)
 	idx.resolver.Invalidate(changed)
 	return err
 }
