@@ -71,12 +71,12 @@ type engineImporter struct {
 	// hold, see affected.
 	unsaved *unsavedAPI
 
-	// mu guards the memos below: decodeRoot's successful results and
-	// source's by import path, closure's by import path for closureSnap, and
-	// the external tests' views by the package under test.
+	// mu guards the memos below: decodeRoot's successful results by import
+	// path, the current sourcedView, closure's results by import path for
+	// closureSnap, and the external tests' views by the package under test.
 	mu          sync.Mutex
 	decoded     map[string]rootDecode
-	sourced     map[string]sourcedPackage
+	sourced     *sourcedView
 	closureSnap *graph.Snapshot
 	closures    map[string]map[string]bool
 	views       map[string]*testView
@@ -186,13 +186,20 @@ func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
 	decodeRoot := func(ctx context.Context, pkgPath string) (*types.Package, bool) {
 		return ei.decodeRoot(ctx, pkgPath, target)
 	}
-	var imp rootAwareImporter
+	var (
+		imp rootAwareImporter
+		// view is the check's, from its first import that needs one on.
+		view *sourcedView
+	)
 	sourceRoot := func(ctx context.Context, pkgPath string) (*types.Package, bool, error) {
 		sig, ok := ei.affected(pkgPath)
 		if !ok {
 			return nil, false, nil
 		}
-		pkg, err := ei.source(ctx, pkgPath, sig, imp, target)
+		if view == nil {
+			view = ei.sourcedView(sourcedView{sig: sig, snap: ei.graphSrc.Snapshot(), cache: target.cache})
+		}
+		pkg, err := ei.source(ctx, pkgPath, view, imp)
 		return pkg, true, err
 	}
 	imp = rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: decodeRoot, sourceRoot: sourceRoot}

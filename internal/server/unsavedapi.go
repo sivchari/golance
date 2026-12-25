@@ -218,23 +218,53 @@ func writeTokens(h hash.Hash, src []byte) {
 	_, _ = h.Write([]byte{1})
 }
 
-// sourcedPackage is a package type-checked from the editor's content,
-// together with everything it was derived from: what the unsaved files
-// declared, the graph snapshot, the decode cache its dependencies came from
-// and the package's files on disk.
+// sourcedView is the packages type-checked from the editor's content in one
+// state: what the unsaved files declared, the graph snapshot and the decode
+// cache their dependencies came from. They refer to each other, so they are
+// reused or discarded together, and a check takes all of its packages from one
+// view: two versions of a package would give it two identities of each type.
+type sourcedView struct {
+	sig   [sha256.Size]byte
+	snap  *graph.Snapshot
+	cache *typecheck.Cache
+	// pkgs is guarded by engineImporter.mu.
+	pkgs map[string]sourcedPackage
+}
+
+// sourcedPackage is one package of a sourcedView, with the files on disk it
+// was derived from.
 type sourcedPackage struct {
-	sig    [sha256.Size]byte
-	snap   *graph.Snapshot
-	cache  *typecheck.Cache
 	stamps []fileStamp
 	pkg    *types.Package
 }
 
-// current reports whether p was derived from the same state as now and the
-// package's files are unchanged.
-func (p *sourcedPackage) current(now *sourcedPackage) bool {
-	return p.sig == now.sig && p.snap == now.snap && p.cache == now.cache &&
-		!slices.ContainsFunc(p.stamps, func(s fileStamp) bool { return !s.unchanged() })
+// changedOnDisk reports whether a file p was derived from is no longer what it
+// read.
+func (p sourcedPackage) changedOnDisk() bool {
+	return slices.ContainsFunc(p.stamps, func(s fileStamp) bool { return !s.unchanged() })
+}
+
+// sourcedView returns the view of the state now describes: the current one if
+// none of its packages' files changed on disk, and a new, empty one otherwise.
+func (ei *engineImporter) sourcedView(now sourcedView) *sourcedView {
+	ei.mu.Lock()
+	view := ei.sourced
+	var members []sourcedPackage
+	if view != nil && view.sig == now.sig && view.snap == now.snap && view.cache == now.cache {
+		members = slices.Collect(maps.Values(view.pkgs))
+	} else {
+		view = nil
+	}
+	ei.mu.Unlock()
+	if view != nil && !slices.ContainsFunc(members, sourcedPackage.changedOnDisk) {
+		return view
+	}
+
+	now.pkgs = make(map[string]sourcedPackage)
+	ei.mu.Lock()
+	defer ei.mu.Unlock()
+	ei.sourced = &now
+	return &now
 }
 
 // affected reports whether pkgPath declares, or imports directly or not a
@@ -278,15 +308,14 @@ func (ei *engineImporter) closure(pkgPath string) map[string]bool {
 	return set
 }
 
-// source type-checks what pkgPath declares from the editor's content,
-// resolving its imports through imp, which decodes into target. Every check
-// made against the same state gets the same *types.Package.
-func (ei *engineImporter) source(ctx context.Context, pkgPath string, sig [sha256.Size]byte, imp types.ImporterFrom, target decodeTarget) (*types.Package, error) {
-	now := sourcedPackage{sig: sig, snap: ei.graphSrc.Snapshot(), cache: target.cache}
+// source returns what pkgPath declares in view, type-checking it from the
+// editor's content first if view does not hold it yet, its imports resolved
+// through imp.
+func (ei *engineImporter) source(ctx context.Context, pkgPath string, view *sourcedView, imp types.ImporterFrom) (*types.Package, error) {
 	ei.mu.Lock()
-	memo, ok := ei.sourced[pkgPath]
+	memo, ok := view.pkgs[pkgPath]
 	ei.mu.Unlock()
-	if ok && memo.current(&now) {
+	if ok {
 		return memo.pkg, nil
 	}
 
@@ -299,22 +328,19 @@ func (ei *engineImporter) source(ctx context.Context, pkgPath string, sig [sha25
 	if err != nil {
 		return nil, err
 	}
-	if !stamped {
-		return pkg, nil
-	}
+	_, sig := ei.unsaved.changed()
 
 	ei.mu.Lock()
 	defer ei.mu.Unlock()
-	if memo, ok := ei.sourced[pkgPath]; ok && memo.current(&now) {
+	if memo, ok := view.pkgs[pkgPath]; ok {
 		return memo.pkg, nil
 	}
-	if ei.sourced == nil {
-		ei.sourced = make(map[string]sourcedPackage)
+	// The check asking keeps to this view, but no later one may: a package
+	// read after a further edit, or not stamped, is not of the view's state.
+	if (sig != view.sig || !stamped) && ei.sourced == view {
+		ei.sourced = nil
 	}
-	now.stamps, now.pkg = stamps, pkg
-	// As in decodeRoot, an entry of another cache only keeps it alive.
-	maps.DeleteFunc(ei.sourced, func(_ string, memo sourcedPackage) bool { return memo.cache != now.cache })
-	ei.sourced[pkgPath] = now
+	view.pkgs[pkgPath] = sourcedPackage{stamps: stamps, pkg: pkg}
 	return pkg, nil
 }
 
