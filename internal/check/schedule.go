@@ -30,6 +30,12 @@ func (e *Engine) Invalidate(dir string) {
 	}
 	keys = append(keys, e.excludedKeysLocked(dir)...)
 	for _, key := range keys {
+		// An external test also sees its base package, test files included,
+		// which its content hash does not cover: neither the cache nor a
+		// check already running may answer for it.
+		if key.variant == variantExternalTest {
+			e.forgetLocked(key)
+		}
 		e.scheduleLocked(key, true)
 	}
 }
