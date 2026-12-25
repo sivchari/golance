@@ -7,6 +7,7 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
+	"path"
 	"strings"
 
 	"golang.org/x/tools/go/ast/astutil"
@@ -395,9 +396,15 @@ func addImportAction(file string, text []byte, offset int, name string, c Import
 // deletes it right back out, which is correct for source.organizeImports
 // but wrong here.
 func importInsertEdit(file string, text []byte, pkgName, importPath string) (Edit, error) {
+	// Code being typed, such as "slices." with nothing after the dot, often
+	// does not parse; the imports ahead of it still do, and are then all
+	// that is rewritten.
+	var header []byte
 	astFile, fset, err := parseSource(file, text)
 	if err != nil {
-		return Edit{}, fmt.Errorf("langfeat: parse %s for import insertion: %w", file, err)
+		if header, astFile, fset, err = parseImports(file, text); err != nil {
+			return Edit{}, fmt.Errorf("langfeat: parse %s for import insertion: %w", file, err)
+		}
 	}
 	name := ""
 	if assumedPackageName(importPath) != pkgName {
@@ -410,24 +417,45 @@ func importInsertEdit(file string, text []byte, pkgName, importPath string) (Edi
 	if err := format.Node(&buf, fset, astFile); err != nil {
 		return Edit{}, fmt.Errorf("langfeat: print %s: %w", file, err)
 	}
+	if header != nil {
+		return Edit{Range: Range{EndOffset: len(header)}, NewText: buf.String()}, nil
+	}
 	return organizeImportsEdit(text, buf.Bytes()), nil
 }
 
-// assumedPackageName approximates goimports' importPathToAssumedName
-// heuristic (golang.org/x/tools/internal/imports, unavailable to golance
-// since only code inside the golang.org/x/tools module tree can import one
-// of its internal packages): importPath's last slash-separated segment.
-// That is enough to decide whether an explicit import alias would help
-// readability in the common case, but — unlike the real heuristic — does
-// not strip a trailing major-version segment (e.g. "gopkg.in/yaml.v2"
-// assumes "yaml.v2", not "yaml"), a known v1 simplification: the worst
-// case is only ever a stylistically redundant explicit alias
-// (`yaml "gopkg.in/yaml.v2"`) on the generated import, never a wrong or
-// non-compiling one, since the alias always names candidate's own actual
-// declared package name.
-func assumedPackageName(importPath string) string {
-	if i := strings.LastIndexByte(importPath, '/'); i >= 0 {
-		return importPath[i+1:]
+// parseImports parses text up to the end of the line closing its last
+// import, or its package clause if it has none, and returns that part with
+// its syntax.
+func parseImports(file string, text []byte) ([]byte, *ast.File, *token.FileSet, error) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, file, text, parser.ImportsOnly)
+	if err != nil {
+		return nil, nil, nil, err
 	}
-	return importPath
+	last := f.Name.End()
+	for _, decl := range f.Decls {
+		last = max(last, decl.End())
+	}
+	end := fset.Position(last).Offset
+	if i := bytes.IndexByte(text[end:], '\n'); i >= 0 {
+		end += i + 1
+	} else {
+		end = len(text)
+	}
+	header := text[:end]
+	astFile, fset, err := parseSource(file, header)
+	return header, astFile, fset, err
+}
+
+// assumedPackageName approximates goimports' importPathToAssumedName: the
+// name an import needing no alias gives, which is the last segment, not
+// counting a major version such as "v2". Unlike goimports it keeps the
+// suffix of "gopkg.in/yaml.v2"; a wrong guess only ever costs a redundant
+// alias, since the alias is the package's declared name.
+func assumedPackageName(importPath string) string {
+	base := path.Base(importPath)
+	if len(base) > 1 && base[0] == 'v' && strings.Trim(base[1:], "0123456789") == "" && path.Dir(importPath) != "." {
+		return path.Base(path.Dir(importPath))
+	}
+	return base
 }
