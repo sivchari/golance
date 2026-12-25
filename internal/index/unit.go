@@ -108,7 +108,7 @@ func processUnit(ctx context.Context, fset *token.FileSet, imp *typecheck.Import
 	haveOld := oldErr == nil
 	trusted := haveOld && old.ToolchainFingerprint == opts.ToolchainFingerprint
 
-	statOK := trustStat && trusted && len(old.Files) > 0 && filesStatMatch(effectiveFiles, old.Files, root, opts.RelativePaths)
+	statOK := statsProve(trustStat, trusted, effectiveFiles, old.Files, root, opts.RelativePaths)
 	ownHash, err := resolveOwnHash(effectiveFiles, opts, reader, root, statOK, old.ContentHash)
 	if err != nil {
 		return nil, false, false, err
@@ -162,6 +162,13 @@ func processUnit(ctx context.Context, fset *token.FileSet, imp *typecheck.Import
 		return nil, false, false, err
 	}
 	return outcome, false, true, nil
+}
+
+// statsProve reports whether the recorded stats alone show files unchanged:
+// trustStat says the files are read from disk (see processUnit) and trusted
+// that the record was made by this toolchain.
+func statsProve(trustStat, trusted bool, files []string, recorded []store.FileStat, root string, relative bool) bool {
+	return trustStat && trusted && len(recorded) > 0 && filesStatMatch(files, recorded, root, relative)
 }
 
 // hitFiles returns the stats to record for a unit found in the CAS, nil if
