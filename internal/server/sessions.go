@@ -169,6 +169,7 @@ func (s *Server) shutdown() {
 
 // clearDiagnostics withdraws every diagnostic s has published.
 func (s *Server) clearDiagnostics() {
+	s.clearIndexDiagnostics()
 	s.diagMu.Lock()
 	published := s.diagFiles
 	s.diagFiles = make(map[string]map[string]bool)

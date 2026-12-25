@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -297,7 +299,12 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 		return err
 	}
 	path := p.TextDocument.URI.FsPath()
+	unsavedContent := s.differsFromDisk(path)
 	s.overlay.DidClose(&p)
+	if unsavedContent {
+		// The index may have been built from what is being discarded.
+		s.reindexPackageOf(path)
+	}
 	// Discarding unsaved declarations restores what the package's other
 	// open files and its importers are checked against.
 	if ws := s.workspace(); s.unsaved.update(path) && ws != nil {
@@ -306,8 +313,33 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 		}
 		s.recheckImporters(ws, path)
 	}
-	s.clearDiagnosticsForClosedFile(path)
+	s.releaseDiagnostics(path)
 	return nil
+}
+
+// differsFromDisk reports whether the content held for the open file at path
+// is not what its file holds.
+func (s *Server) differsFromDisk(path string) bool {
+	held, err := s.overlay.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	onDisk, err := os.ReadFile(filepath.Clean(path))
+	return err != nil || !bytes.Equal(held, onDisk)
+}
+
+// reindexPackageOf brings the index up to date for the package of path, in the
+// background.
+func (s *Server) reindexPackageOf(path string) {
+	ws, idx := s.workspace(), s.idx.Load()
+	if ws == nil || idx == nil {
+		return
+	}
+	pkgPath, ok := s.pkgPathForFile(path)
+	if !ok {
+		return
+	}
+	s.spawn(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath) })
 }
 
 // clearDiagnosticsForClosedFile republishes an empty diagnostic list for
@@ -439,6 +471,8 @@ func reindexDBClosedUnderfoot(err error) bool {
 // to drop a self-heal failure silently, uses it to report the failure to
 // the client instead of only to this log.
 func (s *Server) reindex(ctx context.Context, ws *workspace, idx *indexState, pkgPath string) error {
+	// Even a failed run may have dropped what was recorded.
+	defer s.publishIndexDiagnostics()
 	stats, err := index.Reindex(ctx, ws.snap, idx.db, idx.cas, pkgPath, s.overlay.ReadFile, &index.Options{RelativePaths: RelativeIndexPaths(ws.root)})
 	if err != nil {
 		if reindexDBClosedUnderfoot(err) {

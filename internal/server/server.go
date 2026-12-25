@@ -269,6 +269,8 @@ type Server struct {
 	diagFiles map[string]map[string]bool // check.Result.PkgPath -> files last published with diagnostics
 	// syntaxOnly is the files among them published by a partial result.
 	syntaxOnly map[string]bool
+	// indexDiags publishes for the files diagFiles does not cover.
+	indexDiags indexDiagnostics
 
 	indexBuildingWarned atomic.Bool // one-time window/logMessage while the index is still building
 	indexFailedWarned   atomic.Bool // one-time window/showMessage after an indexer failure

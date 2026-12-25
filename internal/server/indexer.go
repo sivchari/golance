@@ -652,6 +652,7 @@ func samplePkgs(pkgs []string) string {
 func (s *Server) revalidateIndex(ctx context.Context, root string) {
 	s.idxMu.Lock()
 	defer s.idxMu.Unlock()
+	defer s.publishVerifiedDiagnostics()
 	pkgs, wholeDBStale := s.staleIndexPackages(ctx)
 	seeded := false
 	if idx := s.idx.Load(); idx != nil {
@@ -726,6 +727,16 @@ func (s *Server) repairIndexPackagesLocked(ctx context.Context, ws *workspace, i
 	if len(failed) > 0 {
 		s.logMessage(fmt.Sprintf("golance: %d package(s) failed to self-heal during startup index revalidation and remain stale until next edited: %s", len(failed), strings.Join(failed, ", ")))
 	}
+}
+
+// publishVerifiedDiagnostics publishes what the index records once it has been
+// compared with the files on disk. s.idxMu must be held.
+func (s *Server) publishVerifiedDiagnostics() {
+	if s.idx.Load() == nil {
+		return
+	}
+	s.indexDiags.verified.Store(true)
+	s.publishIndexDiagnostics()
 }
 
 // staleIndexPackages reports which of the currently warm-opened index's
@@ -1054,7 +1065,9 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 	s.indexFailedWarned.Store(false)
 	s.indexGivenUp.Store(false)
 	s.logger.Printf("golance: workspace index is now ready")
+	s.indexDiags.verified.Store(true) // just built from disk
 	s.drainDirty(ctx, ws)
+	s.publishIndexDiagnostics()
 	s.recheckOpenFilesAfterIndexReady(ws)
 	return false
 }
