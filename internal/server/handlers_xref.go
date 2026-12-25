@@ -207,6 +207,8 @@ func (s *Server) toLSPLocationsForFile(ctx context.Context, file string, idxs []
 	if e == nil {
 		return nil
 	}
+	// Once per file: a common symbol has thousands of locations.
+	fileURI := uri.File(file)
 	for n, idx := range idxs {
 		if n%xrefCancelCheckInterval == 0 {
 			if err := ctx.Err(); err != nil {
@@ -218,7 +220,7 @@ func (s *Server) toLSPLocationsForFile(ctx context.Context, file string, idxs []
 		if !ok {
 			continue
 		}
-		results[idx] = protocol.Location{URI: uri.File(loc.File), Range: rng}
+		results[idx] = protocol.Location{URI: fileURI, Range: rng}
 		resolved[idx] = true
 	}
 	return nil
