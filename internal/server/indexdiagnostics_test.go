@@ -317,3 +317,12 @@ func TestIndexDiagnostics_SameAsOpen(t *testing.T) {
 		}
 	}
 }
+
+func TestIndexDiagnostics_ExternalTestPackage(t *testing.T) {
+	w := newIndexedWorkspace(t, map[string]string{
+		"lib/lib.go":           wsLibBroken,
+		"lib/external_test.go": "package lib_test\n\nimport \"example.com/ws/lib\"\n\nvar V = lib.New()\n",
+	})
+	w.s.revalidateIndex(context.Background(), w.root)
+	w.waitShown(t, "lib/external_test.go", "undefined: lib.New")
+}

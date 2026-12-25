@@ -239,7 +239,7 @@ func closedFileDiagnostics(snap *graph.Snapshot, reports []index.Report) map[str
 	for i := range reports {
 		r := &reports[i]
 		pkg, ok := snap.Packages[r.PkgPath]
-		if !ok || !pkg.Root {
+		if !ok || !inWorkspace(snap, pkg) {
 			continue
 		}
 		trusted := !r.Cgo && !unresolved[r.PkgPath] && !doubt.any(r.PkgPath, pkg.Imports) && !doubt.any(r.PkgPath, pkg.TestImports)
@@ -257,6 +257,12 @@ func closedFileDiagnostics(snap *graph.Snapshot, reports []index.Report) map[str
 		}
 	}
 	return out
+}
+
+// inWorkspace reports whether pkg is checked as part of the workspace: a
+// workspace package or the external test package of one.
+func inWorkspace(snap *graph.Snapshot, pkg *graph.Package) bool {
+	return pkg.Root || isExternalTestOfRoot(snap, pkg)
 }
 
 // checkedAfter reports whether the index checks imp no earlier than pkg, which
