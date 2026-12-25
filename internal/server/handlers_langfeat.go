@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"go/types"
 	"math"
+	"path/filepath"
 	"strings"
 
 	"go.lsp.dev/protocol"
@@ -49,6 +53,25 @@ func (s *Server) resolveCheckedPackage(ctx context.Context, ws *workspace, path 
 		return nil, err
 	}
 	return s.checkedPackageFromDep(ws, dcp), nil
+}
+
+// parsedPackage returns path parsed on its own, as a CheckedPackage without
+// a package or type information, and its text.
+//
+// It is for requests that read only syntax: type-checking the package for
+// them would make each as slow as the check, and they need no workspace.
+func (s *Server) parsedPackage(path string) (*check.CheckedPackage, []byte, bool) {
+	text, err := s.overlay.ReadFile(path)
+	if err != nil {
+		return nil, nil, false
+	}
+	fset := token.NewFileSet()
+	// A syntax error still yields a partial AST, which the check also uses.
+	f, _ := parser.ParseFile(fset, path, text, parser.ParseComments|parser.AllErrors|parser.SkipObjectResolution)
+	if f == nil {
+		return nil, nil, false
+	}
+	return check.FromSource("", filepath.Dir(path), fset, []*ast.File{f}, nil, nil, map[string][]byte{path: text}), text, true
 }
 
 // checkedPackageFromDep adapts a depcheck.CheckedPackage — already
@@ -364,16 +387,7 @@ func (s *Server) handleDocumentSymbol(ctx context.Context, params json.RawMessag
 		return nil, err
 	}
 	path := p.TextDocument.URI.FsPath()
-	ws := s.waitWorkspace(ctx)
-	if ws == nil {
-		return protocol.DocumentSymbolSlice(nil), nil
-	}
-	cp, err := s.resolveCheckedPackage(ctx, ws, path)
-	if err != nil {
-		s.logger.Printf("server: checked package for %s: %v", path, err)
-		return protocol.DocumentSymbolSlice(nil), nil
-	}
-	text, ok := cp.FileText(path)
+	cp, text, ok := s.parsedPackage(path)
 	if !ok {
 		return protocol.DocumentSymbolSlice(nil), nil
 	}
@@ -383,22 +397,23 @@ func (s *Server) handleDocumentSymbol(ctx context.Context, params json.RawMessag
 		return protocol.DocumentSymbolSlice(nil), nil
 	}
 	out := make(protocol.DocumentSymbolSlice, 0, len(syms))
+	positions := overlay.NewUTF16PositionConverter(text)
 	for _, sym := range syms {
-		if ds, ok := toDocumentSymbol(text, sym); ok {
+		if ds, ok := toDocumentSymbol(positions, sym); ok {
 			out = append(out, ds)
 		}
 	}
 	return out, nil
 }
 
-func toDocumentSymbol(text []byte, sym langfeat.Symbol) (protocol.DocumentSymbol, bool) {
-	rng, ok := offsetRangeToLSP(text, sym.Range.StartOffset, sym.Range.EndOffset)
+func toDocumentSymbol(positions *overlay.UTF16PositionConverter, sym langfeat.Symbol) (protocol.DocumentSymbol, bool) {
+	rng, ok := positions.Range(sym.Range.StartOffset, sym.Range.EndOffset)
 	if !ok {
 		return protocol.DocumentSymbol{}, false
 	}
 	children := make([]protocol.DocumentSymbol, 0, len(sym.Children))
 	for _, c := range sym.Children {
-		if cds, ok := toDocumentSymbol(text, c); ok {
+		if cds, ok := toDocumentSymbol(positions, c); ok {
 			children = append(children, cds)
 		}
 	}

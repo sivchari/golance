@@ -295,29 +295,13 @@ func (s *Server) handlePrepareRename(ctx context.Context, params json.RawMessage
 }
 
 // handleFoldingRange answers textDocument/foldingRange.
-func (s *Server) handleFoldingRange(ctx context.Context, params json.RawMessage) (any, error) {
+func (s *Server) handleFoldingRange(_ context.Context, params json.RawMessage) (any, error) {
 	var p protocol.FoldingRangeParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
 	path := p.TextDocument.URI.FsPath()
-	ws := s.workspace()
-	if ws == nil {
-		return []protocol.FoldingRange{}, nil
-	}
-	cp, err := s.resolveCheckedPackage(ctx, ws, path)
-	if err != nil {
-		s.logger.Printf("server: checked package for %s: %v", path, err)
-		return []protocol.FoldingRange{}, nil
-	}
-	// FileText, not a separate s.overlay.ReadFile(path): since GraphSource's
-	// directory fallback (see internal/check.GraphSource.PackageForFile), a
-	// successful Get no longer guarantees path itself is one of cp's files
-	// — e.g. a stale path in a known package's directory that was never
-	// actually opened or saved. FileText degrades that case to !ok, the
-	// same "no result" treatment as an unknown package, instead of a wire
-	// error from a raw disk read.
-	text, ok := cp.FileText(path)
+	cp, text, ok := s.parsedPackage(path)
 	if !ok {
 		return []protocol.FoldingRange{}, nil
 	}
@@ -327,8 +311,9 @@ func (s *Server) handleFoldingRange(ctx context.Context, params json.RawMessage)
 		return []protocol.FoldingRange{}, nil
 	}
 	out := make([]protocol.FoldingRange, 0, len(frs))
+	positions := overlay.NewUTF16PositionConverter(text)
 	for _, fr := range frs {
-		rng, ok := offsetRangeToLSP(text, fr.Range.StartOffset, fr.Range.EndOffset)
+		rng, ok := positions.Range(fr.Range.StartOffset, fr.Range.EndOffset)
 		if !ok {
 			continue
 		}
@@ -349,24 +334,13 @@ func foldingRangeKind(k langfeat.FoldingKind) protocol.FoldingRangeKind {
 }
 
 // handleSelectionRange answers textDocument/selectionRange.
-func (s *Server) handleSelectionRange(ctx context.Context, params json.RawMessage) (any, error) {
+func (s *Server) handleSelectionRange(_ context.Context, params json.RawMessage) (any, error) {
 	var p protocol.SelectionRangeParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
 	path := p.TextDocument.URI.FsPath()
-	ws := s.workspace()
-	if ws == nil {
-		return []protocol.SelectionRange{}, nil
-	}
-	cp, err := s.resolveCheckedPackage(ctx, ws, path)
-	if err != nil {
-		s.logger.Printf("server: checked package for %s: %v", path, err)
-		return []protocol.SelectionRange{}, nil
-	}
-	// FileText, not a separate s.overlay.ReadFile(path): see the identical
-	// comment in handleFoldingRange.
-	text, ok := cp.FileText(path)
+	cp, text, ok := s.parsedPackage(path)
 	if !ok {
 		return []protocol.SelectionRange{}, nil
 	}
@@ -478,7 +452,7 @@ func positionBefore(a, b protocol.Position) bool {
 
 // handleDocumentLink answers textDocument/documentLink: each import spec
 // links to either a local workspace file or a pkg.go.dev page.
-func (s *Server) handleDocumentLink(ctx context.Context, params json.RawMessage) (any, error) {
+func (s *Server) handleDocumentLink(_ context.Context, params json.RawMessage) (any, error) {
 	var p protocol.DocumentLinkParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
@@ -488,14 +462,9 @@ func (s *Server) handleDocumentLink(ctx context.Context, params json.RawMessage)
 	if ws == nil {
 		return []protocol.DocumentLink{}, nil
 	}
-	cp, err := s.resolveCheckedPackage(ctx, ws, path)
-	if err != nil {
-		s.logger.Printf("server: checked package for %s: %v", path, err)
+	cp, text, ok := s.parsedPackage(path)
+	if !ok {
 		return []protocol.DocumentLink{}, nil
-	}
-	text, err := s.overlay.ReadFile(path)
-	if err != nil {
-		return nil, err
 	}
 	links, err := langfeat.ImportLinks(cp, path)
 	if err != nil {
