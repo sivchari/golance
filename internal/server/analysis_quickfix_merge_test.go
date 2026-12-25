@@ -71,7 +71,7 @@ func TestAnalysis_OneQuickFixPerResult(t *testing.T) {
 				s.actionClient.Store(&codeActionClient{resolve: resolve})
 				file := filepath.Join(root, "a.go")
 				didOpenFile(t, s, file, tt.src)
-				got := log.await(t, file, "with the type error", hasSources("golance"))
+				got := log.await(t, file, "with the type error", hasSources("compiler"))
 				awaitAnalysis(t, s, file)
 
 				actions := codeActions(t, s, file, got.Diagnostics)

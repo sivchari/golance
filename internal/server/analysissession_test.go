@@ -41,7 +41,7 @@ func TestSession_NestedModule_RunsAnalyzers(t *testing.T) {
 	})
 
 	params := fmt.Sprintf(`{"textDocument":{"uri":%q},"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}},`+
-		`"context":{"only":["quickfix"],"diagnostics":[{"source":"golance","message":%s,`+
+		`"context":{"only":["quickfix"],"diagnostics":[{"source":"compiler","message":%s,`+
 		`"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}}}]}}`, uri.File(x), jsonString(t, finding))
 	var actions []protocol.CodeAction
 	raw := c.call(protocol.MethodTextDocumentCodeAction, params)
