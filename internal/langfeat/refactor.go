@@ -163,6 +163,7 @@ type actionContext struct {
 const (
 	identNil   = "nil"
 	identTrue  = "true"
+	identInit  = "init"
 	identFalse = "false"
 )
 

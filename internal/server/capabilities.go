@@ -61,7 +61,7 @@ func (s *Server) capabilities() protocol.ServerCapabilities {
 		// handlers_codelens.go).
 		CodeLensProvider: &protocol.CodeLensOptions{},
 		ExecuteCommandProvider: protocol.ExecuteCommandOptions{
-			Commands: []string{commandGenerate, commandRegenerateCgo, commandRunTests},
+			Commands: []string{commandGenerate, commandRegenerateCgo, commandRunTests, commandBrowseDoc, commandBrowseAssembly},
 		},
 	}
 }

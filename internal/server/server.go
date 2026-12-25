@@ -240,6 +240,7 @@ type Server struct {
 	semanticTokensRefreshSupport atomic.Bool // client declared workspace.semanticTokens.refreshSupport at initialize (see refreshSemanticTokens)
 	codeLensRefreshSupport       atomic.Bool // client declared workspace.codeLens.refreshSupport at initialize (see refreshCodeLens)
 
+	browse       browseFiles                      // documents written for the editor to show, removed by Stop
 	actionClient atomic.Pointer[codeActionClient] // what the client takes back from a code action, set at initialize
 
 	// clientInitialized reports whether the client's "initialized"
@@ -464,6 +465,9 @@ func (s *Server) instrument(method string, h rpc.RequestHandler) rpc.RequestHand
 // runs nothing is still reading s.idx concurrently. Callers should call
 // this after Serve returns.
 func (s *Server) Stop() {
+	if err := s.browse.close(); err != nil {
+		s.logger.Printf("server: remove the document directory: %v", err)
+	}
 	s.analyzers.close()
 	s.watch.Stop()
 	s.closePrivateIndex()

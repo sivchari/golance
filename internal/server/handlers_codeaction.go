@@ -25,7 +25,7 @@ func (s *Server) registerCodeActionHandlers() {
 
 // codeActionKinds lists every kind of action textDocument/codeAction offers.
 func codeActionKinds() []protocol.CodeActionKind {
-	kinds := []protocol.CodeActionKind{protocol.CodeActionKindQuickFix, protocol.CodeActionKindSourceOrganizeImports, protocol.CodeActionKindSourceFixAll}
+	kinds := []protocol.CodeActionKind{protocol.CodeActionKindQuickFix, protocol.CodeActionKindSourceOrganizeImports, protocol.CodeActionKindSourceFixAll, kindSourceDoc, kindSourceAssembly}
 	for _, k := range langfeat.RefactorKinds {
 		if kind := protocol.CodeActionKind(k); kind != protocol.CodeActionKindQuickFix {
 			kinds = append(kinds, kind)

@@ -10,10 +10,12 @@ import (
 	"github.com/sivchari/golance/internal/langfeat"
 )
 
-// sourceActions returns the actions of the "source" kinds only allows that act
-// on a whole document.
+// sourceActions returns the actions of the "source" kinds only allows that
+// are not refactorings of the selection.
 func (s *Server) sourceActions(ctx context.Context, p *protocol.CodeActionParams, only []protocol.CodeActionKind) []protocol.CodeAction {
-	if !kindRequested(only, protocol.CodeActionKindSourceFixAll) {
+	fixAll := kindRequested(only, protocol.CodeActionKindSourceFixAll)
+	browse := s.codeActionClient().showDocument && (kindRequested(only, kindSourceDoc) || kindRequested(only, kindSourceAssembly))
+	if !fixAll && !browse {
 		return nil
 	}
 	ws := s.workspace()
@@ -26,11 +28,16 @@ func (s *Server) sourceActions(ctx context.Context, p *protocol.CodeActionParams
 	if !ok {
 		return nil
 	}
-	action, ok := s.fixAllAction(ctx, &site)
-	if !ok {
-		return nil
+	var out []protocol.CodeAction
+	if fixAll {
+		if action, ok := s.fixAllAction(ctx, &site); ok {
+			out = append(out, action)
+		}
 	}
-	return []protocol.CodeAction{action}
+	if browse {
+		out = append(out, s.browseActions(&site, p, only)...)
+	}
+	return out
 }
 
 // fixAllAction returns the source.fixAll action of site's document: one edit

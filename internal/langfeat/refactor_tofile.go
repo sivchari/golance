@@ -100,7 +100,7 @@ func (c *actionContext) declName(d ast.Decl) (string, bool) {
 	switch d := d.(type) {
 	case *ast.FuncDecl:
 		// init functions run in the order their files are presented.
-		return d.Name.Name, d.Recv != nil || d.Name.Name != "init"
+		return d.Name.Name, d.Recv != nil || d.Name.Name != identInit
 	case *ast.GenDecl:
 		if d.Tok == token.IMPORT || len(d.Specs) == 0 {
 			return "", false

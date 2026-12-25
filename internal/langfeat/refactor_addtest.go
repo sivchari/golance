@@ -30,7 +30,7 @@ func (c *actionContext) addTest() {
 		return
 	}
 	decl, _ := enclosing[*ast.FuncDecl](c.path)
-	if decl == nil || decl.Name.Name == "_" || decl.Recv == nil && decl.Name.Name == "init" {
+	if decl == nil || decl.Name.Name == "_" || decl.Recv == nil && decl.Name.Name == identInit {
 		return
 	}
 	target, ok := c.testTarget(decl)
