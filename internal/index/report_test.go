@@ -2,6 +2,7 @@ package index
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -243,4 +244,23 @@ func TestReports_GoVersion(t *testing.T) {
 	}
 	got, _ = diagnosticsByFile(t, db, dir, false)
 	checkDiagnostics(t, got, map[string][]string{})
+}
+
+// TestDecodeReport_UntypedRecorded pins that a report recorded with errors
+// about operands without a type is read without them.
+func TestDecodeReport_UntypedRecorded(t *testing.T) {
+	encoded, err := json.Marshal(Report{PkgPath: "p", Diagnostics: []check.Diag{
+		{Message: "cannot use f() (value of type invalid type) as int value", Source: check.SourceCompiler},
+		{Message: "undefined: y", Source: check.SourceCompiler},
+	}})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	r, err := DecodeReport(encoded, t.TempDir(), false)
+	if err != nil {
+		t.Fatalf("DecodeReport: %v", err)
+	}
+	if len(r.Diagnostics) != 1 || r.Diagnostics[0].Message != "undefined: y" {
+		t.Errorf("diagnostics = %+v, want the undefined name only", r.Diagnostics)
+	}
 }

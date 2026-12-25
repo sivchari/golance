@@ -2,8 +2,10 @@ package rename
 
 import (
 	"cmp"
+	"fmt"
 	"go/ast"
 	"go/types"
+	"maps"
 	"runtime"
 	"slices"
 	"strings"
@@ -86,14 +88,14 @@ func (x *index) satisfied() ([][]satisfy.Constraint, error) {
 // satisfiedBy returns the interface requirements u's code relies on: those of
 // its assignments and conversions, and of its generic instantiations.
 func satisfiedBy(u *unit) (out []satisfy.Constraint, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = refusef("cannot tell which interfaces package %s relies on: %v", u.path, r)
-		}
-	}()
-	var finder satisfy.Finder
-	finder.Find(u.info, u.asts)
-	for c := range finder.Result {
+	found, err := assignments(u.info, u.asts)
+	if err != nil {
+		found, err = assignments(invalidated(u.info, u.asts), u.asts)
+	}
+	if err != nil {
+		return nil, refusef("cannot tell which interfaces package %s relies on: %v", u.path, err)
+	}
+	for c := range found {
 		out = append(out, c)
 	}
 	for id, inst := range u.info.Instances {
@@ -111,6 +113,40 @@ func satisfiedBy(u *unit) (out []satisfy.Constraint, err error) {
 		}
 	}
 	return out, nil
+}
+
+// assignments returns the requirements of the assignments and conversions of
+// files. The finder panics on what it does not expect of code without type
+// errors.
+func assignments(info *types.Info, files []*ast.File) (found map[satisfy.Constraint]bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%v", r)
+		}
+	}()
+	var finder satisfy.Finder
+	finder.Find(info, files)
+	return finder.Result, nil
+}
+
+// invalidated returns info with the invalid type on every expression it has
+// none for, as the checker leaves what comes from C: the finder needs one on
+// each. It does not look into the arguments of a call to such a function,
+// which the check of the renamed program covers.
+func invalidated(info *types.Info, files []*ast.File) *types.Info {
+	out := *info
+	out.Types = maps.Clone(info.Types)
+	for _, file := range files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			if e, ok := n.(ast.Expr); ok {
+				if _, typed := out.Types[e]; !typed {
+					out.Types[e] = types.TypeAndValue{Type: types.Typ[types.Invalid]}
+				}
+			}
+			return true
+		})
+	}
+	return &out
 }
 
 // link couples two declarations: renaming one renames the other, or is
