@@ -38,6 +38,7 @@ func (c *Cache) rebased(pkg *types.Package) *Cache {
 	defer c.mu.Unlock()
 	stale := map[string]bool{pkg.Path(): true}
 	next := NewCache()
+	next.mu = c.mu
 	for path, p := range c.pkgs {
 		if stale[path] || (p.Complete() && embedsAny(p, stale)) {
 			continue
