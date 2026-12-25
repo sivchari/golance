@@ -12,6 +12,7 @@ import (
 	"golang.org/x/tools/go/analysis/passes/atomicalign"
 	"golang.org/x/tools/go/analysis/passes/deepequalerrors"
 	"golang.org/x/tools/go/analysis/passes/fieldalignment"
+	"golang.org/x/tools/go/analysis/passes/inline"
 	"golang.org/x/tools/go/analysis/passes/modernize"
 	"golang.org/x/tools/go/analysis/passes/nilness"
 	"golang.org/x/tools/go/analysis/passes/shadow"
@@ -155,8 +156,11 @@ func buildRegistry() []*Analyzer {
 		fieldalignment.Analyzer,
 	)
 	for _, a := range out {
-		if a.Pass == deprecatedAnalyzer {
+		switch a.Pass {
+		case deprecatedAnalyzer:
 			a.Tags = []Tag{TagDeprecated}
+		case inline.Analyzer:
+			a.Pass = inlineAnalyzer
 		}
 	}
 
