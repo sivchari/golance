@@ -689,7 +689,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// two-phase ordering is safe — mirrors engine's own identical
 		// bootstrap just below.
 		ei := &engineImporter{depCache: depCache, graphSrc: graphSrc, rootExport: rootExport}
-		engine = check.New(graphSrc, s.overlay, ei.importer, check.Options{OnResult: s.publishDiagnostics})
+		engine = check.New(graphSrc, s.overlay, ei.importer, check.Options{OnResult: s.publishDiagnostics, Logf: s.logger.Printf})
 		// rootFallback is a SEPARATE, small Engine dedicated to resolving a
 		// root import decodeRoot could not answer (no index yet for it, an
 		// open/dirty file, or a stale blob) — deliberately never engine
@@ -722,7 +722,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// back into rootFallback (see check.Engine.GetPackage's own doc for
 		// why that recursion is safe) rather than into engine or into
 		// depCache's non-persistent depexport path.
-		rootFallback = check.New(graphSrc, s.overlay, ei.importer, check.Options{})
+		rootFallback = check.New(graphSrc, s.overlay, ei.importer, check.Options{Logf: s.logger.Printf})
 		ei.fallback = rootFallback
 		// Retire, not Stop, the outgoing engine: a debounce timer already
 		// scheduled on it (e.g. by a handleDidChange that captured the old

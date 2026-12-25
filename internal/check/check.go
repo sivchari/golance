@@ -14,6 +14,8 @@ import (
 	"context"
 	"fmt"
 	"go/types"
+	"log"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -93,6 +95,9 @@ type Options struct {
 	// into Engine (Get, Invalidate, SetFocus, ...), synchronously or
 	// otherwise, as that could deadlock against it.
 	OnResult func(*Result)
+	// Logf receives what a background recheck has no caller to tell: that it
+	// panicked, and where. Defaults to log.Printf.
+	Logf func(format string, args ...any)
 }
 
 // pkgInfo is what Engine remembers about a unit once it has resolved the
@@ -255,6 +260,9 @@ func New(snap SnapshotSource, reader overlay.FileReader, imp Importer, opts Opti
 	}
 	if opts.DebounceDelay <= 0 {
 		opts.DebounceDelay = defaultDebounceDelay
+	}
+	if opts.Logf == nil {
+		opts.Logf = log.Printf
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Engine{
@@ -559,6 +567,12 @@ func (e *Engine) fireRecheck(key unitKey) {
 	defer e.pendingWG.Done()
 	ctx, finish := e.startJob(context.Background(), key)
 	defer finish()
+	// As in runFlight, but with no waiter to hand the failure to.
+	defer func() {
+		if r := recover(); r != nil {
+			e.opts.Logf("check: panic during recheck of %s: %v\n%s", key.dir, r, debug.Stack())
+		}
+	}()
 	if _, err := e.runRecheck(ctx, key); err != nil && ctx.Err() == nil {
 		_, _ = e.runRecheck(ctx, key)
 	}
