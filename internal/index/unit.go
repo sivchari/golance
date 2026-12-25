@@ -117,10 +117,14 @@ func processUnit(ctx context.Context, fset *token.FileSet, imp *typecheck.Import
 	if err != nil {
 		return nil, false, false, err
 	}
-	defer func() { setSourceKey(outcome, sourceKey) }()
+	defer func() {
+		setSourceKey(outcome, sourceKey)
+		// Read at exit: a miss reads the content again.
+		setDeclHash(outcome, &old, trusted, ownHash, pkg, testFiles, reader)
+	}()
 
 	if trusted && combined == old.BlobKey && cas.Has(old.BlobKey) {
-		return unchangedOutcome(pkgHash, path, old, effectiveFiles, src, opts, root, statOK, trustStat, keys), true, false, nil
+		return unchangedOutcome(pkgHash, path, &old, effectiveFiles, src, opts, root, statOK, trustStat, keys), true, false, nil
 	}
 
 	// The combined key differs from what was last recorded, there is no
@@ -141,7 +145,7 @@ func processUnit(ctx context.Context, fset *token.FileSet, imp *typecheck.Import
 			return nil, false, false, err
 		}
 		// The blob's own stats are of whichever checkout stored it.
-		outcome.entry.Pointer.Files = hitFiles(src, effectiveFiles, old, opts, root, statOK, trustStat)
+		outcome.entry.Pointer.Files = hitFiles(src, effectiveFiles, &old, opts, root, statOK, trustStat)
 		return outcome, false, false, nil
 	}
 
@@ -172,7 +176,7 @@ func statsProve(trustStat, trusted bool, files []string, recorded []store.FileSt
 
 // hitFiles returns the stats to record for a unit found in the CAS, nil if
 // there are none that would prove anything.
-func hitFiles(src *sources, files []string, old store.UnitPointer, opts *Options, root string, statOK, trustStat bool) []store.FileStat {
+func hitFiles(src *sources, files []string, old *store.UnitPointer, opts *Options, root string, statOK, trustStat bool) []store.FileStat {
 	if statOK {
 		return old.Files
 	}
@@ -224,6 +228,20 @@ func setSourceKey(outcome *unitOutcome, sourceKey uint64) {
 	}
 }
 
+// setDeclHash records what pkg declares on the unit pointer outcome is about
+// to write, if it writes one. old's is taken over if old is trusted and ownHash
+// is of the content it was derived from.
+func setDeclHash(outcome *unitOutcome, old *store.UnitPointer, trusted bool, ownHash uint64, pkg *graph.Package, testFiles []string, reader FileReader) {
+	if outcome == nil || outcome.entry == nil {
+		return
+	}
+	if trusted && old.ContentHash == ownHash && old.DeclHash != 0 {
+		outcome.entry.Pointer.DeclHash = old.DeclHash
+		return
+	}
+	outcome.entry.Pointer.DeclHash = declarationHash(pkg, testFiles, reader)
+}
+
 // resolveOwnHash returns pkg's own content hash: the already-recorded
 // old.ContentHash when statOK confirms nothing on disk has moved, or a
 // fresh recompute through reader otherwise. goFiles is the unit's full
@@ -240,7 +258,7 @@ func resolveOwnHash(goFiles []string, opts *Options, reader FileReader, root str
 // refreshed stat snapshot, and the package is always skipped either way.
 // effectiveFiles is the unit's full effective file set (see
 // effectiveGoFiles).
-func unchangedOutcome(pkgHash uint64, path string, old store.UnitPointer, effectiveFiles []string, src *sources, opts *Options, root string, statOK, trustStat bool, keys *keyTable) *unitOutcome {
+func unchangedOutcome(pkgHash uint64, path string, old *store.UnitPointer, effectiveFiles []string, src *sources, opts *Options, root string, statOK, trustStat bool, keys *keyTable) *unitOutcome {
 	keys.set(path, unitKeyRecord{blobKey: old.BlobKey, exportHash: old.ExportHash})
 	if statOK {
 		return nil
@@ -263,7 +281,7 @@ func unchangedOutcome(pkgHash uint64, path string, old store.UnitPointer, effect
 	if sErr != nil {
 		return nil
 	}
-	refreshed := old
+	refreshed := *old
 	refreshed.Files = files
 	return &unitOutcome{pkgHash: pkgHash, ptrRefresh: &refreshed}
 }

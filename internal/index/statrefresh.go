@@ -23,12 +23,12 @@ type StatRefresh struct {
 
 // add notes that the unit recording old, whose content is unchanged, was found
 // with files.
-func (r *StatRefresh) add(pkgHash uint64, old store.UnitPointer, files []store.FileStat) {
-	refreshed := old
+func (r *StatRefresh) add(pkgHash uint64, old *store.UnitPointer, files []store.FileStat) {
+	refreshed := *old
 	refreshed.Files = files
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.units = append(r.units, store.UnitPointerReplacement{PkgHash: pkgHash, Old: old, New: refreshed})
+	r.units = append(r.units, store.UnitPointerReplacement{PkgHash: pkgHash, Old: *old, New: refreshed})
 }
 
 // Write records the stats in one transaction, leaving alone any unit written

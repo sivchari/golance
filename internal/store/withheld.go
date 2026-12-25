@@ -113,7 +113,7 @@ func (db *DB) updateUnits(fn func(tx *bbolt.Tx, put func(pkgHash uint64, p UnitP
 			case !withheld && before.Has(pkgHash):
 				removed[pkgHash] = false
 			}
-			return units.Put(hashKey(pkgHash), encodeUnitPointer(p))
+			return units.Put(hashKey(pkgHash), encodeUnitPointer(&p))
 		}
 		if err := fn(tx, put); err != nil {
 			return err

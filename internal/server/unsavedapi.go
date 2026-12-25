@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"go/ast"
 	"go/parser"
-	"go/scanner"
 	"go/token"
 	"go/types"
-	"hash"
 	"io"
 	"maps"
 	"os"
@@ -22,6 +20,7 @@ import (
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/index"
 	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/typecheck"
 )
@@ -174,52 +173,10 @@ func diskFingerprint(path string) (sum [sha256.Size]byte, ok bool) {
 	return sum, true
 }
 
-// apiFingerprint hashes what src declares: its package clause and its
-// declarations, without comments or function bodies. Two versions of a file
-// with equal fingerprints look the same to the packages importing it. parsed
-// is false if src has syntax errors, leaving sum to cover only what could be
-// parsed.
+// apiFingerprint is [index.DeclarationFingerprint], which the index compares
+// packages by too.
 func apiFingerprint(src []byte) (sum [sha256.Size]byte, parsed bool) {
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution)
-	h := sha256.New()
-	if f != nil {
-		tf := fset.File(f.FileStart)
-		writeTokens(h, []byte("package "+f.Name.Name))
-		for _, decl := range f.Decls {
-			end := decl.End()
-			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
-				end = fn.Body.Lbrace
-			}
-			from, to := tf.Offset(decl.Pos()), tf.Offset(end)
-			if from < 0 || to > len(src) || from > to {
-				continue
-			}
-			writeTokens(h, src[from:to])
-		}
-	}
-	h.Sum(sum[:0])
-	return sum, err == nil
-}
-
-// writeTokens writes src's tokens to h, leaving out comments and layout.
-func writeTokens(h hash.Hash, src []byte) {
-	fset := token.NewFileSet()
-	var s scanner.Scanner
-	s.Init(fset.AddFile("", fset.Base(), len(src)), src, nil, 0)
-	for {
-		_, tok, lit := s.Scan()
-		if tok == token.EOF {
-			break
-		}
-		if tok == token.SEMICOLON {
-			lit = ""
-		}
-		_, _ = io.WriteString(h, tok.String())
-		_, _ = io.WriteString(h, lit)
-		_, _ = h.Write([]byte{0})
-	}
-	_, _ = h.Write([]byte{1})
+	return index.DeclarationFingerprint(src)
 }
 
 // sourcedView is the packages type-checked from the editor's content in one

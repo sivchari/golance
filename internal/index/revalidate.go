@@ -99,7 +99,9 @@ func PackageChanged(ctx context.Context, snap *graph.Snapshot, db *store.DB, pat
 // recorded export data: a change in a dependency's mutable directory does not
 // count. Export data only refers to such a dependency's declarations, and
 // whoever decodes it supplies their current form by loading that dependency
-// first.
+// first. Nor does a change of path's own files that leaves what they declare as
+// recorded (see [store.UnitPointer].DeclHash); the positions in the export data
+// are then those of the files as recorded.
 func PackageExportChanged(ctx context.Context, snap *graph.Snapshot, db *store.DB, path, toolchainFP, buildFlagsFP string, relative bool) (bool, error) {
 	return singlePackageChanged(ctx, snap, db, path, toolchainFP, buildFlagsFP, relative, true)
 }
@@ -267,7 +269,7 @@ func packageChanged(ctx context.Context, db *store.DB, cas *store.CAS, keys *key
 	testFiles := testFilesInPackage(pkg, readFileDisk)
 	effectiveFiles := keyFiles(snap, pkg, testFiles, readFileDisk)
 
-	ownHash, found, err := comparedHash(keys, old, effectiveFiles, buildFlagsFP, root, relative)
+	ownHash, found, err := comparedHash(keys, &old, effectiveFiles, buildFlagsFP, root, relative)
 	if err != nil {
 		return false, err
 	}
@@ -294,20 +296,33 @@ func packageChanged(ctx context.Context, db *store.DB, cas *store.CAS, keys *key
 		deps = append(deps, keys.local.entries(snap, pkg, buildFlagsFP, root, relative)...)
 	}
 
-	if computeUnitKey(ownHash, deps) != recorded || cas != nil && !cas.Has(old.BlobKey) {
+	declares := func() uint64 { return declarationHash(pkg, testFiles, readFileDisk) }
+	if !recordHolds(&old, recorded, ownHash, deps, exportOnly, declares) || cas != nil && !cas.Has(old.BlobKey) {
 		return true, nil
 	}
 	if found != nil && ownHash == old.ContentHash {
-		keys.refresh.add(store.Hash(path), old, found)
+		keys.refresh.add(store.Hash(path), &old, found)
 	}
 	return false, nil
+}
+
+// recordHolds reports whether recorded, the key of old, still describes a
+// package whose files hash to ownHash and whose dependencies are now deps.
+// declares returns the package's DeclHash as it is now.
+func recordHolds(old *store.UnitPointer, recorded, ownHash uint64, deps []depExportEntry, exportOnly bool, declares func() uint64) bool {
+	if computeUnitKey(ownHash, deps) == recorded {
+		return true
+	}
+	// Export data holds no function body: it is still right while the
+	// dependencies are the recorded ones and the files declare what they did.
+	return exportOnly && old.DeclHash != 0 && computeUnitKey(old.ContentHash, deps) == recorded && declares() == old.DeclHash
 }
 
 // comparedHash returns the content hash to compare against old: old's own if
 // the stats of files show them unchanged, the hash of what they hold now
 // otherwise. found is then the stats to record instead of old.Files, nil unless
 // the run records them.
-func comparedHash(keys *keyTable, old store.UnitPointer, files []string, buildFlagsFP, root string, relative bool) (ownHash uint64, found []store.FileStat, err error) {
+func comparedHash(keys *keyTable, old *store.UnitPointer, files []string, buildFlagsFP, root string, relative bool) (ownHash uint64, found []store.FileStat, err error) {
 	if len(old.Files) > 0 && filesStatMatch(files, old.Files, root, relative) {
 		return old.ContentHash, nil, nil
 	}

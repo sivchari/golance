@@ -23,7 +23,7 @@ func (db *DB) ReplaceUnitPointers(rs []UnitPointerReplacement) (int, error) {
 		units := tx.Bucket(bucketUnit)
 		for i := range rs {
 			key := hashKey(rs[i].PkgHash)
-			if !bytes.Equal(units.Get(key), encodeUnitPointer(rs[i].Old)) {
+			if !bytes.Equal(units.Get(key), encodeUnitPointer(&rs[i].Old)) {
 				continue
 			}
 			if err := put(rs[i].PkgHash, rs[i].New); err != nil {

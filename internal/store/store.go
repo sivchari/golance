@@ -615,22 +615,37 @@ type UnitPointer struct {
 	// the workspace, which a change of leaves the package's export data
 	// usable. Zero when BlobKey covers none.
 	SourceKey uint64
+	// DeclHash changes with what the files of the export data declare, and not
+	// with their function bodies or comments. Zero when that is not known.
+	DeclHash uint64
+}
+
+// optionalKeys returns what ends p's record: SourceKey if either of the two is
+// set, followed by DeclHash if that is.
+func (p *UnitPointer) optionalKeys() []byte {
+	if p.SourceKey == 0 && p.DeclHash == 0 {
+		return nil
+	}
+	b := binary.LittleEndian.AppendUint64(nil, p.SourceKey)
+	if p.DeclHash != 0 {
+		b = binary.LittleEndian.AppendUint64(b, p.DeclHash)
+	}
+	return b
 }
 
 // encodeUnitPointer serializes p as:
 //
 //	[8]BlobKey [8]ContentHash [8]ExportHash [4]tcLen [tcLen]toolchain fingerprint [4]fileCount
 //
-// then per file [4]pathLen [pathLen]path [8]size [8]modTimeNanos, and, if
-// non-zero, [8]SourceKey.
-func encodeUnitPointer(p UnitPointer) []byte {
+// then per file [4]pathLen [pathLen]path [8]size [8]modTimeNanos, and last
+// [UnitPointer.optionalKeys].
+func encodeUnitPointer(p *UnitPointer) []byte {
 	size := 32 + len(p.ToolchainFingerprint) // +4: fileCount, following the toolchain fingerprint bytes
 	for _, f := range p.Files {
 		size += 4 + len(f.Path) + 16
 	}
-	if p.SourceKey != 0 {
-		size += 8
-	}
+	trailer := p.optionalKeys()
+	size += len(trailer)
 	b := make([]byte, size)
 	binary.LittleEndian.PutUint64(b[0:8], p.BlobKey)
 	binary.LittleEndian.PutUint64(b[8:16], p.ContentHash)
@@ -660,9 +675,7 @@ func encodeUnitPointer(p UnitPointer) []byte {
 		binary.LittleEndian.PutUint64(b[off:], uint64(mtime))
 		off += 8
 	}
-	if p.SourceKey != 0 {
-		binary.LittleEndian.PutUint64(b[off:], p.SourceKey)
-	}
+	copy(b[off:], trailer)
 	return b
 }
 
@@ -711,6 +724,9 @@ func decodeUnitPointer(b []byte) (UnitPointer, error) {
 	p.Files = files
 	if len(b)-off >= 8 {
 		p.SourceKey = binary.LittleEndian.Uint64(b[off:])
+	}
+	if len(b)-off >= 16 {
+		p.DeclHash = binary.LittleEndian.Uint64(b[off+8:])
 	}
 	return p, nil
 }
