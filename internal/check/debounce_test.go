@@ -15,33 +15,31 @@ import (
 	"github.com/sivchari/golance/internal/overlay"
 )
 
-// TestEngine_Invalidate_Debounces covers (d): a burst of Invalidate calls
-// for the same directory collapses into a single published recheck.
+// TestEngine_Invalidate_Debounces covers (d): Invalidate calls for a
+// directory arriving while it is being checked collapse into that check.
 func TestEngine_Invalidate_Debounces(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var mu sync.Mutex
-		var count int
-
-		e, root := newTestEngine(t, overlay.New(), Options{
-			OnResult: func(*Result) {
-				mu.Lock()
-				count++
-				mu.Unlock()
-			},
-		})
+		var gates gatedChecks
+		release := gates.hold(1)
+		var out published
+		e, root := newTestEngineWithImporterHook(t, overlay.New(), Options{OnResult: out.record}, gates.hook)
+		defer release()
 		dir := filepath.Join(root, "debounce")
 
-		for range 5 {
+		e.Invalidate(dir)
+		synctest.Wait() // the check is held from here on
+		for range 4 {
 			e.Invalidate(dir)
 		}
+		synctest.Wait()
+		release()
+		synctest.Wait()
 
-		time.Sleep(300 * time.Millisecond)
-
-		mu.Lock()
-		got := count
-		mu.Unlock()
-		if got != 1 {
-			t.Errorf("OnResult called %d times, want 1", got)
+		if got := out.all(); len(got) != 1 {
+			t.Errorf("published %q, want one result", summaries(got))
+		}
+		if got := gates.started(); got != 1 {
+			t.Errorf("%d checks ran, want 1", got)
 		}
 	})
 }
