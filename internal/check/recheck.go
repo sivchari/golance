@@ -2,9 +2,11 @@ package check
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/types"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -411,10 +413,12 @@ type dirLister interface {
 
 // listCandidateFiles lists dir's regular *.go files, skipping names the Go
 // tool itself ignores (leading "." or "_"), unioning disk content with any
-// open overlay documents in dir the reader can report (see dirLister).
+// open overlay documents in dir the reader can report (see dirLister). A
+// directory that does not exist has none on disk: an editor may hold a new
+// file of a directory it has yet to create.
 func (e *Engine) listCandidateFiles(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("check: read dir %s: %w", dir, err)
 	}
 	seen := make(map[string]bool, len(entries))
