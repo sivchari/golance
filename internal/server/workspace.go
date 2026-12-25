@@ -296,11 +296,14 @@ func (d *depMetadataSource) Package(pkgPath string) (dir string, goFiles, import
 	if snap == nil {
 		return "", nil, nil, false
 	}
-	pkg, ok := snap.Package(pkgPath)
-	if !ok {
-		return "", nil, nil, false
-	}
-	return pkg.Dir, pkg.GoFiles, pkg.Imports, true
+	return depcheck.NewGraphMetadataSource(snap).Package(pkgPath)
+}
+
+// IsWorkspace reports whether pkgPath is one of the current snapshot's
+// workspace packages (see depcheck.GraphMetadataSource.IsWorkspace).
+func (d *depMetadataSource) IsWorkspace(pkgPath string) bool {
+	snap := d.snap.Load()
+	return snap == nil || depcheck.NewGraphMetadataSource(snap).IsWorkspace(pkgPath)
 }
 
 // depsKey returns a stable digest of snap's non-workspace package set — the
@@ -402,7 +405,11 @@ func depsKey(snap *graph.Snapshot) string {
 // nothing in correctness. Rebuilding it — correctly, from scratch —
 // whenever depsKey differs is what keeps that safe.
 func (s *Server) ensureDepProvider(snap *graph.Snapshot) (navProvider, exportProvider *depcheck.Provider, exports *depexport.Cache) {
-	key := depsKey(snap)
+	// The build flags fingerprint is part of every export data key, and must
+	// be the one the indexer used (index.Build derives it from its own
+	// snapshot the same way) for its blobs to be found here.
+	buildFP := snap.BuildFlagsFingerprint()
+	key := depsKey(snap) + buildFP
 
 	s.depProviderMu.Lock()
 	defer s.depProviderMu.Unlock()
@@ -429,7 +436,7 @@ func (s *Server) ensureDepProvider(snap *graph.Snapshot) (navProvider, exportPro
 		providerCap := depcheck.RecommendedCap(nonRootPackageCount(snap), s.resolvedIndexJobs())
 		s.depProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap})
 		s.depExportProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap})
-		s.depExportsVal = depexport.NewCache(s.depExportCAS, s.depProviderSrc, s.depExportProviderVal, depexport.Options{})
+		s.depExportsVal = depexport.NewCache(s.depExportCAS, s.depProviderSrc, s.depExportProviderVal, depexport.Options{BuildFlagsFingerprint: buildFP})
 		// Lets depProviderVal's own recursive import resolution (ctxImporter,
 		// walking a checked package's own transitive imports) consult
 		// depExportsVal's persistent, machine-global CAS instead of always
