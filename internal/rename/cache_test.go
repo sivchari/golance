@@ -53,7 +53,6 @@ func TestAnalyze_ChecksAgainAfterAnError(t *testing.T) {
 		Importer: importer,
 		Cache:    &rename.Cache{},
 	}
-	defer src.Cache.Drop()
 	seeds := []rename.Position{{File: file, Offset: strings.Index(source, "F()")}}
 
 	var refused *rename.RefusalError

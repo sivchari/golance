@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"go/ast"
 	"go/types"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/tools/refactor/satisfy"
 )
@@ -22,14 +24,11 @@ type constraint struct {
 // constraints returns every method requirement on the methods named names,
 // in a stable order.
 func (x *index) constraints(names []string) (out []constraint, err error) {
-	for _, u := range x.p.units {
-		if u.info == nil || !u.bodies {
-			continue
-		}
-		pairs, err := satisfied(u)
-		if err != nil {
-			return nil, err
-		}
+	all, err := x.satisfied()
+	if err != nil {
+		return nil, err
+	}
+	for _, pairs := range all {
 		for _, c := range pairs {
 			set := types.NewMethodSet(c.LHS)
 			for i := range set.Len() {
@@ -55,9 +54,40 @@ func compareKeys(a, b objectKey) int {
 	return cmp.Or(strings.Compare(a.file, b.file), cmp.Compare(a.ord, b.ord), strings.Compare(a.pkg, b.pkg), strings.Compare(a.name, b.name))
 }
 
-// satisfied returns the interface requirements u's code relies on: those of
+// satisfied returns satisfiedBy of every unit whose bodies are checked,
+// computed on first use.
+func (x *index) satisfied() ([][]satisfy.Constraint, error) {
+	if x.pairs != nil {
+		return x.pairs, nil
+	}
+	pairs := make([][]satisfy.Constraint, len(x.p.units))
+	errs := make([]error, len(x.p.units))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for i, u := range x.p.units {
+		if u.info == nil || !u.bodies {
+			continue
+		}
+		slots <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			pairs[i], errs[i] = satisfiedBy(u)
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	x.pairs = pairs
+	return pairs, nil
+}
+
+// satisfiedBy returns the interface requirements u's code relies on: those of
 // its assignments and conversions, and of its generic instantiations.
-func satisfied(u *unit) (out []satisfy.Constraint, err error) {
+func satisfiedBy(u *unit) (out []satisfy.Constraint, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = refusef("cannot tell which interfaces package %s relies on: %v", u.path, r)
@@ -90,6 +120,8 @@ func satisfied(u *unit) (out []satisfy.Constraint, err error) {
 type link struct {
 	to  objectKey
 	via *constraint // nil unless an interface requirement couples them
+	// field reports whether an embedded field's name couples them.
+	field bool
 }
 
 type links map[objectKey][]link
@@ -102,6 +134,12 @@ func (l links) add(a, b objectKey, via *constraint) {
 	l[b] = append(l[b], link{to: a, via: via})
 }
 
+// embeds couples an embedded field to the type it is named after.
+func (l links) embeds(field, typ objectKey) {
+	l[field] = append(l[field], link{to: typ, field: true})
+	l[typ] = append(l[typ], link{to: field, field: true})
+}
+
 // required reports whether some interface requirement involves k.
 func (l links) required(k objectKey) bool {
 	return slices.ContainsFunc(l[k], func(e link) bool { return e.via != nil })
@@ -112,9 +150,13 @@ type site struct {
 	ord  int
 }
 
-// links returns the couplings of the declarations named name.
-func (x *index) links(name string) (links, error) {
+// links returns the couplings of the declarations named name, those an
+// interface requires included if member is set.
+func (x *index) links(name string, member bool) (links, error) {
 	out := x.identityLinks(name)
+	if !member {
+		return out, nil
+	}
 	constraints, err := x.constraints([]string{name})
 	if err != nil {
 		return nil, err
@@ -147,7 +189,7 @@ func (x *index) identityLinks(name string) links {
 			// An embedded field is named after its type.
 			if v, ok := r.declares.(*types.Var); ok && v.Embedded() {
 				if _, ok := u.info.Uses[r.ident].(*types.TypeName); ok {
-					out.add(x.key(v), r.key, nil)
+					out.embeds(x.key(v), r.key)
 				}
 			}
 		})

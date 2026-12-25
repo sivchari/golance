@@ -4,6 +4,8 @@ import (
 	"go/ast"
 	"go/types"
 	"strings"
+
+	"golang.org/x/tools/refactor/satisfy"
 )
 
 // objectKey identifies a declared object across the units that see it. An
@@ -45,6 +47,7 @@ type index struct {
 	files map[string]*fileIdents
 	// externals has an object for every key not declared in source.
 	externals map[objectKey]types.Object
+	pairs     [][]satisfy.Constraint // see satisfied
 }
 
 func newIndex(p *program) *index {
@@ -57,9 +60,10 @@ func newIndex(p *program) *index {
 			}
 			ids := &fileIdents{ords: make(map[int]int)}
 			x.files[name] = ids
+			tf := p.fset.File(file.Package)
 			ast.Inspect(file, func(n ast.Node) bool {
 				if id, ok := n.(*ast.Ident); ok {
-					ids.ords[p.fset.PositionFor(id.Pos(), false).Offset] = len(ids.ords)
+					ids.ords[tf.Offset(id.Pos())] = len(ids.ords)
 				}
 				return true
 			})
@@ -126,15 +130,22 @@ func (x *index) refs(u *unit, names []string, f func(ref)) {
 		return
 	}
 	for _, file := range u.asts {
+		tf := x.p.fset.File(file.Package)
 		name := x.p.fset.PositionFor(file.Package, false).Filename
 		ids := x.files[name]
-		symbolic := typeSwitchSymbols(file)
+		symbolic := make(map[*ast.Ident]bool)
 		ast.Inspect(file, func(n ast.Node) bool {
+			// A switch is visited before the identifier it declares.
+			if s, ok := n.(*ast.TypeSwitchStmt); ok {
+				if id := typeSwitchSymbol(s); id != nil {
+					symbolic[id] = true
+				}
+			}
 			id, ok := n.(*ast.Ident)
 			if !ok || len(names) > 0 && !contains(names, id.Name) {
 				return true
 			}
-			r := ref{unit: u, file: name, ident: id, ord: ids.ords[x.p.fset.PositionFor(id.Pos(), false).Offset]}
+			r := ref{unit: u, file: name, ident: id, ord: ids.ords[tf.Offset(id.Pos())]}
 			r.declares = u.info.Defs[id]
 			r.obj = u.info.Uses[id]
 			if r.obj == nil {
@@ -161,19 +172,13 @@ func contains(names []string, name string) bool {
 	return false
 }
 
-// typeSwitchSymbols returns the identifiers declaring a type switch's
-// symbolic variable, which go/types records no object for.
-func typeSwitchSymbols(file *ast.File) map[*ast.Ident]bool {
-	out := make(map[*ast.Ident]bool)
-	ast.Inspect(file, func(n ast.Node) bool {
-		if s, ok := n.(*ast.TypeSwitchStmt); ok {
-			if a, ok := s.Assign.(*ast.AssignStmt); ok && len(a.Lhs) == 1 {
-				if id, ok := a.Lhs[0].(*ast.Ident); ok {
-					out[id] = true
-				}
-			}
+// typeSwitchSymbol returns the identifier declaring s's symbolic variable,
+// which go/types records no object for, nil if it has none.
+func typeSwitchSymbol(s *ast.TypeSwitchStmt) *ast.Ident {
+	if a, ok := s.Assign.(*ast.AssignStmt); ok && len(a.Lhs) == 1 {
+		if id, ok := a.Lhs[0].(*ast.Ident); ok {
+			return id
 		}
-		return true
-	})
-	return out
+	}
+	return nil
 }

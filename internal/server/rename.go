@@ -12,6 +12,7 @@ import (
 	"errors"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"path/filepath"
 	"slices"
 
@@ -28,6 +29,10 @@ import (
 
 // handlePrepareRename answers textDocument/prepareRename: whether the
 // identifier at the cursor can be renamed, and if so, its current range.
+//
+// It judges from the declaration alone, which the open file's check has
+// already resolved. What depends on the uses or the new name is left to
+// rename, which reads the packages involved.
 func (s *Server) handlePrepareRename(ctx context.Context, params json.RawMessage) (any, error) {
 	var p protocol.PrepareRenameParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
@@ -49,17 +54,57 @@ func (s *Server) handlePrepareRename(ctx context.Context, params json.RawMessage
 	if !ok {
 		return nil, nil
 	}
-	// What would be refused whatever the new name is refused now.
 	if _, ok := s.resolverOrWarn(ctx); !ok {
 		return nil, s.indexUnavailableError(ctx, "rename")
 	}
-	if _, err := s.computeRename(ctx, rename.Position{File: cf.path, Offset: cf.offset}, ""); err != nil {
+	obj, err := langfeat.ObjectAt(cf.cp, cf.path, cf.offset)
+	if err != nil {
+		s.logger.Printf("server: prepare rename %s: %v", cf.path, err)
+		return nil, nil
+	}
+	if err := s.renameable(cf.path, obj); err != nil {
 		if errors.Is(err, rename.ErrNoIdentifier) {
 			return nil, nil
 		}
 		return nil, s.renameError(cf.path, err)
 	}
 	return &rng, nil
+}
+
+// renameable reports why obj, named in file, cannot be renamed as far as its
+// declaration tells.
+func (s *Server) renameable(file string, obj types.Object) error {
+	err := s.ownedRenameable(file, obj)
+	if err == nil || s.set == nil || len(s.sessions()) == 1 {
+		return err
+	}
+	// The package refused as foreign may be of a module not yet loaded.
+	if err := s.set.completeForRename(); err != nil {
+		return err
+	}
+	return s.ownedRenameable(file, obj)
+}
+
+func (s *Server) ownedRenameable(file string, obj types.Object) error {
+	ws := s.workspace()
+	if ws == nil {
+		return rename.ErrNoIdentifier
+	}
+	var others map[string]bool // directories of every session's own packages
+	if sessions := s.sessions(); len(sessions) > 1 {
+		others = ownedDirs(sessions)
+	}
+	owned := func(importPath string) bool {
+		p, ok := ws.snap.Package(importPath)
+		return ok && (p.Root || others[p.Dir])
+	}
+	dir := filepath.Dir(file)
+	for path, p := range ws.snap.Packages {
+		if p.Dir == dir && owned(path) {
+			return rename.Renameable(obj, owned)
+		}
+	}
+	return &rename.RefusalError{Reason: "cannot rename in " + dir + ": it is not a package of the workspace"}
 }
 
 // handleRename answers textDocument/rename with every edit the rename takes,
@@ -135,17 +180,13 @@ type computedRename struct {
 	content map[string][]byte
 }
 
-// computeRename computes and, given a new name, verifies the rename of the
-// identifier at seed.
+// computeRename computes and verifies the rename of the identifier at seed.
 func (s *Server) computeRename(ctx context.Context, seed rename.Position, newName string) (computedRename, error) {
 	analyses, err := s.analyzeRename(ctx, seed, newName)
 	if err != nil {
 		return computedRename{}, err
 	}
 	out := mergeRename(analyses)
-	if newName == "" {
-		return out, nil
-	}
 	for _, a := range analyses {
 		if err := a.Verify(ctx, out.edits); err != nil {
 			return computedRename{}, err

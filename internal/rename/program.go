@@ -5,12 +5,12 @@ import (
 	"context"
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"go/types"
 	"runtime"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/sivchari/golance/internal/graph"
@@ -85,6 +85,11 @@ type selection struct {
 	// files restricts the units examined to those holding one of them, for
 	// objects only their own file can name.
 	files []string
+	// whole, if set, are the only packages whose every function body is
+	// checked: elsewhere the bodies mentioning neither name are left out. It
+	// is set only for an object that is no member, which such a body can
+	// neither refer to nor rely on.
+	whole map[string]bool
 }
 
 // examines reports whether the unit of files is one the rename looks into.
@@ -110,6 +115,7 @@ func (s selection) mentions(files []*sourceFile) bool {
 type program struct {
 	src   *Source
 	ws    *workspace
+	sel   selection
 	fset  *token.FileSet
 	paths map[string]bool // the packages checked from source
 	units []*unit
@@ -123,11 +129,12 @@ type program struct {
 	own map[*types.Package]bool
 }
 
-// load type-checks the packages in paths.
+// load type-checks the packages in paths, or returns the program already
+// checked for the same units of ws.
 func load(ctx context.Context, src *Source, ws *workspace, paths map[string]bool, sel selection) (*program, error) {
 	paths = ws.withTestImports(paths)
 	p := &program{
-		src: src, ws: ws, fset: token.NewFileSet(), paths: paths,
+		src: src, ws: ws, sel: sel, fset: ws.parses.fset, paths: paths,
 		base: make(map[string]*unit), test: make(map[string]*unit),
 		own: make(map[*types.Package]bool),
 	}
@@ -135,19 +142,29 @@ func load(ctx context.Context, src *Source, ws *workspace, paths map[string]bool
 		p.addUnits(ws.packages[path], sel)
 	}
 	p.requireDeps()
-	key := p.key(src.Cache.hashSeed())
-	if checked, ok := src.Cache.program(key); ok {
+	key := p.key()
+	if checked := ws.checked[key]; checked != nil {
 		return checked, nil
 	}
 	if err := p.check(ctx); err != nil {
 		return nil, err
 	}
-	// An error may be of the moment, such as a dependency not yet indexed.
-	if unitErrors(p.units) == nil {
-		src.Cache.keep(key, p)
-	}
+	ws.checked[key] = p
 	return p, nil
 }
+
+// key identifies what p checks of its workspace.
+func (p *program) key() string {
+	var key strings.Builder
+	for _, u := range p.units {
+		_, _ = fmt.Fprintf(&key, "%s\x00%t\x00%t\x00", u.id(), u.bodies, p.pruned(u))
+	}
+	return key.String()
+}
+
+// pruned reports whether the function bodies of u that mention neither name
+// are left out.
+func (p *program) pruned(u *unit) bool { return p.sel.whole != nil && !p.sel.whole[u.pkg.path] }
 
 func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
@@ -173,7 +190,9 @@ func (p *program) addUnits(dp *dirPackage, sel selection) {
 	if len(base) > 0 {
 		// The test unit examines the same files, and resolves them as this
 		// one does unless a test file adds a method.
-		bodies := full(base) && (p.test[dp.path] == nil || declaresMethods(inTest))
+		// A method a test file adds changes nothing for a name local to one
+		// file.
+		bodies := full(base) && (p.test[dp.path] == nil || len(sel.files) == 0 && p.ws.declaresMethods(inTest))
 		p.base[dp.path] = add(unitBase, dp.path, base, bodies)
 	}
 	if len(external) > 0 {
@@ -187,13 +206,13 @@ func (p *program) addUnits(dp *dirPackage, sel selection) {
 	}
 }
 
-func declaresMethods(files []*sourceFile) bool {
+func (w *workspace) declaresMethods(files []*sourceFile) bool {
 	for _, f := range files {
-		parsed, _ := parser.ParseFile(token.NewFileSet(), f.path, f.data, parser.SkipObjectResolution)
-		if parsed == nil {
+		parsed := w.parses.parse(f)
+		if parsed.file == nil {
 			continue
 		}
-		for _, decl := range parsed.Decls {
+		for _, decl := range parsed.file.Decls {
 			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv != nil {
 				return true
 			}
@@ -310,13 +329,18 @@ func (p *program) check(ctx context.Context) error {
 
 func (p *program) checkUnit(u *unit, position map[*unit]int, index int) {
 	for _, f := range u.files {
-		file, err := parser.ParseFile(p.fset, f.path, f.data, parser.ParseComments|parser.SkipObjectResolution)
-		if err != nil && u.parseErr == nil {
-			u.parseErr = err
+		parsed := p.ws.parses.parse(f)
+		if parsed.err != nil && u.parseErr == nil {
+			u.parseErr = parsed.err
 		}
-		if file != nil {
-			u.asts = append(u.asts, file)
+		file := parsed.file
+		if file == nil {
+			continue
 		}
+		if p.pruned(u) {
+			file = prune(p.fset, file, f.data, p.sel.names)
+		}
+		u.asts = append(u.asts, file)
 	}
 	imp := &unitImporter{p: p, resolved: make(map[string]*types.Package)}
 	for _, d := range p.deps(u) {

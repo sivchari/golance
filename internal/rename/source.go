@@ -50,7 +50,6 @@ type sourceFile struct {
 	data    []byte
 	clause  string // package clause name
 	imports []string
-	hash    uint64 // of data
 	// excluded reports whether build constraints keep the file out of the
 	// current configuration.
 	excluded bool
@@ -97,6 +96,9 @@ type workspace struct {
 	// importers maps an import path to the workspace packages importing it
 	// from any of their files.
 	importers map[string][]string
+	parses    *parseMemo
+	// checked are the programs type-checked so far, by what they check.
+	checked map[string]*program
 }
 
 // scan reads every owned package's directory.
@@ -106,6 +108,8 @@ func scan(src *Source) *workspace {
 		packages:  make(map[string]*dirPackage),
 		byDir:     make(map[string]*dirPackage),
 		importers: make(map[string][]string),
+		parses:    newParseMemo(),
+		checked:   make(map[string]*program),
 	}
 	open := make(map[string][]string)
 	for _, path := range src.OpenFiles {
@@ -187,8 +191,14 @@ func readDir(src *Source, seed maphash.Seed, meta *graph.Package, open []string)
 		if h.clause == "" {
 			continue
 		}
-		f := &sourceFile{path: path, data: data, hash: hash, clause: h.clause, imports: h.imports}
-		f.excluded = meta.Excluded(path, src.ReadFile, slices.Contains(open, path))
+		f := &sourceFile{path: path, data: data, clause: h.clause, imports: h.imports}
+		read := func(name string) ([]byte, error) {
+			if name == path {
+				return data, nil
+			}
+			return src.ReadFile(name)
+		}
+		f.excluded = meta.Excluded(path, read, slices.Contains(open, path))
 		files = append(files, f)
 	}
 	return files

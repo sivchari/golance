@@ -9,6 +9,7 @@
 package rename
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -45,6 +46,76 @@ func refusef(format string, args ...any) error {
 	return &RefusalError{Reason: fmt.Sprintf(format, args...)}
 }
 
+// Renameable reports why obj could not be renamed whatever the new name, as
+// far as its declaration tells: a *RefusalError, or ErrNoIdentifier for what
+// is never renamed. owned reports whether the package at an import path is
+// part of the workspace.
+//
+// What depends on how obj is used is Analyze's to refuse.
+func Renameable(obj types.Object, owned func(importPath string) bool) error {
+	switch o := obj.(type) {
+	case nil, *types.PkgName:
+		return ErrNoIdentifier
+	case *types.Builtin, *types.Nil:
+		return refuseBuiltin(obj.Name())
+	case *types.Label:
+		return nil
+	case *types.Func:
+		if o.Signature().Recv() == nil {
+			if err := checkFunc(o, obj.Name(), ""); err != nil {
+				return err
+			}
+		}
+	}
+	if obj.Pkg() == nil {
+		return refuseBuiltin(obj.Name())
+	}
+	if path := strings.TrimSuffix(obj.Pkg().Path(), "_test"); !owned(path) {
+		return refuseOutside(obj.Name(), obj.Pkg().Path())
+	}
+	field, ok := obj.(*types.Var)
+	if !ok || !field.Embedded() {
+		return nil
+	}
+	named := embeddedType(field)
+	if named == nil {
+		return refuseEmbeddedBuiltin(obj.Name())
+	}
+	if path := named.Pkg().Path(); !owned(path) {
+		return refuseOutside(obj.Name(), path)
+	}
+	return nil
+}
+
+func refuseBuiltin(name string) error { return refusef("cannot rename the builtin %s", name) }
+
+func refuseEmbeddedBuiltin(name string) error {
+	return refusef("cannot rename the embedded field %s: it is named after a builtin type", name)
+}
+
+// refuseOutside refuses to rename name, declared in a package that is not
+// part of the workspace.
+func refuseOutside(name, importPath string) error {
+	return &RefusalError{
+		Reason:     fmt.Sprintf("cannot rename %s: it is declared in %s, %s", name, importPath, outside(importPath)),
+		Dependency: importPath,
+	}
+}
+
+// embeddedType returns the declaration of the type the embedded field is
+// named after, nil for a builtin one.
+func embeddedType(field *types.Var) *types.TypeName {
+	t := field.Type()
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	named, ok := t.(interface{ Obj() *types.TypeName })
+	if !ok || named.Obj().Pkg() == nil {
+		return nil
+	}
+	return named.Obj()
+}
+
 // Position is a place in a file.
 type Position struct {
 	File   string
@@ -67,9 +138,12 @@ type Analysis struct {
 	// Content is what each file's edits apply to.
 	Content map[string][]byte
 
-	src       *Source
-	ws        *workspace
-	sel       selection
+	src *Source
+	ws  *workspace
+	sel selection
+	// member reports whether a method or field name changes, which method
+	// sets, and so interfaces, depend on.
+	member    bool
 	paths     map[string]bool
 	prog      *program
 	index     *index
@@ -77,8 +151,7 @@ type Analysis struct {
 }
 
 // Analyze computes the rename to newName of the identifiers at seeds, which
-// share a name. An empty newName only asks whether they can be renamed at
-// all: no edits are computed beyond those that do not depend on the new name.
+// share a name.
 //
 // It returns ErrNoIdentifier if the first seed is not on an identifier that
 // can be renamed, and a *RefusalError if renaming it would not be safe.
@@ -114,8 +187,6 @@ func Analyze(ctx context.Context, src *Source, seeds []Position, newName string)
 
 func checkName(old, next string) error {
 	switch {
-	case next == "":
-		return nil
 	case next == old:
 		return refusef("the new name is the same as the old name")
 	case !token.IsIdentifier(next) || next == "_":
@@ -189,7 +260,12 @@ func seedRefs(x *index, seeds []Position, name string) []ref {
 // selectScope resolves the seeds within their own packages and sets which
 // packages a rename of them starts from and which units it examines.
 func (a *Analysis) selectScope(ctx context.Context, seeds []Position, seedPackages map[string]bool) error {
-	sel := selection{only: true, names: []string{a.old, a.next}}
+	names := []string{a.old, a.next}
+	var files []string
+	for _, s := range seeds {
+		files = append(files, s.File)
+	}
+	sel := selection{only: true, names: names, files: files}
 	prog, err := load(ctx, a.src, a.ws, seedPackages, sel)
 	if err != nil {
 		return err
@@ -198,18 +274,11 @@ func (a *Analysis) selectScope(ctx context.Context, seeds []Position, seedPackag
 	if err != nil {
 		return err
 	}
-	switch {
-	case found.member:
-		a.sel = selection{all: true, names: sel.names}
-	case found.shared:
-		a.sel = selection{names: sel.names}
-	default:
-		a.sel = selection{only: true, names: sel.names}
-		if found.local {
-			for _, s := range seeds {
-				a.sel.files = append(a.sel.files, s.File)
-			}
-		}
+	a.member = found.member
+	if found.member && a.confined(found.packages) {
+		a.sel, found.member = selection{only: true, names: names}, false
+	} else {
+		a.sel = selectionFor(found, names, files)
 	}
 	a.paths = make(map[string]bool)
 	for _, root := range found.packages {
@@ -220,7 +289,28 @@ func (a *Analysis) selectScope(ctx context.Context, seeds []Position, seedPackag
 		}
 	}
 	maps.Copy(a.paths, seedPackages)
+	if found.shared && !found.member {
+		a.sel.whole = maps.Clone(seedPackages)
+		for _, root := range found.packages {
+			a.sel.whole[root] = true
+		}
+	}
 	return nil
+}
+
+// selectionFor returns the units a rename of the scope found examines, files
+// being those holding the seeds.
+func selectionFor(found scope, names, files []string) selection {
+	switch {
+	case found.member:
+		return selection{all: true, names: names}
+	case found.shared:
+		return selection{names: names}
+	case found.local:
+		return selection{only: true, names: names, files: files}
+	default:
+		return selection{only: true, names: names}
+	}
 }
 
 // scopeOf combines the scopes of every resolution of the seeds in prog.
@@ -269,14 +359,14 @@ func (a *Analysis) classify(x *index, r *ref) (scope, error) {
 	case *types.PkgName:
 		return scope{}, ErrNoIdentifier
 	case *types.Builtin, *types.Nil:
-		return scope{}, refusef("cannot rename the builtin %s", a.old)
+		return scope{}, refuseBuiltin(a.old)
 	case *types.Label:
 		s := own()
 		s.local = true
 		return s, nil
 	}
 	if obj.Pkg() == nil {
-		return scope{}, refusef("cannot rename the builtin %s", a.old)
+		return scope{}, refuseBuiltin(a.old)
 	}
 	return a.classifyDeclared(x, obj)
 }
@@ -294,7 +384,7 @@ func (a *Analysis) classifyDeclared(x *index, obj types.Object) (scope, error) {
 			s.member = true
 			return s, nil
 		}
-		if err := a.checkFunc(o); err != nil {
+		if err := checkFunc(o, a.old, a.next); err != nil {
 			return scope{}, err
 		}
 	case *types.Var:
@@ -321,15 +411,11 @@ func (a *Analysis) classifyDeclared(x *index, obj types.Object) (scope, error) {
 // embeddedTypePackage returns the package declaring the type the embedded
 // field is named after.
 func (a *Analysis) embeddedTypePackage(x *index, field *types.Var) (string, error) {
-	t := field.Type()
-	if ptr, ok := t.(*types.Pointer); ok {
-		t = ptr.Elem()
+	named := embeddedType(field)
+	if named == nil {
+		return "", refuseEmbeddedBuiltin(a.old)
 	}
-	named, ok := t.(interface{ Obj() *types.TypeName })
-	if !ok || named.Obj().Pkg() == nil {
-		return "", refusef("cannot rename the embedded field %s: it is named after a builtin type", a.old)
-	}
-	return a.declaringPackage(x, named.Obj())
+	return a.declaringPackage(x, named)
 }
 
 // declaringPackage returns the workspace package declaring obj.
@@ -341,10 +427,7 @@ func (a *Analysis) declaringPackage(x *index, obj types.Object) (string, error) 
 	if x.p.own[obj.Pkg()] {
 		return obj.Pkg().Path(), nil
 	}
-	return "", &RefusalError{
-		Reason:     fmt.Sprintf("cannot rename %s: it is declared in %s, %s", a.old, obj.Pkg().Path(), outside(obj.Pkg().Path())),
-		Dependency: obj.Pkg().Path(),
-	}
+	return "", refuseOutside(a.old, obj.Pkg().Path())
 }
 
 // outside describes a package that is not part of the workspace.
@@ -355,18 +438,20 @@ func outside(path string) string {
 	return "a dependency"
 }
 
-func (a *Analysis) checkFunc(fn *types.Func) error {
+// checkFunc refuses to rename the function fn from old to next if either name
+// makes the runtime call it. next is empty if not yet known.
+func checkFunc(fn *types.Func, old, next string) error {
 	const mainName = "main"
-	main := fn.Pkg().Name() == mainName
+	main := fn.Pkg() != nil && fn.Pkg().Name() == mainName
 	switch {
-	case a.old == "init":
+	case old == "init":
 		return refusef("cannot rename func init")
-	case a.old == mainName && main:
+	case old == mainName && main:
 		return refusef("cannot rename func main of a command")
-	case a.next == "init":
-		return refusef("renaming %s to init would run it at program start instead of where it is called", a.old)
-	case a.next == mainName && main:
-		return refusef("renaming %s to main would make it the command's entry point", a.old)
+	case next == "init":
+		return refusef("renaming %s to init would run it at program start instead of where it is called", old)
+	case next == mainName && main:
+		return refusef("renaming %s to main would make it the command's entry point", old)
 	}
 	return nil
 }
@@ -390,6 +475,13 @@ func (a *Analysis) widen(ctx context.Context, seeds []Position) error {
 		t, err := a.targets(x, seeds)
 		if err != nil {
 			return err
+		}
+		if t.embedded && !a.member {
+			// The field takes the new name too, and with it what the
+			// embedding type promotes.
+			a.member = true
+			a.sel = selection{all: true, names: a.sel.names}
+			continue
 		}
 		if len(t.missing) == 0 {
 			a.prog, a.index = prog, x
@@ -454,8 +546,9 @@ func unitErrors(units []*unit) error {
 
 // targets is the outcome of following the seeds' couplings.
 type targets struct {
-	keys    map[objectKey]bool
-	missing []string // workspace packages declaring targets, not yet loaded
+	keys     map[objectKey]bool
+	missing  []string // workspace packages declaring targets, not yet loaded
+	embedded bool     // an embedded field is among them
 }
 
 func (a *Analysis) targets(x *index, seeds []Position) (targets, error) {
@@ -463,7 +556,7 @@ func (a *Analysis) targets(x *index, seeds []Position) (targets, error) {
 	if len(refs) == 0 {
 		return targets{}, ErrNoIdentifier
 	}
-	l, err := x.links(a.old)
+	l, err := x.links(a.old, a.member)
 	if err != nil {
 		return targets{}, err
 	}
@@ -485,7 +578,7 @@ func (a *Analysis) targets(x *index, seeds []Position) (targets, error) {
 			return targets{}, err
 		}
 	}
-	return targets{keys: c.keys, missing: sortedKeys(c.missing)}, nil
+	return targets{keys: c.keys, missing: sortedKeys(c.missing), embedded: c.embedded}, nil
 }
 
 // follower collects the declarations that must be renamed together.
@@ -496,6 +589,7 @@ type follower struct {
 	concrete bool // the seed is a method of a concrete type
 	keys     map[objectKey]bool
 	missing  map[string]bool
+	embedded bool
 }
 
 // follow adds k and what is coupled to it. via is the requirement that led
@@ -514,6 +608,7 @@ func (c *follower) follow(k objectKey, via *constraint) error {
 	}
 	c.keys[k] = true
 	for _, e := range c.links[k] {
+		c.embedded = c.embedded || e.field
 		if e.via != nil && c.concrete {
 			// An interface requires the method of this type: renaming it
 			// alone would break that, and the interface was not asked for.
@@ -553,9 +648,6 @@ func (c *follower) required(via *constraint) error {
 }
 
 func (c *follower) renaming() string {
-	if c.a.next == "" {
-		return fmt.Sprintf("renaming %q", c.a.old)
-	}
 	return fmt.Sprintf("renaming %q to %q", c.a.old, c.a.next)
 }
 
@@ -695,7 +787,7 @@ func (a *Analysis) collect(keys map[objectKey]bool) error {
 // checkUnexport refuses a new name that hides a target from a package using
 // it.
 func (a *Analysis) checkUnexport(found *renamed) error {
-	if a.next == "" || !token.IsExported(a.old) || token.IsExported(a.next) {
+	if !token.IsExported(a.old) || token.IsExported(a.next) {
 		return nil
 	}
 	for i := range found.uses {
@@ -711,6 +803,9 @@ func (a *Analysis) checkUnexport(found *renamed) error {
 // refers to by name: assembly, C or a linker directive.
 func (a *Analysis) checkOutsideGo(found *renamed) error {
 	if err := a.checkAssembly(found); err != nil {
+		return err
+	}
+	if err := a.checkPulled(found); err != nil {
 		return err
 	}
 	linkname := regexp.MustCompile(`(?m)^//go:linkname\s.*\b` + regexp.QuoteMeta(a.old) + `\b`)
@@ -767,6 +862,28 @@ func (a *Analysis) checkAssembly(found *renamed) error {
 			}
 			if symbol.Match(data) {
 				return refusef("cannot rename %s: %s refers to it by name", a.old, filepath.Base(file))
+			}
+		}
+	}
+	return nil
+}
+
+// checkPulled refuses to rename a symbol a //go:linkname directive anywhere
+// in the workspace reaches by its full name, whether or not the package
+// holding it is one the rename reads otherwise.
+func (a *Analysis) checkPulled(found *renamed) error {
+	declaring := make(map[string]bool)
+	for _, path := range found.declaredIn {
+		declaring[regexp.QuoteMeta(path)] = true
+	}
+	if len(declaring) == 0 {
+		return nil
+	}
+	pulled := regexp.MustCompile(`(?m)^//go:linkname\s+\S+\s+(?:` + strings.Join(sortedKeys(declaring), "|") + `)\.(?:\S*\.)?` + regexp.QuoteMeta(a.old) + `\b`)
+	for _, path := range sortedKeys(a.ws.packages) {
+		for _, f := range a.ws.packages[path].files {
+			if bytes.Contains(f.data, []byte("//go:linkname")) && pulled.Match(f.data) {
+				return refusef("cannot rename %s: %s refers to it in a //go:linkname directive", a.old, filepath.Base(f.path))
 			}
 		}
 	}
