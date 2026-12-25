@@ -590,7 +590,7 @@ func (s *Server) handleCompletionResolve(ctx context.Context, params json.RawMes
 		doc = s.completionDoc(ctx, info)
 	}
 	if doc != "" {
-		item.Documentation = protocol.String(doc)
+		item.Documentation = s.completionDocumentation(doc)
 	}
 	return &item, nil
 }

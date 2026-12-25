@@ -7,6 +7,7 @@ import (
 	"go/doc/comment"
 	"go/token"
 	"go/types"
+	"iter"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -28,21 +29,99 @@ type docScope struct {
 	pkg  *types.Package // declares the documented object; nil if predeclared
 	file *ast.File      // declares it, nil if unknown
 	fset *token.FileSet // of file
+	base string         // of the links to what has no declaration to point at
+	// workspace reports that pkg is one of the workspace's own, which has no
+	// page to send a link to.
+	workspace bool
+	// load returns the package at an import path that pkg does not record,
+	// its export data having no use for it; nil if it cannot.
+	load func(path string) *types.Package
 	// locate returns where obj is declared.
 	locate func(obj types.Object) (token.Position, bool)
 }
 
 // markdown renders text, a doc comment's, as markdown. A doc link points at
 // the declaration it names, where the name is spelled as the declaring file
-// could spell it, and at pkg.go.dev otherwise, as gopls points them.
+// could spell it, and at its documentation page otherwise, as gopls points
+// them.
 func (d *docScope) markdown(text string) string {
-	p := comment.Parser{LookupPackage: d.lookupPackage, LookupSym: d.lookupSym}
 	pr := comment.Printer{
 		DocLinkURL: d.url,
 		// The anchors the printer adds by default show as text in a hover.
 		HeadingID: func(*comment.Heading) string { return "" },
 	}
-	return string(pr.Markdown(p.Parse(text)))
+	return string(pr.Markdown(d.parse(text)))
+}
+
+// plaintext returns text as written, followed by where the declarations its
+// doc links name are, which is how gopls shows a comment in plain text.
+func (d *docScope) plaintext(text string) string {
+	var b strings.Builder
+	b.WriteString(text)
+	seen := make(map[string]bool)
+	for link := range docLinks(d.parse(text).Content) {
+		label := plainText(link.Text)
+		if seen[label] {
+			continue
+		}
+		seen[label] = true
+		if pos, ok := d.target(link); ok {
+			if len(text) == b.Len() {
+				b.WriteByte('\n')
+			}
+			fmt.Fprintf(&b, "[%s]: %s\n", label, positionURL(pos))
+		}
+	}
+	return b.String()
+}
+
+func (d *docScope) parse(text string) *comment.Doc {
+	p := comment.Parser{LookupPackage: d.lookupPackage, LookupSym: d.lookupSym}
+	return p.Parse(text)
+}
+
+// docLinks yields the doc links of blocks, in order.
+func docLinks(blocks []comment.Block) iter.Seq[*comment.DocLink] {
+	return func(yield func(*comment.DocLink) bool) { walkDocLinks(blocks, yield) }
+}
+
+// walkDocLinks calls yield for each doc link of blocks until it returns
+// false, which walkDocLinks reports.
+func walkDocLinks(blocks []comment.Block, yield func(*comment.DocLink) bool) bool {
+	for _, b := range blocks {
+		var texts []comment.Text
+		switch b := b.(type) {
+		case *comment.Paragraph:
+			texts = b.Text
+		case *comment.Heading:
+			texts = b.Text
+		case *comment.List:
+			for _, item := range b.Items {
+				if !walkDocLinks(item.Content, yield) {
+					return false
+				}
+			}
+		}
+		for _, t := range texts {
+			if link, ok := t.(*comment.DocLink); ok && !yield(link) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func plainText(texts []comment.Text) string {
+	var b strings.Builder
+	for _, t := range texts {
+		switch t := t.(type) {
+		case comment.Plain:
+			b.WriteString(string(t))
+		case comment.Italic:
+			b.WriteString(string(t))
+		}
+	}
+	return b.String()
 }
 
 func (d *docScope) lookupPackage(name string) (string, bool) {
@@ -85,9 +164,13 @@ func lookupName(pkg *types.Package, name string) types.Object {
 
 func (d *docScope) url(link *comment.DocLink) string {
 	if pos, ok := d.target(link); ok {
-		return fmt.Sprintf("%s#%d,%d", linkURI(pos.Filename), pos.Line, pos.Column)
+		return positionURL(pos)
 	}
-	return link.DefaultURL(pkgGoDev)
+	return link.DefaultURL(d.base)
+}
+
+func positionURL(pos token.Position) string {
+	return fmt.Sprintf("%s#%d,%d", linkURI(pos.Filename), pos.Line, pos.Column)
 }
 
 // linkURI returns the file URI of path as gopls spells it in a link: the "@"
@@ -112,11 +195,14 @@ func (d *docScope) target(link *comment.DocLink) (token.Position, bool) {
 		return token.Position{}, false
 	}
 	pkg := d.pkg
-	if link.ImportPath != "" && (pkg == nil || pkg.Path() != link.ImportPath) {
+	if link.ImportPath != "" {
+		if !d.names(link.ImportPath) {
+			return token.Position{}, false
+		}
 		if link.Name == "" {
 			return d.importSpec(link.ImportPath)
 		}
-		if pkg = d.imported(link.ImportPath); pkg == nil {
+		if pkg = d.linked(link.ImportPath); pkg == nil {
 			return token.Position{}, false
 		}
 	}
@@ -135,63 +221,164 @@ func (d *docScope) target(link *comment.DocLink) (token.Position, bool) {
 	return d.locate(obj)
 }
 
+// names reports whether a doc link spelling the package at path can point at
+// its declarations: the declaring file names only what it imports, even its
+// own package, unless that is a workspace one, which has no page instead.
+func (d *docScope) names(path string) bool {
+	switch {
+	case d.pkg == nil:
+		return false // a predeclared name's comment
+	case d.pkg.Path() == path && d.workspace, d.file == nil:
+		return true
+	}
+	return d.fileImport(path) != nil
+}
+
+// linked returns the package at path, which d.names.
+func (d *docScope) linked(path string) *types.Package {
+	if d.pkg.Path() == path {
+		return d.pkg
+	}
+	return d.imported(path)
+}
+
 func (d *docScope) imported(path string) *types.Package {
-	if d.pkg == nil {
+	if d.pkg != nil {
+		for _, imp := range d.pkg.Imports() {
+			if imp.Path() == path {
+				return imp
+			}
+		}
+	}
+	if d.load == nil {
 		return nil
 	}
-	for _, imp := range d.pkg.Imports() {
-		if imp.Path() == path {
-			return imp
+	return d.load(path)
+}
+
+// fileImport returns the declaring file's import of path, if it has one.
+func (d *docScope) fileImport(path string) *ast.ImportSpec {
+	if d.file == nil {
+		return nil
+	}
+	for _, spec := range d.file.Imports {
+		if p, err := strconv.Unquote(spec.Path.Value); err == nil && p == path {
+			return spec
 		}
 	}
 	return nil
 }
 
 func (d *docScope) importSpec(path string) (token.Position, bool) {
-	if d.file == nil {
+	spec := d.fileImport(path)
+	if spec == nil {
 		return token.Position{}, false
 	}
-	for _, spec := range d.file.Imports {
-		if p, err := strconv.Unquote(spec.Path.Value); err == nil && p == path {
-			return d.fset.Position(spec.Pos()), true
-		}
-	}
-	return token.Position{}, false
+	return d.fset.Position(spec.Pos()), true
 }
 
-// docScopeOf returns what the doc comment of obj, hovered in cp, resolves
-// its links against.
-func (s *Server) docScopeOf(ctx context.Context, cp *check.CheckedPackage, obj types.Object) *docScope {
-	d := &docScope{locate: func(o types.Object) (token.Position, bool) { return s.declarationPosition(ctx, cp, o) }}
-	switch {
-	case obj.Pkg() == nil:
-	case obj.Pkg() == cp.Package():
+// docScopeOf returns what text, the doc comment of what info describes as
+// hovered in cp, resolves its links against. find supplies the source that
+// declares it.
+func (s *Server) docScopeOf(ctx context.Context, cp *check.CheckedPackage, info *langfeat.HoverInfo, find func(types.Object) (langfeat.Declaration, bool), style hoverStyle) *docScope {
+	d := &docScope{
+		base:   style.docLinkBase(),
+		locate: func(o types.Object) (token.Position, bool) { return s.declarationPosition(ctx, cp, o) },
+		load: func(path string) *types.Package {
+			ws := s.workspace()
+			if ws == nil {
+				return nil
+			}
+			dep, err := ws.depProvider.Package(ctx, path)
+			if err != nil {
+				return nil
+			}
+			return dep.Types()
+		},
+	}
+	// Only a doc link needs anything to resolve against.
+	if !strings.Contains(info.Doc, "[") {
+		return d
+	}
+	switch obj := info.Object.(type) {
+	case nil:
+		s.clauseScope(d, cp)
+	case *types.PkgName:
+		s.packageScope(ctx, d, obj.Imported())
+	default:
+		s.objectScope(ctx, d, cp, obj, find)
+	}
+	if d.pkg != nil {
+		d.workspace = s.workspacePackage(d.pkg.Path())
+	}
+	return d
+}
+
+// clauseScope is the scope of the comment above the package clause of cp.
+func (s *Server) clauseScope(d *docScope, cp *check.CheckedPackage) {
+	d.pkg, d.fset = cp.Package(), cp.FileSet()
+	for _, f := range cp.Files() {
+		if f.Doc != nil {
+			d.file = f
+			return
+		}
+	}
+}
+
+// packageScope is the scope of pkg's own doc comment.
+func (s *Server) packageScope(ctx context.Context, d *docScope, pkg *types.Package) {
+	d.pkg = pkg
+	if dep := s.dependency(ctx, pkg.Path()); dep != nil {
+		d.pkg = dep.Types()
+	}
+	_, d.fset, d.file = s.packageDoc(pkg.Path())
+}
+
+// objectScope is the scope of obj's doc comment.
+func (s *Server) objectScope(ctx context.Context, d *docScope, cp *check.CheckedPackage, obj types.Object, find func(types.Object) (langfeat.Declaration, bool)) {
+	switch obj.Pkg() {
+	case nil:
+	case cp.Package():
 		d.pkg, d.fset = cp.Package(), cp.FileSet()
 		d.file = fileContaining(cp.Files(), obj.Pos())
 	default:
 		d.pkg = obj.Pkg()
-		ws := s.workspace()
-		if ws == nil {
-			break
-		}
-		if pkg, ok := ws.snap.Packages[d.pkg.Path()]; ok && pkg.Root {
-			break
-		}
 		// The dependency's own source, whose documentation this is, also
 		// names what the export data leaves out.
-		dep, err := ws.depProvider.Package(ctx, d.pkg.Path())
-		if err != nil {
-			s.logger.Printf("server: doc links of %s: %v", d.pkg.Path(), err)
-			break
+		if dep := s.dependency(ctx, d.pkg.Path()); dep != nil {
+			d.pkg = dep.Types()
 		}
-		d.pkg, d.fset = dep.Types(), ws.depProvider.FileSet()
-		if path, err := objectpath.For(depcheck.OriginObject(obj)); err == nil {
-			if target, err := objectpath.Object(d.pkg, path); err == nil {
-				d.file = fileContaining(dep.Files(), target.Pos())
-			}
+		if decl, ok := find(obj); ok {
+			d.fset, d.file = decl.Fset, decl.File
 		}
 	}
-	return d
+}
+
+func (s *Server) workspacePackage(pkgPath string) bool {
+	ws := s.workspace()
+	if ws == nil {
+		return false
+	}
+	pkg, ok := ws.snap.Packages[pkgPath]
+	return ok && pkg.Root
+}
+
+// dependency returns the package at pkgPath checked from source, nil if it
+// is a workspace package or cannot be checked.
+func (s *Server) dependency(ctx context.Context, pkgPath string) *depcheck.CheckedPackage {
+	ws := s.workspace()
+	if ws == nil {
+		return nil
+	}
+	if s.workspacePackage(pkgPath) {
+		return nil
+	}
+	dep, err := ws.depProvider.Package(ctx, pkgPath)
+	if err != nil {
+		s.logger.Printf("server: doc links of %s: %v", pkgPath, err)
+		return nil
+	}
+	return dep
 }
 
 func fileContaining(files []*ast.File, pos token.Pos) *ast.File {

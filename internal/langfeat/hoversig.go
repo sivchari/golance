@@ -5,16 +5,13 @@ import (
 	"go/ast"
 	"go/constant"
 	"go/format"
-	"go/printer"
-	"go/token"
 	"go/types"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/sivchari/golance/internal/check"
+	"golang.org/x/tools/go/ast/astutil"
 )
 
 // fileQualifier returns a qualifier spelling each package as file does: by
@@ -55,32 +52,48 @@ func fileQualifier(info *types.Info, pkg *types.Package, file *ast.File) types.Q
 	}
 }
 
-// hoverSignature returns the declaration shown for obj.
-func hoverSignature(cp *check.CheckedPackage, obj types.Object, q types.Qualifier) string {
+// instantiationWidth is the longest instantiated signature that keeps the
+// generic one on its line.
+const instantiationWidth = 60
+
+// signature returns the declaration shown for obj, and its form on one line
+// if that differs.
+func (h *hoverer) signature(id *ast.Ident, obj types.Object, decl Declaration, declared bool) (full, brief string) {
 	switch o := obj.(type) {
 	case *types.Const:
-		return constSignature(cp, o, q)
-	case *types.Func:
-		return funcSignature(o, q)
-	case *types.TypeName:
-		return typeSignature(cp, o, q)
-	case *types.PkgName:
-		name := path.Base(o.Imported().Path())
-		if n := o.Imported().Name(); n != "" {
-			name = n
+		full = constSignature(o, h.q)
+		if declared {
+			full = withConstExpr(full, constExpr(decl))
 		}
-		return "package " + name
+		return full, ""
+	case *types.Func:
+		generic := funcSignature(o, h.q)
+		inst, ok := h.cp.Info().Instances[id]
+		sig, isSig := inst.Type.(*types.Signature)
+		if !ok || !isSig || o.Signature().TypeParams().Len() == 0 {
+			return generic, ""
+		}
+		var b bytes.Buffer
+		b.WriteString("func ")
+		if name := h.q(o.Pkg()); name != "" {
+			b.WriteString(name + ".")
+		}
+		b.WriteString(o.Name())
+		types.WriteSignature(&b, sig, h.q)
+		sep := " // "
+		if b.Len() > instantiationWidth {
+			sep = "\n// "
+		}
+		return b.String() + sep + types.TypeString(o.Type(), h.q), types.ObjectString(o, h.q)
+	case *types.TypeName:
+		return h.typeSignature(o, decl, declared)
 	}
-	return types.ObjectString(obj, q)
+	return types.ObjectString(obj, h.q), ""
 }
 
-// constSignature adds a constant's value, and the expression it is declared
-// with where that says more.
-func constSignature(cp *check.CheckedPackage, c *types.Const, q types.Qualifier) string {
+// constSignature adds a constant's value.
+func constSignature(c *types.Const, q types.Qualifier) string {
 	sig := types.ObjectString(c, q)
-	if c.Pkg() == nil {
-		return sig
-	}
 	value := c.Val().String()
 	if c.Val().Kind() == constant.Int {
 		value = c.Val().ExactString()
@@ -89,7 +102,7 @@ func constSignature(cp *check.CheckedPackage, c *types.Const, q types.Qualifier)
 	if d, ok := durationValue(c); ok {
 		sig += " // " + d
 	}
-	return withConstExpr(sig, constExpr(cp, c))
+	return sig
 }
 
 // durationValue spells a time.Duration constant in units.
@@ -107,7 +120,7 @@ func durationValue(c *types.Const) (string, bool) {
 // value in the comment. It leaves sig as it is when expr adds nothing.
 func withConstExpr(sig, expr string) string {
 	head, value, ok := strings.Cut(sig, " = ")
-	if !ok || expr == "" || strings.HasPrefix(value, `"`) || strings.Contains(expr, "iota") {
+	if !ok || expr == "" || strings.HasPrefix(value, `"`) {
 		return sig
 	}
 	value, note, noted := strings.Cut(value, " // ")
@@ -120,62 +133,40 @@ func withConstExpr(sig, expr string) string {
 	return head + " = " + expr + " // " + note
 }
 
-// DeclSignature completes signature, built from types alone, with what the
-// declaration named at line and col of file says and types do not carry: a
-// type as written, a constant's expression, a struct field's tag.
-func DeclSignature(signature string, fset *token.FileSet, file *ast.File, line, col int) string {
-	named := func(id *ast.Ident) bool {
-		p := fset.Position(id.Pos())
-		return p.Line == line && p.Column == col
-	}
-	out, found := signature, false
-	ast.Inspect(file, func(n ast.Node) bool {
-		switch d := n.(type) {
-		case *ast.TypeSpec:
-			if named(d.Name) && strings.HasPrefix(signature, "type ") {
-				if src := TypeSpecSource(fset, file, d); src != "" {
-					out, found = src, true
-				}
-			}
-		case *ast.ValueSpec:
-			if i := slices.IndexFunc(d.Names, named); i >= 0 && i < len(d.Values) && strings.HasPrefix(signature, "const ") {
-				out, found = withConstExpr(signature, types.ExprString(d.Values[i])), true
-			}
-		case *ast.Field:
-			if slices.ContainsFunc(d.Names, named) && d.Tag != nil && strings.HasPrefix(signature, "field ") {
-				out, found = signature+" "+d.Tag.Value, true
-			}
-		}
-		return !found
-	})
-	return out
+// declaringPath returns the nodes from the identifier decl declares to its
+// file.
+func declaringPath(decl Declaration) []ast.Node {
+	path, _ := astutil.PathEnclosingInterval(decl.File, decl.Pos, decl.Pos)
+	return path
 }
 
-// constExpr returns the source of the expression c is declared with, ""
-// if cp does not declare c or the declaration leaves it implicit.
-func constExpr(cp *check.CheckedPackage, c *types.Const) string {
-	for id, obj := range cp.Info().Defs {
-		if obj != types.Object(c) {
-			continue
-		}
-		for _, file := range cp.Files() {
-			if id.Pos() < file.FileStart || id.Pos() > file.FileEnd {
-				continue
+// constExpr returns the source of the expression decl's constant is declared
+// with, "" if the declaration leaves it implicit.
+func constExpr(decl Declaration) string {
+	for _, n := range declaringPath(decl) {
+		if spec, ok := n.(*ast.ValueSpec); ok {
+			i := slices.IndexFunc(spec.Names, func(id *ast.Ident) bool { return id.Pos() == decl.Pos })
+			if i >= 0 && i < len(spec.Values) {
+				var b bytes.Buffer
+				if err := format.Node(&b, decl.Fset, spec.Values[i]); err != nil {
+					return ""
+				}
+				return b.String()
 			}
-			var expr string
-			ast.Inspect(file, func(n ast.Node) bool {
-				spec, ok := n.(*ast.ValueSpec)
-				if !ok {
-					return true
-				}
-				for i, name := range spec.Names {
-					if name == id && i < len(spec.Values) {
-						expr = types.ExprString(spec.Values[i])
-					}
-				}
-				return true
-			})
-			return expr
+			return ""
+		}
+	}
+	return ""
+}
+
+// fieldTag returns the tag decl's field is declared with, as written.
+func fieldTag(decl Declaration) string {
+	for _, n := range declaringPath(decl) {
+		if field, ok := n.(*ast.Field); ok {
+			if field.Tag == nil {
+				return ""
+			}
+			return field.Tag.Value
 		}
 	}
 	return ""
@@ -185,7 +176,7 @@ func constExpr(cp *check.CheckedPackage, c *types.Const) string {
 func funcSignature(fn *types.Func, q types.Qualifier) string {
 	sig := fn.Signature()
 	recv := sig.Recv()
-	if recv == nil || fn.Pkg() == nil {
+	if recv == nil {
 		return types.ObjectString(fn, q)
 	}
 	var b bytes.Buffer
@@ -193,79 +184,90 @@ func funcSignature(fn *types.Func, q types.Qualifier) string {
 	if name := recv.Name(); name != "" && name != "_" {
 		b.WriteString(name + " ")
 	}
-	types.WriteType(&b, recv.Type(), q)
-	if types.IsInterface(recv.Type()) {
+	if _, literal := types.Unalias(recv.Type()).(*types.Interface); literal {
 		// An unnamed interface's type is the whole literal.
-		if _, named := types.Unalias(recv.Type()).(*types.Named); !named {
-			return types.ObjectString(fn, q)
-		}
+		b.WriteString("interface")
+	} else {
+		types.WriteType(&b, recv.Type(), q)
 	}
 	b.WriteString(") " + fn.Name())
 	types.WriteSignature(&b, sig, q)
 	return b.String()
 }
 
-// typeSignature spells a type's declaration, one field or method per line.
-func typeSignature(cp *check.CheckedPackage, t *types.TypeName, q types.Qualifier) string {
-	if t.Pkg() == nil || t.IsAlias() {
-		return types.ObjectString(t, q)
+// typeSignature spells a type's declaration, one field or method per line,
+// and for an alias of a named type that type's too.
+func (h *hoverer) typeSignature(t *types.TypeName, decl Declaration, declared bool) (full, brief string) {
+	if _, param := types.Unalias(t.Type()).(*types.TypeParam); param && !t.IsAlias() {
+		return types.ObjectString(t, h.q), ""
+	}
+	if declared {
+		full = typeSource(decl)
+	}
+	if t.IsAlias() {
+		if full == "" {
+			full = types.ObjectString(t, h.q)
+		}
+		brief = types.ObjectString(t, h.q)
+		if named, ok := types.Unalias(t.Type()).(*types.Named); ok && named.Obj().Pkg() != nil {
+			if target := h.namedSource(named.Origin()); target != "" {
+				full += "\n\n" + target
+			}
+		}
+		return full, brief
 	}
 	named, ok := t.Type().(*types.Named)
 	if !ok {
-		return types.ObjectString(t, q)
+		return types.ObjectString(t, h.q), ""
 	}
-	if src := typeSource(cp, t); src != "" {
-		return src
+	if full == "" {
+		full = h.writtenFromTypes(named)
 	}
+	return full, "type " + t.Name() + " " + types.TypeString(named.Underlying(), h.q)
+}
+
+// namedSource returns the declaration of named, a type an alias stands for.
+func (h *hoverer) namedSource(named *types.Named) string {
+	if decl, ok := h.declaration(named.Obj()); ok {
+		if src := typeSource(decl); src != "" {
+			return src
+		}
+	}
+	return h.writtenFromTypes(named)
+}
+
+// writtenFromTypes spells named's declaration from types alone, for when its
+// source cannot be read.
+func (h *hoverer) writtenFromTypes(named *types.Named) string {
 	var b bytes.Buffer
-	b.WriteString("type " + t.Name())
-	writeTypeParams(&b, named, q)
+	b.WriteString("type " + named.Obj().Name())
+	writeTypeParams(&b, named, h.q)
 	b.WriteByte(' ')
-	writeUnderlying(&b, named.Underlying(), q)
+	writeUnderlying(&b, named.Underlying(), h.q)
 	if formatted, err := format.Source(b.Bytes()); err == nil {
 		return string(formatted)
 	}
 	return b.String()
 }
 
-// typeSource returns t's declaration as written, if cp's files declare it.
-func typeSource(cp *check.CheckedPackage, t *types.TypeName) string {
-	if t.Pkg() != cp.Package() {
-		return ""
-	}
-	for _, file := range cp.Files() {
-		if t.Pos() < file.FileStart || t.Pos() > file.FileEnd {
+// typeSource returns the declaration of decl's type as written, without the
+// doc comment above it and the comments that document no field or method.
+func typeSource(decl Declaration) string {
+	for _, n := range declaringPath(decl) {
+		spec, ok := n.(*ast.TypeSpec)
+		if !ok || spec.Name.Pos() != decl.Pos {
 			continue
 		}
-		var src string
-		ast.Inspect(file, func(n ast.Node) bool {
-			if spec, ok := n.(*ast.TypeSpec); ok && spec.Name.Pos() == t.Pos() {
-				src = TypeSpecSource(cp.FileSet(), file, spec)
-			}
-			return src == ""
-		})
-		return src
+		bare := *spec
+		bare.Doc, bare.Comment = nil, nil
+		var b bytes.Buffer
+		b.WriteString("type ")
+		if err := format.Node(&b, decl.Fset, &bare); err != nil {
+			return ""
+		}
+		return b.String()
 	}
 	return ""
-}
-
-// TypeSpecSource prints spec, a declaration in file, with the comments on
-// its fields and methods but not its own doc comment.
-func TypeSpecSource(fset *token.FileSet, file *ast.File, spec *ast.TypeSpec) string {
-	bare := *spec
-	bare.Doc, bare.Comment = nil, nil
-	var within []*ast.CommentGroup
-	for _, c := range file.Comments {
-		if c.Pos() > spec.Type.Pos() && c.End() <= spec.End() {
-			within = append(within, c)
-		}
-	}
-	var b bytes.Buffer
-	b.WriteString("type ")
-	if err := format.Node(&b, fset, &printer.CommentedNode{Node: &bare, Comments: within}); err != nil {
-		return ""
-	}
-	return b.String()
 }
 
 func writeTypeParams(b *bytes.Buffer, named *types.Named, q types.Qualifier) {
@@ -330,28 +332,4 @@ func quoteTag(tag string) string {
 		return strconv.Quote(tag)
 	}
 	return "`" + tag + "`"
-}
-
-// methodList returns the declarations of the methods a value of the named
-// type obj has, one per line.
-func methodList(obj types.Object, q types.Qualifier) string {
-	t, ok := obj.(*types.TypeName)
-	if !ok || t.IsAlias() || t.Pkg() == nil || types.IsInterface(t.Type()) {
-		return ""
-	}
-	if _, ok := t.Type().(*types.Named); !ok {
-		return ""
-	}
-	var lines []string
-	for sel := range types.NewMethodSet(types.NewPointer(t.Type())).Methods() {
-		fn, ok := sel.Obj().(*types.Func)
-		if !ok {
-			continue
-		}
-		if !fn.Exported() && fn.Pkg() != t.Pkg() {
-			continue
-		}
-		lines = append(lines, funcSignature(fn, q))
-	}
-	return strings.Join(lines, "\n")
 }

@@ -2,9 +2,11 @@ package langfeat
 
 import (
 	"go/ast"
+	"go/build"
 	"go/token"
 	"go/types"
 	"slices"
+	"strconv"
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
@@ -12,94 +14,126 @@ import (
 	"golang.org/x/tools/go/types/objectpath"
 )
 
-// HoverInfo is the result of a Hover query: a symbol's type signature, its
-// doc comment (if available), and the source range of the identifier the
-// query resolved. Doc is already the answer for an object declared in cp's
-// own package; for one declared in a DIFFERENT package, Doc is "" and
-// PkgPath/ObjPath identify it instead — the same split
-// CompletionDocInfo/TypeDefInfo already use — for the server layer to
-// resolve through the workspace facts index (a root package) or
-// internal/depcheck (a standard library/module dependency), mirroring
-// handlers_nav.go's completionDoc.
+// HoverInfo is the result of a Hover query: the parts a hover is written
+// from, and the source range of what the query resolved.
 type HoverInfo struct {
+	// Signature is the declaration shown for the object.
 	Signature string
-	Doc       string
-	// Methods lists, for a named type, the declarations of its methods.
+	// Note follows the signature's first line as a comment: the layout of a
+	// declared type or field, or the embedded fields a selection goes through.
+	Note string
+	// Brief is the signature on one line, where Signature is longer.
+	Brief string
+	// Doc is the doc comment. For an object of another package it needs that
+	// package's source: see Declared.
+	Doc string
+	// Embedded lists, for a struct type, the fields it has through embedding.
+	Embedded string
+	// Methods lists, for a type, the declarations of its methods.
 	Methods string
 	Range   Range
 
+	// PkgPath and ObjPath identify an object of another package.
 	PkgPath string
 	ObjPath string
+	// Declared reports that Doc answers for that object, its declaring
+	// source having been read (see WithDeclarations).
+	Declared bool
 
-	// Object is what the identifier resolves to.
+	// Object is what the identifier resolves to; nil for the name in a
+	// package clause.
 	Object types.Object
+	// Link names the documentation page of what is hovered.
+	Link Link
+	// PackageClause reports that the hovered name is that of a package clause.
+	PackageClause bool
 }
 
-// Hover resolves the identifier at offset (a byte offset from the start of
-// file) to its type signature and doc comment. It returns (nil, nil) if
-// offset does not land on a resolvable identifier.
-func Hover(cp *check.CheckedPackage, file string, offset int) (*HoverInfo, error) {
+// IsPackage reports that the hover describes a package.
+func (i *HoverInfo) IsPackage() bool {
+	_, name := i.Object.(*types.PkgName)
+	return name || i.PackageClause
+}
+
+// Declaration is where the source declares an object.
+type Declaration struct {
+	Fset *token.FileSet
+	File *ast.File
+	Pos  token.Pos // of the declaring identifier
+}
+
+// HoverOption configures a Hover or SignatureHelp query.
+type HoverOption func(*hoverer)
+
+// WithDeclarations supplies the source declaring an object of another
+// package, from which its doc comment and its declaration as written come.
+func WithDeclarations(find func(obj types.Object) (Declaration, bool)) HoverOption {
+	return func(h *hoverer) { h.find = find }
+}
+
+// hoverer answers one query against a file of a checked package.
+type hoverer struct {
+	cp    *check.CheckedPackage
+	file  *ast.File
+	q     types.Qualifier
+	sizes types.Sizes
+	find  func(obj types.Object) (Declaration, bool)
+}
+
+func newHoverer(cp *check.CheckedPackage, file *ast.File, opts []HoverOption) *hoverer {
+	h := &hoverer{
+		cp: cp, file: file,
+		q:     fileQualifier(cp.Info(), cp.Package(), file),
+		sizes: types.SizesFor("gc", build.Default.GOARCH),
+	}
+	for _, opt := range opts {
+		opt(h)
+	}
+	return h
+}
+
+// Hover resolves the identifier or import path at offset (a byte offset from
+// the start of file) to what a hover says about it. It returns (nil, nil) if
+// offset does not land on either.
+func Hover(cp *check.CheckedPackage, file string, offset int, opts ...HoverOption) (*HoverInfo, error) {
 	astFile, pos, tf, err := locate(cp, file, offset)
 	if err != nil {
 		return nil, err
 	}
 	path, _ := astutil.PathEnclosingInterval(astFile, pos, pos)
+	h := newHoverer(cp, astFile, opts)
+
+	info, node := h.resolve(path)
+	if info == nil {
+		return nil, nil
+	}
+	info.Range = rangeOf(tf, node.Pos(), node.End())
+	return info, nil
+}
+
+// resolve describes what path, the nodes around a position, is on, and
+// returns the node that names it.
+func (h *hoverer) resolve(path []ast.Node) (*HoverInfo, ast.Node) {
+	if spec := enclosingImport(path); spec != nil {
+		if spec.Name != nil && path[0] == spec.Name {
+			return h.importSpec(spec), spec.Name
+		}
+		return h.importSpec(spec), spec.Path
+	}
 	id := identAt(path)
 	if id == nil {
 		return nil, nil
 	}
-	obj := cp.Info().ObjectOf(id)
-	if obj == nil {
-		return nil, nil
+	if id == h.file.Name {
+		return h.packageClause(), id
 	}
-	q := fileQualifier(cp.Info(), cp.Package(), astFile)
-	info := &HoverInfo{
-		Signature: hoverSignature(cp, obj, q),
-		Methods:   methodList(obj, q),
-		Range:     rangeOf(tf, id.Pos(), id.End()),
-		Object:    obj,
+	if obj := h.cp.Info().ObjectOf(id); obj != nil {
+		return h.object(id, path, obj), id
 	}
-	switch {
-	case obj.Pkg() == cp.Package():
-		info.Doc = docForObject(cp, obj)
-	case obj.Pkg() == nil:
-		hoverBuiltin(obj, info)
-	default:
-		// depcheck.OriginObject normalizes a field/method reached through an
-		// instantiated generic type (e.g. connect.Request[T].Msg) to its
-		// origin declaration -- see its doc for why objectpath.For cannot
-		// encode a path for the synthetic, as-instantiated object directly.
-		if objPath, err := objectpath.For(depcheck.OriginObject(obj)); err == nil {
-			info.PkgPath, info.ObjPath = obj.Pkg().Path(), string(objPath)
-		}
+	if assert := typeSwitchVar(id, path); assert != nil {
+		return h.typeSwitchSymbol(id, path, assert), id
 	}
-	return info, nil
-}
-
-// hoverBuiltin fills in info.Signature/Doc for obj, a universe
-// (predeclared) object or the error interface's Error method
-// (obj.Pkg() == nil) — mirrors gopls's own hoverBuiltin (gopls@v0.23.0's
-// internal/golang/hover.go): the Error method keeps info's
-// already-computed types.ObjectString signature and gets no doc (gopls's
-// own simplification for that one case — see its TODO — mirrored here
-// rather than improved on, for parity); every other builtin gets its
-// builtin.go declaration (rendered with its doc comment stripped out) as
-// Signature, and that doc comment as Doc. info.Signature is left as its
-// already-computed types.ObjectString fallback if GOROOT/builtin.go cannot
-// be resolved or parsed (a missing or corrupt toolchain install).
-func hoverBuiltin(obj types.Object, info *HoverInfo) {
-	if obj.Name() == "Error" {
-		return
-	}
-	id, file, fset, ok := resolveBuiltinIdent(obj)
-	if !ok {
-		return
-	}
-	signature, doc := builtinDeclText(fset, file, id)
-	if signature != "" {
-		info.Signature = signature
-	}
-	info.Doc = doc
+	return nil, nil
 }
 
 // identAt returns the innermost *ast.Ident in path, or nil if path's
@@ -112,74 +146,146 @@ func identAt(path []ast.Node) *ast.Ident {
 	return id
 }
 
-// docForObject returns obj's doc comment, if obj is declared within cp's
-// own package (so its declaration is among cp.Files()). Objects from
-// imported packages have no doc: only export data, not source, is
-// available for them.
-func docForObject(cp *check.CheckedPackage, obj types.Object) string {
-	if obj.Pkg() != cp.Package() {
-		return ""
+// enclosingImport returns the import spec path is inside, if any.
+func enclosingImport(path []ast.Node) *ast.ImportSpec {
+	for _, n := range path[:min(len(path), 2)] {
+		if spec, ok := n.(*ast.ImportSpec); ok {
+			return spec
+		}
 	}
-	pos := obj.Pos()
-	tf := cp.FileSet().File(pos)
-	if tf == nil {
-		return ""
+	return nil
+}
+
+// importSpec describes the package spec imports. A hover on the import
+// itself links nowhere.
+func (h *hoverer) importSpec(spec *ast.ImportSpec) *HoverInfo {
+	var obj types.Object
+	if spec.Name != nil {
+		obj = h.cp.Info().Defs[spec.Name]
+	} else {
+		obj = h.cp.Info().Implicits[spec]
 	}
-	var declFile *ast.File
-	for _, f := range cp.Files() {
-		if cp.FileSet().File(f.Pos()) == tf {
-			declFile = f
+	if name, ok := obj.(*types.PkgName); ok {
+		return &HoverInfo{Signature: "package " + name.Imported().Name(), Object: name}
+	}
+	// A dot or blank import declares no name to look the package up by.
+	p, err := strconv.Unquote(spec.Path.Value)
+	if err != nil {
+		return nil
+	}
+	for _, dep := range h.cp.Package().Imports() {
+		if dep.Path() == p {
+			return &HoverInfo{Signature: "package " + dep.Name(), Object: types.NewPkgName(spec.Pos(), h.cp.Package(), dep.Name(), dep)}
+		}
+	}
+	return nil
+}
+
+func (h *hoverer) packageClause() *HoverInfo {
+	info := &HoverInfo{Signature: "package " + h.cp.Package().Name(), PackageClause: true}
+	for _, f := range h.cp.Files() {
+		if f.Doc != nil {
+			info.Doc = f.Doc.Text()
 			break
 		}
 	}
-	if declFile == nil {
-		return ""
-	}
-	path, _ := astutil.PathEnclosingInterval(declFile, pos, pos)
-	return declDoc(path, pos)
+	return info
 }
 
-// declDoc returns the doc comment of the declaration, along path, of the
-// name at pos. A name declared without one, a local variable say, has none,
-// whatever the declarations around it say about themselves.
-func declDoc(path []ast.Node, pos token.Pos) string {
-	for i, n := range path {
-		switch d := n.(type) {
-		case *ast.FuncDecl:
-			if d.Name.Pos() == pos {
-				return d.Doc.Text()
-			}
-			return ""
-		case *ast.TypeSpec:
-			if d.Name.Pos() == pos {
-				return specDoc(d.Doc, path[i+1:])
-			}
-		case *ast.ValueSpec:
-			if slices.ContainsFunc(d.Names, func(id *ast.Ident) bool { return id.Pos() == pos }) {
-				return specDoc(d.Doc, path[i+1:])
-			}
-		case *ast.Field:
-			if slices.ContainsFunc(d.Names, func(id *ast.Ident) bool { return id.Pos() == pos }) || len(d.Names) == 0 {
-				if d.Doc != nil {
-					return d.Doc.Text()
-				}
-				return d.Comment.Text()
-			}
-		}
+// typeSwitchVar returns the variable a type switch guard declares at id,
+// which the type checker records in no object of its own.
+func typeSwitchVar(id *ast.Ident, path []ast.Node) *ast.TypeAssertExpr {
+	if len(path) < 3 {
+		return nil
 	}
-	return ""
+	assign, ok := path[1].(*ast.AssignStmt)
+	if !ok || len(assign.Lhs) != 1 || assign.Lhs[0] != id || len(assign.Rhs) != 1 {
+		return nil
+	}
+	if _, ok := path[2].(*ast.TypeSwitchStmt); !ok {
+		return nil
+	}
+	assert, _ := assign.Rhs[0].(*ast.TypeAssertExpr)
+	return assert
 }
 
-// specDoc returns a spec's own doc, or else that of the declaration around
-// it, the first of outer.
-func specDoc(own *ast.CommentGroup, outer []ast.Node) string {
-	if own != nil {
-		return own.Text()
+func (h *hoverer) typeSwitchSymbol(id *ast.Ident, path []ast.Node, assert *ast.TypeAssertExpr) *HoverInfo {
+	typ := h.cp.Info().TypeOf(assert.X)
+	if typ == nil {
+		return nil
 	}
-	if len(outer) > 0 {
-		if decl, ok := outer[0].(*ast.GenDecl); ok {
-			return decl.Doc.Text()
+	v := types.NewVar(id.Pos(), h.cp.Package(), id.Name, typ)
+	return &HoverInfo{
+		Signature: types.ObjectString(v, h.q),
+		Doc:       declarationDoc(h.cp.FileSet(), h.file, path, id.Pos()),
+		Object:    v,
+	}
+}
+
+// object describes obj, which the identifier id, at the start of path,
+// declares or refers to.
+func (h *hoverer) object(id *ast.Ident, path []ast.Node, obj types.Object) *HoverInfo {
+	info := &HoverInfo{Object: obj, Link: h.link(id, path, obj)}
+	if name, ok := obj.(*types.PkgName); ok {
+		info.Signature = "package " + name.Imported().Name()
+		return info
+	}
+	if obj.Pkg() == nil || obj.Pkg() == types.Unsafe {
+		info.Signature = types.ObjectString(obj, h.q)
+		hoverBuiltin(obj, info)
+		return info
+	}
+
+	decl, declared := h.declaration(obj)
+	info.Signature, info.Brief = h.signature(id, obj, decl, declared)
+	if through := h.throughNote(id, path); through != "" {
+		info.Signature += " // " + through
+		if info.Brief != "" {
+			info.Brief += " // " + through
 		}
 	}
-	return ""
+	// A field's tag follows what is said about the field.
+	if v, ok := obj.(*types.Var); ok && v.IsField() && declared {
+		if tag := fieldTag(decl); tag != "" {
+			info.Signature += " " + tag
+		}
+	}
+	if t, ok := obj.(*types.TypeName); ok {
+		info.Methods = h.methods(t)
+		info.Embedded = h.embedded(t)
+	}
+	info.Note = h.layoutNote(id, path, obj)
+	if declared {
+		p, _ := astutil.PathEnclosingInterval(decl.File, decl.Pos, decl.Pos)
+		info.Doc = declarationDoc(decl.Fset, decl.File, p, decl.Pos)
+	}
+	if obj.Pkg() != h.cp.Package() {
+		// OriginObject normalizes a field or method reached through an
+		// instantiated generic type to its declaration, which alone has an
+		// objectpath.
+		if objPath, err := objectpath.For(depcheck.OriginObject(obj)); err == nil {
+			info.PkgPath, info.ObjPath = obj.Pkg().Path(), string(objPath)
+			info.Declared = declared
+		}
+	}
+	return info
+}
+
+// declaration returns the source declaring obj.
+func (h *hoverer) declaration(obj types.Object) (Declaration, bool) {
+	switch obj.Pkg() {
+	case nil, types.Unsafe:
+		return Declaration{}, false
+	case h.cp.Package():
+		pos := obj.Pos()
+		i := slices.IndexFunc(h.cp.Files(), func(f *ast.File) bool { return pos >= f.FileStart && pos <= f.FileEnd })
+		if i < 0 {
+			return Declaration{}, false
+		}
+		return Declaration{Fset: h.cp.FileSet(), File: h.cp.Files()[i], Pos: pos}, true
+	}
+	if h.find == nil {
+		return Declaration{}, false
+	}
+	return h.find(depcheck.OriginObject(obj))
 }

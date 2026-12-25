@@ -64,6 +64,8 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, fmt.Errorf("server: initialize: unmarshal params: %w", err)
 	}
+	format := clientContentFormat(&p)
+	s.contentFormat.Store(&format)
 	s.setHintsEnabled(parseHintsSettings(p.InitializationOptions))
 	s.setCodeLensesEnabled(parseCodeLensSettings(p.InitializationOptions))
 	s.watchDynamicReg.Store(clientSupportsWatchedFilesRegistration(&p))
@@ -197,6 +199,17 @@ func (s *Server) installWarmIndex(idx *indexState) {
 // transitions the server's lifecycle state; there is nothing else to do.
 func (s *Server) handleShutdown(context.Context, json.RawMessage) (any, error) {
 	return nil, nil
+}
+
+// clientContentFormat returns the format the client asks for hovers in, and
+// as gopls has it for completion and signature documentation too: the first
+// it lists for hover, "" if it lists none.
+func clientContentFormat(p *protocol.InitializeParams) protocol.MarkupKind {
+	td := p.Capabilities.TextDocument
+	if td == nil || td.Hover == nil || len(td.Hover.ContentFormat) == 0 {
+		return ""
+	}
+	return td.Hover.ContentFormat[0]
 }
 
 // clientSupportsWatchedFilesRegistration reports whether p's client
