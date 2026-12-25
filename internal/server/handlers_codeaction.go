@@ -16,17 +16,32 @@ import (
 	"github.com/sivchari/golance/internal/xref"
 )
 
-// registerCodeActionHandlers registers textDocument/codeAction on s.rpc.
+// registerCodeActionHandlers registers textDocument/codeAction and
+// codeAction/resolve on s.rpc.
 func (s *Server) registerCodeActionHandlers() {
 	s.rpc.Handle(protocol.MethodTextDocumentCodeAction, rpc.Interactive, s.handleCodeAction)
+	s.rpc.Handle(protocol.MethodCodeActionResolve, rpc.Interactive, s.handleCodeActionResolve)
+}
+
+// codeActionKinds lists every kind of action textDocument/codeAction offers.
+func codeActionKinds() []protocol.CodeActionKind {
+	kinds := []protocol.CodeActionKind{protocol.CodeActionKindQuickFix, protocol.CodeActionKindSourceOrganizeImports}
+	for _, k := range langfeat.RefactorKinds {
+		if kind := protocol.CodeActionKind(k); kind != protocol.CodeActionKindQuickFix {
+			kinds = append(kinds, kind)
+		}
+	}
+	return kinds
 }
 
 // handleCodeAction answers textDocument/codeAction: the
 // source.organizeImports action (offered whenever it would change the
-// file) plus one quickfix per fixable diagnostic in
-// params.Context.Diagnostics. Both kinds are filtered against
-// params.Context.Only when the client sets it.
-func (s *Server) handleCodeAction(_ context.Context, params json.RawMessage) (any, error) {
+// file), quickfixes for the diagnostics in params.Context.Diagnostics and
+// the refactorings at params.Range. All are filtered against
+// params.Context.Only; a request the editor made on its own that names no
+// kind gets quickfixes only, so that moving the cursor stays cheap and
+// quiet.
+func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (any, error) {
 	var p protocol.CodeActionParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
@@ -37,8 +52,16 @@ func (s *Server) handleCodeAction(_ context.Context, params json.RawMessage) (an
 		return nil, err
 	}
 
+	only := p.Context.Only
+	if len(only) == 0 && p.Context.TriggerKind == protocol.CodeActionTriggerKindAutomatic {
+		only = []protocol.CodeActionKind{protocol.CodeActionKindQuickFix}
+	}
+
 	var out []protocol.CodeAction
-	if kindRequested(p.Context.Only, protocol.CodeActionKindSourceOrganizeImports) {
+	// A request naming no kind lists whatever applies, so organizing is
+	// only worth computing when the imports could change; one asking for it,
+	// as on save, gets it computed regardless.
+	if kindRequested(only, protocol.CodeActionKindSourceOrganizeImports) && (len(only) > 0 || s.importsNeedOrganizing(ctx, path)) {
 		a, ok, err := langfeat.OrganizeImportsAction(path, text)
 		if err != nil {
 			s.logger.Printf("server: organize imports code action for %s: %v", path, err)
@@ -46,10 +69,10 @@ func (s *Server) handleCodeAction(_ context.Context, params json.RawMessage) (an
 			out = append(out, s.toProtocolCodeAction(path, text, nil, a))
 		}
 	}
-	if kindRequested(p.Context.Only, protocol.CodeActionKindQuickFix) {
+	if kindRequested(only, protocol.CodeActionKindQuickFix) {
 		out = append(out, s.quickFixActions(path, text, p.Context.Diagnostics)...)
 	}
-	return out, nil
+	return append(out, s.refactorActions(ctx, &p, only)...), nil
 }
 
 // kindRequested reports whether kind satisfies only: either only is empty
@@ -167,10 +190,8 @@ func (s *Server) addImportFixes(path string, text []byte, offset int, name strin
 // than pkgPath that exports a package-level symbol named exactly name,
 // resolved via resolver's name index.
 func importCandidates(resolver *xref.Resolver, ws *workspace, pkgPath, name string) ([]langfeat.ImportCandidate, error) {
-	// handleCodeAction ignores its own ctx (see its _ context.Context
-	// parameter) since this quickfix-only lookup is a single bounded-size
-	// name index scan, not one of the cancellation-sensitive query paths
-	// finding 11 targets.
+	// Not the request's ctx: this is a single bounded-size name index scan,
+	// not one of the cancellation-sensitive query paths.
 	matches, err := resolver.WorkspaceSymbol(context.Background(), name)
 	if err != nil {
 		return nil, err

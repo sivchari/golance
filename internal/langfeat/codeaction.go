@@ -221,7 +221,8 @@ func lineSpan(tf *token.File, startLine, endLine int) (start, end int) {
 // name this is — also turns its ":=" into "=" so the statement stays valid
 // once it declares nothing new. ok is false if offset does not resolve to
 // a var declaration this can fix; only plain "var" and ":=" declarations
-// are handled (e.g. a range clause's loop variable is not).
+// are handled (e.g. a range clause's loop variable is not), and only ones
+// never assigned to again, where blanking the declaration is enough.
 func UnusedVarFix(file string, text []byte, offset int) (CodeAction, bool, error) {
 	astFile, fset, err := parseSource(file, text)
 	if err != nil {
@@ -234,7 +235,10 @@ func UnusedVarFix(file string, text []byte, offset int) (CodeAction, bool, error
 	}
 	path, _ := astutil.PathEnclosingInterval(astFile, pos, pos)
 	id := identAt(path)
-	if id == nil || len(path) < 2 {
+	if id == nil || len(path) < 2 || mentionedElsewhere(astFile, id) {
+		return CodeAction{}, false, nil
+	}
+	if _, guard := typeSwitchGuard(path); guard {
 		return CodeAction{}, false, nil
 	}
 

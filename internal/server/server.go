@@ -237,6 +237,12 @@ type Server struct {
 	semanticTokensRefreshSupport atomic.Bool // client declared workspace.semanticTokens.refreshSupport at initialize (see refreshSemanticTokens)
 	codeLensRefreshSupport       atomic.Bool // client declared workspace.codeLens.refreshSupport at initialize (see refreshCodeLens)
 
+	actionClient atomic.Pointer[codeActionClient] // what the client takes back from a code action, set at initialize
+	// planRefactorings and loadPackage are where listing code actions spends
+	// its time. They are fields so that tests can see when that happens.
+	planRefactorings func(*langfeat.ActionQuery) ([]langfeat.Refactoring, error)
+	loadPackage      func(context.Context, *workspace, string) (*check.CheckedPackage, error)
+
 	// clientInitialized reports whether the client's "initialized"
 	// notification has been received (set by handleInitialized). The LSP
 	// spec forbids any server-initiated request before that point.
@@ -337,6 +343,9 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 		diagFiles: make(map[string]map[string]bool),
 		sessionID: newSessionID(),
 		wsReady:   make(chan struct{}),
+
+		planRefactorings: langfeat.Refactorings,
+		loadPackage:      enginePackage,
 	}
 	// depExportCAS is opened once, here, for this Server's entire lifetime
 	// (see its own doc): best-effort, since a failure here must not stop
