@@ -2,6 +2,7 @@ package check
 
 import (
 	"context"
+	"go/build"
 	"go/token"
 	"go/types"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sivchari/golance/internal/analysis"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/typecheck"
@@ -73,5 +75,36 @@ func TestEngine_Get_GoVersion(t *testing.T) {
 	}
 	if dirs := e.OutdatedGoVersions(); len(dirs) != 0 {
 		t.Errorf("OutdatedGoVersions = %q after the recheck, want none", dirs)
+	}
+}
+
+// TestEngine_Get_StandardLibraryGoVersion covers the standard library, whose
+// go.mod declares the toolchain's own version: checking it with that version
+// reports nothing.
+func TestEngine_Get_StandardLibraryGoVersion(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(filepath.Join(build.Default.GOROOT, "src", "unicode", "utf8"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := graph.Load(graph.Options{Dir: dir}, ".")
+	if err != nil {
+		t.Fatalf("graph.Load: %v", err)
+	}
+	var versions analysis.ModuleVersions
+	if v := versions.GoVersion(dir); v == "" || v == "go1.16" {
+		t.Fatalf("GoVersion(%s) = %q, want the version GOROOT/src/go.mod declares", dir, v)
+	}
+	reader := overlay.New()
+	e := New(NewGraphSource(snap, reader), reader, func(context.Context) types.ImporterFrom {
+		return typecheck.NewImporter(token.NewFileSet(), nil, nil, typecheck.NewCache())
+	}, Options{GoVersion: versions.GoVersion})
+	t.Cleanup(func() { e.Stop() })
+
+	cp, err := e.Get(context.Background(), filepath.Join(dir, "utf8.go"))
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if diags := Diagnostics(cp, reader); len(diags) != 0 {
+		t.Errorf("diagnostics = %+v, want none", diags)
 	}
 }
