@@ -434,7 +434,6 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 	s.watchFP = newWatchFingerprints()
 	s.wire()
 	s.analyzers = newAnalyzerScheduler(s)
-	s.closedRecheck.delay, s.closedRecheck.limit = closedRecheckDelay, closedRecheckLimit
 	s.newerGo = newGoVersionNotice()
 	return s
 }

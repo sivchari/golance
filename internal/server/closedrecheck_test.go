@@ -165,3 +165,13 @@ func TestClosedRecheck_SyntaxError(t *testing.T) {
 	w.edit(t, "lib/lib.go", 4, crRenamed)
 	w.waitShown(t, "use/use.go", "undefined: lib.Old")
 }
+
+// The session of a nested module is not built by New.
+func TestClosedRecheck_ZeroValue(t *testing.T) {
+	w := newIndexedWorkspace(t, crWorkspace())
+	w.s.closedRecheck.delay, w.s.closedRecheck.limit = 0, 0
+	w.s.revalidateIndex(context.Background(), w.root)
+	w.openUnsaved(t, "lib/lib.go", crLib)
+	w.edit(t, "lib/lib.go", 2, crRenamed)
+	w.waitShown(t, "use/use.go", "undefined: lib.Old")
+}

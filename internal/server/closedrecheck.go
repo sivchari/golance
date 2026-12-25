@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"path/filepath"
@@ -27,7 +28,9 @@ const (
 
 // closedRecheck checks the packages nothing is open in that an unsaved edit
 // affects, one at a time, from the editor's content. The next edit cancels it.
+// The zero value is ready to use.
 type closedRecheck struct {
+	// delay and limit override closedRecheckDelay and closedRecheckLimit.
 	delay time.Duration
 	limit int
 
@@ -68,7 +71,7 @@ func (s *Server) scheduleClosedRecheck() {
 	c.cancel = cancel
 	c.scheduled++
 	request := c.scheduled
-	c.timer = time.AfterFunc(c.delay, func() {
+	c.timer = time.AfterFunc(cmp.Or(c.delay, closedRecheckDelay), func() {
 		s.spawn(func(context.Context) { s.recheckClosed(ctx, request) })
 	})
 }
@@ -118,7 +121,7 @@ func (s *Server) recheckPass(ctx context.Context) (putOff bool) {
 	}
 	c := &s.closedRecheck
 	paths, sig := s.unsaved.changed()
-	targets := s.recheckTargets(ws, paths, c.limit)
+	targets := s.recheckTargets(ws, paths, cmp.Or(c.limit, closedRecheckLimit))
 	s.keepUnsavedReports(targets)
 	defer s.publishUnderIndex()
 
