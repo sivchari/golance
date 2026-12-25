@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // cacheVersion guards against loading a diskCache written by an older
@@ -62,7 +63,11 @@ import (
 // on that check alone; bumping the version anyway makes that one guaranteed
 // reload explicit rather than incidental, per this const's own "bump
 // whenever diskCache's shape changes" policy above.
-const cacheVersion = 6
+//
+// v7: Package gained TestGoFiles and IgnoredFiles, the go command's decision
+// on which files of a directory are part of its package; an older cache
+// would report every package as having no in-package tests.
+const cacheVersion = 7
 
 // diskCache is the on-disk JSON envelope for a persisted Snapshot. Patterns
 // and BuildFlags are folded into the cache key: LoadCache refuses to serve
@@ -83,6 +88,9 @@ type diskCache struct {
 	// existed unmarshals into, self-healing on that cache's next real Load).
 	BuildFlagsFP string              `json:"buildFlagsFP,omitempty"`
 	Packages     map[string]*Package `json:"packages"`
+	// LoadedAt is when the go command that produced Packages started (see
+	// Package.Excluded).
+	LoadedAt time.Time `json:"loadedAt"`
 	// ModuleFiles records, keyed by path RELATIVE to the saving worktree's
 	// own root (mirroring Packages' own relPath treatment — see
 	// cacheVersion's v4 note), which of moduleFiles(root) existed when this
@@ -134,7 +142,17 @@ type diskCache struct {
 // process, since the cause is almost always static for a process's whole
 // lifetime — a missing binary or broken PATH does not change between
 // calls) rather than being indistinguishable from the routine case.
+//
+// Git is asked once per root: starting it takes seconds on a loaded machine,
+// too long for the requests that need the answer, and an answer that changed
+// under a running server would change what its index's paths mean. A git that
+// could not be started is asked again.
 func RepoKey(root string) (key string, shared bool) {
+	if a, ok := repoKeys.Load(root); ok {
+		if a, ok := a.(repoKeyAnswer); ok {
+			return a.key, a.shared
+		}
+	}
 	cmd := exec.Command("git", "rev-parse", "--git-common-dir")
 	cmd.Dir = root
 	out, err := cmd.Output()
@@ -142,10 +160,29 @@ func RepoKey(root string) (key string, shared bool) {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) {
 			warnRepoKeyFailure(root, err)
+			return root, false
 		}
+	}
+	key, shared = commonDirKey(root, string(out), err == nil)
+	repoKeys.Store(root, repoKeyAnswer{key, shared})
+	return key, shared
+}
+
+type repoKeyAnswer struct {
+	key    string
+	shared bool
+}
+
+// repoKeys holds the repoKeyAnswer of each root RepoKey has asked git about.
+var repoKeys sync.Map
+
+// commonDirKey is RepoKey's answer for what git printed for root, ok false if
+// it reported that root is no repository.
+func commonDirKey(root, out string, ok bool) (key string, shared bool) {
+	if !ok {
 		return root, false
 	}
-	dir := strings.TrimSpace(string(out))
+	dir := strings.TrimSpace(out)
 	if dir == "" {
 		return root, false
 	}
@@ -299,6 +336,7 @@ func LoadCacheFor(opts Options, patterns []string) (snap *Snapshot, ok bool) {
 	snap = newSnapshot(fromDiskPackages(saved.Packages, root), root)
 	snap.buildFlagsFP = saved.BuildFlagsFP
 	snap.setLoadOptions(&opts)
+	snap.setBuildConfig(newBuildConfig(opts.BuildFlags, opts.environ(), saved.LoadedAt))
 	return snap, true
 }
 
@@ -332,6 +370,7 @@ func SaveCache(root string, patterns, buildFlags []string, snap *Snapshot) error
 		BuildFlags:   buildFlags,
 		BuildFlagsFP: snap.BuildFlagsFingerprint(),
 		Packages:     toDiskPackages(snap.Packages, root),
+		LoadedAt:     snap.loadedAt(),
 		ModuleFiles:  existed,
 		ModuleDigest: moduleContentDigest(root),
 		ConfigKey:    snap.ConfigKey(),
@@ -378,6 +417,8 @@ func toDiskPackages(pkgs map[string]*Package, root string) map[string]*Package {
 		cp := *pkg
 		cp.Dir = relPath(root, pkg.Dir)
 		cp.GoFiles = relFiles(root, pkg.GoFiles)
+		cp.TestGoFiles = relFiles(root, pkg.TestGoFiles)
+		cp.IgnoredFiles = relFiles(root, pkg.IgnoredFiles)
 		out[path] = &cp
 	}
 	return out
@@ -394,6 +435,8 @@ func fromDiskPackages(pkgs map[string]*Package, root string) map[string]*Package
 		cp := *pkg
 		cp.Dir = absPath(root, pkg.Dir)
 		cp.GoFiles = absFiles(root, pkg.GoFiles)
+		cp.TestGoFiles = absFiles(root, pkg.TestGoFiles)
+		cp.IgnoredFiles = absFiles(root, pkg.IgnoredFiles)
 		out[path] = &cp
 	}
 	return out

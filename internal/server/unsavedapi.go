@@ -290,11 +290,41 @@ func (ei *engineImporter) source(ctx context.Context, pkgPath string, sig [sha25
 		return memo.pkg, nil
 	}
 
-	dir, goFiles, ok := ei.graphSrc.PackageDir(pkgPath)
+	dir, _, ok := ei.graphSrc.PackageDir(pkgPath)
 	if !ok {
 		return nil, fmt.Errorf("server: %s is not a known package", pkgPath)
 	}
 	stamps, stamped := packageStamps(dir)
+	pkg, err := ei.checkSource(ctx, pkgPath, imp)
+	if err != nil {
+		return nil, err
+	}
+	if !stamped {
+		return pkg, nil
+	}
+
+	ei.mu.Lock()
+	defer ei.mu.Unlock()
+	if memo, ok := ei.sourced[pkgPath]; ok && memo.current(&now) {
+		return memo.pkg, nil
+	}
+	if ei.sourced == nil {
+		ei.sourced = make(map[string]sourcedPackage)
+	}
+	now.stamps, now.pkg = stamps, pkg
+	// As in decodeRoot, an entry of another cache only keeps it alive.
+	maps.DeleteFunc(ei.sourced, func(_ string, memo sourcedPackage) bool { return memo.cache != now.cache })
+	ei.sourced[pkgPath] = now
+	return pkg, nil
+}
+
+// checkSource is source without the memo: it type-checks pkgPath's
+// declarations from the editor's content, resolving its imports through imp.
+func (ei *engineImporter) checkSource(ctx context.Context, pkgPath string, imp types.ImporterFrom) (*types.Package, error) {
+	_, goFiles, ok := ei.graphSrc.PackageDir(pkgPath)
+	if !ok {
+		return nil, fmt.Errorf("server: %s is not a known package", pkgPath)
+	}
 	fset := token.NewFileSet()
 	files := make([]*ast.File, 0, len(goFiles))
 	for _, path := range goFiles {
@@ -318,21 +348,5 @@ func (ei *engineImporter) source(ctx context.Context, pkgPath string, sig [sha25
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !stamped {
-		return pkg, nil
-	}
-
-	ei.mu.Lock()
-	defer ei.mu.Unlock()
-	if memo, ok := ei.sourced[pkgPath]; ok && memo.current(&now) {
-		return memo.pkg, nil
-	}
-	if ei.sourced == nil {
-		ei.sourced = make(map[string]sourcedPackage)
-	}
-	now.stamps, now.pkg = stamps, pkg
-	// As in decodeRoot, an entry of another cache only keeps it alive.
-	maps.DeleteFunc(ei.sourced, func(_ string, memo sourcedPackage) bool { return memo.cache != now.cache })
-	ei.sourced[pkgPath] = now
 	return pkg, nil
 }

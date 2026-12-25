@@ -3,6 +3,8 @@ package check
 import (
 	"context"
 	"go/types"
+
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // Invalidate rechecks dir's unit(s), starting at once. An edit arriving while
@@ -26,13 +28,14 @@ func (e *Engine) Invalidate(dir string) {
 	if extKey := (unitKey{dir: dir, variant: variantExternalTest}); e.unitKnownLocked(extKey) {
 		keys = append(keys, extKey)
 	}
+	keys = append(keys, e.excludedKeysLocked(dir)...)
 	for _, key := range keys {
 		e.scheduleLocked(key, true)
 	}
 }
 
-// InvalidateDependency drops the cached CheckedPackage for each of dirs (both
-// variants, see unitKey) that Engine already knows about (see
+// InvalidateDependency drops the cached CheckedPackage for each of dirs (every
+// variant, see unitKey) that Engine already knows about (see
 // unitKnownLocked), and schedules a recheck of those. Unlike Invalidate's,
 // these rechecks wait until no edited unit's recheck is outstanding, so
 // their work never delays the diagnostics of the file being typed in.
@@ -47,8 +50,7 @@ func (e *Engine) InvalidateDependency(dirs []string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, dir := range dirs {
-		for _, v := range [...]variant{variantBase, variantExternalTest} {
-			key := unitKey{dir: dir, variant: v}
+		for _, key := range e.unitKeysLocked(dir) {
 			if !e.unitKnownLocked(key) {
 				continue
 			}
@@ -58,15 +60,14 @@ func (e *Engine) InvalidateDependency(dirs []string) {
 	}
 }
 
-// Forget drops the cached CheckedPackage for each of dirs (both variants)
+// Forget drops the cached CheckedPackage for each of dirs (every variant)
 // without rechecking it, for a change to a dependency of packages nothing is
 // showing: the next request checks them again.
 func (e *Engine) Forget(dirs []string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, dir := range dirs {
-		for _, v := range [...]variant{variantBase, variantExternalTest} {
-			key := unitKey{dir: dir, variant: v}
+		for _, key := range e.unitKeysLocked(dir) {
 			if !e.unitKnownLocked(key) {
 				continue
 			}
@@ -76,6 +77,25 @@ func (e *Engine) Forget(dirs []string) {
 			st.depInvalGen = st.gen
 		}
 	}
+}
+
+// unitKeysLocked returns the keys a unit of dir can have: the two every
+// directory may have and those of the excluded files Engine has resolved.
+// Callers must hold e.mu.
+func (e *Engine) unitKeysLocked(dir string) []unitKey {
+	return append(e.excludedKeysLocked(dir), unitKey{dir: dir, variant: variantBase}, unitKey{dir: dir, variant: variantExternalTest})
+}
+
+// excludedKeysLocked returns the excluded-file units Engine has resolved for
+// dir. Callers must hold e.mu.
+func (e *Engine) excludedKeysLocked(dir string) []unitKey {
+	var keys []unitKey
+	for key := range e.dirs {
+		if key.dir == dir && key.variant == variantExcluded {
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
 // unitKnownLocked reports whether Engine has ever resolved or cached key.
@@ -321,6 +341,27 @@ func (e *Engine) rerunIfUnpublished(key unitKey, gen uint64) {
 	if gen <= st.invalGen {
 		st.pending = true
 	}
+}
+
+// cancelable wraps imp so that a canceled recheck resolves no further
+// imports, keeping imp a typecheck.Rebaser if it is one.
+func cancelable(ctx context.Context, imp types.ImporterFrom) types.ImporterFrom {
+	c := cancelImporter{ctx: ctx, base: imp}
+	if r, ok := imp.(typecheck.Rebaser); ok {
+		return cancelRebaser{cancelImporter: c, rebaser: r}
+	}
+	return c
+}
+
+// cancelRebaser is a cancelImporter over a typecheck.Rebaser.
+type cancelRebaser struct {
+	cancelImporter
+	rebaser typecheck.Rebaser
+}
+
+// With implements typecheck.Rebaser.
+func (c cancelRebaser) With(pkg *types.Package) types.ImporterFrom {
+	return cancelImporter{ctx: c.ctx, base: c.rebaser.With(pkg)}
 }
 
 // cancelImporter stops a canceled recheck from resolving further imports,

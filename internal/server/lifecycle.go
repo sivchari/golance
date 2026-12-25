@@ -64,6 +64,8 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, fmt.Errorf("server: initialize: unmarshal params: %w", err)
 	}
+	format := clientContentFormat(&p)
+	s.contentFormat.Store(&format)
 	s.applyInitializationOptions(p.InitializationOptions)
 	s.config.pull.Store(clientSupportsConfiguration(&p))
 	s.watchConfigReg.Store(clientSupportsConfigurationRegistration(&p))
@@ -184,6 +186,8 @@ func (s *Server) loadInitialWorkspace(root string) bool {
 	} else if graph.Shared(root) || graph.Stale(root) {
 		s.spawn(func(context.Context) { s.revalidateGraph(loadOpts, []string{allPackagesPattern}) })
 	}
+	// Begun before setWorkspace releases the requests waiting for it.
+	s.warmOpen.begin()
 	s.setWorkspace(root, snap)
 	return true
 }
@@ -196,6 +200,7 @@ func (s *Server) loadInitialWorkspace(root string) bool {
 func (s *Server) installWarmIndex(idx *indexState) {
 	s.idx.Store(idx)
 	s.indexGivenUp.Store(false)
+	s.warmOpen.release() // before the recheck, which asks for the index
 	if ws := s.workspace(); ws != nil {
 		s.recheckOpenFilesAfterIndexReady(ws)
 	}
@@ -205,6 +210,17 @@ func (s *Server) installWarmIndex(idx *indexState) {
 // transitions the server's lifecycle state; there is nothing else to do.
 func (s *Server) handleShutdown(context.Context, json.RawMessage) (any, error) {
 	return nil, nil
+}
+
+// clientContentFormat returns the format the client asks for hovers in, and
+// as gopls has it for completion and signature documentation too: the first
+// it lists for hover, "" if it lists none.
+func clientContentFormat(p *protocol.InitializeParams) protocol.MarkupKind {
+	td := p.Capabilities.TextDocument
+	if td == nil || td.Hover == nil || len(td.Hover.ContentFormat) == 0 {
+		return ""
+	}
+	return td.Hover.ContentFormat[0]
 }
 
 // clientSupportsWatchedFilesRegistration reports whether p's client

@@ -139,3 +139,22 @@ func TestCache_Invalidate_KeepsPlaceholderReferringToNothingChanged(t *testing.T
 	got := signature(t, fset, next, all, pathC, "Now").Results().At(0).Type()
 	wantIdentical(t, "c.Now's result and a.Use's parameter", got, signature(t, fset, next, all, pathA, "Use").Params().At(1).Type())
 }
+
+// TestImporter_With_RedecodesThroughPlaceholders asserts that replacing a
+// package reaches what names it only through a placeholder's declarations.
+func TestImporter_With_RedecodesThroughPlaceholders(t *testing.T) {
+	all, fset := newLinkedExports(t), token.NewFileSet()
+	cache := decodeAll(t, fset, all, pathViaT)
+	replacement, _ := probeCache(t, fset, typecheck.NewCache(), all, pathS)
+
+	pkg, err := typecheck.NewImporter(fset, all, nil, cache).With(replacement).Import(pathViaT)
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+
+	field, ok := pkg.Scope().Lookup("X").Type().Underlying().(*types.Struct)
+	if !ok {
+		t.Fatal("viat.X is not a struct")
+	}
+	wantIdentical(t, "viat.X.F and the replacement's U", field.Field(0).Type(), replacement.Scope().Lookup("U").Type())
+}

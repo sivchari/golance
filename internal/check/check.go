@@ -121,6 +121,7 @@ type variant int
 const (
 	variantBase variant = iota
 	variantExternalTest
+	variantExcluded
 )
 
 // unitKey identifies one of Engine's type-checked units: a directory plus
@@ -128,6 +129,7 @@ const (
 type unitKey struct {
 	dir     string
 	variant variant
+	file    string // the excluded file a variantExcluded unit is built for
 }
 
 // unitKeyFor returns the unitKey a PackageForFile result identifies: the
@@ -135,6 +137,9 @@ type unitKey struct {
 // GraphSource.PackageForFile and externalTestVariant), the base variant
 // otherwise.
 func unitKeyFor(pkgPath, dir string) unitKey {
+	if _, file, ok := excludedVariant(pkgPath); ok {
+		return unitKey{dir: dir, variant: variantExcluded, file: file}
+	}
 	if _, ok := externalTestVariant(pkgPath); ok {
 		return unitKey{dir: dir, variant: variantExternalTest}
 	}
@@ -634,7 +639,11 @@ func (e *Engine) commitCache(key unitKey, gen uint64, cp *CheckedPackage) (st *d
 // publish after it, leaving the editor showing stale diagnostics until the
 // next edit. A result that is overtaken or outdated is dropped too.
 func (e *Engine) commitPublish(gen uint64, st *dirState, cp *CheckedPackage) {
-	result := newResult(cp, Diagnostics(cp, e.reader))
+	diags := Diagnostics(cp, e.reader)
+	result := newResult(cp, diags)
+	if cp.excludedFile != "" {
+		restrictToFile(result, cp, diags)
+	}
 	if e.overtaken(gen, st) {
 		return
 	}

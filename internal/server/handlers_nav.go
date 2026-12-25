@@ -56,7 +56,7 @@ func (s *Server) handleTypeDefinition(ctx context.Context, params json.RawMessag
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
+	cf := s.identifierAt(ctx, p.TextDocument.URI, p.Position)
 	if !cf.ok {
 		return protocol.LocationSlice(nil), nil
 	}
@@ -128,7 +128,7 @@ func (s *Server) typeDefinitionSameFile(info *langfeat.TypeDefInfo) (any, error)
 // would silently look identical to one that genuinely has no declaration —
 // PR #30's regression recurring in this handler's own cross-package chain.
 func (s *Server) typeDefinitionCrossPackage(ctx context.Context, info *langfeat.TypeDefInfo) (any, error) {
-	resolver, resolverOK := s.resolverOrWarn()
+	resolver, resolverOK := s.resolverOrWarn(ctx)
 	if resolverOK {
 		if loc, ok := resolver.TypeDeclaration(ctx, info.PkgPath, info.ObjPath); ok {
 			if pl, ok := s.correctResultLocation(loc); ok {
@@ -140,7 +140,7 @@ func (s *Server) typeDefinitionCrossPackage(ctx context.Context, info *langfeat.
 		return protocol.LocationSlice{pl}, nil
 	}
 	if !resolverOK && s.isRootPackage(info.PkgPath) {
-		return nil, s.indexUnavailableError("type definition")
+		return nil, s.indexUnavailableError(ctx, "type definition")
 	}
 	return protocol.LocationSlice(nil), nil
 }
@@ -215,7 +215,7 @@ func (s *Server) handleDocumentHighlight(ctx context.Context, params json.RawMes
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
+	cf := s.identifierAt(ctx, p.TextDocument.URI, p.Position)
 	if !cf.ok {
 		return []protocol.DocumentHighlight{}, nil
 	}
@@ -249,7 +249,7 @@ func (s *Server) handlePrepareRename(ctx context.Context, params json.RawMessage
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
+	cf := s.identifierAt(ctx, p.TextDocument.URI, p.Position)
 	if !cf.ok {
 		return nil, nil
 	}
@@ -590,7 +590,7 @@ func (s *Server) handleCompletionResolve(ctx context.Context, params json.RawMes
 		doc = s.completionDoc(ctx, info)
 	}
 	if doc != "" {
-		item.Documentation = protocol.String(doc)
+		item.Documentation = s.completionDocumentation(doc)
 	}
 	return &item, nil
 }

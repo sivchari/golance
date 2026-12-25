@@ -191,13 +191,20 @@ func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
 	decodeRoot := func(ctx context.Context, pkgPath string) (*types.Package, bool) {
 		return ei.decodeRoot(ctx, pkgPath, target)
 	}
-	imp := &rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: decodeRoot}
+	imp := &rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: decodeRoot, rootBlob: ei.rootExport.blob}
 	imp.sourceRoot = func(ctx context.Context, pkgPath string) (*types.Package, bool, error) {
 		sig, ok := ei.affected(pkgPath)
 		if !ok {
 			return nil, false, nil
 		}
 		pkg, err := ei.source(ctx, pkgPath, sig, imp, target)
+		return pkg, true, err
+	}
+	imp.checkRoot = func(ctx context.Context, pkgPath string, with types.ImporterFrom) (*types.Package, bool, error) {
+		if _, ok := ei.affected(pkgPath); !ok {
+			return nil, false, nil
+		}
+		pkg, err := ei.checkSource(ctx, pkgPath, with)
 		return pkg, true, err
 	}
 	return imp
@@ -333,6 +340,11 @@ type rootAwareImporter struct {
 	// sourceRoot, if set, answers for a root package whose export data
 	// unsaved edits have made out of date, see engineImporter.affected.
 	sourceRoot func(ctx context.Context, pkgPath string) (pkg *types.Package, handled bool, err error)
+	// checkRoot is sourceRoot resolving imports through with and remembering
+	// nothing, and rootBlob returns the export data decodeRoot decodes; see
+	// With.
+	checkRoot func(ctx context.Context, pkgPath string, with types.ImporterFrom) (pkg *types.Package, handled bool, err error)
+	rootBlob  func(ctx context.Context, pkgPath string) ([]byte, bool)
 	// partial is set once getRoot answers with a partial package.
 	partial bool
 }
