@@ -403,8 +403,11 @@ func reindexDBClosedUnderfoot(err error) bool {
 }
 
 // reindex re-type-checks pkgPath (and, if its export data changed, its
-// reverse-dependency closure) and persists the result to idx.db. On
-// success, it also drops pkgPath and every reverse-dependency-closure hop
+// reverse-dependency closure) and persists the result to idx.db. It reads
+// the files on disk, never the editor's buffers: queries map the index's
+// positions from the saved file to the buffer (see dirtyLines), and importers
+// read its export data long after an unsaved buffer is gone. On success, it
+// also drops pkgPath and every reverse-dependency-closure hop
 // Reindex actually reprocessed (Stats.Changed) from the check engine's
 // persistent dependency cache, from ws.engine's own per-unit cache, and from
 // idx.resolver's own export-data cache, so a later recheck of an open
@@ -433,7 +436,7 @@ func reindexDBClosedUnderfoot(err error) bool {
 // to drop a self-heal failure silently, uses it to report the failure to
 // the client instead of only to this log.
 func (s *Server) reindex(ctx context.Context, ws *workspace, idx *indexState, pkgPath string) error {
-	stats, err := index.Reindex(ctx, ws.snap, idx.db, idx.cas, pkgPath, s.overlay.ReadFile, &index.Options{RelativePaths: RelativeIndexPaths(ws.root)})
+	stats, err := index.Reindex(ctx, ws.snap, idx.db, idx.cas, pkgPath, diskReadFile, &index.Options{RelativePaths: RelativeIndexPaths(ws.root)})
 	if err != nil {
 		if reindexDBClosedUnderfoot(err) {
 			return nil

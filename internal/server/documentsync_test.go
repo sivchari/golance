@@ -165,6 +165,9 @@ func TestHandleDidSave_TestFileReindexesNewSymbol(t *testing.T) {
 
 		const newSymbol = "TestOnlyHelperXYZ"
 		edited := testSrc + "\n// " + newSymbol + " is declared only in this in-package test file.\nfunc " + newSymbol + "() int { return 1 }\n"
+		if err := os.WriteFile(testFile, []byte(edited), 0o600); err != nil {
+			t.Fatalf("write %s: %v", testFile, err)
+		}
 
 		saveParams := mustMarshal(t, &protocol.DidSaveTextDocumentParams{
 			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(testFile)},
@@ -596,18 +599,20 @@ func TestHandleDidSave_ReindexNeverOrphanedByShutdown(t *testing.T) {
 //
 // It saves greet.go while s.idx is nil (via newTestServerNoIndex), which
 // must record the package as dirty (markDirty) instead of reindexing
-// immediately; the new content — a brand-new exported symbol — is tracked
-// only via the overlay (DidOpen), never written to the on-disk testdata
-// fixture. Once an index becomes available — built here from the
-// unmodified on-disk content, the same snapshot a build already in flight
-// when the save happened would have used — installing it (via
+// immediately. Once an index becomes available — built here from the content
+// before the save, the same snapshot a build already in flight when the save
+// happened would have used — installing it (via
 // openIndexAfterBuild, exactly as a real build completion does) must drain
 // the dirty set and reindex greet, so the new symbol becomes visible via
 // workspace/symbol without any further save.
 func TestHandleDidSave_ReindexedOnceIndexBecomesAvailable(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
-		s, snap := newTestServerNoIndex(t)
+		module := t.TempDir()
+		if err := os.CopyFS(module, os.DirFS(filepath.Join("testdata", "module"))); err != nil {
+			t.Fatalf("copy testdata module: %v", err)
+		}
+		s, snap := newServerNoIndexOver(t, module)
 		root := s.workspace().root
 
 		file := snap.Packages["example.com/servermod/greet"].GoFiles[0]
@@ -616,9 +621,24 @@ func TestHandleDidSave_ReindexedOnceIndexBecomesAvailable(t *testing.T) {
 			t.Fatalf("read %s: %v", file, err)
 		}
 		const newSymbol = "GoodbyeDirtySave"
-		edited := string(original) + "\n// " + newSymbol + " is added only via the overlay in this test.\nfunc " + newSymbol + "(name string) Greeting {\n\treturn Greeting{Text: \"goodbye, \" + name}\n}\n"
+		edited := string(original) + "\n// " + newSymbol + " is added by the save in this test.\nfunc " + newSymbol + "(name string) Greeting {\n\treturn Greeting{Text: \"goodbye, \" + name}\n}\n"
+
+		// The index of a build already running when the save happens: newSymbol
+		// must be absent from it.
+		dbPath := indexDBFile(root)
+		if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
+			t.Fatalf("mkdir index dir: %v", err)
+		}
+		cas, err := store.OpenCAS(casDir(root))
+		if err != nil {
+			t.Fatalf("store.OpenCAS: %v", err)
+		}
+		buildTestIndexDB(t, snap, dbPath, cas)
 
 		openDoc(t, s, file, edited)
+		if err := os.WriteFile(file, []byte(edited), 0o600); err != nil {
+			t.Fatalf("write %s: %v", file, err)
+		}
 
 		saveParams := mustMarshal(t, &protocol.DidSaveTextDocumentParams{
 			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
@@ -635,19 +655,6 @@ func TestHandleDidSave_ReindexedOnceIndexBecomesAvailable(t *testing.T) {
 		if !dirty {
 			t.Fatal("greet not recorded dirty after a save while the index was unavailable")
 		}
-
-		// Build and install an index from the unmodified on-disk content — the
-		// snapshot a build already running when the save above happened would
-		// have used. newSymbol must be absent from it.
-		dbPath := indexDBFile(root)
-		if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
-			t.Fatalf("mkdir index dir: %v", err)
-		}
-		cas, err := store.OpenCAS(casDir(root))
-		if err != nil {
-			t.Fatalf("store.OpenCAS: %v", err)
-		}
-		buildTestIndexDB(t, snap, dbPath, cas)
 
 		if s.openIndexAfterBuild(context.Background(), dbPath, nil, "", 0) {
 			t.Fatal("openIndexAfterBuild locked = true, want false")
