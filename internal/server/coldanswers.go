@@ -36,6 +36,6 @@ func (s *Server) untilKnown(ctx context.Context, answer func() (unknown bool)) e
 // onIdentifier reports whether pos in u is on an identifier, so that finding
 // nothing there may be for want of the index.
 func (s *Server) onIdentifier(ctx context.Context, u uri.URI, pos protocol.Position) bool {
-	cf := s.identifierAt(ctx, u, pos)
+	cf := s.identifierInFile(ctx, u, pos)
 	return cf.ok && langfeat.OnIdentifier(cf.cp, cf.path, cf.offset)
 }

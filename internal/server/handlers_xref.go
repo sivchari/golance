@@ -238,6 +238,14 @@ func (s *Server) handleDefinition(ctx context.Context, params json.RawMessage) (
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
+	// The index is built from what is saved, and a position in anything else
+	// is only roughly mapped onto it: there the types of the content held
+	// answer first, and the index what they leave open.
+	if _, _, unsaved := s.dirtyLines(p.TextDocument.URI.FsPath()); unsaved {
+		if locs := s.definitionFallback(ctx, p.TextDocument.URI, p.Position); len(locs) > 0 {
+			return locs, nil
+		}
+	}
 	var (
 		resolver *xref.Resolver
 		ok       bool
@@ -294,11 +302,11 @@ func (s *Server) handleDefinition(ctx context.Context, params json.RawMessage) (
 	return s.toLSPLocations(ctx, locs), nil
 }
 
-// definitionFallback answers handleDefinition entirely from the
-// type-checked package's own AST/types.Info/FileSet, for whenever the
-// workspace facts index cannot answer: it has not finished building yet
-// (resolverOrWarn's ok=false), a store query against it failed, or it
-// legitimately has no entry for this position. A package-QUALIFIER
+// definitionFallback answers handleDefinition from the types of the file
+// asked about (see identifierInFile), which needs no index: for content that
+// is not saved, and for whenever the workspace facts index cannot answer: it
+// has not finished building yet (resolverOrWarn's ok=false), a store query
+// against it failed, or it legitimately has no entry for this position. A package-QUALIFIER
 // identifier (the "os" in "os.Getenv") resolves via
 // langfeat.PackageNameDefinition to its import spec, tried before
 // SamePackageDefinition since a *types.PkgName's Pkg() reports the
@@ -311,7 +319,7 @@ func (s *Server) handleDefinition(ctx context.Context, params json.RawMessage) (
 // doc). A different *workspace* (root) package's identifier is deliberately
 // left unanswered here — see dependencyDefinition's doc for why.
 func (s *Server) definitionFallback(ctx context.Context, u uri.URI, pos protocol.Position) protocol.LocationSlice {
-	cf := s.identifierAt(ctx, u, pos)
+	cf := s.identifierInFile(ctx, u, pos)
 	if !cf.ok {
 		return nil
 	}
@@ -628,7 +636,7 @@ func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (
 // is false if offset is not on a *types.PkgName identifier, or nothing
 // resolved.
 func (s *Server) packageNameReferencesFallback(ctx context.Context, u uri.URI, pos protocol.Position, includeDecl bool) (protocol.LocationSlice, bool) {
-	cf := s.identifierAt(ctx, u, pos)
+	cf := s.identifierInFile(ctx, u, pos)
 	if !cf.ok {
 		return nil, false
 	}

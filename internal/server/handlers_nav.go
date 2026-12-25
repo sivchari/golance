@@ -72,7 +72,7 @@ func (s *Server) handleTypeDefinition(ctx context.Context, params json.RawMessag
 // typeDefinition answers p from what is known now; unknown reports that it
 // finds nothing for want of the index.
 func (s *Server) typeDefinition(ctx context.Context, p *protocol.TypeDefinitionParams) (result any, unknown bool, err error) {
-	cf := s.identifierAt(ctx, p.TextDocument.URI, p.Position)
+	cf := s.identifierInFile(ctx, p.TextDocument.URI, p.Position)
 	if !cf.ok {
 		return protocol.LocationSlice(nil), false, nil
 	}
@@ -238,7 +238,7 @@ func (s *Server) handleDocumentHighlight(ctx context.Context, params json.RawMes
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	cf := s.identifierAt(ctx, p.TextDocument.URI, p.Position)
+	cf := s.identifierInFile(ctx, p.TextDocument.URI, p.Position)
 	if !cf.ok {
 		return []protocol.DocumentHighlight{}, nil
 	}

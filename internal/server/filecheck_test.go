@@ -91,6 +91,10 @@ func TestRequests_EditedFileAnsweredWhileTheUnitCheckIsHeld(t *testing.T) {
 		{"completion", s.handleCompletionWithData, &protocol.CompletionParams{TextDocumentPositionParams: at(5, 10)}, `"total"`},
 		{"semantic tokens", s.handleSemanticTokensFull, &protocol.SemanticTokensParams{TextDocument: document}, `"data":[`},
 		{"inlay hints", s.handleInlayHint, &protocol.InlayHintParams{TextDocument: document, Range: protocol.Range{End: protocol.Position{Line: 7}}}, "a:"},
+		{"definition of a local", s.handleDefinition, &protocol.DefinitionParams{TextDocumentPositionParams: at(4, 10)}, `"line":3`},
+		{"definition in another file", s.handleDefinition, &protocol.DefinitionParams{TextDocumentPositionParams: at(4, 5)}, "b.go"},
+		{"type definition", s.handleTypeDefinition, &protocol.TypeDefinitionParams{TextDocumentPositionParams: at(4, 10)}, "builtin.go"},
+		{"highlight", s.handleDocumentHighlight, &protocol.DocumentHighlightParams{TextDocumentPositionParams: at(4, 10)}, `"range"`},
 	}
 	for _, r := range requests {
 		t.Run(r.name, func(t *testing.T) {

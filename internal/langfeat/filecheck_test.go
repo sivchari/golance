@@ -188,6 +188,19 @@ func answers(t *testing.T, ranked, file *check.CheckedPackage, path string) map[
 		out[fmt.Sprintf("hover at %d", offset)] = render(hover, err)
 		sig, err := langfeat.SignatureHelp(file, path, offset)
 		out[fmt.Sprintf("signature help at %d", offset)] = render(sig, err)
+		same, err := langfeat.SamePackageDefinition(file, path, offset)
+		out[fmt.Sprintf("definition at %d", offset)] = render(same, err)
+		name, err := langfeat.PackageNameDefinition(file, path, offset)
+		out[fmt.Sprintf("package name definition at %d", offset)] = render(name, err)
+		builtin, err := langfeat.BuiltinDefinition(file, path, offset)
+		out[fmt.Sprintf("builtin definition at %d", offset)] = render(builtin, err)
+		pkgPath, objPath, ok := langfeat.DependencyDefinitionTarget(file, path, offset)
+		out[fmt.Sprintf("dependency definition at %d", offset)] = fmt.Sprintf("%s %s %v", pkgPath, objPath, ok)
+		typeDef, err := langfeat.TypeDefinition(file, path, offset)
+		out[fmt.Sprintf("type definition at %d", offset)] = render(typeDef, err)
+		highlights, err := langfeat.DocumentHighlight(file, path, offset)
+		out[fmt.Sprintf("highlight at %d", offset)] = render(highlights, err)
+		out[fmt.Sprintf("on identifier at %d", offset)] = fmt.Sprint(langfeat.OnIdentifier(file, path, offset))
 		list, err := langfeat.CompletionWithOptions(context.Background(), ranked, text, path, offset, langfeat.CompletionOptions{DeepBudget: time.Minute})
 		if !errors.Is(err, langfeat.ErrNeedsWholePackage) {
 			out[fmt.Sprintf("completion at %d", offset)] = render(list, err)
@@ -228,8 +241,9 @@ func compareAnswers(t *testing.T, got, want map[string]string, size int) {
 }
 
 // TestFileCheck_AnswersAsTheWholeCheck asserts that hover, signature help,
-// completion, semantic tokens and inlay hints read the same from a check of
-// the edited file as from the check of its package, at every position.
+// completion, definition, type definition, highlight, semantic tokens and
+// inlay hints read the same from a check of the edited file as from the check
+// of its package, at every position.
 func TestFileCheck_AnswersAsTheWholeCheck(t *testing.T) {
 	tests := []struct {
 		name string
@@ -242,6 +256,7 @@ func TestFileCheck_AnswersAsTheWholeCheck(t *testing.T) {
 		{name: "field and method", line: "sq."},
 		{name: "call being typed", line: "_ = Sum(total, )"},
 		{name: "bare prefix", line: "S"},
+		{name: "generic instance used twice", line: "list.Push(len(list.items))\n\t_, _ = list.items, List[int]{}.items"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
