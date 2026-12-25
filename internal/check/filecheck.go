@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // A file check type-checks a unit against every declaration in it but only the
@@ -107,40 +105,34 @@ func (e *Engine) checkFiles(ctx context.Context, key unitKey, pi pkgInfo, src un
 		return nil, err
 	}
 	fset, files, texts, parseErrs := e.parseUnit(key, src)
+	problems := e.importProblems(key.dir, pi.pkgPath, files)
 	imp := e.newImporter(ctx)
 	stripped := keepBodies(fset, files, keep)
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-	pkg, info, typeErrs := e.checkUnit(key, fset, stripped, pi.pkgPath, cancelable(ctx, imp), typecheck.WithGoVersion(src.goVersion))
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	// A file's scope is recorded under the node that was checked.
-	for i, f := range stripped {
-		if f != files[i] {
-			if scope, ok := info.Scopes[f]; ok {
-				info.Scopes[files[i]] = scope
-				delete(info.Scopes, f)
-			}
-		}
 	}
 	cp := &CheckedPackage{
 		pkgPath:     pi.pkgPath,
 		dir:         key.dir,
 		fset:        fset,
 		files:       files,
-		pkg:         pkg,
-		info:        info,
 		parseErrs:   parseErrs,
-		typeErrs:    typeErrs,
 		texts:       texts,
 		contentHash: src.hash,
-		builtAt:     time.Now(),
 		fileOnly:    true,
 	}
-	if p, ok := imp.(partialImporter); ok {
-		cp.partial = p.Partial()
+	e.typeCheck(ctx, key, cp, stripped, imp, problems, src.goVersion)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// A file's scope is recorded under the node that was checked.
+	for i, f := range stripped {
+		if f != files[i] {
+			if scope, ok := cp.info.Scopes[f]; ok {
+				cp.info.Scopes[files[i]] = scope
+				delete(cp.info.Scopes, f)
+			}
+		}
 	}
 	e.fileChecks.Add(1)
 	return cp, nil
@@ -180,7 +172,9 @@ func (e *Engine) getFile(ctx context.Context, filePath string, usable func(reque
 		return nil, fmt.Errorf("check: %s is not part of a known package", filePath)
 	}
 	req := request{key: unitKeyFor(pkgPath, dir), pi: pkgInfo{pkgPath: pkgPath, goFiles: goFiles}}
-	if req.key.variant != variantBase {
+	// A recheck resolving an import needs the unit's check, and waits for it
+	// where an import cycle is noticed (see waitUnit).
+	if _, inCheck := ctx.Value(callerKey{e}).(*flight); inCheck || req.key.variant != variantBase {
 		return e.getUnit(ctx, req.key, req.pi, dir)
 	}
 

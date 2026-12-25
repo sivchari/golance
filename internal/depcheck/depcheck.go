@@ -332,7 +332,9 @@ type Provider struct {
 
 	fset *token.FileSet
 
-	sf     singleflight.Group
+	// decls runs the declarations-only checks, which wait for each other
+	// along import edges. Nothing checking a package waits on fullSF.
+	decls  flights
 	fullSF singleflight.Group
 
 	mu          sync.Mutex
@@ -466,7 +468,7 @@ func (p *Provider) packageScoped(ctx context.Context, pkgPath string, scope *clo
 	}
 
 	p.enterWait(pkgPath)
-	v, err, _ := p.sf.Do(pkgPath, func() (any, error) {
+	cp, err := p.decls.do(ctx, pkgPath, scope, func() (*CheckedPackage, error) {
 		if cp, ok := p.getFull(pkgPath); ok {
 			return cp, nil
 		}
@@ -483,11 +485,6 @@ func (p *Provider) packageScoped(ctx context.Context, pkgPath string, scope *clo
 	if err != nil {
 		p.exitWait(pkgPath)
 		return nil, err
-	}
-	cp, ok := v.(*CheckedPackage)
-	if !ok {
-		p.exitWait(pkgPath)
-		return nil, fmt.Errorf("depcheck: singleflight for %s returned %T, want *CheckedPackage", pkgPath, v)
 	}
 	p.exitWaitAndPin(pkgPath, cp, scope)
 	return cp, nil
@@ -672,12 +669,12 @@ func (p *Provider) tryPin(pkgPath string, scope *closureScope) (*CheckedPackage,
 
 // enterWait registers the calling goroutine as a pending waiter for
 // pkgPath's declarations-only singleflight check — called before entering
-// p.sf.Do, by every caller (the eventual leader and every follower
+// p.decls.do, by every caller (the eventual leader and every follower
 // singleflight collapses onto it alike), so put (see its own doc) knows to
 // give the entry it is about to insert a birth pin. Every enterWait call
 // must be matched by exactly one later exitWait (on failure) or
 // exitWaitAndPin (on success) call, from the same goroutine, after its own
-// p.sf.Do call returns.
+// p.decls.do call returns.
 func (p *Provider) enterWait(pkgPath string) {
 	p.mu.Lock()
 	p.waiters[pkgPath]++
@@ -803,15 +800,7 @@ func (p *Provider) check(ctx context.Context, pkgPath string, withBodies bool, s
 		return nil, err
 	}
 
-	info := &types.Info{
-		Defs:       make(map[*ast.Ident]types.Object),
-		Uses:       make(map[*ast.Ident]types.Object),
-		Selections: make(map[*ast.SelectorExpr]*types.Selection),
-		Types:      make(map[ast.Expr]types.TypeAndValue),
-		Scopes:     make(map[ast.Node]*types.Scope),
-		Instances:  make(map[*ast.Ident]types.Instance),
-		Implicits:  make(map[ast.Node]types.Object),
-	}
+	var info *types.Info
 	imp := &ctxImporter{p: p, ctx: ctx, scope: scope}
 	var hadErr bool
 	var firstErr string
@@ -834,7 +823,20 @@ func (p *Provider) check(ctx context.Context, pkgPath string, withBodies bool, s
 			}
 		},
 	}
-	pkg, _ := conf.Check(pkgPath, p.fset, files, info)
+	var pkg *types.Package
+	typecheck.RetryTornImports(func() {
+		hadErr, firstErr = false, ""
+		info = &types.Info{
+			Defs:       make(map[*ast.Ident]types.Object),
+			Uses:       make(map[*ast.Ident]types.Object),
+			Selections: make(map[*ast.SelectorExpr]*types.Selection),
+			Types:      make(map[ast.Expr]types.TypeAndValue),
+			Scopes:     make(map[ast.Node]*types.Scope),
+			Instances:  make(map[*ast.Ident]types.Instance),
+			Implicits:  make(map[ast.Node]types.Object),
+		}
+		pkg, _ = conf.Check(pkgPath, p.fset, files, info)
+	})
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

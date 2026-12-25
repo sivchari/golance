@@ -20,7 +20,7 @@ func (e *Engine) GetRanked(ctx context.Context, filePath string) (*CheckedPackag
 		entry := e.cache[req.key]
 		depSeq := e.jobStateLocked(req.key).depSeq
 		e.mu.Unlock()
-		if entry == nil || entry.pkg.partial || entry.pkg.depSeq != depSeq || !unchangedBeside(entry.pkg, req.src, filePath) {
+		if entry == nil || entry.pkg.partial || entry.pkg.pending || entry.pkg.depSeq != depSeq || !unchangedBeside(entry.pkg, req.src, filePath) {
 			return nil, false
 		}
 		return func(cp *CheckedPackage) (*CheckedPackage, bool) {

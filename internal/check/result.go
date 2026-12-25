@@ -31,6 +31,12 @@ type CheckedPackage struct {
 	// partial is set when the importer left an import unresolved for now,
 	// which any of typeErrs may follow from.
 	partial bool
+	// notes are the diagnostics about import specs that are not among
+	// typeErrs.
+	notes []importNote
+	// pending is set while an import is being looked up, and what depends on
+	// it is left unchecked.
+	pending bool
 
 	// texts holds the exact source bytes each of files was parsed from,
 	// keyed by path — the same content contentHash hashed and go/types
@@ -178,6 +184,8 @@ type Result struct {
 	// edited, published ahead of the rest. What was published for the other
 	// files stands.
 	Subset bool
+	// Pending is set while an import of the package is being looked up.
+	Pending bool
 }
 
 // newResult builds a Result from cp and its diagnostics.
@@ -195,5 +203,6 @@ func newResult(cp *CheckedPackage, diags []Diag) *Result {
 		Diags:   diags,
 		BuiltAt: cp.builtAt,
 		Partial: cp.partial,
+		Pending: cp.pending,
 	}
 }

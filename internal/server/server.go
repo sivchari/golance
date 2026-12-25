@@ -26,6 +26,7 @@ import (
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/overlay"
+	"github.com/sivchari/golance/internal/rename"
 	"github.com/sivchari/golance/internal/rpc"
 	"github.com/sivchari/golance/internal/store"
 	"github.com/sivchari/golance/internal/xref"
@@ -85,7 +86,10 @@ type workspace struct {
 	// workspace scale. Reused or rebuilt in lockstep with engine across a
 	// setWorkspace call — see setWorkspace's reuse branch.
 	rootFallback *check.Engine
-	depCache     *depCacheHolder
+	// imports returns the importer engine resolves a check's imports with,
+	// which a rename resolves the packages it does not check with too.
+	imports  check.Importer
+	depCache *depCacheHolder
 	// depProvider resolves non-workspace (standard library, module
 	// dependency, test-only) packages by type-checking their own real
 	// source on demand (internal/depcheck), for navigation consumers that
@@ -139,6 +143,9 @@ type indexState struct {
 // server. Construct with New, which registers every handler on rpcServer;
 // call rpcServer.Serve to run it.
 type Server struct {
+	// renames carries a prepareRename's work over to the rename following it.
+	renames rename.Cache
+
 	opts    Options
 	logger  *log.Logger
 	rpc     *rpc.Server
@@ -275,6 +282,9 @@ type Server struct {
 
 	// moduleVersions tells checked packages their module's Go version.
 	moduleVersions analysis.ModuleVersions
+
+	// imports explains failed imports and looks up new ones.
+	imports *importResolver
 
 	diagMu sync.Mutex
 	// diagFiles is keyed by check.Result.PkgPath, not directory: a directory
@@ -441,6 +451,7 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 	s.wire()
 	s.analyzers = newAnalyzerScheduler(s)
 	s.newerGo = newGoVersionNotice()
+	s.imports = newImportResolver(s)
 	return s
 }
 
@@ -565,6 +576,7 @@ func (s *Server) closeDocumentsAndAnalyzers() {
 		s.logger.Printf("server: remove the document directory: %v", err)
 	}
 	s.analyzers.close()
+	s.imports.close()
 }
 
 // workspace returns the current workspace bundle, or nil before the

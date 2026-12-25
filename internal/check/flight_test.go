@@ -136,7 +136,8 @@ func TestEngine_Get_CanceledWaiterDoesNotKillFlight(t *testing.T) {
 // commits between a caller hashing the files and asking for the flight: the
 // caller gets the committed package, and no second check starts.
 func TestEngine_CachedOrFlight_CommittedContent_StartsNoCheck(t *testing.T) {
-	e, root := newTestEngine(t, overlay.New(), Options{})
+	var checks int64
+	e, root := newTestEngineWithImporterHook(t, overlay.New(), Options{}, countingImporterHook(&checks))
 	path := filepath.Join(root, "basic", "basic.go")
 	want, err := e.Get(context.Background(), path)
 	if err != nil {
@@ -151,6 +152,10 @@ func TestEngine_CachedOrFlight_CommittedContent_StartsNoCheck(t *testing.T) {
 
 	if cp != want || fl != nil {
 		t.Errorf("cachedOrFlight = %p, %v, want the committed package %p and no flight", cp, fl, want)
+	}
+	e.Wait()
+	if got := atomic.LoadInt64(&checks); got != 1 {
+		t.Errorf("newImporter called %d times, want exactly 1", got)
 	}
 }
 

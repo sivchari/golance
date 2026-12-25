@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -579,6 +578,9 @@ func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (
 		return nil, s.indexUnavailableError(ctx, "references")
 	}
 	path := p.TextDocument.URI.FsPath()
+	if locs, ok := s.excludedReferences(ctx, path, p.Position, p.Context.IncludeDeclaration); ok {
+		return s.toLSPLocations(ctx, locs), nil
+	}
 	line, col, ok := s.xrefPosition(path, p.Position)
 	if !ok {
 		return protocol.LocationSlice(nil), nil
@@ -1081,79 +1083,4 @@ func (s *Server) handleWorkspaceSymbol(ctx context.Context, params json.RawMessa
 		})
 	}
 	return out, nil
-}
-
-func (s *Server) handleRename(ctx context.Context, params json.RawMessage) (any, error) {
-	var p protocol.RenameParams
-	if err := protocol.Unmarshal(params, &p); err != nil {
-		return nil, err
-	}
-	resolver, ok := s.resolverOrWarn(ctx)
-	if !ok {
-		return nil, s.indexUnavailableError(ctx, "rename")
-	}
-	path := p.TextDocument.URI.FsPath()
-	line, col, ok := s.xrefPosition(path, p.Position)
-	if !ok {
-		return nil, rpc.NewError(int32(protocol.ErrorCodesInvalidRequest), "golance: no renameable symbol at this position")
-	}
-	edits, err := s.renameEdits(ctx, resolver, path, line, col, p.NewName)
-	var refused *rpc.Error
-	if errors.As(err, &refused) {
-		s.logger.Printf("server: rename at %s:%d:%d: %v", path, line, col, err)
-		return nil, refused
-	}
-	if err != nil {
-		// Most errors here mean "no symbol at this position" or a facts-read
-		// gap — a routine outcome its sibling handlers (handleDefinition et
-		// al.) already treat as an empty result, not a protocol error. Log
-		// it so a genuine fault is still visible, rather than surfacing the
-		// raw internal error text to the client.
-		s.logger.Printf("server: rename at %s:%d:%d: %v", path, line, col, err)
-		return nil, nil
-	}
-
-	if dirty := s.dirtyRenameFiles(edits); len(dirty) > 0 {
-		// correctResultRange's dirty-buffer correction (see dirty.go) only
-		// shifts line numbers via a naive top-down line diff and is blind to
-		// column-level edits on the same line, so it can silently drop or
-		// misplace occurrences. That is an acceptable simplification for
-		// its other, read-only callers (definition/references/workspace
-		// symbol: worst case a stale result the user re-navigates from),
-		// but not here, where it would silently corrupt a write. Rather than
-		// risk a partially-wrong WorkspaceEdit, refuse the whole rename
-		// loudly whenever any file it touches has unsaved edits.
-		msg := "golance: cannot safely rename while " + strings.Join(dirty, ", ") + " has unsaved edits; save and retry"
-		s.logger.Printf("server: rename %q: refusing, unsaved edits could shift occurrence positions in %v", p.NewName, dirty)
-		return nil, rpc.NewError(int32(protocol.ErrorCodesInternalError), msg)
-	}
-
-	changes := make(map[uri.URI][]protocol.TextEdit, len(edits))
-	var unresolved int
-	for file, fes := range edits {
-		var out []protocol.TextEdit
-		for _, e := range fes {
-			rng, ok := s.correctResultRange(file, e.Line, e.Col, e.EndCol)
-			if !ok {
-				unresolved++
-				continue
-			}
-			out = append(out, protocol.TextEdit{Range: rng, NewText: e.NewText})
-		}
-		if len(out) > 0 {
-			changes[uri.File(file)] = out
-		}
-	}
-	if unresolved > 0 {
-		// A rename must be all-or-nothing: applying only the references whose
-		// range happened to resolve would leave the rest of the occurrences
-		// under the old name, silently producing code that no longer
-		// compiles with no indication why. Refuse the whole edit instead of
-		// returning the partial WorkspaceEdit, the same all-or-nothing
-		// contract dirtyRenameFiles enforces above for unsaved edits.
-		msg := fmt.Sprintf("golance: cannot safely rename %q; %d reference(s) could not be resolved against the current file contents", p.NewName, unresolved)
-		s.logger.Printf("server: rename %q: refusing, %d reference range(s) unresolved", p.NewName, unresolved)
-		return nil, rpc.NewError(int32(protocol.ErrorCodesInternalError), msg)
-	}
-	return &protocol.WorkspaceEdit{Changes: changes}, nil
 }

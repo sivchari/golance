@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"go/types"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -289,5 +290,64 @@ func waitHeld(t *testing.T, e *Engine, g *gate, root string, n int) {
 		if time.Now().After(deadline) {
 			t.Fatalf("held checks = %d (last content seen and checking: %v), want %d", g.live(), current, n)
 		}
+	}
+}
+
+// wideCircle is circle with a second file in m/a, so that a check of one file
+// of it is worth running.
+type wideCircle struct {
+	circle
+	more string
+}
+
+func (c wideCircle) PackageForFile(path string) (pkgPath, dir string, goFiles []string, ok bool) {
+	pkgPath, dir, goFiles, ok = c.circle.PackageForFile(path)
+	if pkgPath == "m/a" {
+		goFiles = append(goFiles, c.more)
+	}
+	return pkgPath, dir, goFiles, ok
+}
+
+func (c wideCircle) PackageDir(pkgPath string) (dir string, goFiles []string, ok bool) {
+	dir, goFiles, ok = c.circle.PackageDir(pkgPath)
+	if pkgPath == "m/a" {
+		goFiles = append(goFiles, c.more)
+	}
+	return dir, goFiles, ok
+}
+
+// TestEngine_GetFile_ImportCycle asserts that a file check of a package in an
+// import cycle answers: the checks it waits for must not wait for each other.
+func TestEngine_GetFile_ImportCycle(t *testing.T) {
+	src := wideCircle{circle: writeCircle(t)}
+	file := src.circle["m/a"]
+	src.more = filepath.Join(filepath.Dir(file), "more.go")
+	if err := os.WriteFile(src.more, []byte("package a\n\nfunc More() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var e *Engine
+	e = New(src, diskReader{}, func(ctx context.Context) types.ImporterFrom {
+		return importFunc(func(path string) (*types.Package, error) {
+			cp, err := e.GetPackage(ctx, path)
+			if err != nil {
+				return nil, err
+			}
+			return cp.Package(), nil
+		})
+	}, Options{EarlyBytes: 1})
+	t.Cleanup(func() {
+		e.Stop()
+		e.Wait()
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cp, err := e.GetFile(ctx, file)
+	if err != nil {
+		t.Fatalf("GetFile: %v", err)
+	}
+	if _, ok := cp.FileText(file); !ok {
+		t.Errorf("the answer lacks %s", file)
 	}
 }

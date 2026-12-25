@@ -272,6 +272,9 @@ func (s *Server) handleIncomingCalls(ctx context.Context, params json.RawMessage
 		return nil, s.indexUnavailableError(ctx, "call hierarchy incoming calls")
 	}
 	path := p.Item.URI.FsPath()
+	if calls, ok := s.excludedIncomingCalls(ctx, path, p.Item.SelectionRange.Start); ok {
+		return calls, nil
+	}
 	line, col, ok := s.xrefPosition(path, p.Item.Range.Start)
 	if !ok {
 		return []protocol.CallHierarchyIncomingCall(nil), nil

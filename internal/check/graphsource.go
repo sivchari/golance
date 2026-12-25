@@ -177,6 +177,13 @@ func (g *GraphSource) isOpen(path string) bool {
 	return ok && oc.IsOpen(path)
 }
 
+// FileExcluded reports whether build constraints exclude path from its
+// directory's package (see graph.Package.Excluded).
+func (g *GraphSource) FileExcluded(path string, read func(string) ([]byte, error), edited bool) bool {
+	pkg, ok := g.packageOfDir(filepath.Dir(path))
+	return ok && pkg.Excluded(path, read, edited)
+}
+
 // FileExcludedAt reports whether build constraints exclude path from its
 // directory's package (see graph.Package.ExcludedAt).
 func (g *GraphSource) FileExcludedAt(path string, modTime time.Time, read func(string) ([]byte, error)) bool {

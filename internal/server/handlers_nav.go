@@ -268,32 +268,6 @@ func documentHighlightKind(k langfeat.HighlightKind) protocol.DocumentHighlightK
 	return protocol.DocumentHighlightKindRead
 }
 
-// handlePrepareRename answers textDocument/prepareRename: whether the
-// identifier at the cursor can be renamed, and if so, its current range.
-func (s *Server) handlePrepareRename(ctx context.Context, params json.RawMessage) (any, error) {
-	var p protocol.PrepareRenameParams
-	if err := protocol.Unmarshal(params, &p); err != nil {
-		return nil, err
-	}
-	cf := s.identifierAt(ctx, p.TextDocument.URI, p.Position)
-	if !cf.ok {
-		return nil, nil
-	}
-	r, err := langfeat.PrepareRename(cf.cp, cf.path, cf.offset)
-	if err != nil {
-		s.logger.Printf("server: prepare rename %s: %v", cf.path, err)
-		return nil, nil
-	}
-	if r == nil {
-		return nil, nil
-	}
-	rng, ok := offsetRangeToLSP(cf.text, r.StartOffset, r.EndOffset)
-	if !ok {
-		return nil, nil
-	}
-	return &rng, nil
-}
-
 // handleFoldingRange answers textDocument/foldingRange.
 func (s *Server) handleFoldingRange(_ context.Context, params json.RawMessage) (any, error) {
 	var p protocol.FoldingRangeParams

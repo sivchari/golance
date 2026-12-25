@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"go/ast"
+	"go/types"
 	"os"
 	"path/filepath"
 	"slices"
@@ -63,43 +64,70 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 		return nil, err
 	}
 
+	var problems map[string]ImportProblem
+	// An excluded file's unit reports syntax errors only.
+	if excludedFile == "" {
+		problems = e.importProblems(key.dir, pkgPath, astFiles)
+	}
 	imp := e.newImporter(ctx)
 	if p, ok := imp.(prefetcher); ok {
-		p.Prefetch(ctx, importPaths(astFiles))
+		p.Prefetch(ctx, usableImports(importPaths(astFiles), problems))
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 	}
-	pkg, info, typeErrs := e.checkUnit(key, fset, astFiles, pkgPath, cancelable(ctx, imp), typecheck.WithGoVersion(src.goVersion))
-
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
 	cp := &CheckedPackage{
 		pkgPath:      pkgPath,
 		excludedFile: excludedFile,
 		dir:          key.dir,
 		fset:         fset,
 		files:        astFiles,
-		pkg:          pkg,
-		info:         info,
 		parseErrs:    parseErrs,
-		typeErrs:     typeErrs,
 		texts:        texts,
 		contentHash:  src.hash,
 		gen:          gen,
 		depSeq:       depSeq,
-		builtAt:      time.Now(),
 	}
-	if p, ok := imp.(partialImporter); ok {
-		cp.partial = p.Partial()
+	e.typeCheck(ctx, key, cp, astFiles, imp, problems, src.goVersion)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	e.unitChecks.Add(1)
 	e.commit(key, gen, cp)
 
 	return cp, nil
+}
+
+// importProblems returns what Options.CheckImports says about the imports of
+// files, the syntax of the package pkgPath in dir.
+func (e *Engine) importProblems(dir, pkgPath string, files []*ast.File) map[string]ImportProblem {
+	if e.opts.CheckImports == nil {
+		return nil
+	}
+	return e.opts.CheckImports(dir, pkgPath, importPaths(files))
+}
+
+// typeCheck type-checks files, the syntax of cp's unit with or without all of
+// its function bodies, and gives cp what that finds. Imports are resolved
+// through imp, but for those with one of problems.
+func (e *Engine) typeCheck(ctx context.Context, key unitKey, cp *CheckedPackage, files []*ast.File, imp types.ImporterFrom, problems map[string]ImportProblem, goVersion string) {
+	pkg, info, typeErrs := e.checkUnit(key, cp.fset, files, cp.pkgPath, cancelable(ctx, guard(imp, problems, e.opts.ImportFailed)), typecheck.WithGoVersion(goVersion))
+	cp.pkg, cp.info = pkg, info
+	cp.typeErrs, cp.notes, cp.pending = applyImportProblems(files, typeErrs, problems)
+	cp.partial = e.partial(imp, problems)
+	cp.builtAt = time.Now()
+}
+
+// partial reports whether a check through imp, told of problems, was missing
+// dependencies that are still to come.
+func (e *Engine) partial(imp types.ImporterFrom, problems map[string]ImportProblem) bool {
+	if p, ok := imp.(partialImporter); ok && p.Partial() {
+		return true
+	}
+	// An import answered for the importer never reaches it, so it cannot have
+	// said that the dependencies are not all there yet.
+	return e.opts.PartialExpired != nil && !e.opts.PartialExpired() && anyUnresolved(problems)
 }
 
 // partialImporter is implemented by an importer that can leave an import

@@ -96,7 +96,7 @@ func (e *Engine) publishSubset(ctx context.Context, st *dirState, cp *CheckedPac
 
 // subsetResult is what cp says about the files in edited alone.
 func (e *Engine) subsetResult(pkgPath, dir string, cp *CheckedPackage, edited []string) *Result {
-	result := &Result{PkgPath: pkgPath, Dir: dir, Files: edited, BuiltAt: time.Now(), Subset: true}
+	result := &Result{PkgPath: pkgPath, Dir: dir, Files: edited, BuiltAt: time.Now(), Subset: true, Pending: cp.pending}
 	for _, d := range Diagnostics(cp, e.reader) {
 		if slices.Contains(edited, d.File) {
 			result.Diags = append(result.Diags, d)

@@ -340,13 +340,8 @@ func (c *Cache) ExportDataFromCache(pkgPath string) (data []byte, ok bool, err e
 // See Cache's own doc for the MemoizeForRun tier this checks first and
 // populates last.
 func (c *Cache) resolve(pkgPath string) (data []byte, complete, ok bool, err error) {
-	if c.memoizeRun {
-		c.memoMu.Lock()
-		e, known := c.memo[pkgPath]
-		c.memoMu.Unlock()
-		if known {
-			return e.data, e.complete, e.ok, nil
-		}
+	if e, known := c.memoized(pkgPath); known {
+		return e.data, e.complete, e.ok, nil
 	}
 
 	data, complete, ok, err = c.resolveUnmemoized(pkgPath)
@@ -354,24 +349,44 @@ func (c *Cache) resolve(pkgPath string) (data []byte, complete, ok bool, err err
 	// import) is never memoized: the NEXT call may legitimately succeed once
 	// whatever made this one fail resolves. An incomplete but usable result
 	// IS memoized: incompleteness is not an error here.
-	if c.memoizeRun && err == nil {
-		c.memoMu.Lock()
-		if e, known := c.memo[pkgPath]; known {
-			// A concurrent caller's own resolve already landed first;
-			// keep it, not this one — two independently-resolved results
-			// for the same path is exactly the divergence MemoizeForRun
-			// exists to prevent, so whichever is memoized first wins for
-			// every caller for the rest of this run.
-			data, complete, ok = e.data, e.complete, e.ok
-		} else {
-			c.memo[pkgPath] = memoEntry{data: data, complete: complete, ok: ok}
-		}
-		c.memoMu.Unlock()
+	if err != nil {
+		return data, complete, ok, err
 	}
-	return data, complete, ok, err
+	e := c.memoize(pkgPath, memoEntry{data: data, complete: complete, ok: ok})
+	return e.data, e.complete, e.ok, nil
 }
 
-// resolveUnmemoized is resolve's own pre-MemoizeForRun implementation.
+// memoized returns the result recorded for pkgPath, which there never is
+// without MemoizeForRun.
+func (c *Cache) memoized(pkgPath string) (memoEntry, bool) {
+	if !c.memoizeRun {
+		return memoEntry{}, false
+	}
+	c.memoMu.Lock()
+	defer c.memoMu.Unlock()
+	e, known := c.memo[pkgPath]
+	return e, known
+}
+
+// memoize records e as pkgPath's result under MemoizeForRun and returns the
+// result callers must use.
+//
+// The first result recorded wins: two independently resolved results for one
+// path are exactly the divergence MemoizeForRun exists to prevent.
+func (c *Cache) memoize(pkgPath string, e memoEntry) memoEntry {
+	if !c.memoizeRun {
+		return e
+	}
+	c.memoMu.Lock()
+	defer c.memoMu.Unlock()
+	if first, known := c.memo[pkgPath]; known {
+		return first
+	}
+	c.memo[pkgPath] = e
+	return e
+}
+
+// resolveUnmemoized is resolve for a caller that found no memoized result.
 func (c *Cache) resolveUnmemoized(pkgPath string) (data []byte, complete, ok bool, err error) {
 	if c.cas == nil {
 		return c.resolveFromSource(pkgPath)
@@ -410,7 +425,12 @@ func (c *Cache) resolveFromSource(pkgPath string) (data []byte, complete, ok boo
 	if _, _, _, ok := c.meta.Package(pkgPath); !ok {
 		return nil, false, false, nil
 	}
+	// A flight memoizes before it ends, so a caller that missed the memo and
+	// then the flight finds the result here instead of checking again.
 	v, err, _ := c.sf.Do(pkgPath, func() (any, error) {
+		if e, known := c.memoized(pkgPath); known {
+			return exportResult{blob: e.data, complete: e.complete}, nil
+		}
 		cp, err := c.provider.Package(context.Background(), pkgPath)
 		if err != nil {
 			return nil, fmt.Errorf("depexport: check %s: %w", pkgPath, err)
@@ -419,7 +439,8 @@ func (c *Cache) resolveFromSource(pkgPath string) (data []byte, complete, ok boo
 		if err != nil {
 			return nil, err
 		}
-		return exportResult{blob: blob, complete: !cp.Incomplete()}, nil
+		e := c.memoize(pkgPath, memoEntry{data: blob, complete: !cp.Incomplete(), ok: true})
+		return exportResult{blob: e.data, complete: e.complete}, nil
 	})
 	if err != nil {
 		return nil, false, false, err

@@ -103,8 +103,13 @@ func (s *Server) publishComplete(res *check.Result) {
 	// found for this exact content.
 	s.analyzers.publishMu.Lock()
 	defer s.analyzers.publishMu.Unlock()
-	for file, found := range s.analyzers.checked(res, byFile) {
-		byFile[file] = mergeFindings(byFile[file], found)
+	if res.Pending {
+		// Analyzers would read the types the pending import leaves invalid.
+		s.analyzers.superseded(res.PkgPath)
+	} else {
+		for file, found := range s.analyzers.checked(res, byFile) {
+			byFile[file] = mergeFindings(byFile[file], found)
+		}
 	}
 
 	owned := make(map[string]bool, len(res.Files))

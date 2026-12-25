@@ -194,6 +194,7 @@ func (s *Server) loadInitialWorkspace(root string) bool {
 	s.warmOpen.begin()
 	s.indexBuild.begin()
 	s.setWorkspace(root, snap)
+	s.imports.prime(s.workspace())
 	return true
 }
 

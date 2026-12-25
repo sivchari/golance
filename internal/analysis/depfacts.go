@@ -26,6 +26,7 @@ import (
 	"golang.org/x/tools/go/analysis/passes/printf"
 
 	"github.com/sivchari/golance/internal/store"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // factsFormat changes whenever the meaning of a stored fact set does.
@@ -489,6 +490,8 @@ func (b *factBatch) typeCheck(pkgPath, dir string, goFiles []string, sources map
 
 	imp := &recordingImporter{ImporterFrom: b.imp}
 	var typeErrs []types.Error
+	var info *types.Info
+	var tpkg *types.Package
 	conf := types.Config{
 		Importer: imp,
 		Sizes:    b.d.sizes,
@@ -498,17 +501,22 @@ func (b *factBatch) typeCheck(pkgPath, dir string, goFiles []string, sources map
 			}
 		},
 	}
-	info := &types.Info{
-		Defs:         make(map[*ast.Ident]types.Object),
-		Uses:         make(map[*ast.Ident]types.Object),
-		Selections:   make(map[*ast.SelectorExpr]*types.Selection),
-		Types:        make(map[ast.Expr]types.TypeAndValue),
-		Scopes:       make(map[ast.Node]*types.Scope),
-		Instances:    make(map[*ast.Ident]types.Instance),
-		Implicits:    make(map[ast.Node]types.Object),
-		FileVersions: make(map[*ast.File]string),
-	}
-	tpkg, _ := conf.Check(pkgPath, b.fset, files, info)
+	// The workers share b.imp, so another one's decode can be setting an
+	// import list this check reads.
+	typecheck.RetryTornImports(func() {
+		typeErrs = nil
+		info = &types.Info{
+			Defs:         make(map[*ast.Ident]types.Object),
+			Uses:         make(map[*ast.Ident]types.Object),
+			Selections:   make(map[*ast.SelectorExpr]*types.Selection),
+			Types:        make(map[ast.Expr]types.TypeAndValue),
+			Scopes:       make(map[ast.Node]*types.Scope),
+			Instances:    make(map[*ast.Ident]types.Instance),
+			Implicits:    make(map[ast.Node]types.Object),
+			FileVersions: make(map[*ast.File]string),
+		}
+		tpkg, _ = conf.Check(pkgPath, b.fset, files, info)
+	})
 
 	return &Package{
 		Path:       pkgPath,
