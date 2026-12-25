@@ -73,7 +73,8 @@ func (r *rootExportSource) blob(ctx context.Context, pkgPath string) (data []byt
 		return nil, false
 	}
 	u, err := store.DecodeUnitBlob(blob)
-	if err != nil {
+	// Export data that could not be written is stored empty.
+	if err != nil || len(u.Export) == 0 {
 		return nil, false
 	}
 	return u.Export, true
