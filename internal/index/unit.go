@@ -320,7 +320,8 @@ func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, cas *sto
 }
 
 // directDepExports returns pkg's direct workspace (root) dependencies'
-// current export-hash contributions to its own [computeUnitKey], resolved
+// current contributions to its own [computeUnitKey] (see
+// [unitKeyRecord.apiHash]), resolved
 // through keys — walking both pkg.Imports and pkg.TestImports (an
 // in-package test file's own extra imports, disjoint from Imports by
 // construction — see graph.Package.TestImports's doc), so a package whose
@@ -349,7 +350,7 @@ func directDepExports(snap *graph.Snapshot, keys *keyTable, pkg *graph.Package) 
 			}
 			return nil, fmt.Errorf("index: dependency %s of %s has no recorded blob key (processed out of order?)", imp, pkg.ImportPath)
 		}
-		deps = append(deps, depExportEntry{path: imp, exportHash: rec.exportHash})
+		deps = append(deps, depExportEntry{path: imp, exportHash: rec.apiHash()})
 	}
 	return deps, nil
 }
@@ -511,7 +512,7 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 	// source-checking pkgPath itself — see depcheck.GraphMetadataSource's
 	// doc for why this works for a root package too) instead of decoding
 	// corrupt bytes or failing outright on an empty ones.
-	exportBlob, roundTripErr := writeAndValidateExport(tpkg, fset)
+	exportBlob, roundTripErr := writeUnitExport(tpkg, fset)
 	if roundTripErr != nil {
 		exportBlob = nil
 		incomplete = true
@@ -548,6 +549,10 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 	report.Unresolved = unresolved
 	return checkResult{Facts: factsBlob, Export: exportBlob, Index: idx, Incomplete: incomplete, FirstError: firstError, report: report}, nil
 }
+
+// writeUnitExport is writeAndValidateExport, replaced by tests, which so must
+// not run in parallel, to withhold a package's export data.
+var writeUnitExport = writeAndValidateExport
 
 // writeAndValidateExport first refuses tpkg outright if
 // typecheck.DuplicateImportPath finds it — the confirmed cause of every

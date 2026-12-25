@@ -292,7 +292,7 @@ func packageChanged(ctx context.Context, db *store.DB, cas *store.CAS, keys *key
 		if !ok {
 			return true, nil // a dependency that has never been indexed at all: conservatively report changed.
 		}
-		deps = append(deps, depExportEntry{path: imp, exportHash: rec.exportHash})
+		deps = append(deps, depExportEntry{path: imp, exportHash: rec.apiHash()})
 	}
 	deps = append(deps, keys.versionEntry(pkg))
 
