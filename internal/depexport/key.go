@@ -24,6 +24,7 @@ type node struct {
 	pkgPath string
 	deps    map[string]*node // direct imports the MetadataSource knows, by its own import path
 	sources map[string][]byte
+	disk    func(path string) ([]byte, error) // reads what sources lacks
 	key     uint64
 	persist bool // whether this package's export data may be stored under key
 	stable  bool // whole closure immutable, so this node can be reused for the Cache's lifetime
@@ -36,6 +37,10 @@ func (n *node) readFile(path string) ([]byte, error) {
 	if data, ok := n.sources[path]; ok {
 		return data, nil
 	}
+	return n.disk(path)
+}
+
+func readDisk(path string) ([]byte, error) {
 	return os.ReadFile(filepath.Clean(path))
 }
 
@@ -80,7 +85,7 @@ func (w *walker) node(pkgPath string) *node {
 	defer delete(w.visiting, pkgPath)
 
 	immutable := w.c.immutable(dir)
-	n := &node{pkgPath: pkgPath, deps: make(map[string]*node, len(imports)), stable: immutable}
+	n := &node{pkgPath: pkgPath, deps: make(map[string]*node, len(imports)), stable: immutable, disk: w.c.read}
 	h := fnv.New64a()
 	_, _ = fmt.Fprintf(h, "%d\x00%s\x00%s\x00%s\x00%s\x00", schemaVersion, w.c.goVersion, w.c.buildFP, pkgPath, dir)
 	readable := w.hashFiles(h, n, goFiles, immutable)
@@ -139,7 +144,7 @@ func (w *walker) hashFiles(h io.Writer, n *node, goFiles []string, immutable boo
 // read returns the content of a mutable package's file, preferring unsaved
 // editor content and marking n when it does.
 func (w *walker) read(n *node, path string) ([]byte, error) {
-	data, err := os.ReadFile(filepath.Clean(path))
+	data, err := w.c.read(path)
 	if w.c.unsaved != nil {
 		if buf, ok := w.c.unsaved(path); ok && (err != nil || !bytes.Equal(buf, data)) {
 			n.unsaved = true

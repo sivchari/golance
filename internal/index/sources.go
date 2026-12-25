@@ -98,5 +98,6 @@ func (s *sources) stats(paths []string, root string, relative bool) ([]store.Fil
 	return out, nil
 }
 
-// diskRead reads what is on disk; tests change files under it.
+// diskRead reads what is on disk; tests change files under it, and so must not
+// run in parallel.
 var diskRead = os.ReadFile

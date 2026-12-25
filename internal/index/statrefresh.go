@@ -8,7 +8,8 @@ import (
 	"github.com/sivchari/golance/internal/store"
 )
 
-// hashReader reads the content a comparison hashes; tests observe it.
+// hashReader reads the content a comparison hashes; tests observe it, and so
+// must not run in parallel.
 var hashReader FileReader = readFileDisk
 
 // StatRefresh holds the file stats a comparison found out of date although the

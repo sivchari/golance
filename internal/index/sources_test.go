@@ -19,6 +19,12 @@ import (
 // the nth time: what was read is returned, what is on disk differs.
 func changeAfterRead(t *testing.T, suffix string, nth int) {
 	t.Helper()
+	rewriteAfterRead(t, suffix, nth, "package leaf\n\nfunc Changed() {}\n")
+}
+
+// rewriteAfterRead is changeAfterRead with the content the file is given.
+func rewriteAfterRead(t *testing.T, suffix string, nth int, changed string) {
+	t.Helper()
 	read := diskRead
 	var reads atomic.Int64
 	diskRead = func(path string) ([]byte, error) {
@@ -29,7 +35,7 @@ func changeAfterRead(t *testing.T, suffix string, nth int) {
 		if reads.Add(1) != int64(nth) {
 			return content, err
 		}
-		if err := os.WriteFile(path, []byte("package leaf\n\nfunc Changed() {}\n"), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
 			t.Errorf("change %s: %v", path, err)
 		}
 		// Long enough ago to be taken as proof, were it recorded.

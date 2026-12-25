@@ -14,9 +14,14 @@ import (
 // a local directory. A unit key has to cover both, as such a package has no
 // unit of its own whose export hash could stand for it.
 //
-// A localDeps serves one Build, Reindex or Revalidate run, and reads each file
-// at most once in it.
+// A localDeps serves one Build, Reindex or Revalidate run, and hashes each
+// package at most once in it.
 type localDeps struct {
+	// read reads the files hashed, nil for the disk. A run that also checks
+	// against them sets the reader its export data comes from (see
+	// newDepReader).
+	read FileReader
+
 	mu     sync.Mutex
 	hashes map[string]uint64
 }
@@ -67,7 +72,7 @@ func (l *localDeps) hash(snap *graph.Snapshot, path, buildFlagsFP, root string, 
 	case immutableDir(pkg.Dir):
 		own = stringHash(pkg.Dir)
 	case len(pkg.GoFiles) > 0:
-		h, err := contentHash(pkg.GoFiles, buildFlagsFP, readFileDisk, root, relative)
+		h, err := contentHash(pkg.GoFiles, buildFlagsFP, l.reader(), root, relative)
 		if err != nil {
 			// A file gone since the graph was loaded: a value no readable
 			// content has, so that importers count as changed.
@@ -81,6 +86,13 @@ func (l *localDeps) hash(snap *graph.Snapshot, path, buildFlagsFP, root string, 
 	h := computeUnitKey(own, imports)
 	l.hashes[path] = h
 	return h
+}
+
+func (l *localDeps) reader() FileReader {
+	if l.read == nil {
+		return readFileDisk
+	}
+	return l.read
 }
 
 func stringHash(s string) uint64 {

@@ -74,8 +74,10 @@ func ReindexPackages(ctx context.Context, snap *graph.Snapshot, db *store.DB, ca
 	// otherwise leave open across this one call's own separate top-level
 	// resolutions (see depexport.Cache's own doc).
 	depMeta := depcheck.NewGraphMetadataSource(snap)
-	depProvider := depcheck.NewProvider(depMeta, depcheck.Options{Cap: depcheck.RecommendedCap(nonRootCount(snap), o.Parallelism), Arch: snap.BuildContext().GOARCH})
-	depExp := depexport.NewCache(o.DepCAS, depMeta, depProvider, depexport.Options{BuildFlagsFingerprint: o.BuildFlagsFingerprint, MemoizeForRun: true})
+	depRead := newDepReader()
+	keys.local.read = depRead
+	depProvider := depcheck.NewProvider(depMeta, depcheck.Options{Cap: depcheck.RecommendedCap(nonRootCount(snap), o.Parallelism), Arch: snap.BuildContext().GOARCH, ReadFile: depRead})
+	depExp := depexport.NewCache(o.DepCAS, depMeta, depProvider, depexport.Options{BuildFlagsFingerprint: o.BuildFlagsFingerprint, MemoizeForRun: true, ReadFile: depRead})
 	// gens rotates the shared (fset, typecheck.Cache) pair by decoded bytes
 	// exactly like Build's own does (see cacheGenerations' doc); acquired
 	// once per reindexOne call below, since Reindex's own closure walk is

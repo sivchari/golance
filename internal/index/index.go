@@ -247,7 +247,9 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 	// real, measured thrashing regression a batch run like this one still
 	// risks at DefaultCap's much smaller, navigation-sized capacity.
 	depMeta := depcheck.NewGraphMetadataSource(snap)
-	depProvider := depcheck.NewProvider(depMeta, depcheck.Options{Cap: depcheck.RecommendedCap(nonRootCount(snap), o.Parallelism), Arch: snap.BuildContext().GOARCH})
+	depRead := newDepReader()
+	keys.local.read = depRead
+	depProvider := depcheck.NewProvider(depMeta, depcheck.Options{Cap: depcheck.RecommendedCap(nonRootCount(snap), o.Parallelism), Arch: snap.BuildContext().GOARCH, ReadFile: depRead})
 	// MemoizeForRun: depProvider's own LRU (sized above) can evict a widely-
 	// shared dependency between two separate top-level ExportData calls this
 	// one Build call makes for it — see depexport.Cache's own doc for the
@@ -255,7 +257,7 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 	// instances of the same import path woven into one dependent's own
 	// exported API). depExp is fresh per Build call, so memoizing every
 	// resolved path for its lifetime costs nothing beyond this run.
-	depExp := depexport.NewCache(o.DepCAS, depMeta, depProvider, depexport.Options{BuildFlagsFingerprint: o.BuildFlagsFingerprint, MemoizeForRun: true})
+	depExp := depexport.NewCache(o.DepCAS, depMeta, depProvider, depexport.Options{BuildFlagsFingerprint: o.BuildFlagsFingerprint, MemoizeForRun: true, ReadFile: depRead})
 	gens := newCacheGenerations(o.DecodeCacheBudget, func() *cacheGeneration {
 		fset := token.NewFileSet()
 		cache := typecheck.NewCache()
