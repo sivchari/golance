@@ -148,7 +148,7 @@ func newFileCheckEngine(t *testing.T) (e *check.Engine, ov *overlay.Overlay, edi
 	}
 	e = check.New(check.NewGraphSource(snap, ov), ov, func(context.Context) types.ImporterFrom {
 		return prefetchGate{ImporterFrom: typecheck.NewImporter(depFset, nil, depExp, depCache), closed: closed}
-	}, check.Options{EarlyBytes: 1})
+	}, check.Options{Limits: &check.Limits{EarlyBytes: 1}})
 	t.Cleanup(func() {
 		e.Stop()
 		e.Wait()

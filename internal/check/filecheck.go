@@ -259,7 +259,7 @@ func (e *Engine) worthFileCheck(src unitSource, filePath string) bool {
 		}
 		rest += len(f.data)
 	}
-	return found && rest >= e.opts.EarlyBytes
+	return found && rest >= e.limits.EarlyBytes
 }
 
 // unitCheck returns key's cached package if it holds hash. Otherwise it

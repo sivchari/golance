@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	// defaultEarlyBytes is the Options.EarlyBytes used when the field is left
+	// defaultEarlyBytes is the Limits.EarlyBytes used when the field is left
 	// zero.
 	defaultEarlyBytes = 96 << 10
 	// maxEarlyFiles bounds how many edited files are published ahead of
@@ -126,7 +126,7 @@ func (e *Engine) editedFiles(prev *CheckedPackage, src unitSource, early []strin
 		}
 		edited = append(edited, f.path)
 	}
-	if rest < e.opts.EarlyBytes {
+	if rest < e.limits.EarlyBytes {
 		return nil
 	}
 	return edited

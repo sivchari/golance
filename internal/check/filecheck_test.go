@@ -125,7 +125,7 @@ func traceOf(e *Engine) func() string {
 func TestEngine_GetFile_AnswersWhileTheUnitCheckIsHeld(t *testing.T) {
 	for _, g := range []getter{byFile, byRanked} {
 		t.Run(g.name, func(t *testing.T) {
-			e, ov, out, root := newEarlyEngine(t, Options{EarlyBytes: 1})
+			e, ov, out, root := newEarlyEngine(t, Options{Limits: &Limits{EarlyBytes: 1}})
 			said := traceOf(e)
 			release := holdUnitChecks(e)
 			defer release()
@@ -196,21 +196,21 @@ func TestEngine_GetFile_WaitsForTheUnitWhenAFileCheckCannotAnswer(t *testing.T) 
 		{name: "unit too small", by: byFile, texts: map[string]string{earlyAName: bodyEdit}, why: "file request: whole check, unit too small"},
 		{
 			name:  "declaration changed",
-			opts:  Options{EarlyBytes: 1},
+			opts:  Options{Limits: &Limits{EarlyBytes: 1}},
 			by:    byRanked,
 			texts: map[string]string{earlyAName: "package p\n\nfunc A() int { return 1 }\n\nfunc C() {}\n"},
 			why:   "ranked request: whole check, declarations changed",
 		},
 		{
 			name:  "signature changed",
-			opts:  Options{EarlyBytes: 1},
+			opts:  Options{Limits: &Limits{EarlyBytes: 1}},
 			by:    byRanked,
 			texts: map[string]string{earlyAName: "package p\n\nfunc A() string { return \"\" }\n"},
 			why:   "ranked request: whole check, declarations changed",
 		},
 		{
 			name: "another file changed too",
-			opts: Options{EarlyBytes: 1},
+			opts: Options{Limits: &Limits{EarlyBytes: 1}},
 			by:   byRanked,
 			texts: map[string]string{
 				earlyAName: bodyEdit,
@@ -254,7 +254,7 @@ func TestEngine_GetFile_WaitsForTheUnitWhenAFileCheckCannotAnswer(t *testing.T) 
 // no check can proceed, and asserts that only the checks of the last content
 // run.
 func TestEngine_Invalidate_CancelsOutdatedChecks(t *testing.T) {
-	e, ov, _, root := newEarlyEngine(t, Options{EarlyBytes: 1})
+	e, ov, _, root := newEarlyEngine(t, Options{Limits: &Limits{EarlyBytes: 1}})
 	g := &gate{}
 	newImporter := e.newImporter
 	e.newImporter = func(ctx context.Context) types.ImporterFrom {
@@ -373,7 +373,7 @@ func TestEngine_GetFile_ImportCycle(t *testing.T) {
 			}
 			return cp.Package(), nil
 		})
-	}, Options{EarlyBytes: 1})
+	}, Options{Limits: &Limits{EarlyBytes: 1}})
 	t.Cleanup(func() {
 		e.Stop()
 		e.Wait()
@@ -394,7 +394,7 @@ func TestEngine_GetFile_ImportCycle(t *testing.T) {
 // reports the syntax errors of a file without a package clause, as the check
 // of the unit does.
 func TestEngine_GetFile_ClauselessSibling(t *testing.T) {
-	e, ov, _, root := newEarlyEngine(t, Options{EarlyBytes: 1})
+	e, ov, _, root := newEarlyEngine(t, Options{Limits: &Limits{EarlyBytes: 1}})
 	release := holdUnitChecks(e)
 	defer release()
 	broken := filepath.Join(root, earlyBName)

@@ -19,7 +19,7 @@ import (
 
 // TestEngine_Get_OpenDocumentsKeepTheirPackages asserts that a package the
 // editor has a document of is not evicted to make room for another, up to
-// OpenLimits.Packages packages and OpenLimits.Bytes of source: switching between
+// Limits.Open packages and Limits.Bytes of source: switching between
 // open files must not check their packages again.
 func TestEngine_Get_OpenDocumentsKeepTheirPackages(t *testing.T) {
 	tests := []struct {
@@ -29,8 +29,8 @@ func TestEngine_Get_OpenDocumentsKeepTheirPackages(t *testing.T) {
 		want     int64
 	}{
 		{name: "both kept", maxOpen: 2, want: 2},
-		{name: "more open packages than OpenLimits.Packages", maxOpen: 1, want: 3},
-		{name: "more open source than OpenLimits.Bytes", maxOpen: 2, maxBytes: 1, want: 3},
+		{name: "more open packages than Limits.Open", maxOpen: 1, want: 3},
+		{name: "more open source than Limits.Bytes", maxOpen: 2, maxBytes: 1, want: 3},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -42,7 +42,7 @@ func TestEngine_Get_OpenDocumentsKeepTheirPackages(t *testing.T) {
 				}
 			}
 			ov := overlay.New()
-			e, root := newTestEngineWithImporterHook(t, ov, Options{MaxLRU: 1, Open: &OpenLimits{Packages: tt.maxOpen, Bytes: tt.maxBytes}}, hook)
+			e, root := newTestEngineWithImporterHook(t, ov, Options{Limits: &Limits{Closed: 1, Open: tt.maxOpen, Bytes: tt.maxBytes}}, hook)
 			first := filepath.Join(root, "basic", "basic.go")
 			second := filepath.Join(root, "lru", "pkg1", "pkg1.go")
 			for _, path := range []string{first, second} {
@@ -67,7 +67,7 @@ func TestEngine_Get_OpenDocumentsKeepTheirPackages(t *testing.T) {
 }
 
 // TestEngine_EvictLocked_ClosedPackagesGoFirst asserts that open and closed
-// packages share OpenLimits.Bytes, and that a closed one is dropped before an
+// packages share Limits.Bytes, and that a closed one is dropped before an
 // open one, whenever either was last used.
 func TestEngine_EvictLocked_ClosedPackagesGoFirst(t *testing.T) {
 	const size = 100
@@ -83,7 +83,7 @@ func TestEngine_EvictLocked_ClosedPackagesGoFirst(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ov := overlay.New()
-			e, _ := newTestEngineWithImporterHook(t, ov, Options{Open: &OpenLimits{Bytes: tt.maxBytes}}, func(imp Importer) Importer { return imp })
+			e, _ := newTestEngineWithImporterHook(t, ov, Options{Limits: &Limits{Bytes: tt.maxBytes}}, func(imp Importer) Importer { return imp })
 			dir := t.TempDir()
 			e.mu.Lock()
 			defer e.mu.Unlock()

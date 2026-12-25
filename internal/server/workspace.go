@@ -798,7 +798,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// unbounded-memory regression this split undoes.
 		//
 		// rootFallback is left at check.Engine's own small, editor-session
-		// default (MaxLRU 6, same as engine's own unset default) rather than
+		// default (Limits.Closed 6, as engine's own) rather than
 		// scaled to workspace size: decodeRoot already serves the common
 		// case (any root package the facts index has current data for,
 		// which is most of the workspace once warm), so rootFallback only

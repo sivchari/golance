@@ -150,7 +150,7 @@ func TestEngine_Invalidate_PublishesEditedFilesFirst(t *testing.T) {
 	}{
 		{
 			name: "error in an edited body",
-			opts: Options{EarlyBytes: 1},
+			opts: Options{Limits: &Limits{EarlyBytes: 1}},
 			file: earlyAName,
 			text: "package p\n\nfunc A() int { return x }\n",
 			want: []string{
@@ -160,7 +160,7 @@ func TestEngine_Invalidate_PublishesEditedFilesFirst(t *testing.T) {
 		},
 		{
 			name: "changed declaration",
-			opts: Options{EarlyBytes: 1},
+			opts: Options{Limits: &Limits{EarlyBytes: 1}},
 			file: earlyAName,
 			text: "package p\n\nfunc A() string { return \"\" }\n",
 			want: []string{
@@ -170,7 +170,7 @@ func TestEngine_Invalidate_PublishesEditedFilesFirst(t *testing.T) {
 		},
 		{
 			name: "edited test file",
-			opts: Options{EarlyBytes: 1},
+			opts: Options{Limits: &Limits{EarlyBytes: 1}},
 			file: earlyTName,
 			text: "package p\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) { _ = A() }\n",
 			want: []string{
@@ -180,7 +180,7 @@ func TestEngine_Invalidate_PublishesEditedFilesFirst(t *testing.T) {
 		},
 		{
 			name: "broken package clause",
-			opts: Options{EarlyBytes: 1},
+			opts: Options{Limits: &Limits{EarlyBytes: 1}},
 			file: earlyBName,
 			text: "pack p\n",
 			want: []string{
@@ -218,7 +218,7 @@ func TestEngine_Invalidate_RevertRepublishesTheEditedFile(t *testing.T) {
 	held := make(chan struct{})
 	var checks atomic.Int64
 	// The second importer is the edited files' check, the third the unit's.
-	e, ov, out, root := newEarlyEngine(t, Options{EarlyBytes: 1})
+	e, ov, out, root := newEarlyEngine(t, Options{Limits: &Limits{EarlyBytes: 1}})
 	imp := e.newImporter
 	checks.Store(1)
 	e.newImporter = func(ctx context.Context) types.ImporterFrom {
@@ -251,7 +251,7 @@ func TestEngine_Invalidate_EditedFileDoesNotWaitForASupersededCheck(t *testing.T
 	gate := make(chan struct{})
 	held := make(chan struct{})
 	var checks atomic.Int64
-	e, ov, out, root := newEarlyEngine(t, Options{EarlyBytes: 1})
+	e, ov, out, root := newEarlyEngine(t, Options{Limits: &Limits{EarlyBytes: 1}})
 	imp := e.newImporter
 	checks.Store(1)
 	e.newImporter = func(ctx context.Context) types.ImporterFrom {

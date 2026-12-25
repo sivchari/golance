@@ -62,7 +62,7 @@ func TestRequests_EditedFileAnsweredWhileTheUnitCheckIsHeld(t *testing.T) {
 	cache := typecheck.NewCache()
 	ws.engine = check.New(check.NewGraphSource(snap, s.overlay), s.overlay, func(context.Context) types.ImporterFrom {
 		return unitHold{ImporterFrom: typecheck.NewImporter(token.NewFileSet(), nil, noExports{}, cache), held: held, released: released}
-	}, check.Options{EarlyBytes: 1, OnResult: s.publishDiagnostics})
+	}, check.Options{Limits: &check.Limits{EarlyBytes: 1}, OnResult: s.publishDiagnostics})
 	engine := ws.engine
 	t.Cleanup(func() {
 		close(released)
