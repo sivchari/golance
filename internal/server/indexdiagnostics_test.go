@@ -125,6 +125,26 @@ func (w *indexedWorkspace) close(t *testing.T, rel string) {
 	}
 }
 
+// A check the engine makes of a package nothing is open in, as for one an open
+// file imports, leaves its files to the index.
+func TestIndexDiagnostics_EngineRecheckOfClosedPackage(t *testing.T) {
+	w := newIndexedWorkspace(t, map[string]string{"lib/lib.go": wsLibBroken, "use/use.go": wsUse})
+	w.s.revalidateIndex(context.Background(), w.root)
+	w.waitShown(t, "use/use.go", "undefined: lib.New")
+	_, before := w.raw(t, "use/use.go")
+
+	engine := w.s.workspace().engine
+	if _, err := engine.Get(context.Background(), w.paths["use/use.go"]); err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	engine.InvalidateDependency([]string{filepath.Dir(w.paths["use/use.go"])})
+	engine.Wait()
+
+	if got, after := w.raw(t, "use/use.go"); after != before {
+		t.Errorf("use/use.go was published %d more times, last with %s", after-before, got)
+	}
+}
+
 func TestIndexDiagnostics_FollowTheDisk(t *testing.T) {
 	w := newIndexedWorkspace(t, map[string]string{
 		"lib/lib.go":     wsLibBroken,

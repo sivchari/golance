@@ -61,8 +61,9 @@ func (e *Engine) CheckDetached(ctx context.Context, dir string, externalTest boo
 	if externalTest {
 		key.variant = variantExternalTest
 	}
-	// Resolved anew: the snapshot may list other files by now.
-	pi, err := e.resolvePackage(key)
+	// Looked up anew: the snapshot may list other files by now. Recording
+	// the unit would have InvalidateDependency check and publish it.
+	pi, err := e.lookupPackage(key)
 	if err != nil {
 		return nil, err
 	}
@@ -174,6 +175,18 @@ func importPaths(files []*ast.File) []string {
 // Used when a unit is invalidated before any file in it has been resolved
 // via Get or SetFocus.
 func (e *Engine) resolvePackage(key unitKey) (pkgInfo, error) {
+	pi, err := e.lookupPackage(key)
+	if err != nil {
+		return pkgInfo{}, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.dirs[key] = pi
+	return pi, nil
+}
+
+// lookupPackage is resolvePackage without making the unit one Engine knows.
+func (e *Engine) lookupPackage(key unitKey) (pkgInfo, error) {
 	candidates, err := e.listCandidateFiles(key.dir)
 	if err != nil {
 		return pkgInfo{}, err
@@ -183,11 +196,7 @@ func (e *Engine) resolvePackage(key unitKey) (pkgInfo, error) {
 		if !ok || d != key.dir || unitKeyFor(pkgPath, d) != key {
 			continue
 		}
-		pi := pkgInfo{pkgPath: pkgPath, goFiles: goFiles}
-		e.mu.Lock()
-		e.dirs[key] = pi
-		e.mu.Unlock()
-		return pi, nil
+		return pkgInfo{pkgPath: pkgPath, goFiles: goFiles}, nil
 	}
 	return pkgInfo{}, fmt.Errorf("check: no known package for directory %s", key.dir)
 }

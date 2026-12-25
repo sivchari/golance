@@ -48,9 +48,13 @@ const errorCodeURL = "https://pkg.go.dev/golang.org/x/tools/internal/typesintern
 // publishing must not clear or otherwise speak for a file only the other
 // one checked. A partial result is published by publishPartial instead.
 func (s *Server) publishDiagnostics(res *check.Result) {
-	if res.Partial {
+	switch {
+	// A package nothing is open in is the index's to speak for, once it can:
+	// what were sent from here the index would never withdraw.
+	case s.indexDiags.verified.Load() && len(s.overlay.OpenFilesInDir(res.Dir)) == 0:
+	case res.Partial:
 		s.publishPartial(res)
-	} else {
+	default:
 		s.publishComplete(res)
 	}
 	s.pushPullBasedRefreshes()

@@ -141,10 +141,10 @@ func TestClosedRecheck_Save(t *testing.T) {
 	waitFor(t, "the reports of unsaved content to be dropped", func() bool {
 		return !w.s.hasUnsavedReports() && w.s.closedRecheck.idle()
 	})
-	for _, messages := range w.out.publications(t)[w.paths["use/use.go"]][before-1:] {
-		if !containsMessage(messages, "undefined: lib.Old") {
-			t.Errorf("use/use.go was published with %q while its error stood", messages)
-		}
+	w.s.bg.Wait()
+	// Nor is what the unsaved check already showed sent again.
+	if got := w.out.publications(t)[w.paths["use/use.go"]][before:]; len(got) != 0 {
+		t.Errorf("use/use.go was published again, with %q, by the save", got)
 	}
 }
 
@@ -186,7 +186,7 @@ func TestClosedRecheck_ExportTest(t *testing.T) {
 	const export = "package lib\n\nvar Exported = Old\n"
 	const renamed = "package lib\n\nvar Renamed = Old\n"
 	restore := map[string]func(t *testing.T, w *indexedWorkspace){
-		"undone":               func(t *testing.T, w *indexedWorkspace) { w.edit(t, "lib/export_test.go", 3, export) },
+		"undone":                func(t *testing.T, w *indexedWorkspace) { w.edit(t, "lib/export_test.go", 3, export) },
 		"closed without saving": func(t *testing.T, w *indexedWorkspace) { w.close(t, "lib/export_test.go") },
 	}
 	for how, restore := range restore {
