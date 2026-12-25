@@ -4,13 +4,16 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"hash/maphash"
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/sivchari/golance/internal/graph"
 )
@@ -29,6 +32,8 @@ type Source struct {
 	// workspace, so that a rename may edit it. nil means the snapshot's root
 	// packages.
 	Owned func(importPath string) bool
+	// Cache, if set, carries work over to the next rename of the workspace.
+	Cache *Cache
 }
 
 func (s *Source) owned(importPath string) bool {
@@ -45,6 +50,7 @@ type sourceFile struct {
 	data    []byte
 	clause  string // package clause name
 	imports []string
+	hash    uint64 // of data
 	// excluded reports whether build constraints keep the file out of the
 	// current configuration.
 	excluded bool
@@ -112,14 +118,30 @@ func scan(src *Source) *workspace {
 		}
 	}
 	sort.Strings(paths)
-	for _, path := range paths {
-		meta := src.Snapshot.Packages[path]
-		p := &dirPackage{path: path, name: meta.Name, dir: meta.Dir, meta: meta}
-		p.files = readDir(src, meta, open[meta.Dir])
-		if p.name == "" {
-			p.name = guessName(p.files)
-		}
-		w.packages[path] = p
+	if src.Cache == nil {
+		src.Cache = &Cache{}
+	}
+	seed := src.Cache.hashSeed()
+	read := make([]*dirPackage, len(paths))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 2*runtime.GOMAXPROCS(0))
+	for i, path := range paths {
+		slots <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			meta := src.Snapshot.Packages[path]
+			p := &dirPackage{path: path, name: meta.Name, dir: meta.Dir, meta: meta}
+			p.files = readDir(src, seed, meta, open[meta.Dir])
+			if p.name == "" {
+				p.name = guessName(p.files)
+			}
+			read[i] = p
+		}()
+	}
+	wg.Wait()
+	for _, p := range read {
+		w.packages[p.path] = p
 		w.byDir[p.dir] = p
 	}
 	for _, path := range paths {
@@ -140,7 +162,7 @@ func scan(src *Source) *workspace {
 // readDir reads dir's Go files, the unsaved ones in open included. A file
 // that cannot be read or has no package clause is left out: the go command
 // does not build it either.
-func readDir(src *Source, meta *graph.Package, open []string) []*sourceFile {
+func readDir(src *Source, seed maphash.Seed, meta *graph.Package, open []string) []*sourceFile {
 	names := slices.Clone(open)
 	if entries, err := os.ReadDir(meta.Dir); err == nil {
 		for _, ent := range entries {
@@ -160,20 +182,31 @@ func readDir(src *Source, meta *graph.Package, open []string) []*sourceFile {
 		if err != nil {
 			continue
 		}
-		header, _ := parser.ParseFile(token.NewFileSet(), path, data, parser.ImportsOnly)
-		if header == nil || header.Name == nil || header.Name.Name == "" {
+		hash := maphash.Bytes(seed, data)
+		h := src.Cache.header(hash, func() header { return readHeader(path, data) })
+		if h.clause == "" {
 			continue
 		}
-		f := &sourceFile{path: path, data: data, clause: header.Name.Name}
-		for _, spec := range header.Imports {
-			if imp, err := strconv.Unquote(spec.Path.Value); err == nil {
-				f.imports = append(f.imports, imp)
-			}
-		}
+		f := &sourceFile{path: path, data: data, hash: hash, clause: h.clause, imports: h.imports}
 		f.excluded = meta.Excluded(path, src.ReadFile, slices.Contains(open, path))
 		files = append(files, f)
 	}
 	return files
+}
+
+// readHeader parses the package clause and imports of data.
+func readHeader(path string, data []byte) header {
+	file, _ := parser.ParseFile(token.NewFileSet(), path, data, parser.ImportsOnly)
+	if file == nil || file.Name == nil {
+		return header{}
+	}
+	h := header{clause: file.Name.Name}
+	for _, spec := range file.Imports {
+		if imp, err := strconv.Unquote(spec.Path.Value); err == nil {
+			h.imports = append(h.imports, imp)
+		}
+	}
+	return h
 }
 
 // guessName returns the package name of a directory the go command reported

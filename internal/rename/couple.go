@@ -114,6 +114,20 @@ type site struct {
 
 // links returns the couplings of the declarations named name.
 func (x *index) links(name string) (links, error) {
+	out := x.identityLinks(name)
+	constraints, err := x.constraints([]string{name})
+	if err != nil {
+		return nil, err
+	}
+	for i := range constraints {
+		out.add(constraints[i].iface, constraints[i].method, &constraints[i])
+	}
+	return out, nil
+}
+
+// identityLinks couples the declarations named name that are one to the
+// language or to a user, whatever requires them of each other.
+func (x *index) identityLinks(name string) links {
 	out := make(links)
 	seen := make(map[site]objectKey)
 	receivers := make(map[objectKey]objectKey) // receiver type to one of its receivers
@@ -145,14 +159,7 @@ func (x *index) links(name string) (links, error) {
 			}
 		})
 	}
-	constraints, err := x.constraints([]string{name})
-	if err != nil {
-		return nil, err
-	}
-	for i := range constraints {
-		out.add(constraints[i].iface, constraints[i].method, &constraints[i])
-	}
-	return out, nil
+	return out
 }
 
 // receivers calls f for every method receiver named name of u, with its

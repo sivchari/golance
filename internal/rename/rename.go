@@ -18,6 +18,7 @@ import (
 	"go/types"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -374,11 +375,12 @@ func (a *Analysis) checkFunc(fn *types.Func) error {
 // packages until none of them leads outside what is loaded.
 func (a *Analysis) widen(ctx context.Context, seeds []Position) error {
 	for {
-		prog, err := load(ctx, a.src, a.ws, a.paths, a.sel)
+		loaded, err := load(ctx, a.src, a.ws, a.paths, a.sel)
 		if err != nil {
 			return err
 		}
-		if err := a.dropBrokenExcluded(prog); err != nil {
+		prog, err := a.dropBrokenExcluded(loaded)
+		if err != nil {
 			return err
 		}
 		if err := unitErrors(prog.units); err != nil {
@@ -412,18 +414,18 @@ func (a *Analysis) widen(ctx context.Context, seeds []Position) error {
 // dropBrokenExcluded removes the excluded files' units that do not
 // type-check, unless they mention a name involved: their dependencies are
 // loaded for another configuration.
-func (a *Analysis) dropBrokenExcluded(prog *program) error {
+func (a *Analysis) dropBrokenExcluded(prog *program) (*program, error) {
 	var broken error
-	prog.units = slices.DeleteFunc(prog.units, func(u *unit) bool {
+	out := prog.restricted(func(u *unit) bool {
 		if u.kind != unitExcluded || unitErrors([]*unit{u}) == nil {
-			return false
+			return true
 		}
 		if a.sel.mentions(u.files) && broken == nil {
 			broken = refusef("cannot check %s, which build constraints exclude here: %v", u.files[0].path, firstError(u))
 		}
-		return true
+		return false
 	})
-	return broken
+	return out, broken
 }
 
 // firstError returns the first error of u that hides what an identifier
@@ -665,6 +667,9 @@ func (a *Analysis) find(keys map[objectKey]bool) *renamed {
 // keys.
 func (a *Analysis) collect(keys map[objectKey]bool) error {
 	found := a.find(keys)
+	if err := a.checkOutsideGo(found); err != nil {
+		return err
+	}
 	if err := a.checkUnexport(found); err != nil {
 		return err
 	}
@@ -700,4 +705,41 @@ func (a *Analysis) checkUnexport(found *renamed) error {
 		}
 	}
 	return nil
+}
+
+// checkOutsideGo refuses to rename a function that code the type checker does
+// not see refers to by name: assembly, C or a linker directive.
+func (a *Analysis) checkOutsideGo(found *renamed) error {
+	linkname := regexp.MustCompile(`(?m)^//go:linkname\s.*\b` + regexp.QuoteMeta(a.old) + `\b`)
+	for _, u := range a.prog.units {
+		for _, f := range u.files {
+			if linkname.Match(f.data) {
+				return refusef("cannot rename %s: %s refers to it in a //go:linkname directive", a.old, filepath.Base(f.path))
+			}
+		}
+		for _, file := range u.asts {
+			for _, decl := range file.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Name.Name != a.old || u.info == nil {
+					continue
+				}
+				pos := a.prog.fset.PositionFor(fn.Name.Pos(), false)
+				if !found.edits[pos.Filename][pos.Offset] {
+					continue
+				}
+				switch {
+				case fn.Body == nil:
+					return refusef("cannot rename %s: it is implemented outside Go, which refers to it by name", a.old)
+				case exportsToC(fn.Doc):
+					return refusef("cannot rename %s: C code refers to it by the name it is exported under", a.old)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// exportsToC reports whether doc has a cgo //export directive.
+func exportsToC(doc *ast.CommentGroup) bool {
+	return doc != nil && slices.ContainsFunc(doc.List, func(c *ast.Comment) bool { return strings.HasPrefix(c.Text, "//export ") })
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/overlay"
+	"github.com/sivchari/golance/internal/rename"
 	"github.com/sivchari/golance/internal/rpc"
 	"github.com/sivchari/golance/internal/store"
 	"github.com/sivchari/golance/internal/xref"
@@ -142,6 +143,9 @@ type indexState struct {
 // server. Construct with New, which registers every handler on rpcServer;
 // call rpcServer.Serve to run it.
 type Server struct {
+	// renames carries a prepareRename's work over to the rename following it.
+	renames rename.Cache
+
 	opts    Options
 	logger  *log.Logger
 	rpc     *rpc.Server

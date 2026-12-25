@@ -1,13 +1,17 @@
 package server
 
 // This file serves textDocument/rename and prepareRename from
-// internal/rename, over every session that has the files involved.
+// internal/rename, over every session that has the files involved, and the
+// reference queries the index cannot answer because build constraints exclude
+// their file.
 
 import (
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"go/parser"
+	"go/token"
 	"path/filepath"
 	"slices"
 
@@ -19,6 +23,7 @@ import (
 	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/rename"
 	"github.com/sivchari/golance/internal/rpc"
+	"github.com/sivchari/golance/internal/xref"
 )
 
 // handlePrepareRename answers textDocument/prepareRename: whether the
@@ -248,6 +253,7 @@ func (s *Server) renameSource(ctx context.Context, ws *workspace, owned map[stri
 		ReadFile:  s.overlay.ReadFile,
 		OpenFiles: s.overlay.OpenFiles(),
 		Importer:  ws.imports(ctx),
+		Cache:     &s.renames,
 	}
 	if owned != nil {
 		src.Owned = func(path string) bool {
@@ -256,4 +262,89 @@ func (s *Server) renameSource(ctx context.Context, ws *workspace, owned map[stri
 		}
 	}
 	return src
+}
+
+// excludedReferences answers a reference query at pos of path, a file build
+// constraints exclude, which the index has nothing of. ok is false for any
+// other file and if nothing could be resolved.
+func (s *Server) excludedReferences(ctx context.Context, path string, pos protocol.Position, includeDecl bool) ([]xref.Location, bool) {
+	ws := s.workspace()
+	if ws == nil || !ws.graphSrc.FileExcluded(path, s.overlay.ReadFile, s.overlay.IsOpen(path)) {
+		return nil, false
+	}
+	source, err := s.overlay.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	offset, ok := byteOffsetForPosition(source, pos)
+	if !ok {
+		return nil, false
+	}
+	refs, err := rename.References(ctx, s.renameSource(ctx, ws, nil), rename.Position{File: path, Offset: offset})
+	if err != nil {
+		if !errors.Is(err, rename.ErrNoIdentifier) {
+			s.logger.Printf("server: references in excluded file %s: %v", path, err)
+		}
+		return nil, false
+	}
+	var out []xref.Location
+	texts := make(map[string][]byte)
+	for _, r := range refs {
+		if r.Declaration && !includeDecl {
+			continue
+		}
+		text, ok := texts[r.File]
+		if !ok {
+			if text, err = s.overlay.ReadFile(r.File); err != nil {
+				s.logger.Printf("server: references in excluded file %s: %v", path, err)
+				continue
+			}
+			texts[r.File] = text
+		}
+		line, col := lineColForByteOffset(text, r.Offset)
+		out = append(out, xref.Location{File: r.File, Line: line, Col: col, EndCol: col + uint32(r.Length)}) //nolint:gosec // an identifier's length
+	}
+	return sortedLocations(out), true
+}
+
+// excludedIncomingCalls folds excludedReferences' answer into the calls of
+// the functions they are in.
+func (s *Server) excludedIncomingCalls(ctx context.Context, path string, pos protocol.Position) ([]protocol.CallHierarchyIncomingCall, bool) {
+	locs, ok := s.excludedReferences(ctx, path, pos, false)
+	if !ok {
+		return nil, false
+	}
+	var out []protocol.CallHierarchyIncomingCall
+	index := make(map[protocol.Location]int)
+	for _, loc := range locs {
+		text, err := s.overlay.ReadFile(loc.File)
+		if err != nil {
+			continue
+		}
+		fset := token.NewFileSet()
+		file, _ := parser.ParseFile(fset, loc.File, text, parser.SkipObjectResolution)
+		if file == nil {
+			continue
+		}
+		at, atOK := byteOffsetForLineCol(text, loc.Line, loc.Col)
+		end, endOK := byteOffsetForLineCol(text, loc.Line, loc.EndCol)
+		rng, ok := offsetRangeToLSP(text, at, end)
+		if !atOK || !endOK || !ok {
+			continue
+		}
+		pkgPath, _ := s.pkgPathForFile(loc.File)
+		item, ok := enclosingCallItem(fset, file, text, loc.File, pkgPath, at)
+		if !ok {
+			continue
+		}
+		key := protocol.Location{URI: item.URI, Range: item.Range}
+		i, seen := index[key]
+		if !seen {
+			i = len(out)
+			index[key] = i
+			out = append(out, protocol.CallHierarchyIncomingCall{From: item})
+		}
+		out[i].FromRanges = append(out[i].FromRanges, rng)
+	}
+	return out, true
 }

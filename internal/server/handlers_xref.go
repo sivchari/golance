@@ -564,6 +564,9 @@ func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (
 		return nil, s.indexUnavailableError(ctx, "references")
 	}
 	path := p.TextDocument.URI.FsPath()
+	if locs, ok := s.excludedReferences(ctx, path, p.Position, p.Context.IncludeDeclaration); ok {
+		return s.toLSPLocations(ctx, locs), nil
+	}
 	line, col, ok := s.xrefPosition(path, p.Position)
 	if !ok {
 		return protocol.LocationSlice(nil), nil

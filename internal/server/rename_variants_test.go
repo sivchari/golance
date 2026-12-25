@@ -1,15 +1,19 @@
 package server
 
 import (
-	"go.lsp.dev/protocol"
-
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+
+	"go.lsp.dev/protocol"
+	"go.lsp.dev/uri"
 
 	"github.com/sivchari/golance/internal/rpc"
 )
@@ -24,14 +28,16 @@ var variantModule = map[string]string{
 	"plat/plat.go":         "package plat\n\nfunc Use() int {\n\tvar o opener\n\to.«method»close()\n\treturn «open»open() + shared\n}\n\nvar «shared»shared = 1\n",
 	"plat/open_linux.go":   "package plat\n\ntype opener struct{}\n\nfunc (opener) close() {}\n\nfunc «openlinux»open() int { return shared }\n",
 	"plat/open_darwin.go":  "package plat\n\ntype opener struct{}\n\nfunc (opener) close() {}\n\nfunc open() int { return shared }\n",
-	"plat/open_windows.go": "package plat\n\ntype opener struct{}\n\nfunc (opener) close() {}\n\nfunc open() int { return shared }\n",
+	"plat/open_windows.go": "package plat\n\ntype opener struct{}\n\nfunc (opener) close() {}\n\nfunc «openwindows»open() int { return shared }\n",
 	// A tagged test file uses a name of the package under another
 	// configuration.
 	"tagged/tagged.go":   "package tagged\n\nfunc «tagged»Helper() {}\n",
-	"tagged/e2e_test.go": "//go:build e2e\n\npackage tagged_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/rv/tagged\"\n)\n\nfunc TestE2E(t *testing.T) { tagged.Helper() }\n",
+	"tagged/e2e_test.go": "//go:build e2e\n\npackage tagged_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/rv/tagged\"\n)\n\nfunc TestE2E(t *testing.T) { tagged.«e2ehelper»Helper() }\n",
 	// export_test.go declares a method that hides a promoted one.
 	"hide/hide.go":        "package hide\n\ntype Base struct{}\n\nfunc (Base) «hidden»M() {}\n\ntype T struct{ Base }\n\nfunc Use(t T) { t.M() }\n",
 	"hide/export_test.go": "package hide\n\nfunc (T) M() {}\n",
+	// Names that something the type checker does not see refers to.
+	"outside/outside.go": "package outside\n\nimport _ \"unsafe\"\n\n//go:linkname now time.Now\nfunc «linked»now()\n\nfunc «asm»add(a, b int) int\n\nfunc Use() int { return add(1, 2) }\n",
 	"forms/forms.go": `package forms
 
 type S struct{ n int }
@@ -119,6 +125,8 @@ func TestRename_Variants(t *testing.T) {
 		{label: "tparam", newName: "V", want: map[string][]string{"forms/forms.go": {"type List[V any] struct{ items []V }"}}},
 		{label: "generic", newName: "Apply", want: map[string][]string{"forms/forms.go": {"func Apply[T any]", "Apply[int](nil, nil)"}}},
 		{label: "generic", newName: "Label", refused: "Label"},
+		{label: "linked", newName: "clock", refused: "go:linkname"},
+		{label: "asm", newName: "sum", refused: "implemented outside Go"},
 	} {
 		t.Run(tt.label+"_"+tt.newName, func(t *testing.T) {
 			mark := marks[tt.label]
@@ -188,4 +196,76 @@ func vetFor(root, goos, tags, dir string) ([]byte, error) {
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0")
 	return cmd.CombinedOutput()
+}
+
+// TestReferences_ExcludedFile asserts that a query in a file build
+// constraints exclude is answered, although the index has nothing of it.
+func TestReferences_ExcludedFile(t *testing.T) {
+	module, marks := renameMarks(variantModule)
+	s, paths := newIndexedServerOver(t, module)
+	root := filepath.Dir(paths[goModName])
+
+	for _, tt := range []struct {
+		label string
+		want  []string // file:line
+	}{
+		{"openwindows", []string{"plat/open_windows.go:7", "plat/plat.go:6"}},
+		{"e2ehelper", []string{"tagged/e2e_test.go:11", "tagged/tagged.go:3"}},
+	} {
+		t.Run(tt.label, func(t *testing.T) {
+			mark := marks[tt.label]
+			position := protocol.TextDocumentPositionParams{
+				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(paths[mark.file])},
+				Position:     mark.pos,
+			}
+			result, err := s.handleReferences(context.Background(), mustMarshal(t, &protocol.ReferenceParams{
+				TextDocumentPositionParams: position,
+				Context:                    protocol.ReferenceContext{IncludeDeclaration: true},
+			}))
+			if err != nil {
+				t.Fatalf("references: %v", err)
+			}
+			locs, ok := result.(protocol.LocationSlice)
+			if !ok {
+				t.Fatalf("references result type = %T", result)
+			}
+			var got []string
+			for _, l := range locs {
+				rel, err := filepath.Rel(root, l.URI.FsPath())
+				if err != nil {
+					t.Fatalf("relative path: %v", err)
+				}
+				got = append(got, fmt.Sprintf("%s:%d", filepath.ToSlash(rel), l.Range.Start.Line+1))
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("references = %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("incoming calls", func(t *testing.T) {
+		mark := marks["openwindows"]
+		items, err := s.handlePrepareCallHierarchy(context.Background(), mustMarshal(t, &protocol.CallHierarchyPrepareParams{
+			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(paths[mark.file])},
+				Position:     mark.pos,
+			},
+		}))
+		if err != nil {
+			t.Fatalf("prepareCallHierarchy: %v", err)
+		}
+		prepared, ok := items.([]protocol.CallHierarchyItem)
+		if !ok || len(prepared) != 1 {
+			t.Fatalf("prepareCallHierarchy = %#v, want one item", items)
+		}
+		result, err := s.handleIncomingCalls(context.Background(), mustMarshal(t, &protocol.CallHierarchyIncomingCallsParams{Item: prepared[0]}))
+		if err != nil {
+			t.Fatalf("incomingCalls: %v", err)
+		}
+		calls, ok := result.([]protocol.CallHierarchyIncomingCall)
+		if !ok || len(calls) != 1 || calls[0].From.Name != "Use" || len(calls[0].FromRanges) != 1 {
+			t.Errorf("incomingCalls = %#v, want one call from Use", result)
+		}
+	})
 }

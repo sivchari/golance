@@ -135,9 +135,14 @@ func load(ctx context.Context, src *Source, ws *workspace, paths map[string]bool
 		p.addUnits(ws.packages[path], sel)
 	}
 	p.requireDeps()
+	key := p.key(src.Cache.hashSeed())
+	if checked, ok := src.Cache.program(key); ok {
+		return checked, nil
+	}
 	if err := p.check(ctx); err != nil {
 		return nil, err
 	}
+	src.Cache.keep(key, p)
 	return p, nil
 }
 

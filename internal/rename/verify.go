@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/types"
+	"hash/maphash"
 	"maps"
 	"path/filepath"
 	"regexp"
@@ -24,6 +25,8 @@ func (a *Analysis) Verify(ctx context.Context, edits map[string][]Edit) error {
 		}
 	}
 	src := *a.src
+	// The edited program is of no further use.
+	src.Cache = &Cache{}
 	src.ReadFile = func(path string) ([]byte, error) {
 		if data, ok := edited[path]; ok {
 			return data, nil
@@ -35,12 +38,13 @@ func (a *Analysis) Verify(ctx context.Context, edits map[string][]Edit) error {
 	if err != nil {
 		return err
 	}
-	// Units dropped before must not return.
+	// Units dropped before must not return. prog may be shared through the
+	// cache, so it is copied rather than cut.
 	kept := make(map[string]bool, len(a.prog.units))
 	for _, u := range a.prog.units {
 		kept[u.id()] = true
 	}
-	prog.units = slices.DeleteFunc(prog.units, func(u *unit) bool { return !kept[u.id()] })
+	prog = prog.restricted(func(u *unit) bool { return kept[u.id()] })
 
 	if err := a.newError(prog); err != nil {
 		return err
@@ -52,8 +56,20 @@ func (a *Analysis) Verify(ctx context.Context, edits map[string][]Edit) error {
 	return a.changedRequirement(x)
 }
 
+// restricted returns p with only the units keep holds for.
+func (p *program) restricted(keep func(*unit) bool) *program {
+	out := &program{src: p.src, ws: p.ws, fset: p.fset, paths: p.paths, base: p.base, test: p.test, own: p.own}
+	for _, u := range p.units {
+		if keep(u) {
+			out.units = append(out.units, u)
+		}
+	}
+	return out
+}
+
 // withContent returns w with the files in edited replaced.
 func (w *workspace) withContent(src *Source, edited map[string][]byte) *workspace {
+	seed := src.Cache.hashSeed()
 	out := &workspace{src: src, packages: make(map[string]*dirPackage, len(w.packages)), byDir: make(map[string]*dirPackage, len(w.byDir)), importers: w.importers}
 	for path, p := range w.packages {
 		copied := *p
@@ -62,6 +78,7 @@ func (w *workspace) withContent(src *Source, edited map[string][]byte) *workspac
 			if data, ok := edited[f.path]; ok {
 				file := *f
 				file.data = data
+				file.hash = maphash.Bytes(seed, data)
 				copied.files[i] = &file
 			}
 		}
