@@ -707,9 +707,12 @@ func (a *Analysis) checkUnexport(found *renamed) error {
 	return nil
 }
 
-// checkOutsideGo refuses to rename a function that code the type checker does
-// not see refers to by name: assembly, C or a linker directive.
+// checkOutsideGo refuses to rename what code the type checker does not see
+// refers to by name: assembly, C or a linker directive.
 func (a *Analysis) checkOutsideGo(found *renamed) error {
+	if err := a.checkAssembly(found); err != nil {
+		return err
+	}
 	linkname := regexp.MustCompile(`(?m)^//go:linkname\s.*\b` + regexp.QuoteMeta(a.old) + `\b`)
 	for _, u := range a.prog.units {
 		for _, f := range u.files {
@@ -742,4 +745,30 @@ func (a *Analysis) checkOutsideGo(found *renamed) error {
 // exportsToC reports whether doc has a cgo //export directive.
 func exportsToC(doc *ast.CommentGroup) bool {
 	return doc != nil && slices.ContainsFunc(doc.List, func(c *ast.Comment) bool { return strings.HasPrefix(c.Text, "//export ") })
+}
+
+// checkAssembly refuses to rename a symbol an assembly file of its package
+// names.
+func (a *Analysis) checkAssembly(found *renamed) error {
+	symbol := regexp.MustCompile("·" + regexp.QuoteMeta(a.old) + `\b`)
+	dirs := make(map[string]bool)
+	for _, p := range found.targets {
+		dirs[filepath.Dir(p.File)] = true
+	}
+	for _, dir := range slices.Sorted(maps.Keys(dirs)) {
+		files, err := filepath.Glob(filepath.Join(dir, "*.s"))
+		if err != nil {
+			return fmt.Errorf("rename: assembly files of %s: %w", dir, err)
+		}
+		for _, file := range files {
+			data, err := a.src.ReadFile(file)
+			if err != nil {
+				return fmt.Errorf("rename: read %s: %w", file, err)
+			}
+			if symbol.Match(data) {
+				return refusef("cannot rename %s: %s refers to it by name", a.old, filepath.Base(file))
+			}
+		}
+	}
+	return nil
 }

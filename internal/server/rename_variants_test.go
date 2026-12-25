@@ -37,7 +37,10 @@ var variantModule = map[string]string{
 	"hide/hide.go":        "package hide\n\ntype Base struct{}\n\nfunc (Base) «hidden»M() {}\n\ntype T struct{ Base }\n\nfunc Use(t T) { t.M() }\n",
 	"hide/export_test.go": "package hide\n\nfunc (T) M() {}\n",
 	// Names that something the type checker does not see refers to.
-	"outside/outside.go": "package outside\n\nimport _ \"unsafe\"\n\n//go:linkname now time.Now\nfunc «linked»now()\n\nfunc «asm»add(a, b int) int\n\nfunc Use() int { return add(1, 2) }\n",
+	"outside/outside.go":      "package outside\n\nimport _ \"unsafe\"\n\n//go:linkname now time.Now\nfunc «linked»now()\n\nfunc «asm»add(a, b int) int\n\nfunc Use() int { return add(1, 2) }\n",
+	"asmcall/asmcall.go":      "package asmcall\n\nfunc «called»called() {}\n\nfunc trampoline()\n",
+	"asmcall/asmcall_arm64.s": "TEXT ·trampoline(SB),0,$0\n\tCALL ·called(SB)\n\tRET\n",
+	"asmcall/asmcall_amd64.s": "TEXT ·trampoline(SB),0,$0\n\tCALL ·called(SB)\n\tRET\n",
 	"forms/forms.go": `package forms
 
 type S struct{ n int }
@@ -127,6 +130,7 @@ func TestRename_Variants(t *testing.T) {
 		{label: "generic", newName: "Label", refused: "Label"},
 		{label: "linked", newName: "clock", refused: "go:linkname"},
 		{label: "asm", newName: "sum", refused: "implemented outside Go"},
+		{label: "called", newName: "invoked", refused: "refers to it by name"},
 	} {
 		t.Run(tt.label+"_"+tt.newName, func(t *testing.T) {
 			mark := marks[tt.label]
