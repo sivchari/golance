@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"go/types"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,6 +28,10 @@ import (
 // defaultMaxLRU is the Options.MaxLRU used when the field is left zero.
 const (
 	defaultMaxLRU = 6
+
+	// defaultMaxOpen is the Options.MaxOpen used when the field is left zero.
+	// It covers the files an editor session keeps open at once.
+	defaultMaxOpen = 32
 
 	// maxFileCache bounds Engine.fc, the per-file disk-content cache (see
 	// Engine.readFile): large enough to hold every file of the biggest
@@ -78,9 +83,13 @@ type Importer func(ctx context.Context) types.ImporterFrom
 // Options configures an Engine. The zero value is valid: MaxLRU falls back
 // to its default, and a nil OnResult simply disables result notifications.
 type Options struct {
-	// MaxLRU is the number of non-focused packages kept cached at once.
-	// Defaults to 6.
+	// MaxLRU is the number of packages without an open document kept cached
+	// at once. The focused package is never evicted. Defaults to 6.
 	MaxLRU int
+	// MaxOpen is the number of packages with an open document kept cached
+	// beside them: an editor asks about any of its open files at any time,
+	// and checking a package again for that is slow. Defaults to 32.
+	MaxOpen int
 	// OnResult, if set, is called after every successful (non-canceled)
 	// recheck with a publishable summary of the result. Calls for the same
 	// directory are serialized and strictly ordered by the recheck's
@@ -303,6 +312,9 @@ type Engine struct {
 func New(snap SnapshotSource, reader overlay.FileReader, imp Importer, opts Options) *Engine {
 	if opts.MaxLRU <= 0 {
 		opts.MaxLRU = defaultMaxLRU
+	}
+	if opts.MaxOpen <= 0 {
+		opts.MaxOpen = defaultMaxOpen
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	idle := make(chan struct{})
@@ -629,10 +641,8 @@ func (e *Engine) commitCache(key unitKey, gen uint64, cp *CheckedPackage) (st *d
 		return st, false
 	}
 	st.doneGen = gen
-	if _, exists := e.cache[key]; !exists && len(e.cache) >= e.opts.MaxLRU {
-		e.evictLocked()
-	}
 	e.cache[key] = &cacheEntry{pkg: cp, lastUsed: time.Now()}
+	e.evictLocked(key)
 	return st, true
 }
 
@@ -764,25 +774,51 @@ func (e *Engine) Wait() {
 	e.pendingWG.Wait()
 }
 
-// evictLocked removes the least recently used cache entry outside the
-// focused directory (in either variant — see unitKey — SetFocus only
-// records a directory, so a focused directory's external test unit is
-// protected right alongside its base unit), if any. Callers must hold e.mu.
-func (e *Engine) evictLocked() {
-	var oldestKey unitKey
-	var oldestTime time.Time
-	found := false
+// evictLocked drops the least recently used packages until those without an
+// open document are within MaxLRU and those with one within MaxOpen. It keeps
+// added, which was just cached, and the focused package. Callers must hold
+// e.mu.
+func (e *Engine) evictLocked(added unitKey) {
+	oc, _ := e.reader.(openChecker)
+	var open, closed []unitKey
 	for key, entry := range e.cache {
-		if key.dir == e.focus {
+		if oc != nil && hasOpenFile(oc, entry.pkg) {
+			open = append(open, key)
+		} else {
+			closed = append(closed, key)
+		}
+	}
+	e.trimLocked(open, e.opts.MaxOpen, added)
+	e.trimLocked(closed, e.opts.MaxLRU, added)
+}
+
+// trimLocked evicts the least recently used of keys until at most limit are
+// left, sparing added and the focused package.
+func (e *Engine) trimLocked(keys []unitKey, limit int, added unitKey) {
+	excess := len(keys) - limit
+	if excess <= 0 {
+		return
+	}
+	slices.SortFunc(keys, func(a, b unitKey) int { return e.cache[a].lastUsed.Compare(e.cache[b].lastUsed) })
+	for _, key := range keys {
+		if excess == 0 {
+			return
+		}
+		if key == added || key.dir == e.focus {
 			continue
 		}
-		if !found || entry.lastUsed.Before(oldestTime) {
-			oldestKey, oldestTime = key, entry.lastUsed
-			found = true
+		delete(e.cache, key)
+		delete(e.parsed, key)
+		excess--
+	}
+}
+
+// hasOpenFile reports whether the editor has a file of cp open.
+func hasOpenFile(oc openChecker, cp *CheckedPackage) bool {
+	for path := range cp.texts {
+		if oc.IsOpen(path) {
+			return true
 		}
 	}
-	if found {
-		delete(e.cache, oldestKey)
-		delete(e.parsed, oldestKey)
-	}
+	return false
 }
