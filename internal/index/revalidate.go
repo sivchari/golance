@@ -38,7 +38,7 @@ import (
 // occasionally a source read for the content-hash fallback, and now one
 // more stat per package for the CAS blob check) rather than CPU-bound.
 func Revalidate(ctx context.Context, snap *graph.Snapshot, db *store.DB, toolchainFP, buildFlagsFP string, relative bool) (bool, error) {
-	stale, wholeDBStale, err := revalidateImpl(ctx, snap, db, toolchainFP, resolveBuildFlagsFingerprint(snap, buildFlagsFP), relative)
+	stale, wholeDBStale, err := revalidateImpl(ctx, snap, db, toolchainFP, resolveBuildFlagsFingerprint(snap, buildFlagsFP), relative, nil)
 	if err != nil {
 		return false, err
 	}
@@ -66,7 +66,7 @@ func Revalidate(ctx context.Context, snap *graph.Snapshot, db *store.DB, toolcha
 // snap: the caller needs the complete stale set, not merely proof that one
 // exists, so there is no early exit once the first stale package is found.
 func RevalidateStale(ctx context.Context, snap *graph.Snapshot, db *store.DB, toolchainFP, buildFlagsFP string, relative bool) ([]string, bool, error) {
-	return revalidateImpl(ctx, snap, db, toolchainFP, resolveBuildFlagsFingerprint(snap, buildFlagsFP), relative)
+	return revalidateImpl(ctx, snap, db, toolchainFP, resolveBuildFlagsFingerprint(snap, buildFlagsFP), relative, nil)
 }
 
 // PackageChanged is Revalidate's single-package variant, for a caller that
@@ -161,8 +161,9 @@ func blobCAS(db *store.DB) (*store.CAS, error) {
 // schedulableRoot — every root package plus each one's external "_test"
 // package, if it has one) concurrently and reports which ones are stale
 // (see packageChanged), short-circuiting only on the cheap whole-database
-// build-fingerprint check both public entry points document.
-func revalidateImpl(ctx context.Context, snap *graph.Snapshot, db *store.DB, toolchainFP, buildFlagsFP string, relative bool) (stale []string, wholeDBStale bool, err error) {
+// build-fingerprint check both public entry points document. The stats it
+// finds out of date are added to refresh, unless that is nil.
+func revalidateImpl(ctx context.Context, snap *graph.Snapshot, db *store.DB, toolchainFP, buildFlagsFP string, relative bool, refresh *StatRefresh) (stale []string, wholeDBStale bool, err error) {
 	toolchainFP, buildFlagsFP = withToolchain(toolchainFP, snap), snap.WithToolchain(buildFlagsFP)
 	// Cheap whole-database short-circuit: if db was never fully built under
 	// the running toolchain at all (see index.Build's PutBuildFingerprint),
@@ -193,6 +194,7 @@ func revalidateImpl(ctx context.Context, snap *graph.Snapshot, db *store.DB, too
 
 	root := snap.Dir()
 	keys := newKeyTable(ctx, db)
+	keys.refresh = refresh
 	sem := semaphore.NewWeighted(int64(max(1, runtime.NumCPU()*2)))
 	var mu sync.Mutex
 	var staleList []string
@@ -265,10 +267,18 @@ func packageChanged(ctx context.Context, db *store.DB, cas *store.CAS, keys *key
 	effectiveFiles := keyFiles(snap, pkg, testFiles, readFileDisk)
 
 	var ownHash uint64
+	var found []store.FileStat // the stats to record instead of old.Files
 	if len(old.Files) > 0 && filesStatMatch(effectiveFiles, old.Files, root, relative) {
 		ownHash = old.ContentHash
 	} else {
-		h, err := contentHash(effectiveFiles, buildFlagsFP, readFileDisk, root, relative)
+		// Taken before the content is read: a file changed meanwhile then
+		// differs from what is recorded and is read again.
+		if keys.refresh != nil {
+			if files, err := statFiles(effectiveFiles, root, relative); err == nil {
+				found = files
+			}
+		}
+		h, err := contentHash(effectiveFiles, buildFlagsFP, hashReader, root, relative)
 		if err != nil {
 			return false, err
 		}
@@ -294,10 +304,13 @@ func packageChanged(ctx context.Context, db *store.DB, cas *store.CAS, keys *key
 		deps = append(deps, keys.local.entries(snap, pkg, buildFlagsFP, root, relative)...)
 	}
 
-	if computeUnitKey(ownHash, deps) != recorded {
+	if computeUnitKey(ownHash, deps) != recorded || cas != nil && !cas.Has(old.BlobKey) {
 		return true, nil
 	}
-	return cas != nil && !cas.Has(old.BlobKey), nil
+	if found != nil && ownHash == old.ContentHash {
+		keys.refresh.add(store.Hash(path), old, found)
+	}
+	return false, nil
 }
 
 // firstErrRecorder keeps the first non-nil error reported to it by any

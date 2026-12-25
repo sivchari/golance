@@ -173,6 +173,9 @@ type keyTable struct {
 	m      map[string]unitKeyRecord
 	failed map[string]error
 	local  localDeps // the run's dependencies that have no unitKeyRecord
+	// refresh collects the file stats found out of date; nil if the run
+	// records none.
+	refresh *StatRefresh
 
 	versions analysis.ModuleVersions
 }
