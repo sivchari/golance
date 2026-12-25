@@ -306,3 +306,52 @@ func TestColdIndex_ModuleSessionWithholdsUntilItsBuildEnds(t *testing.T) {
 		}
 	}
 }
+
+// A dependency named unlike the last element of its path leaves errors that
+// name neither the import nor its path, such as "undefined: redis". The second
+// package imports the same ones after they have already failed once.
+func TestColdIndex_PublishesNothingForPackagesNamedUnlikeTheirPath(t *testing.T) {
+	const uses = "\n\nimport (\n\t\"math/rand/v2\"\n\n\t\"example.com/go-redis/v9\"\n\t\"example.com/klog/v2\"\n)\n\nvar _ = rand.IntN(1)\n\nvar _ = redis.NewClient().Ping()\n\nvar _ = klog.Info\n"
+	files := map[string]string{
+		"go.mod":            "module example.com/cold\n\ngo 1.26\n\nrequire (\n\texample.com/go-redis/v9 v9.0.0\n\texample.com/klog/v2 v2.0.0\n)\n\nreplace (\n\texample.com/go-redis/v9 => ./redisdep\n\texample.com/klog/v2 => ./klogdep\n)\n",
+		"app/app.go":        "package app" + uses + "\nvar _ int = \"real\"\n",
+		"app/bad.go":        "package app\n\nfunc broken() {\n\tx := \n}\n",
+		"two/two.go":        "package two" + uses,
+		"two/bad.go":        "package two\n\nfunc broken() {\n\tx := \n}\n",
+		"klogdep/go.mod":    "module example.com/klog/v2\n\ngo 1.26\n",
+		"klogdep/klog.go":   "package klog\n\n// Info logs.\nfunc Info(...any) {}\n",
+		"redisdep/go.mod":   "module example.com/go-redis/v9\n\ngo 1.26\n",
+		"redisdep/redis.go": "package redis\n\n// Client is a client.\ntype Client struct{}\n\n// NewClient returns one.\nfunc NewClient() Client { return Client{} }\n\n// Ping pings.\nfunc (Client) Ping() error { return nil }\n",
+	}
+	t.Setenv("HOME", t.TempDir())
+	root := writeModule(t, files)
+	s, snap, out := newPublishingServer(t, root)
+	app := filepath.Join(root, "app", "app.go")
+	two := filepath.Join(root, "two", "two.go")
+
+	// A package's syntax error shows that it has been checked.
+	for _, file := range []string{app, two} {
+		bad := filepath.Join(filepath.Dir(file), "bad.go")
+		openFromDisk(t, s, file)
+		awaitLoaded(t, "the syntax error of "+filepath.Base(file), func() bool {
+			return containsMessage(lastPublication(out.publications(t)[bad]), "expected ")
+		})
+	}
+	if cold := out.publications(t); len(cold[app]) != 0 || len(cold[two]) != 0 {
+		t.Errorf("published without an index: app.go %q, two.go %q; want nothing", cold[app], cold[two])
+	}
+
+	s.openIndexAfterBuild(context.Background(), buildColdIndex(t, root, snap), nil, "", 0)
+
+	awaitLoaded(t, "the real type error", func() bool {
+		return containsMessage(lastPublication(out.publications(t)[app]), `"real"`)
+	})
+	done := out.publications(t)
+	if got := lastPublication(done[app]); len(got) != 1 {
+		t.Errorf("app.go = %q, want only the real type error", got)
+	}
+	if got := lastPublication(done[two]); len(got) != 0 {
+		t.Errorf("two.go = %q, want none", got)
+	}
+	assertNoConsequences(t, done)
+}
