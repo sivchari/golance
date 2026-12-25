@@ -1,15 +1,18 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 
+	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/store"
 )
 
@@ -47,6 +50,13 @@ type T struct{}
 // Later returns two.
 func (T) Later() int { return 2 }
 `
+	shiftCaller = `package c
+
+import "example.com/shift/b"
+
+// Use calls a method of a through b.
+func Use() int { return b.Make().Later() }
+`
 )
 
 // shiftSite is c's use of a's Later, reached through b, in an indexed module
@@ -67,7 +77,7 @@ func newShiftSite(t *testing.T) *shiftSite {
 		"go.mod": "module example.com/shift\n\ngo 1.26\n",
 		"a/a.go": shiftBefore,
 		"b/b.go": "package b\n\nimport \"example.com/shift/a\"\n\n// Make returns an a.T.\nfunc Make() a.T { return a.T{} }\n",
-		"c/c.go": "package c\n\nimport \"example.com/shift/b\"\n\n// Use calls a method of a through b.\nfunc Use() int { return b.Make().Later() }\n",
+		"c/c.go": shiftCaller,
 	} {
 		path := filepath.Join(root, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
@@ -79,14 +89,10 @@ func newShiftSite(t *testing.T) *shiftSite {
 	t.Cleanup(s.watch.Stop)
 
 	site := &shiftSite{s: s, aFile: filepath.Join(root, "a", "a.go"), cFile: filepath.Join(root, "c", "c.go")}
-	text, err := os.ReadFile(filepath.Clean(site.cFile))
-	if err != nil {
-		t.Fatalf("read c.go: %v", err)
-	}
-	openDoc(t, s, site.cFile, string(text))
+	openDoc(t, s, site.cFile, shiftCaller)
 	site.at = protocol.TextDocumentPositionParams{
 		TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(site.cFile)},
-		Position:     identPositionIn(t, site.cFile, text, "Later", 1),
+		Position:     identPositionIn(t, site.cFile, []byte(shiftCaller), "Later", 1),
 	}
 	return site
 }
@@ -143,7 +149,9 @@ func (site *shiftSite) references(t *testing.T, line uint32) {
 	}
 }
 
-func (site *shiftSite) rename(t *testing.T, line uint32) {
+// rename asserts that renaming Later edits every mention of it in a.go, as
+// source has it, and its use in c.go, and nothing else.
+func (site *shiftSite) rename(t *testing.T, source string) {
 	t.Helper()
 	result, err := site.s.handleRename(context.Background(), mustMarshal(t, &protocol.RenameParams{
 		TextDocumentPositionParams: site.at,
@@ -156,11 +164,42 @@ func (site *shiftSite) rename(t *testing.T, line uint32) {
 	if !ok {
 		t.Fatalf("handleRename = %#v, want a WorkspaceEdit", result)
 	}
-	if edits := edit.Changes[uri.File(site.aFile)]; len(edits) != 1 || edits[0].Range.Start.Line != line {
-		t.Errorf("rename edits of a.go = %+v, want one on line %d", edits, line)
+	if len(edit.Changes) != 2 {
+		t.Errorf("rename changes %d files, want a.go and c.go: %+v", len(edit.Changes), edit.Changes)
 	}
-	if edits := edit.Changes[uri.File(site.cFile)]; len(edits) != 1 {
-		t.Errorf("rename edits of c.go = %+v, want one", edits)
+	for file, want := range map[string][]protocol.TextEdit{site.aFile: renames(t, source), site.cFile: renames(t, shiftCaller)} {
+		got := slices.Clone(edit.Changes[uri.File(file)])
+		slices.SortFunc(got, func(x, y protocol.TextEdit) int {
+			return cmp.Or(cmp.Compare(x.Range.Start.Line, y.Range.Start.Line), cmp.Compare(x.Range.Start.Character, y.Range.Start.Character))
+		})
+		if !slices.Equal(got, want) {
+			t.Errorf("rename edits of %s = %+v, want %+v", filepath.Base(file), got, want)
+		}
+	}
+}
+
+// renames returns the edits renaming each Later in source to Sooner, in source
+// order. These sources hold the word only as the method's name, in its doc
+// comment too, which a rename rewrites.
+func renames(t *testing.T, source string) []protocol.TextEdit {
+	t.Helper()
+	const name = "Later"
+	at := func(offset int) protocol.Position {
+		pos, ok := overlay.UTF16PositionForByteOffset([]byte(source), offset)
+		if !ok {
+			t.Fatalf("offset %d out of range", offset)
+		}
+		return pos
+	}
+	var edits []protocol.TextEdit
+	for next := 0; ; {
+		i := strings.Index(source[next:], name)
+		if i < 0 {
+			return edits
+		}
+		start := next + i
+		next = start + len(name)
+		edits = append(edits, protocol.TextEdit{Range: protocol.Range{Start: at(start), End: at(next)}, NewText: "Sooner"})
 	}
 }
 
@@ -188,5 +227,5 @@ func TestReindex_MovedDeclarations_ImporterNavigatesToNewLines(t *testing.T) {
 	want := site.laterLine(t, shiftAfter)
 	site.definition(t, want)
 	site.references(t, want)
-	site.rename(t, want)
+	site.rename(t, shiftAfter)
 }

@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"bytes"
+	"testing"
+)
 
 func TestEncodeUnitBlob_APIHash_RoundTripsAndEndsTheBlob(t *testing.T) {
 	plain := UnitBlob{Facts: []byte("facts"), Export: []byte("export"), Report: []byte("report")}
@@ -10,7 +13,7 @@ func TestEncodeUnitBlob_APIHash_RoundTripsAndEndsTheBlob(t *testing.T) {
 	without, with := EncodeUnitBlob(&plain), EncodeUnitBlob(&keyed)
 	// A blob without the hash is a prefix of one with it, so that either reads
 	// as the other's version would.
-	if len(with) != len(without)+8 || string(with[:len(without)]) != string(without) {
+	if len(with) != len(without)+8 || !bytes.Equal(with[:len(without)], without) {
 		t.Fatalf("blob with the hash is %d bytes, without %d, want the same followed by 8", len(with), len(without))
 	}
 	for name, encoded := range map[string][]byte{"without": without, "with": with} {
