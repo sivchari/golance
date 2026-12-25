@@ -31,7 +31,7 @@ func TestLookup_FindsWhatTheSnapshotLacks(t *testing.T) {
 		t.Fatal("fixture: sync is loaded already")
 	}
 
-	pkgs, err := Lookup(context.Background(), Options{Dir: root}, []string{"sync", "example.com/m/nosuch"})
+	pkgs, err := new(Finder).Lookup(context.Background(), Options{Dir: root}, []string{"sync", "example.com/m/nosuch"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestLookup_FindsWhatTheSnapshotLacks(t *testing.T) {
 // module files they were resolved under have changed.
 func TestSnapshot_Keep(t *testing.T) {
 	root, snap := lookupFixture(t)
-	pkgs, err := Lookup(context.Background(), Options{Dir: root}, []string{"sync"})
+	pkgs, err := new(Finder).Lookup(context.Background(), Options{Dir: root}, []string{"sync"})
 	if err != nil {
 		t.Fatal(err)
 	}

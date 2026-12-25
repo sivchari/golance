@@ -24,7 +24,9 @@ import (
 // seen. The messages are gopls's.
 type importResolver struct {
 	s *Server
-	// lookup is graph.Lookup.
+	// finder keeps what lookups have to know about the go command.
+	finder graph.Finder
+	// lookup is finder.Lookup.
 	lookup func(ctx context.Context, opts graph.Options, paths []string) (map[string]*graph.Package, error)
 	// ctx bounds every lookup; close cancels it.
 	ctx    context.Context
@@ -62,15 +64,16 @@ type absentImport struct {
 
 func newImportResolver(s *Server) *importResolver {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &importResolver{
+	r := &importResolver{
 		s:       s,
 		ctx:     ctx,
 		cancel:  cancel,
-		lookup:  graph.Lookup,
 		pending: make(map[string]*importLookup),
 		absent:  make(map[string]*absentImport),
 		logged:  make(map[string]bool),
 	}
+	r.lookup = r.finder.Lookup
+	return r
 }
 
 // close abandons the running lookups.
@@ -260,12 +263,31 @@ func (r *importResolver) startLocked(ws *workspace, dir, pkgPath string, paths [
 		r.pending[path] = l
 		l.waiters[path] = map[string]string{pkgPath: dir}
 	}
-	opts := ws.snap.LoadOptions()
-	opts.Dir, opts.Offline = ws.root, r.s.opts.Offline
+	opts := r.options(ws)
 	configKey := ws.snap.ConfigKey()
 	r.s.spawn(func(context.Context) {
 		defer cancel()
 		r.run(ctx, l, opts, configKey)
+	})
+}
+
+// options is what a lookup in ws runs under.
+func (r *importResolver) options(ws *workspace) graph.Options {
+	opts := ws.snap.LoadOptions()
+	opts.Dir, opts.Offline = ws.root, r.s.opts.Offline
+	return opts
+}
+
+// prime has the first lookup in ws spared the wait for go env.
+func (r *importResolver) prime(ws *workspace) {
+	if r == nil {
+		return
+	}
+	opts := r.options(ws)
+	r.s.spawn(func(context.Context) {
+		if err := r.finder.Prime(opts); err != nil {
+			r.s.logger.Printf("server: %v", err)
+		}
 	})
 }
 

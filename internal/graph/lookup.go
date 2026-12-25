@@ -4,11 +4,27 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/tools/go/packages"
 )
+
+// Finder looks up packages a loaded graph lacks. It reads the go command's
+// GOFLAGS once per configuration, and again once go env -w has changed them:
+// asking takes a run of the go command, which every lookup would otherwise
+// wait for. The zero value is ready to use. It is safe for concurrent use.
+type Finder struct {
+	mu    sync.Mutex
+	key   string
+	flags []string
+	known bool
+	// reads counts the runs of go env; tests observe it.
+	reads int
+}
 
 // Lookup loads the packages at paths, and everything they import, under opts,
 // without loading the workspace. A path the go command cannot provide is in
@@ -16,7 +32,11 @@ import (
 //
 // It never changes go.mod: the paths may be imports nobody has saved, so
 // -mod=mod, which would have go add a requirement for them, is overridden.
-func Lookup(ctx context.Context, opts Options, paths []string) (map[string]*Package, error) {
+func (f *Finder) Lookup(ctx context.Context, opts Options, paths []string) (map[string]*Package, error) {
+	goflags, err := f.goFlags(&opts)
+	if err != nil {
+		return nil, fmt.Errorf("graph: look up %s: %w", strings.Join(paths, " "), err)
+	}
 	cfg := &packages.Config{
 		Context:    ctx,
 		Mode:       loadMode,
@@ -24,11 +44,7 @@ func Lookup(ctx context.Context, opts Options, paths []string) (map[string]*Pack
 		BuildFlags: opts.BuildFlags,
 		Env:        opts.environ(),
 	}
-	env, err := loadGoEnv(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("graph: look up %s: %w", strings.Join(paths, " "), err)
-	}
-	if mayRewriteGoMod(cfg.BuildFlags, strings.Fields(env.GOFLAGS)) {
+	if mayRewriteGoMod(cfg.BuildFlags, goflags) {
 		cfg.BuildFlags = append(slices.Clone(cfg.BuildFlags), "-mod=readonly")
 	}
 	loaded, err := packages.Load(cfg, paths...)
@@ -41,6 +57,50 @@ func Lookup(ctx context.Context, opts Options, paths []string) (map[string]*Pack
 		return true
 	}, nil)
 	return fromPackages(all, nil), nil
+}
+
+// Prime reads what Lookup needs to know under opts, ahead of the first one.
+func (f *Finder) Prime(opts Options) error {
+	_, err := f.goFlags(&opts)
+	return err
+}
+
+// goFlags returns the GOFLAGS the go command uses under opts.
+func (f *Finder) goFlags(opts *Options) ([]string, error) {
+	env := opts.environ()
+	key := strings.Join([]string{opts.Dir, opts.ConfigKey(), goEnvStamp(env)}, "\x00")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.known && f.key == key {
+		return f.flags, nil
+	}
+	info, err := loadGoEnv(&packages.Config{Dir: opts.Dir, Env: env})
+	if err != nil {
+		return nil, err
+	}
+	f.reads++
+	f.key, f.flags, f.known = key, strings.Fields(info.GOFLAGS), true
+	return f.flags, nil
+}
+
+// goEnvStamp identifies the state of the file go env -w writes under env.
+func goEnvStamp(env []string) string {
+	path := envLookup(env, "GOENV")
+	switch path {
+	case "off":
+		return path
+	case "":
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			return ""
+		}
+		path = filepath.Join(dir, "go", "env")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return path
+	}
+	return fmt.Sprintf("%s %d %d", path, info.ModTime().UnixNano(), info.Size())
 }
 
 // mayRewriteGoMod reports whether the flags of any of args set -mod=mod.
