@@ -842,6 +842,7 @@ func (s *Server) giveUpOnIndexIfMissing(ctx context.Context) {
 	if ctx.Err() != nil || s.idx.Load() != nil {
 		return
 	}
+	s.withdrawPublished()
 	s.indexGivenUp.Store(true)
 	if ws := s.workspace(); ws != nil {
 		s.recheckOpenFilesAfterIndexReady(ws)
@@ -913,13 +914,15 @@ func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild
 	var statsErrors int
 	var began bool
 	var summary string
+	reports := s.startBuildReports()
 	go func() {
 		defer close(done)
-		statsErrors, began, summary = s.relayIndexProgress(stdout)
+		statsErrors, began, summary = s.relayIndexOutput(stdout, reports.add)
 	}()
 
 	waitErr := cmd.Wait()
 	<-done
+	reports.end()
 	if ctx.Err() != nil {
 		// Canceled by a configuration switch or shutdown: there is no result
 		// to install and no failure to report.
@@ -1284,6 +1287,12 @@ const indexProgressToken = "golance/index"
 // these notifications; this is a known v0.1 limitation of the transport
 // layer, not a bug in the relay itself.
 func (s *Server) relayIndexProgress(r io.Reader) (statsErrors int, began bool, summary string) {
+	return s.relayIndexOutput(r, func([]byte) {})
+}
+
+// relayIndexOutput is relayIndexProgress, which also passes on the report of
+// each package the subprocess writes out to report.
+func (s *Server) relayIndexOutput(r io.Reader, report func([]byte)) (statsErrors int, began bool, summary string) {
 	// maxProgressLine bounds a single line of the subprocess's stdout.
 	// "PROGRESS %d %d" and "STATS ..." lines are always a few dozen bytes;
 	// this is a generous, explicit safety margin rather than
@@ -1296,6 +1305,10 @@ func (s *Server) relayIndexProgress(r io.Reader) (statsErrors int, began bool, s
 	sc.Buffer(make([]byte, 0, 4096), maxProgressLine)
 	for sc.Scan() {
 		line := sc.Text()
+		if encoded, ok := strings.CutPrefix(line, reportLinePrefix); ok {
+			report([]byte(encoded))
+			continue
+		}
 		var done, total int
 		if _, err := fmt.Sscanf(line, "PROGRESS %d %d", &done, &total); err == nil {
 			if !began {

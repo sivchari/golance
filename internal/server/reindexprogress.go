@@ -2,8 +2,6 @@ package server
 
 import (
 	"slices"
-	"sync"
-	"time"
 
 	"github.com/sivchari/golance/internal/graph"
 )
@@ -18,8 +16,7 @@ type reindexProgress struct {
 	affected []string
 	pending  map[string]bool
 
-	dirty, stop chan struct{}
-	publisher   sync.WaitGroup
+	publisher *throttled
 }
 
 // startReindexProgress holds back the diagnostics of affected until each is
@@ -29,8 +26,6 @@ func (s *Server) startReindexProgress(affected []string) *reindexProgress {
 		s:        s,
 		affected: affected,
 		pending:  make(map[string]bool, len(affected)),
-		dirty:    make(chan struct{}, 1),
-		stop:     make(chan struct{}),
 	}
 	d := &s.indexDiags
 	d.mu.Lock()
@@ -43,7 +38,7 @@ func (s *Server) startReindexProgress(affected []string) *reindexProgress {
 		d.updating[pkgPath]++
 		d.pending[pkgPath]++
 	}
-	p.publisher.Go(p.publish)
+	p.publisher = startThrottled(s.publishIndexDiagnostics)
 	return p
 }
 
@@ -58,37 +53,15 @@ func (p *reindexProgress) checked(pkgPath string) {
 	}
 	d.mu.Unlock()
 
-	select {
-	case p.dirty <- struct{}{}:
-	default: // a publication is due already
-	}
+	p.publisher.due()
 	if d.onChecked != nil {
 		d.onChecked(pkgPath)
 	}
 }
 
-// publish publishes what checked releases, no more often than every
-// closedPublishInterval.
-func (p *reindexProgress) publish() {
-	for {
-		select {
-		case <-p.stop:
-			return
-		case <-p.dirty:
-		}
-		p.s.publishIndexDiagnostics()
-		select {
-		case <-p.stop:
-			return
-		case <-time.After(closedPublishInterval):
-		}
-	}
-}
-
 // end releases whatever the reindex did not get to. The caller publishes.
 func (p *reindexProgress) end() {
-	close(p.stop)
-	p.publisher.Wait()
+	p.publisher.end()
 
 	d := &p.s.indexDiags
 	d.mu.Lock()

@@ -721,6 +721,18 @@ func (db *DB) Reports() ([][]byte, error) {
 	return out, err
 }
 
+// Report returns what is recorded as wrong with a package, nil if nothing is.
+func (db *DB) Report(pkgHash uint64) ([]byte, error) {
+	var out []byte
+	err := db.bolt.View(func(tx *bbolt.Tx) error {
+		if b := tx.Bucket(bucketReport); b != nil {
+			out = bytes.Clone(b.Get(hashKey(pkgHash)))
+		}
+		return nil
+	})
+	return out, err
+}
+
 // DeleteReport removes what is recorded as wrong with a package, for one that
 // could not be checked again.
 func (db *DB) DeleteReport(pkgHash uint64) error {

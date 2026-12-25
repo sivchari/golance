@@ -73,6 +73,12 @@ type Options struct {
 	// each package they process, once what they found of it is recorded.
 	Checked func(pkgPath string, err error)
 
+	// Recorded, if non-nil, is called by Build with what it records as wrong
+	// with a package, as [DecodeReport] reads it, before any package
+	// importing that one is processed. Packages with nothing to record are
+	// left out. Calls may be concurrent.
+	Recorded func(report []byte)
+
 	// DecodeCacheBudget bounds, in bytes, how much decoded export data a
 	// single generation of the shared typecheck.Cache may hold (see
 	// cacheGenerations) before Build/Reindex rotates to a fresh (fset,
@@ -379,7 +385,24 @@ func runBuildJob(ctx context.Context, sem *semaphore.Weighted, gens *cacheGenera
 	gen := gens.acquire()
 	outcome, skipped, typeChecked, err := processUnitRecovered(ctx, gen.fset, gen.imp, exp, snap, db, cas, keys, opts, path, readFileDisk, true)
 	sem.Release(1)
+	if err == nil && opts.Recorded != nil {
+		if report := recorded(db, path, outcome); report != nil {
+			opts.Recorded(report)
+		}
+	}
 	return results.record(path, outcome, skipped, typeChecked, err)
+}
+
+// recorded returns the report db holds, or is about to, of path after a check
+// that had outcome.
+func recorded(db *store.DB, path string, outcome *unitOutcome) []byte {
+	if outcome != nil && outcome.entry != nil {
+		return outcome.entry.Report
+	}
+	// Left unchanged, the package keeps what was recorded before. A read
+	// that fails leaves it to be read with the rest.
+	report, _ := db.Report(store.Hash(path))
+	return report
 }
 
 // processUnitRecovered wraps processUnit with a panic recovery so that one

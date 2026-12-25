@@ -46,20 +46,29 @@ func Reports(db *store.DB, root string, relative bool) ([]Report, error) {
 	}
 	out := make([]Report, len(encoded))
 	for i, b := range encoded {
-		if err := json.Unmarshal(b, &out[i]); err != nil {
-			return nil, fmt.Errorf("index: decode report: %w", err)
+		if out[i], err = DecodeReport(b, root, relative); err != nil {
+			return nil, err
 		}
-		if !relative {
-			continue
-		}
-		mapFiles(out[i].Diagnostics, func(path string) string {
+	}
+	return out, nil
+}
+
+// DecodeReport returns the report encoded holds, as recorded in a database
+// written with root and relative (see [Reports]).
+func DecodeReport(encoded []byte, root string, relative bool) (Report, error) {
+	var r Report
+	if err := json.Unmarshal(encoded, &r); err != nil {
+		return Report{}, fmt.Errorf("index: decode report: %w", err)
+	}
+	if relative {
+		mapFiles(r.Diagnostics, func(path string) string {
 			if filepath.IsAbs(path) {
 				return path
 			}
 			return filepath.Join(root, path)
 		})
 	}
-	return out, nil
+	return r, nil
 }
 
 // encodeReport returns r as a unit records it, or nil if it has nothing to say.
