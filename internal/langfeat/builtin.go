@@ -249,7 +249,7 @@ func errorMethodIdent(file *ast.File) *ast.Ident {
 		}
 		for _, spec := range gd.Specs {
 			ts, ok := spec.(*ast.TypeSpec)
-			if !ok || ts.Name.Name != "error" {
+			if !ok || ts.Name.Name != errorName {
 				continue
 			}
 			iface, ok := ts.Type.(*ast.InterfaceType)

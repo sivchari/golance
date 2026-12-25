@@ -372,7 +372,7 @@ func (w *testWriter) constructs(fn *types.Func, recv *types.Named) bool {
 	return (&importSet{pkg: w.t.pkg}).nameableTuple(sig.Params(), map[types.Type]bool{})
 }
 
-func isError(t types.Type) bool { return types.Identical(t, types.Universe.Lookup("error").Type()) }
+func isError(t types.Type) bool { return types.Identical(t, types.Universe.Lookup(errorName).Type()) }
 
 // testNames returns the names a new test function must avoid.
 func (c *actionContext) testNames(t *testTarget) map[string]bool {
@@ -606,7 +606,7 @@ func (w *testWriter) receiver(ctor *types.Func, recvType, tv string, construct f
 	case ctor == nil:
 		setup = fmt.Sprintf("// TODO: construct the receiver type.\nvar %s %s\n", name, recvType)
 	case ctor.Signature().Results().Len() == 2:
-		err := freshName(w.vars, "err")
+		err := freshName(w.vars, errVarName)
 		setup = fmt.Sprintf("%s, %s := %s\nif %s != nil {\n%s.Fatalf(\"could not construct receiver type: %%v\", %s)\n}\n",
 			name, err, construct(), err, tv, err)
 	default:

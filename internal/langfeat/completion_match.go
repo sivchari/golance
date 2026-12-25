@@ -231,7 +231,7 @@ func (c *completer) fitBuiltin(name string) fit {
 	ok := false
 	switch under := e.typ.Underlying().(type) {
 	case *types.Basic:
-		ok = (name == "len" || name == "cap") && under.Info()&types.IsInteger != 0
+		ok = (name == builtinLen || name == builtinCap) && under.Info()&types.IsInteger != 0
 	case *types.Slice:
 		ok = name == builtinAppend || name == builtinMake
 	case *types.Map, *types.Chan:

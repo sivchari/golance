@@ -744,20 +744,32 @@ func (c *completer) inferTypeArgs(e *expectation, sig *types.Signature, call *as
 
 // Builtins completion treats specially.
 const (
-	builtinAppend = "append"
-	builtinMake   = "make"
-	builtinNew    = "new"
-	nilName       = "nil"
+	builtinAppend  = "append"
+	builtinCap     = "cap"
+	builtinComplex = "complex"
+	builtinImag    = "imag"
+	builtinLen     = "len"
+	builtinMake    = "make"
+	builtinMax     = "max"
+	builtinMin     = "min"
+	builtinNew     = "new"
+	builtinReal    = "real"
+	builtinRecover = "recover"
+	nilName        = "nil"
+	// errorName is the predeclared error type, and errVarName what a variable
+	// holding one is called.
+	errorName  = "error"
+	errVarName = "err"
 )
 
 // builtinKinds are the shapes the builtins' single argument may have.
 var builtinKinds = map[string]typeKind{
-	"len":   kindSlice | kindArray | kindMap | kindString | kindChan,
-	"cap":   kindSlice | kindArray | kindChan,
-	"close": kindChan,
-	"clear": kindSlice | kindMap,
-	"real":  kindComplex,
-	"imag":  kindComplex,
+	builtinLen:  kindSlice | kindArray | kindMap | kindString | kindChan,
+	builtinCap:  kindSlice | kindArray | kindChan,
+	"close":     kindChan,
+	"clear":     kindSlice | kindMap,
+	builtinReal: kindComplex,
+	builtinImag: kindComplex,
 }
 
 // builtinExpectation handles argument j of a call to the builtin name, the
@@ -785,9 +797,9 @@ func (c *completer) builtinExpectation(name string, call *ast.CallExpr, j, i int
 			return expectation{kinds: kindSlice}
 		}
 		return expectation{typ: c.argType(call, 0)}
-	case "min", "max":
+	case builtinMin, builtinMax:
 		return c.minMaxExpectation(call, j, i)
-	case "complex":
+	case builtinComplex:
 		return expectation{typ: types.Typ[types.Float64]}
 	}
 	return expectation{kinds: builtinKinds[name]}

@@ -144,7 +144,7 @@ func isGenericType(obj types.Object) bool {
 func (c *completer) callSnippet(cand *candidate, name string) string {
 	if _, ok := cand.obj.(*types.Builtin); ok {
 		params := []string{""}
-		if cand.obj.Name() == "recover" {
+		if cand.obj.Name() == builtinRecover {
 			params = nil
 		}
 		return writeCall(name, nil, params, false)
