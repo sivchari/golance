@@ -138,7 +138,17 @@ type diskCache struct {
 // process, since the cause is almost always static for a process's whole
 // lifetime — a missing binary or broken PATH does not change between
 // calls) rather than being indistinguishable from the routine case.
+//
+// Git is asked once per root: starting it takes seconds on a loaded machine,
+// too long for the requests that need the answer, and an answer that changed
+// under a running server would change what its index's paths mean. A git that
+// could not be started is asked again.
 func RepoKey(root string) (key string, shared bool) {
+	if a, ok := repoKeys.Load(root); ok {
+		if a, ok := a.(repoKeyAnswer); ok {
+			return a.key, a.shared
+		}
+	}
 	cmd := exec.Command("git", "rev-parse", "--git-common-dir")
 	cmd.Dir = root
 	out, err := cmd.Output()
@@ -146,10 +156,29 @@ func RepoKey(root string) (key string, shared bool) {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) {
 			warnRepoKeyFailure(root, err)
+			return root, false
 		}
+	}
+	key, shared = commonDirKey(root, string(out), err == nil)
+	repoKeys.Store(root, repoKeyAnswer{key, shared})
+	return key, shared
+}
+
+type repoKeyAnswer struct {
+	key    string
+	shared bool
+}
+
+// repoKeys holds the repoKeyAnswer of each root RepoKey has asked git about.
+var repoKeys sync.Map
+
+// commonDirKey is RepoKey's answer for what git printed for root, ok false if
+// it reported that root is no repository.
+func commonDirKey(root, out string, ok bool) (key string, shared bool) {
+	if !ok {
 		return root, false
 	}
-	dir := strings.TrimSpace(string(out))
+	dir := strings.TrimSpace(out)
 	if dir == "" {
 		return root, false
 	}
