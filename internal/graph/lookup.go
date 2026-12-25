@@ -130,6 +130,7 @@ func (s *Snapshot) With(pkgs map[string]*Package) *Snapshot {
 	}
 	next := newSnapshot(merged, s.dir)
 	next.loadOpts, next.build, next.buildFlagsFP, next.toolchain = s.loadOpts, s.build, s.buildFlagsFP, s.toolchain
+	next.modules = s.modules
 	maps.Copy(added, s.extra)
 	next.extra, next.extraDigest = added, moduleContentDigest(s.dir)
 	return next

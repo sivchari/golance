@@ -151,6 +151,8 @@ type Snapshot struct {
 
 	// toolchain is what the load used (see Toolchain).
 	toolchain Toolchain
+	// modules is nil for a snapshot that no load produced.
+	modules *moduleState
 
 	// loadOpts holds the user-controlled configuration this Snapshot was
 	// loaded under (see LoadOptions).
@@ -207,6 +209,9 @@ func Load(opts Options, patterns ...string) (*Snapshot, error) {
 		Tests: true,
 	}
 	// Asked alongside the load, which takes far longer.
+	// Read before the load: a module file changed meanwhile then differs
+	// from what the result is recorded as loaded from.
+	modules := readModuleState(opts.Dir)
 	found := make(chan Toolchain, 1)
 	go func(dir string, env []string) { found <- findToolchain(dir, env) }(cfg.Dir, cfg.Env)
 	roots, err := packages.Load(cfg, patterns...)
@@ -249,6 +254,7 @@ func Load(opts Options, patterns ...string) (*Snapshot, error) {
 	// opts.BuildFlags, not the temp-file flags the fallback added: those carry
 	// a per-call temp path and would change the fingerprint on every Load.
 	snap.toolchain = <-found
+	snap.modules = modules
 	snap.buildFlagsFP = opts.fingerprint(cfg.Env)
 	snap.UsedTempModFile = usedTempModFile
 	return snap, nil
