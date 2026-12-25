@@ -656,7 +656,7 @@ func samplePkgs(pkgs []string) string {
 // Store(nil)/Close, and never runs a second indexer subprocess
 // concurrently with the first's.
 func (s *Server) revalidateIndex(ctx context.Context, root string) {
-	defer s.catchUp.begin()()
+	defer s.indexLag.caughtUp(s.indexLag.fallBehind())
 	s.idxMu.Lock()
 	defer s.idxMu.Unlock()
 	pkgs, wholeDBStale := s.staleIndexPackages(ctx)
@@ -690,7 +690,7 @@ func (s *Server) revalidateIndex(ctx context.Context, root string) {
 	if action == indexRevalidateNone {
 		return
 	}
-	s.catchUp.abandon()
+	s.indexLag.abandon()
 	s.dropIndexLocked()
 	// rebuild=true: unlike buildIndex's cold-start call (no warm-opened
 	// index existed to distrust), this branch is discarding one that was
