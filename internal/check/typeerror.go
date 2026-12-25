@@ -8,6 +8,7 @@ package check
 
 import (
 	"bytes"
+	"fmt"
 	"go/scanner"
 	"go/token"
 	"go/types"
@@ -83,4 +84,47 @@ func delimiterEnd(text []byte, offset int) int {
 		end += n
 	}
 	return end
+}
+
+const (
+	couldNotImport = "could not import "
+	// unnamed is what go/types says of a package none of whose files has a
+	// package clause.
+	unnamed = ` (invalid package name: "")`
+)
+
+// NoProviderError is what an importer answers for a package no file of which
+// has a package clause. It is shown as the reason the import failed, which it
+// words as gopls does.
+type NoProviderError struct{ Path string }
+
+func (e NoProviderError) Error() string { return noProviderReason(e.Path) }
+
+func noProviderReason(path string) string {
+	return fmt.Sprintf("no required module provides package %q", path)
+}
+
+// NoProviderImport returns the path message, a type error's, says cannot be
+// imported for the reason a [NoProviderError] gives.
+func NoProviderImport(message string) (path string, ok bool) {
+	rest, ok := strings.CutPrefix(message, couldNotImport)
+	if !ok {
+		return "", false
+	}
+	path, _, ok = strings.Cut(rest, " (")
+	return path, ok && message == couldNotImport+path+" ("+noProviderReason(path)+")"
+}
+
+// importMessage returns msg, a go/types message, as gopls words it where the
+// two differ.
+func importMessage(msg string) string {
+	rest, ok := strings.CutPrefix(msg, couldNotImport)
+	if !ok {
+		return msg
+	}
+	path, ok := strings.CutSuffix(rest, unnamed)
+	if !ok {
+		return msg
+	}
+	return couldNotImport + path + " (" + noProviderReason(path) + ")"
 }

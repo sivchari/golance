@@ -7,7 +7,10 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/sivchari/golance/internal/analysis"
+	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/store"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // depExportEntry is one direct workspace dependency's contribution to a
@@ -35,6 +38,8 @@ type depExportEntry struct {
 // instead of the workspace graph cache. Bump this alongside
 // store.unitVersion/store.schemaVersion whenever the facts extraction pass
 // or the UnitBlob/index-entry encoding it produces changes.
+//
+// Bumped to 7 for the UnitBlob's Report section and the Go version in the key.
 //
 // Bumped to 6 for two changes, each of which had taken 5 on its own branch:
 // MethodFingerprint hashes CanonicalSignature instead of types.TypeString,
@@ -71,7 +76,7 @@ type depExportEntry struct {
 // records) instead bumps factsRebuildEpoch in index.go, which invalidates
 // through DefaultToolchainFingerprint's whole-database check rather than
 // per-package CAS keys — see its own doc for why that split exists.
-const factsSchemaVersion uint16 = 6
+const factsSchemaVersion uint16 = 7
 
 // computeUnitKey returns the CAS blob key for a package whose own source
 // content hashes to ownContentHash and whose direct workspace dependencies'
@@ -98,12 +103,12 @@ const factsSchemaVersion uint16 = 6
 //     previously-visited branch costs nothing beyond the key comparison
 //     itself), or a real re-type-check otherwise.
 //
-// Workspace (root) dependencies contribute their export hash. Of the others,
-// those whose import closure holds mutable content, a module replaced by a
-// local directory above all, contribute a hash of that content (see
-// localDeps). A module cache or stdlib dependency contributes nothing: its
-// content is determined by go.mod/go.sum and the toolchain, a change to which
-// triggers a fresh graph load (internal/server's revalidateGraph).
+// Workspace (root) dependencies contribute their export hash, which changes
+// with any type their API refers to, whichever package declares it. Each of the
+// others contributes a hash of the directories and mutable content in its
+// import closure (see localDeps): a new version of a module, or an edit of a
+// module replaced by a local directory, changes no file of the packages
+// importing it.
 func computeUnitKey(ownContentHash uint64, deps []depExportEntry) uint64 {
 	sorted := append([]depExportEntry(nil), deps...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].path < sorted[j].path })
@@ -168,6 +173,22 @@ type keyTable struct {
 	m      map[string]unitKeyRecord
 	failed map[string]error
 	local  localDeps // the run's dependencies that have no unitKeyRecord
+
+	versions analysis.ModuleVersions
+}
+
+// goVersion returns the language version pkg is type-checked with, the one its
+// module declares.
+func (t *keyTable) goVersion(pkg *graph.Package) string {
+	return typecheck.LangVersion(t.versions.GoVersion(pkg.Dir))
+}
+
+// versionEntry is the contribution of pkg's language version to its unit key:
+// it decides which features are errors, and no file of the package changes
+// with it.
+func (t *keyTable) versionEntry(pkg *graph.Package) depExportEntry {
+	// Not an import path, so it cannot be taken for a dependency's.
+	return depExportEntry{path: "go version", exportHash: stringHash(t.goVersion(pkg))}
 }
 
 // newKeyTable returns a keyTable for one Build, Reindex, or Revalidate run,
