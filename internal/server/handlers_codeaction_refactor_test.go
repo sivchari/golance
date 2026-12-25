@@ -47,6 +47,9 @@ func newActionServer(t *testing.T, files map[string]string, client codeActionCli
 	s.setWorkspace(root, snap)
 	stopWorkspaceEngineOnCleanup(t, s)
 	s.actionClient.Store(&client)
+	// Cross-package actions are listed however slow the machine is; the
+	// deferral has tests of its own.
+	s.calleeWait = time.Minute
 	indexActionServer(t, s, snap, root)
 	return s, root
 }

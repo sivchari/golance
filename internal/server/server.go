@@ -240,6 +240,7 @@ type Server struct {
 	semanticTokensRefreshSupport atomic.Bool // client declared workspace.semanticTokens.refreshSupport at initialize (see refreshSemanticTokens)
 	codeLensRefreshSupport       atomic.Bool // client declared workspace.codeLens.refreshSupport at initialize (see refreshCodeLens)
 
+	calleeWait   time.Duration                    // how long listing code actions waits for another package
 	browse       browseFiles                      // documents written for the editor to show, removed by Stop
 	actionClient atomic.Pointer[codeActionClient] // what the client takes back from a code action, set at initialize
 
@@ -343,6 +344,8 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 		diagFiles: make(map[string]map[string]bool),
 		sessionID: newSessionID(),
 		wsReady:   make(chan struct{}),
+
+		calleeWait: defaultCalleeWait,
 	}
 	// depExportCAS is opened once, here, for this Server's entire lifetime
 	// (see its own doc): best-effort, since a failure here must not stop

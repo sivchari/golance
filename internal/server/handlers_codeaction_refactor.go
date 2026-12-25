@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -99,9 +100,9 @@ func (s *Server) actionSite(ctx context.Context, ws *workspace, path string) (ac
 	return actionSite{ws: ws, cp: cp, path: path, text: text}, ok
 }
 
-func (s *Server) refactorings(ctx context.Context, site *actionSite, q *langfeat.ActionQuery) []langfeat.Refactoring {
+func (s *Server) refactorings(ctx context.Context, site *actionSite, q *langfeat.ActionQuery, wait time.Duration) []langfeat.Refactoring {
 	q.Package, q.File, q.Context = site.cp, site.path, ctx
-	q.Workspace = &actionWorkspace{s: s, ws: site.ws}
+	q.Workspace = &actionWorkspace{s: s, ws: site.ws, wait: wait}
 	q.ReadFile = s.overlay.ReadFile
 	q.GoVersion = analysis.ModuleGoVersion(filepath.Dir(site.path))
 	out, err := langfeat.Refactorings(q)
@@ -146,7 +147,7 @@ func (s *Server) refactorActions(ctx context.Context, p *protocol.CodeActionPara
 	actions := s.refactorings(ctx, &site, &langfeat.ActionQuery{
 		Start: start, End: end, Wants: wants, Diagnostics: diags,
 		Automatic: automatic,
-	})
+	}, s.listingWait(only))
 
 	client := s.codeActionClient()
 	var out []protocol.CodeAction
@@ -178,6 +179,16 @@ func (s *Server) refactorActions(ctx context.Context, p *protocol.CodeActionPara
 		out = append(out, action)
 	}
 	return out
+}
+
+// listingWait returns how long listing the kinds only allows waits for
+// another package to be checked: someone asking for inlining by name is
+// waiting for just that, 0; any other list is not held for it.
+func (s *Server) listingWait(only []protocol.CodeActionKind) time.Duration {
+	if slices.ContainsFunc(only, func(k protocol.CodeActionKind) bool { return strings.HasPrefix(string(k), "refactor.inline") }) {
+		return 0
+	}
+	return s.calleeWait
 }
 
 // actionDiagnosticsFor converts diags to byte offsets into text; origin maps
@@ -219,7 +230,7 @@ func (s *Server) handleCodeActionResolve(ctx context.Context, params json.RawMes
 	actions := s.refactorings(ctx, &site, &langfeat.ActionQuery{
 		Start: data.Start, End: data.End, Diagnostics: data.Diagnostics,
 		Wants: func(kind string) bool { return kind == data.Kind },
-	})
+	}, 0)
 	i := slices.IndexFunc(actions, func(a langfeat.Refactoring) bool { return a.Title == data.Title })
 	if i < 0 {
 		return nil, failed("the action is no longer available")
@@ -307,10 +318,17 @@ func (s *Server) textEdits(change *langfeat.FileChange) ([]protocol.TextEdit, er
 	return edits, nil
 }
 
+// defaultCalleeWait is how long listing code actions waits for another
+// package to be checked. Small packages make it; a large one is offered on
+// a later request, when its check has finished.
+const defaultCalleeWait = 20 * time.Millisecond
+
 // actionWorkspace serves the workspace's packages to refactorings.
 type actionWorkspace struct {
 	s  *Server
 	ws *workspace
+	// wait bounds Package; 0 leaves it to the context.
+	wait time.Duration
 }
 
 // Contains implements langfeat.Workspace.
@@ -319,9 +337,32 @@ func (w *actionWorkspace) Contains(pkgPath string) bool {
 	return ok && (pkg.Root || isExternalTestOfRoot(w.ws.snap, pkg))
 }
 
-// Package implements langfeat.Workspace.
+// Package implements langfeat.Workspace. A package not checked within w.wait
+// is reported missing while its check goes on, for the next request to find.
 func (w *actionWorkspace) Package(ctx context.Context, pkgPath string) (*check.CheckedPackage, error) {
-	return w.ws.engine.GetPackage(ctx, pkgPath)
+	if w.wait <= 0 {
+		return w.ws.engine.GetPackage(ctx, pkgPath)
+	}
+	type checked struct {
+		cp  *check.CheckedPackage
+		err error
+	}
+	// Buffered: the check is reported even when nobody waits for it any more.
+	done := make(chan checked, 1)
+	go func() {
+		cp, err := w.ws.engine.GetPackage(context.WithoutCancel(ctx), pkgPath)
+		done <- checked{cp, err}
+	}()
+	timer := time.NewTimer(w.wait)
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		return r.cp, r.err
+	case <-timer.C:
+		return nil, fmt.Errorf("server: %s is still being checked", pkgPath)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // Referrers implements langfeat.Workspace. It searches the importers of the
