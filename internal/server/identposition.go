@@ -18,6 +18,16 @@ func (s *Server) identifierAt(ctx context.Context, u uri.URI, pos protocol.Posit
 	return cf
 }
 
+// identifierInFile is identifierAt for a query that reads only what is known
+// about the file asked about, see resolveFile.
+func (s *Server) identifierInFile(ctx context.Context, u uri.URI, pos protocol.Position) checkedFileResult {
+	cf := s.checkedFileFrom(ctx, u, pos, s.resolveFile)
+	if cf.ok {
+		cf.offset = ontoWord(cf.text, cf.offset)
+	}
+	return cf
+}
+
 // ontoWord returns offset moved back onto the word it immediately follows
 // when no word starts or continues at offset: editors leave the cursor just
 // past a word, and a query from there is about it, as with gopls.

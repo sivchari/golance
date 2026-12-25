@@ -39,6 +39,9 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 	}
 
 	gen := e.nextGen(key)
+	e.mu.Lock()
+	depSeq := e.jobStateLocked(key).depSeq
+	e.mu.Unlock()
 
 	src, err := e.readUnit(pi, key.dir)
 	if err != nil {
@@ -90,12 +93,14 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 		texts:        texts,
 		contentHash:  src.hash,
 		gen:          gen,
+		depSeq:       depSeq,
 		builtAt:      time.Now(),
 	}
 	if p, ok := imp.(partialImporter); ok {
 		cp.partial = p.Partial()
 	}
 
+	e.unitChecks.Add(1)
 	e.commit(key, gen, cp)
 
 	return cp, nil

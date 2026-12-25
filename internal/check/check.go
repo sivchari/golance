@@ -6,9 +6,10 @@
 // (Invalidate) start at once and supersede one another, at most one per
 // package at a time; request-driven checks (Get) are deduplicated and run
 // detached from any one requester, on the engine's own lifecycle ctx, so
-// they always run to completion and warm the cache regardless of which
-// caller (if any) is still waiting on them — see Get's doc for the invariant
-// this implies.
+// they run to completion and warm the cache whether or not a caller is still
+// waiting on them, until an edit replaces the content they check — see Get's
+// doc. A request that reads only one file can be answered from a check of that
+// file alone (GetFile, GetRanked).
 package check
 
 import (
@@ -16,7 +17,6 @@ import (
 	"context"
 	"fmt"
 	"go/types"
-	"math"
 	"runtime"
 	"slices"
 	"sync"
@@ -33,9 +33,9 @@ const (
 	// defaultMaxOpen is the Options.MaxOpen used when the field is left zero.
 	// It covers the files an editor session keeps open at once.
 	defaultMaxOpen = 32
-	// defaultMaxOpenBytes is the Options.MaxOpenBytes used when the field is
-	// left zero.
-	defaultMaxOpenBytes = 6 << 20
+	// defaultMaxBytes is the Options.MaxBytes used when the field is left
+	// zero.
+	defaultMaxBytes = 6 << 20
 
 	// maxFileCache bounds Engine.fc, the per-file disk-content cache (see
 	// Engine.readFile): large enough to hold every file of the biggest
@@ -69,8 +69,8 @@ type SnapshotSource interface {
 // Importer returns a types.ImporterFrom for resolving a recheck's
 // dependencies, given the context the recheck itself is running under (the
 // flight's own ctx, derived from the engine's
-// lifecycle ctx, which is canceled if a background flight nobody requested
-// is superseded — see runRecheck's own call). Engine calls it once per recheck. Unlike the package being checked
+// lifecycle ctx, which is canceled if a flight no request is waiting on is
+// superseded — see runRecheck's own call). Engine calls it once per recheck. Unlike the package being checked
 // (parsed into a fresh *token.FileSet every recheck, since its content
 // changes), the returned importer is expected to be a shared, long-lived
 // value backed by its own persistent *token.FileSet and typecheck.Cache:
@@ -94,10 +94,10 @@ type Options struct {
 	// beside them: an editor asks about any of its open files at any time,
 	// and checking a package again for that is slow. Defaults to 32.
 	MaxOpen int
-	// MaxOpenBytes bounds the source of those packages, which what a checked
-	// package holds grows with, at about 25 times its size. Defaults to
-	// 6 MiB.
-	MaxOpenBytes int
+	// MaxBytes bounds the source of the packages cached, open or not, which
+	// what a checked package holds grows with, at about 25 times its size.
+	// Those without an open document go first. Defaults to 6 MiB.
+	MaxBytes int
 	// OnResult, if set, is called after every successful (non-canceled)
 	// recheck with a publishable summary of the result. Calls for the same
 	// directory are serialized and strictly ordered by the recheck's
@@ -175,6 +175,9 @@ func unitKeyFor(pkgPath, dir string) unitKey {
 type cacheEntry struct {
 	pkg      *CheckedPackage
 	lastUsed time.Time
+	// uses is the latest tally made of pkg for a file check, guarded by
+	// Engine.mu.
+	uses *useTally
 }
 
 // dirState tracks one unit's (a directory plus variant, see unitKey) recheck
@@ -214,6 +217,13 @@ type dirState struct {
 	// depInvalGen is gen as of the last InvalidateDependency: no check up to
 	// it publishes.
 	depInvalGen uint64
+	// seen is the hash of the content the background worker last read, and
+	// seq counts how often that changed; guarded by Engine.mu.
+	seen string
+	seq  uint64
+	// checking holds the unit's flights that have not returned; guarded by
+	// Engine.mu.
+	checking []*flight
 	// early holds the files published ahead of their unit since its last full
 	// publish, guarded by Engine.mu.
 	early []string
@@ -231,9 +241,9 @@ type dirState struct {
 // for (deduplication) and Engine.runFlight for the detachment half of it.
 // cp and err are only valid after done is closed. depSeq is the unit's
 // dirState.depSeq when the flight started: a flight begun before a
-// dependency changed is not joined. requested and canceled are guarded by
-// Engine.mu: requested says a Get or GetPackage has waited on the flight,
-// which from then on only Stop may cancel.
+// dependency changed is not joined. waiters and canceled are guarded by
+// Engine.mu: waiters counts the requests waiting on the flight, which only
+// Stop cancels while there is one. seq is dirState.seq when it started.
 type flight struct {
 	hash   string
 	depSeq uint64
@@ -241,10 +251,11 @@ type flight struct {
 	cp     *CheckedPackage
 	err    error
 
-	ctx       context.Context
-	cancel    context.CancelFunc
-	requested bool
-	canceled  bool
+	ctx      context.Context
+	cancel   context.CancelFunc
+	waiters  int
+	seq      uint64
+	canceled bool
 }
 
 // cancelLocked cancels fl's recheck. Callers must hold Engine.mu.
@@ -283,6 +294,11 @@ type Engine struct {
 	cache   map[unitKey]*cacheEntry
 	jobs    map[unitKey]*dirState
 	flights map[unitKey]*flight
+	// fileFlights holds, per unit, the latest file check (see fileFlight).
+	fileFlights map[unitKey]*fileFlight
+	// unitChecks and fileChecks count the checks of each kind that ran to
+	// completion, see Checks.
+	unitChecks, fileChecks atomic.Int64
 
 	// parsed holds each unit's latest parse, keyed by path, for reuse by the
 	// next one (see parseUnit). A map stored here is never mutated. nextBase
@@ -332,8 +348,8 @@ func New(snap SnapshotSource, reader overlay.FileReader, imp Importer, opts Opti
 	if opts.MaxOpen <= 0 {
 		opts.MaxOpen = defaultMaxOpen
 	}
-	if opts.MaxOpenBytes <= 0 {
-		opts.MaxOpenBytes = defaultMaxOpenBytes
+	if opts.MaxBytes <= 0 {
+		opts.MaxBytes = defaultMaxBytes
 	}
 	if opts.EarlyBytes <= 0 {
 		opts.EarlyBytes = defaultEarlyBytes
@@ -352,6 +368,7 @@ func New(snap SnapshotSource, reader overlay.FileReader, imp Importer, opts Opti
 		cache:       make(map[unitKey]*cacheEntry),
 		jobs:        make(map[unitKey]*dirState),
 		flights:     make(map[unitKey]*flight),
+		fileFlights: make(map[unitKey]*fileFlight),
 		fc:          make(map[string]fileCacheEntry),
 		meta:        make(map[string]fileMeta),
 		listings:    make(map[string]dirListing),
@@ -385,8 +402,10 @@ func (e *Engine) SetFocus(filePath string) {
 // same (unitKey, contentHash) join one shared flight (see runFlight)
 // instead of each racing a redundant check, and that flight runs on the
 // engine's own lifecycle ctx — never on any one caller's request ctx — so
-// it always runs to completion and commits to the cache no matter which
-// callers, if any, are still waiting on it when they stop waiting. This is
+// it runs to completion and commits to the cache no matter which callers, if
+// any, are still waiting on it when they stop waiting. The one exception is a
+// flight no caller waits for whose content an edit has replaced since it
+// started: nothing can ask for its result, so it is canceled. This is
 // what makes Get immune to an editor that cancels every hover on the next
 // cursor move: that no longer prevents a slow first check from ever
 // finishing, because the check keeps running in the background and the
@@ -473,11 +492,44 @@ func (e *Engine) getUnit(ctx context.Context, key unitKey, pi pkgInfo, dir strin
 	if cp != nil {
 		return cp, nil
 	}
+	return e.waitUnit(ctx, key, fl)
+}
+
+// waitUnit returns what fl, joined by the caller, computes, unless ctx ends
+// first.
+func (e *Engine) waitUnit(ctx context.Context, key unitKey, fl *flight) (*CheckedPackage, error) {
+	defer e.leaveUnit(key, fl)
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-fl.done:
 		return fl.cp, fl.err
+	}
+}
+
+// requestFlightLocked joins or starts the flight checking key at hash for a
+// request, which leaves it with leaveUnit. Callers must hold e.mu.
+func (e *Engine) requestFlightLocked(key unitKey, hash string) *flight {
+	fl := e.joinableLocked(key, hash)
+	if fl == nil {
+		fl = e.startFlightLocked(key, hash)
+	}
+	fl.waiters++
+	return fl
+}
+
+// leaveUnit stops counting a request as waiting for fl, if there is one. A
+// flight no request waits for any more, of content that has been replaced
+// since it started, is canceled.
+func (e *Engine) leaveUnit(key unitKey, fl *flight) {
+	if fl == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	fl.waiters--
+	if st := e.jobStateLocked(key); fl.waiters == 0 && st.seq != fl.seq && st.seen != fl.hash {
+		fl.cancelLocked()
 	}
 }
 
@@ -487,8 +539,8 @@ func (e *Engine) expired(cp *CheckedPackage) bool {
 }
 
 // cachedOrFlight returns key's cached package if it holds hash, and otherwise
-// the flight checking hash: the running one, or a new one, marked requested so
-// that nothing but Stop cancels it.
+// the flight checking hash: the running one, or a new one, joined for the
+// caller, which leaves it with leaveUnit.
 //
 // The cache and the flights are consulted under one lock. A flight commits
 // before it is removed, so a caller that looked them up separately could miss
@@ -496,8 +548,8 @@ func (e *Engine) expired(cp *CheckedPackage) bool {
 //
 // hash is checked, not just key, because an edit that lands mid-flight changes
 // it, and must start its own flight rather than join one committed to stale
-// content. A flight for an older hash is left to run to completion, and its
-// commit loses to the newer flight's by commit's generation guard.
+// content. A flight for an older hash runs on while a request waits for it,
+// and its commit loses to the newer flight's by commit's generation guard.
 func (e *Engine) cachedOrFlight(key unitKey, hash string) (*CheckedPackage, *flight) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -505,12 +557,7 @@ func (e *Engine) cachedOrFlight(key unitKey, hash string) (*CheckedPackage, *fli
 		entry.lastUsed = time.Now()
 		return entry.pkg, nil
 	}
-	fl := e.joinableLocked(key, hash)
-	if fl == nil {
-		fl = e.startFlightLocked(key, hash)
-	}
-	fl.requested = true
-	return nil, fl
+	return nil, e.requestFlightLocked(key, hash)
 }
 
 // joinableLocked returns key's running flight if it checks hash against the
@@ -528,8 +575,10 @@ func (e *Engine) joinableLocked(key unitKey, hash string) *flight {
 // flight. Callers must hold e.mu.
 func (e *Engine) startFlightLocked(key unitKey, hash string) *flight {
 	ctx, cancel := context.WithCancel(e.ctx)
-	fl := &flight{hash: hash, depSeq: e.jobStateLocked(key).depSeq, done: make(chan struct{}), ctx: ctx, cancel: cancel}
+	st := e.jobStateLocked(key)
+	fl := &flight{hash: hash, depSeq: st.depSeq, seq: st.seq, done: make(chan struct{}), ctx: ctx, cancel: cancel}
 	e.flights[key] = fl
+	st.checking = append(st.checking, fl)
 	e.pendingWG.Add(1)
 	go e.runFlight(key, fl)
 	return fl
@@ -554,6 +603,8 @@ func (e *Engine) runFlight(key unitKey, fl *flight) {
 		if cur, ok := e.flights[key]; ok && cur == fl {
 			delete(e.flights, key)
 		}
+		st := e.jobStateLocked(key)
+		st.checking = slices.DeleteFunc(st.checking, func(other *flight) bool { return other == fl })
 		e.mu.Unlock()
 		fl.cancel()
 		close(fl.done)
@@ -665,6 +716,10 @@ func (e *Engine) commitCache(key unitKey, gen uint64, cp *CheckedPackage) (st *d
 	}
 	st.doneGen = gen
 	e.cache[key] = &cacheEntry{pkg: cp, lastUsed: time.Now()}
+	// The unit answers for what a file check of it did.
+	if fl := e.fileFlights[key]; fl != nil && fl.hash == cp.contentHash && fl.waiters == 0 {
+		e.dropFileCheckLocked(key, fl)
+	}
 	e.evictLocked(key)
 	return st, true
 }
@@ -801,39 +856,38 @@ func (e *Engine) Wait() {
 }
 
 // evictLocked drops the least recently used packages until those without an
-// open document are within MaxLRU and those with one within MaxOpen and
-// MaxOpenBytes. It keeps added, which was just cached, and the focused
-// package. Callers must hold e.mu.
+// open document are within MaxLRU, those with one within MaxOpen and all of
+// them within MaxBytes of source, those without one going first. It keeps
+// added, which was just cached, and the focused package. Callers must hold
+// e.mu.
 func (e *Engine) evictLocked(added unitKey) {
 	oc, _ := e.reader.(openChecker)
 	var open, closed []unitKey
+	bytes := 0
 	for key, entry := range e.cache {
+		bytes += entry.pkg.sourceBytes()
 		if oc != nil && hasOpenFile(oc, entry.pkg) {
 			open = append(open, key)
 		} else {
 			closed = append(closed, key)
 		}
 	}
-	e.trimLocked(open, e.opts.MaxOpen, e.opts.MaxOpenBytes, added)
-	e.trimLocked(closed, e.opts.MaxLRU, math.MaxInt, added)
+	bytes = e.trimLocked(closed, e.opts.MaxLRU, bytes, added)
+	e.trimLocked(open, e.opts.MaxOpen, bytes, added)
 }
 
-// trimLocked evicts the least recently used of keys until at most limit are
-// left, holding at most maxBytes of source, sparing added and the focused
-// package.
-func (e *Engine) trimLocked(keys []unitKey, limit, maxBytes int, added unitKey) {
+// trimLocked evicts the least recently used of keys while more than limit are
+// left or the cache, holding bytes of source, is over MaxBytes, sparing added
+// and the focused package. It returns the source the cache then holds.
+func (e *Engine) trimLocked(keys []unitKey, limit, bytes int, added unitKey) int {
 	excess := len(keys) - limit
-	bytes := 0
-	for _, key := range keys {
-		bytes += e.cache[key].pkg.sourceBytes()
-	}
-	if excess <= 0 && bytes <= maxBytes {
-		return
+	if excess <= 0 && bytes <= e.opts.MaxBytes {
+		return bytes
 	}
 	slices.SortFunc(keys, func(a, b unitKey) int { return e.cache[a].lastUsed.Compare(e.cache[b].lastUsed) })
 	for _, key := range keys {
-		if excess <= 0 && bytes <= maxBytes {
-			return
+		if excess <= 0 && bytes <= e.opts.MaxBytes {
+			break
 		}
 		if key == added || key.dir == e.focus {
 			continue
@@ -841,8 +895,10 @@ func (e *Engine) trimLocked(keys []unitKey, limit, maxBytes int, added unitKey) 
 		bytes -= e.cache[key].pkg.sourceBytes()
 		delete(e.cache, key)
 		delete(e.parsed, key)
+		delete(e.fileFlights, key)
 		excess--
 	}
+	return bytes
 }
 
 // sourceBytes returns the size of the source cp was checked from.

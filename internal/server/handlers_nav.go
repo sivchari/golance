@@ -537,7 +537,9 @@ func (s *Server) handleCompletionWithData(ctx context.Context, params json.RawMe
 		s.logger.Printf("server: completion data params: %v", uerr)
 		return result, nil
 	}
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
+	// Only the file's text is read, which the check that answered the
+	// completion holds.
+	cf := s.checkedFileFrom(ctx, p.TextDocument.URI, p.Position, s.resolveFile)
 	if !cf.ok {
 		return result, nil
 	}
@@ -571,7 +573,7 @@ func (s *Server) handleCompletionResolve(ctx context.Context, params json.RawMes
 	if ws == nil {
 		return &item, nil
 	}
-	cp, err := s.resolveCheckedPackage(ctx, ws, key.File)
+	cp, err := s.resolveFile(ctx, ws, key.File)
 	if err != nil {
 		s.logger.Printf("server: completion resolve %s: %v", key.File, err)
 		return &item, nil

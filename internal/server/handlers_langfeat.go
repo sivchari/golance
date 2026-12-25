@@ -55,6 +55,30 @@ func (s *Server) resolveCheckedPackage(ctx context.Context, ws *workspace, path 
 	return s.checkedPackageFromDep(ws, dcp), nil
 }
 
+// packageResolver returns the check of path a request is answered from.
+type packageResolver func(ctx context.Context, ws *workspace, path string) (*check.CheckedPackage, error)
+
+// resolveFile is resolveCheckedPackage for a request that reads only what is
+// known about path itself and the declarations around it, which in a large
+// package is known long before the whole check completes.
+func (s *Server) resolveFile(ctx context.Context, ws *workspace, path string) (*check.CheckedPackage, error) {
+	if _, ok := ws.nonWorkspacePackageForFile(path); ok {
+		return s.resolveCheckedPackage(ctx, ws, path)
+	}
+	phaseTimerFrom(ctx).enter("engine.GetFile")
+	return ws.engine.GetFile(ctx, path)
+}
+
+// resolveRanked is resolveFile for completion, which also ranks by what the
+// rest of the package refers to.
+func (s *Server) resolveRanked(ctx context.Context, ws *workspace, path string) (*check.CheckedPackage, error) {
+	if _, ok := ws.nonWorkspacePackageForFile(path); ok {
+		return s.resolveCheckedPackage(ctx, ws, path)
+	}
+	phaseTimerFrom(ctx).enter("engine.GetRanked")
+	return ws.engine.GetRanked(ctx, path)
+}
+
 // parsedPackage returns path parsed on its own, as a CheckedPackage without
 // a package or type information, and its text.
 //
@@ -144,12 +168,17 @@ type checkedFileResult struct {
 // load completes, instead of only ever seeing "nothing here" for the
 // window's whole duration.
 func (s *Server) checkedFile(ctx context.Context, u uri.URI, pos protocol.Position) checkedFileResult {
+	return s.checkedFileFrom(ctx, u, pos, s.resolveCheckedPackage)
+}
+
+// checkedFileFrom is checkedFile with the check taken from resolve.
+func (s *Server) checkedFileFrom(ctx context.Context, u uri.URI, pos protocol.Position, resolve packageResolver) checkedFileResult {
 	path := u.FsPath()
 	ws := s.waitWorkspace(ctx)
 	if ws == nil {
 		return checkedFileResult{path: path}
 	}
-	cp, err := s.resolveCheckedPackage(ctx, ws, path)
+	cp, err := resolve(ctx, ws, path)
 	if err != nil {
 		s.logger.Printf("server: checked package for %s: %v", path, err)
 		return checkedFileResult{path: path}
@@ -181,7 +210,7 @@ func (s *Server) handleHover(ctx context.Context, params json.RawMessage) (any, 
 // hover answers p from what is known now, nil for nothing to show; unknown
 // reports that the answer lacks what only the index can tell.
 func (s *Server) hover(ctx context.Context, p *protocol.HoverParams) (hover *protocol.Hover, unknown bool) {
-	cf := s.identifierAt(ctx, p.TextDocument.URI, p.Position)
+	cf := s.identifierInFile(ctx, p.TextDocument.URI, p.Position)
 	if !cf.ok {
 		return nil, false
 	}
@@ -338,7 +367,7 @@ func (s *Server) handleSignatureHelp(ctx context.Context, params json.RawMessage
 // signature answers p from what is known now, nil for no call to help with;
 // unknown reports that the answer lacks what only the index can tell.
 func (s *Server) signature(ctx context.Context, p *protocol.SignatureHelpParams) (info *langfeat.SigInfo, unknown bool) {
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
+	cf := s.checkedFileFrom(ctx, p.TextDocument.URI, p.Position, s.resolveFile)
 	if !cf.ok {
 		return nil, false
 	}
@@ -460,7 +489,7 @@ func (s *Server) handleInlayHint(ctx context.Context, params json.RawMessage) (a
 	if ws == nil {
 		return []protocol.InlayHint{}, nil
 	}
-	cp, err := s.resolveCheckedPackage(ctx, ws, path)
+	cp, err := s.resolveFile(ctx, ws, path)
 	if err != nil {
 		s.logger.Printf("server: checked package for %s: %v", path, err)
 		return []protocol.InlayHint{}, nil

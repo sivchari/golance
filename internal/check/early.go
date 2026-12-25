@@ -53,13 +53,18 @@ func (e *Engine) publishEdited(ctx context.Context, key unitKey, pi pkgInfo, src
 		return
 	}
 
-	fset, files, texts, parseErrs := e.parseUnit(key, src)
-	imp := e.newImporter(ctx)
-	_, _, typeErrs := e.checkUnit(key, fset, keepBodies(fset, files, edited), pi.pkgPath, cancelable(ctx, imp))
-	if p, ok := imp.(partialImporter); ok && p.Partial() {
+	// The same check answers requests about the edited file (see GetFile).
+	fl := e.joinFileCheck(key, pi, src, edited)
+	defer e.leaveFileCheck(key, fl)
+	select {
+	case <-ctx.Done():
+		return
+	case <-fl.done:
+	}
+	if fl.err != nil || fl.cp.partial {
 		return
 	}
-	cp := &CheckedPackage{fset: fset, parseErrs: parseErrs, typeErrs: typeErrs, texts: texts}
+	cp := fl.cp
 
 	result := &Result{PkgPath: pi.pkgPath, Dir: key.dir, Files: edited, BuiltAt: time.Now(), Subset: true}
 	for _, d := range Diagnostics(cp, e.reader) {

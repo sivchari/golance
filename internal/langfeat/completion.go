@@ -2,6 +2,7 @@ package langfeat
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -110,6 +111,11 @@ func Completion(cp *check.CheckedPackage, text []byte, file string, offset int) 
 	return list.Items, nil
 }
 
+// ErrNeedsWholePackage is returned by CompletionWithOptions for a file check
+// (see check.CheckedPackage.FileOnly) that cannot rank the candidates as the
+// check of the whole package would.
+var ErrNeedsWholePackage = errors.New("langfeat: needs the check of the whole package")
+
 // CompletionWithOptions is Completion with client-dependent behavior and
 // cancellation: it returns ctx's error if ctx ends before the candidates
 // are collected.
@@ -130,6 +136,9 @@ func CompletionWithOptions(ctx context.Context, cp *check.CheckedPackage, text [
 	c.collect()
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if !c.canRank() {
+		return nil, ErrNeedsWholePackage
 	}
 	return c.list(), nil
 }
