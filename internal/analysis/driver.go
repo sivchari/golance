@@ -14,7 +14,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"runtime/debug"
+	"slices"
 	"sync"
 
 	goanalysis "golang.org/x/tools/go/analysis"
@@ -62,6 +64,8 @@ type Driver struct {
 	readFile      func(string) ([]byte, error)
 	sizes         types.Sizes
 	immutableDirs []string
+	// factWorkers bounds the dependencies analyzed at once.
+	factWorkers int
 	// stdlib is the source tree of the standard library under analysis.
 	stdlib       string
 	buildContext string
@@ -112,6 +116,16 @@ func WithBuildContext(fingerprint string) Option {
 	return func(d *Driver) { d.buildContext = fingerprint }
 }
 
+// WithFactWorkers sets how many dependencies' facts are computed at once. By
+// default one processor is left to other work.
+func WithFactWorkers(n int) Option {
+	return func(d *Driver) { d.factWorkers = n }
+}
+
+// maxFactWorkers bounds the default number of fact workers: each holds the
+// syntax and types of one package.
+const maxFactWorkers = 8
+
 // NewDriver returns a Driver.
 func NewDriver(opts ...Option) (*Driver, error) {
 	sizes := types.SizesFor("gc", build.Default.GOARCH)
@@ -122,6 +136,9 @@ func NewDriver(opts ...Option) (*Driver, error) {
 		logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 		readFile: os.ReadFile,
 		sizes:    sizes,
+
+		factWorkers: max(1, min(maxFactWorkers, runtime.GOMAXPROCS(0)-1)),
+
 		disabled: make(map[string]map[*goanalysis.Analyzer]bool),
 		facts:    make(map[string]depFacts),
 	}
@@ -169,6 +186,13 @@ func requireOrder(passes []*goanalysis.Analyzer) []*goanalysis.Analyzer {
 // Analyze runs analyzers over pkg and returns their findings in position
 // order. It returns ctx's error if canceled before finishing.
 func (d *Driver) Analyze(ctx context.Context, pkg *Package, analyzers []*Analyzer) ([]Diagnostic, error) {
+	return d.AnalyzeStaged(ctx, pkg, analyzers, nil)
+}
+
+// AnalyzeStaged is Analyze for a caller that can use some findings early:
+// when facts of dependencies still have to be computed, early is first called
+// with the findings of the analyzers that need none, if there are any.
+func (d *Driver) AnalyzeStaged(ctx context.Context, pkg *Package, analyzers []*Analyzer, early func([]Diagnostic)) ([]Diagnostic, error) {
 	if pkg.Types == nil || pkg.Info == nil {
 		return nil, errors.New("analysis: package is not type-checked")
 	}
@@ -186,7 +210,7 @@ func (d *Driver) Analyze(ctx context.Context, pkg *Package, analyzers []*Analyze
 			factPasses = append(factPasses, a)
 		}
 	}
-	deps, err := d.dependencyFacts(ctx, pkg, factPasses)
+	batch, err := d.planFacts(ctx, pkg, factPasses)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +220,7 @@ func (d *Driver) Analyze(ctx context.Context, pkg *Package, analyzers []*Analyze
 	run := &passRun{
 		pkg:    pkg,
 		module: d.modules.lookup(pkg.Dir),
-		facts:  newPassFacts(pkg.Types, deps),
+		facts:  newPassFacts(pkg.Types, batch.lookupFacts),
 		report: func(a *goanalysis.Analyzer, diag *goanalysis.Diagnostic) {
 			if root := roots[a]; root != nil {
 				if converted, ok := conv.convert(root, diag); ok {
@@ -205,11 +229,37 @@ func (d *Driver) Analyze(ctx context.Context, pkg *Package, analyzers []*Analyze
 			}
 		},
 	}
+	if early != nil && len(batch.missing) > 0 {
+		if err := d.run(ctx, run, factless(order)); err != nil {
+			return nil, err
+		}
+		if len(out) > 0 {
+			sortDiagnostics(out)
+			early(slices.Clone(out))
+		}
+	}
+	if err := batch.compute(ctx, d.factWorkers); err != nil {
+		return nil, err
+	}
 	if err := d.run(ctx, run, order); err != nil {
 		return nil, err
 	}
 	sortDiagnostics(out)
 	return out, nil
+}
+
+// factless returns the analyzers of order that neither export facts nor
+// require one that does.
+func factless(order []*goanalysis.Analyzer) []*goanalysis.Analyzer {
+	needs := make(map[*goanalysis.Analyzer]bool, len(order))
+	var out []*goanalysis.Analyzer
+	for _, a := range order {
+		needs[a] = len(a.FactTypes) > 0 || slices.ContainsFunc(a.Requires, func(r *goanalysis.Analyzer) bool { return needs[r] })
+		if !needs[a] {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // runnable drops from order the analyzers that cannot run: on a broken
@@ -240,24 +290,38 @@ type passRun struct {
 	module goanalysis.Module
 	facts  *passFacts
 	report func(*goanalysis.Analyzer, *goanalysis.Diagnostic)
+
+	// results and done carry over from one call of run to the next, and
+	// tried holds what is not to run again.
+	results map[*goanalysis.Analyzer]any
+	done    map[*goanalysis.Analyzer]bool
+	tried   map[*goanalysis.Analyzer]bool
 }
 
-// run applies order to r's package one analyzer at a time. An analyzer that
-// fails only takes down those requiring it.
+// run applies order to r's package one analyzer at a time, skipping those
+// an earlier call ran. An analyzer that fails only takes down those
+// requiring it.
 func (d *Driver) run(ctx context.Context, r *passRun, order []*goanalysis.Analyzer) error {
 	info := withFileVersions(r.pkg.Info, r.pkg.Files, r.module.GoVersion)
 	others := otherFiles(r.pkg.Dir)
-	results := make(map[*goanalysis.Analyzer]any, len(order))
-	done := make(map[*goanalysis.Analyzer]bool, len(order))
+	if r.tried == nil {
+		r.results = make(map[*goanalysis.Analyzer]any, len(order))
+		r.done = make(map[*goanalysis.Analyzer]bool, len(order))
+		r.tried = make(map[*goanalysis.Analyzer]bool, len(order))
+	}
 
 	for _, a := range order {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		resultOf, ok := requiredResults(a, results, done)
+		if r.tried[a] {
+			continue
+		}
+		resultOf, ok := requiredResults(a, r.results, r.done)
 		if !ok || d.isDisabled(r.pkg.Path, a) {
 			continue
 		}
+		r.tried[a] = true
 		var diags []goanalysis.Diagnostic
 		pass := &goanalysis.Pass{
 			Analyzer:          a,
@@ -286,7 +350,7 @@ func (d *Driver) run(ctx context.Context, r *passRun, order []*goanalysis.Analyz
 			d.logger.Debug("analysis: analyzer failed", "analyzer", a.Name, "package", r.pkg.Path, "err", err)
 			continue
 		}
-		results[a], done[a] = result, true
+		r.results[a], r.done[a] = result, true
 		for i := range diags {
 			r.report(a, &diags[i])
 		}

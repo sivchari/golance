@@ -50,6 +50,9 @@ type analyzedUnit struct {
 	findings  map[string][]analysis.Diagnostic
 	doneHash  string
 	doneEpoch int
+	// partial marks findings of a run that has not finished: only those of
+	// the analyzers that did not have to wait for dependencies.
+	partial bool
 	// shown marks the files whose latest publish included findings.
 	shown map[string]bool
 
@@ -226,7 +229,7 @@ func (a *analyzerScheduler) scheduleLocked(pkgPath string, u *analyzedUnit) {
 	// recheck that follows the index build schedules them.
 	case u.hash == "" || len(u.gated) > 0:
 		a.cancelLocked(u)
-	case u.doneHash == u.hash && u.doneEpoch == u.epoch:
+	case u.doneHash == u.hash && u.doneEpoch == u.epoch && !u.partial:
 		a.cancelLocked(u)
 	case u.pending && u.pendingHash == u.hash && u.pendingEpoch == u.epoch:
 	default:
@@ -314,7 +317,7 @@ func (a *analyzerScheduler) run(pkgPath string, seq int) {
 		return
 	}
 	if findings, ok := a.analyze(ctx, job); ok {
-		a.publish(job, findings)
+		a.record(job, findings, false)
 	}
 }
 
@@ -327,8 +330,8 @@ func (a *analyzerScheduler) settle(job analysisJob) {
 	}
 }
 
-// analyze runs the enabled analyzers over the content job was scheduled for.
-// ok is false if that content is gone or cannot be analyzed.
+// analyze runs the enabled analyzers over the content job was scheduled for,
+// publishing ahead the findings that are ready before the rest. ok is false if that content is gone or cannot be analyzed.
 func (a *analyzerScheduler) analyze(ctx context.Context, job analysisJob) (map[string][]analysis.Diagnostic, bool) {
 	ws := a.s.workspace()
 	if ws == nil || len(job.files) == 0 {
@@ -349,18 +352,24 @@ func (a *analyzerScheduler) analyze(ctx context.Context, job analysisJob) (map[s
 		a.s.logger.Printf("server: %v", err)
 		return nil, false
 	}
-	diags, err := driver.Analyze(ctx, a.packageOf(cp), a.enabled())
+	diags, err := driver.AnalyzeStaged(ctx, a.packageOf(cp), a.enabled(), func(early []analysis.Diagnostic) {
+		a.record(job, findingsByFile(early), true)
+	})
 	if err != nil {
 		if ctx.Err() == nil {
 			a.s.logger.Printf("server: analyze %s: %v", job.pkgPath, err)
 		}
 		return nil, false
 	}
+	return findingsByFile(diags), true
+}
+
+func findingsByFile(diags []analysis.Diagnostic) map[string][]analysis.Diagnostic {
 	out := make(map[string][]analysis.Diagnostic)
 	for i := range diags {
 		out[diags[i].File] = append(out[diags[i].File], diags[i])
 	}
-	return out, true
+	return out
 }
 
 // packageOf describes cp to the analysis driver.
@@ -412,9 +421,9 @@ func typeErrorsOf(cp *check.CheckedPackage, diags []check.Diag) []types.Error {
 	return out
 }
 
-// publish records job's findings and publishes the files they change, unless
-// the content moved on while analyzers ran.
-func (a *analyzerScheduler) publish(job analysisJob, findings map[string][]analysis.Diagnostic) {
+// record stores job's findings, partial while it still runs, and publishes the
+// files they change, unless the content moved on while analyzers ran.
+func (a *analyzerScheduler) record(job analysisJob, findings map[string][]analysis.Diagnostic, partial bool) {
 	a.publishMu.Lock()
 	defer a.publishMu.Unlock()
 	current := a.currentHash(job.files)
@@ -425,7 +434,14 @@ func (a *analyzerScheduler) publish(job analysisJob, findings map[string][]analy
 		a.mu.Unlock()
 		return
 	}
-	u.findings, u.doneHash, u.doneEpoch, u.pending = findings, job.hash, job.epoch, false
+	// A partial set must not take away findings already shown for this
+	// content.
+	if partial && u.doneHash == job.hash {
+		a.mu.Unlock()
+		return
+	}
+	u.findings, u.doneHash, u.doneEpoch, u.partial = findings, job.hash, job.epoch, partial
+	u.pending = partial
 
 	// A file needs publishing if it gains findings or loses shown ones.
 	changed := make(map[string][]protocol.Diagnostic)
