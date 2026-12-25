@@ -98,12 +98,12 @@ const factsSchemaVersion uint16 = 6
 //     previously-visited branch costs nothing beyond the key comparison
 //     itself), or a real re-type-check otherwise.
 //
-// Workspace (root) dependencies contribute their export hash. Of the others,
-// those whose import closure holds mutable content, a module replaced by a
-// local directory above all, contribute a hash of that content (see
-// localDeps). A module cache or stdlib dependency contributes nothing: its
-// content is determined by go.mod/go.sum and the toolchain, a change to which
-// triggers a fresh graph load (internal/server's revalidateGraph).
+// Workspace (root) dependencies contribute their export hash, which changes
+// with any type their API refers to, whichever package declares it. Each of the
+// others contributes a hash of the directories and mutable content in its
+// import closure (see localDeps): a new version of a module, or an edit of a
+// module replaced by a local directory, changes no file of the packages
+// importing it.
 func computeUnitKey(ownContentHash uint64, deps []depExportEntry) uint64 {
 	sorted := append([]depExportEntry(nil), deps...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].path < sorted[j].path })

@@ -589,9 +589,9 @@ type UnitPointer struct {
 	ExportHash           uint64
 	ToolchainFingerprint string
 	Files                []FileStat
-	// SourceKey is BlobKey as it would be without the content of
-	// dependencies in mutable directories, which a change of leaves the
-	// package's export data usable. Zero when BlobKey covers none.
+	// SourceKey is BlobKey as it would be without the dependencies outside
+	// the workspace, which a change of leaves the package's export data
+	// usable. Zero when BlobKey covers none.
 	SourceKey uint64
 }
 

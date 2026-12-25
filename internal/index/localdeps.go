@@ -8,10 +8,11 @@ import (
 	"github.com/sivchari/golance/internal/graph"
 )
 
-// localDeps hashes the content that dependencies outside the workspace keep in
-// mutable directories, such as a module replaced by a local directory. A unit
-// key has to cover it: such a package has no unit of its own whose export hash
-// could stand for it, and no go.mod or go.sum change announces an edit of it.
+// localDeps hashes what identifies the dependencies outside the workspace: the
+// directory, which names the version, of one in GOROOT or the module cache,
+// and the content of one in a mutable directory, such as a module replaced by
+// a local directory. A unit key has to cover both, as such a package has no
+// unit of its own whose export hash could stand for it.
 //
 // A localDeps serves one Build, Reindex or Revalidate run, and reads each file
 // at most once in it.
@@ -20,9 +21,8 @@ type localDeps struct {
 	hashes map[string]uint64
 }
 
-// entries returns the key contributions of pkg's direct imports whose closure
-// holds mutable content, leaving out the workspace packages directDepImports
-// covers.
+// entries returns the key contributions of pkg's direct imports, leaving out
+// the workspace packages directDepImports covers.
 func (l *localDeps) entries(snap *graph.Snapshot, pkg *graph.Package, buildFlagsFP, root string, relative bool) []depExportEntry {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -44,8 +44,8 @@ func (l *localDeps) entries(snap *graph.Snapshot, pkg *graph.Package, buildFlags
 	return out
 }
 
-// hash returns a hash of the mutable content in path's import closure, path
-// included, or 0 if there is none. l.mu must be held.
+// hash returns a hash of the directories and mutable content in path's import
+// closure, path included, or 0 if there is none. l.mu must be held.
 func (l *localDeps) hash(snap *graph.Snapshot, path, buildFlagsFP, root string, relative bool) uint64 {
 	if h, ok := l.hashes[path]; ok {
 		return h
@@ -63,14 +63,15 @@ func (l *localDeps) hash(snap *graph.Snapshot, path, buildFlagsFP, root string, 
 		}
 	}
 	var own uint64
-	if len(pkg.GoFiles) > 0 && !depexport.Immutable(pkg.Dir) {
+	switch {
+	case immutableDir(pkg.Dir):
+		own = stringHash(pkg.Dir)
+	case len(pkg.GoFiles) > 0:
 		h, err := contentHash(pkg.GoFiles, buildFlagsFP, readFileDisk, root, relative)
 		if err != nil {
 			// A file gone since the graph was loaded: a value no readable
 			// content has, so that importers count as changed.
-			u := fnv.New64a()
-			_, _ = u.Write([]byte(err.Error()))
-			h = u.Sum64()
+			h = stringHash(err.Error())
 		}
 		own = h
 	}
@@ -81,3 +82,13 @@ func (l *localDeps) hash(snap *graph.Snapshot, path, buildFlagsFP, root string, 
 	l.hashes[path] = h
 	return h
 }
+
+func stringHash(s string) uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(s))
+	return h.Sum64()
+}
+
+// immutableDir is depexport.Immutable, replaced by tests that simulate a
+// module cache.
+var immutableDir = depexport.Immutable
