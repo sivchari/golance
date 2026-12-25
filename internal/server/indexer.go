@@ -948,6 +948,7 @@ func (s *Server) recheckOpenFilesAfterIndexReady(ws *workspace) {
 	if len(dirs) == 0 {
 		return
 	}
+	s.analyzers.dependenciesChanged(dirs)
 	ws.engine.InvalidateDependency(dirs)
 }
 

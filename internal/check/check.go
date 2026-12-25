@@ -91,6 +91,9 @@ type Options struct {
 	// into Engine (Get, Invalidate, SetFocus, ...), synchronously or
 	// otherwise, as that could deadlock against it.
 	OnResult func(*Result)
+	// GoVersion, if set, returns the Go version of the module enclosing
+	// dir, which checked packages then report to analyzers.
+	GoVersion func(dir string) string
 }
 
 // pkgInfo is what Engine remembers about a unit once it has resolved the

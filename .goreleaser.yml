@@ -12,6 +12,10 @@ builds:
     binary: golance
     env:
       - CGO_ENABLED=0
+      # golance type-checks the standard library with the go/types compiled
+      # into it, so released binaries have to be built by the newest Go to
+      # read every project.
+      - GOTOOLCHAIN=go1.27.5
     goos:
       - linux
       - windows
