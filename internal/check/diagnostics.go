@@ -77,7 +77,8 @@ func Diagnostics(cp *CheckedPackage, reader overlay.FileReader) []Diag {
 			continue
 		}
 		unparsed[e.Pos.Filename] = true
-		if d, ok := syntaxDiag(reader, e); ok {
+		if d, ok := spanDiag(reader, e.Pos, e.Pos, e.Msg, SeverityError); ok {
+			d.Source = SourceSyntax
 			out = append(out, d)
 		}
 	}
