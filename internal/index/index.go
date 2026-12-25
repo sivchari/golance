@@ -246,7 +246,7 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 	// real, measured thrashing regression a batch run like this one still
 	// risks at DefaultCap's much smaller, navigation-sized capacity.
 	depMeta := depcheck.NewGraphMetadataSource(snap)
-	depProvider := depcheck.NewProvider(depMeta, depcheck.Options{Cap: depcheck.RecommendedCap(nonRootCount(snap), o.Parallelism)})
+	depProvider := depcheck.NewProvider(depMeta, depcheck.Options{Cap: depcheck.RecommendedCap(nonRootCount(snap), o.Parallelism), Arch: snap.BuildContext().GOARCH})
 	// MemoizeForRun: depProvider's own LRU (sized above) can evict a widely-
 	// shared dependency between two separate top-level ExportData calls this
 	// one Build call makes for it — see depexport.Cache's own doc for the

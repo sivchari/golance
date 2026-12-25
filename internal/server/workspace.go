@@ -486,8 +486,8 @@ func (s *Server) ensureDepProvider(snap *graph.Snapshot) (navProvider, exportPro
 		// than depProviderVal's own non-root-only worst case would just cost
 		// memory without fixing a real thrashing case in practice.
 		providerCap := depcheck.RecommendedCap(nonRootPackageCount(snap), s.resolvedIndexJobs())
-		s.depProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap})
-		s.depExportProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap})
+		s.depProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap, Arch: snap.BuildContext().GOARCH})
+		s.depExportProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap, Arch: snap.BuildContext().GOARCH})
 		env := snap.LoadOptions().Env
 		s.depExportsVal = depexport.NewCache(s.depExportCAS, s.depProviderSrc, s.depExportProviderVal, depexport.Options{
 			BuildFlagsFingerprint: buildFP,
@@ -777,6 +777,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 			OnResult:       s.publishDiagnostics,
 			PartialExpired: s.gateLifted,
 			GoVersion:      s.moduleVersions.GoVersion,
+			Arch:           snap.BuildContext().GOARCH,
 			Logf:           s.logger.Printf,
 			CheckImports:   s.imports.check,
 			ImportFailed:   s.imports.failed,
@@ -816,6 +817,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		rootFallback = check.New(graphSrc, s.overlay, ei.importer, check.Options{
 			PartialExpired: s.gateLifted,
 			GoVersion:      s.moduleVersions.GoVersion,
+			Arch:           snap.BuildContext().GOARCH,
 			Logf:           s.logger.Printf,
 			CheckImports:   s.imports.check,
 			ImportFailed:   s.imports.failed,
