@@ -20,6 +20,13 @@ import (
 // import graph.
 func newModuleServer(t *testing.T, files map[string]string) (*Server, string) {
 	t.Helper()
+	return newModuleServerWith(t, graph.Options{}, files)
+}
+
+// newModuleServerWith is newModuleServer with the module loaded under the
+// build flags and env of opts.
+func newModuleServerWith(t *testing.T, opts graph.Options, files map[string]string) (*Server, string) {
+	t.Helper()
 	// go list reports resolved paths, and requests must name the same ones.
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -35,7 +42,8 @@ func newModuleServer(t *testing.T, files map[string]string) (*Server, string) {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
-	snap, err := graph.Load(graph.Options{Dir: root}, "./...")
+	opts.Dir = root
+	snap, err := graph.Load(opts, "./...")
 	if err != nil {
 		t.Fatalf("graph.Load: %v", err)
 	}
@@ -179,5 +187,28 @@ func TestHandleCompletion_PrefersPackagesTheWorkspaceUses(t *testing.T) {
 	items, _ = completeExpr(t, s, root, "rand.Prim<>")
 	if len(importing(items, "Prime", "crypto/rand")) != 1 {
 		t.Errorf("Prime of crypto/rand is not offered among %d items", len(items))
+	}
+}
+
+// The standard library offered is the one the editor's build settings
+// compile, not the one of the platform golance runs on.
+func TestHandleCompletion_StandardLibraryFollowsBuildSettings(t *testing.T) {
+	cases := []struct {
+		name, goos, goarch, expr, label, importPath string
+		want                                        int
+	}{
+		{"a package of the target only", "js", "wasm", "js.Glob<>", "Global", "syscall/js", 1},
+		{"a symbol of the target only", "linux", "amd64", "syscall.EpollCre<>", "EpollCreate1", "syscall", 1},
+		{"a symbol of another platform", "linux", "amd64", "syscall.Kqueu<>", "Kqueue", "syscall", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{"GOOS": tc.goos, "GOARCH": tc.goarch}
+			s, root := newModuleServerWith(t, graph.Options{Env: env}, map[string]string{"bare.go": "package bare\n"})
+			items, _ := completeExpr(t, s, root, tc.expr)
+			if got := len(importing(items, tc.label, tc.importPath)); got != tc.want {
+				t.Errorf("%d items %q importing %q, want %d; %d items in all", got, tc.label, tc.importPath, tc.want, len(items))
+			}
+		})
 	}
 }

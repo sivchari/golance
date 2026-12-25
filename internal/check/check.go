@@ -14,6 +14,7 @@ package check
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"go/types"
 	"log"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/sivchari/golance/internal/overlay"
+	"github.com/sivchari/golance/internal/waitfor"
 )
 
 // defaultMaxLRU is the Options.MaxLRU used when the field is left zero.
@@ -103,6 +105,13 @@ type Options struct {
 	// Logf receives what a background recheck has no caller to tell: that a
 	// check panicked, and where. Defaults to log.Printf.
 	Logf func(format string, args ...any)
+	// CheckImports, if set, returns the problems among paths, the imports of
+	// the unit of package pkgPath in dir, before it is type-checked. An import
+	// with a problem is not resolved. It must not call into Engine.
+	CheckImports func(dir, pkgPath string, paths []string) map[string]ImportProblem
+	// ImportFailed, if set, is told why resolving path failed, which the
+	// diagnostic then leaves out.
+	ImportFailed func(path string, err error)
 }
 
 // pkgInfo is what Engine remembers about a unit once it has resolved the
@@ -228,6 +237,14 @@ type flight struct {
 	canceled  bool
 }
 
+// ErrImportCycle is returned by Get and GetPackage, called from within a
+// recheck, when waiting for the package would be waiting for that recheck.
+var ErrImportCycle = errors.New("check: import cycle")
+
+// callerKey is the context key under which a flight's context holds the
+// flight, one per engine: engines do not wait for each other in circles.
+type callerKey struct{ e *Engine }
+
 // cancelLocked cancels fl's recheck. Callers must hold Engine.mu.
 func (fl *flight) cancelLocked() {
 	fl.canceled = true
@@ -249,6 +266,10 @@ type Engine struct {
 	// Stop, which is the only thing that ends a flight early.
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	// waits holds which flight's recheck is blocked on which other flight,
+	// as resolving imports through GetPackage does.
+	waits waitfor.Graph[*flight]
 
 	// retired is set by both Retire and Stop. commit consults it to
 	// suppress Options.OnResult for a recheck that completes after either —
@@ -377,7 +398,7 @@ func (e *Engine) SetFocus(filePath string) {
 // Because a request-driven flight and a background recheck for the same
 // directory can finish in either order, and because two flights racing an
 // in-place edit (a new contentHash starts a fresh flight rather than
-// joining a stale one — see getOrStartFlight) can also finish in either
+// joining a stale one — see cachedOrFlight) can also finish in either
 // order, a flight's result is still gated by the generation guard in
 // commit before it is cached or published; a waiter that does not hit
 // ctx.Done() first always gets back the CheckedPackage its flight
@@ -447,16 +468,18 @@ func (e *Engine) getUnit(ctx context.Context, key unitKey, pi pkgInfo, dir strin
 		return nil, err
 	}
 
-	e.mu.Lock()
-	if entry, ok := e.cache[key]; ok && entry.pkg.contentHash == src.hash && !e.expired(entry.pkg) {
-		entry.lastUsed = time.Now()
-		cp := entry.pkg
-		e.mu.Unlock()
+	cp, fl := e.cachedOrFlight(key, src.hash)
+	if cp != nil {
 		return cp, nil
 	}
-	e.mu.Unlock()
-
-	fl := e.getOrStartFlight(key, src.hash)
+	// A recheck waiting here is itself a flight others may wait for.
+	if caller, ok := ctx.Value(callerKey{e}).(*flight); ok {
+		done, ok := e.waits.Wait(caller, fl, fl.done, ctx.Done())
+		if !ok {
+			return nil, fmt.Errorf("check: %s: %w", dir, ErrImportCycle)
+		}
+		defer done()
+	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -470,25 +493,31 @@ func (e *Engine) expired(cp *CheckedPackage) bool {
 	return cp.partial && e.opts.PartialExpired != nil && e.opts.PartialExpired()
 }
 
-// getOrStartFlight returns the in-flight recheck for key+hash, joining it
-// if one is already running, or starting a fresh one (see runFlight)
-// otherwise, and marks it requested so that nothing but Stop cancels it.
-// hash is checked, not just key, because Get computes it before this call:
-// an edit that lands mid-flight changes hash, and must start its own fresh
-// flight rather than join one already committed to stale content. A flight
-// already running for a different (necessarily older) hash is left alone to
-// run to completion undisturbed; callers simply do not join it, and its
-// eventual commit loses to the newer flight's via commit's generation guard
-// (see Get's doc).
-func (e *Engine) getOrStartFlight(key unitKey, hash string) *flight {
+// cachedOrFlight returns key's cached package if it holds hash, and otherwise
+// the flight checking hash: the running one, or a new one (see runFlight),
+// marked requested so that nothing but Stop cancels it.
+//
+// The cache and the flights are consulted under one lock. A flight commits
+// before it is removed, so a caller that looked them up separately could miss
+// both and check the package a second time.
+//
+// hash is checked, not just key, because an edit that lands mid-flight changes
+// it, and must start its own flight rather than join one committed to stale
+// content. A flight for an older hash is left to run to completion, and its
+// commit loses to the newer flight's by commit's generation guard.
+func (e *Engine) cachedOrFlight(key unitKey, hash string) (*CheckedPackage, *flight) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if entry, ok := e.cache[key]; ok && entry.pkg.contentHash == hash && !e.expired(entry.pkg) {
+		entry.lastUsed = time.Now()
+		return entry.pkg, nil
+	}
 	fl := e.joinableLocked(key, hash)
 	if fl == nil {
 		fl = e.startFlightLocked(key, hash)
 	}
 	fl.requested = true
-	return fl
+	return nil, fl
 }
 
 // joinableLocked returns key's running flight if it checks hash against the
@@ -506,7 +535,8 @@ func (e *Engine) joinableLocked(key unitKey, hash string) *flight {
 // flight. Callers must hold e.mu.
 func (e *Engine) startFlightLocked(key unitKey, hash string) *flight {
 	ctx, cancel := context.WithCancel(e.ctx)
-	fl := &flight{hash: hash, depSeq: e.jobStateLocked(key).depSeq, done: make(chan struct{}), ctx: ctx, cancel: cancel}
+	fl := &flight{hash: hash, depSeq: e.jobStateLocked(key).depSeq, done: make(chan struct{}), cancel: cancel}
+	fl.ctx = context.WithValue(ctx, callerKey{e}, fl)
 	e.flights[key] = fl
 	e.pendingWG.Add(1)
 	go e.runFlight(key, fl)

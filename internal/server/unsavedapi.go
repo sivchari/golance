@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -387,7 +386,7 @@ func (ei *engineImporter) checkSource(ctx context.Context, pkgPath string, imp t
 	}
 	if len(asts) == 0 {
 		// Shown in the importer, as "could not import path (reason)".
-		return nil, errors.New(check.NoProviderReason(pkgPath))
+		return nil, check.NoProviderError{Path: pkgPath}
 	}
 	conf := types.Config{
 		Importer:         imp,

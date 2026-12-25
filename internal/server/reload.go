@@ -163,4 +163,5 @@ func (s *Server) focusAndCheck(ws *workspace, path string) {
 	}
 	ws.engine.SetFocus(path)
 	ws.engine.Invalidate(filepath.Dir(path))
+	s.republishPackageClauses(ws, path)
 }

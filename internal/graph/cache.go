@@ -67,7 +67,10 @@ import (
 // v7: Package gained TestGoFiles and IgnoredFiles, the go command's decision
 // on which files of a directory are part of its package; an older cache
 // would report every package as having no in-package tests.
-const cacheVersion = 7
+//
+// v8: Package gained Errors, without which an import cycle and a package
+// whose files are all excluded could not be told apart from other failures.
+const cacheVersion = 8
 
 // diskCache is the on-disk JSON envelope for a persisted Snapshot. Patterns
 // and BuildFlags are folded into the cache key: LoadCache refuses to serve
@@ -419,6 +422,7 @@ func toDiskPackages(pkgs map[string]*Package, root string) map[string]*Package {
 		cp.GoFiles = relFiles(root, pkg.GoFiles)
 		cp.TestGoFiles = relFiles(root, pkg.TestGoFiles)
 		cp.IgnoredFiles = relFiles(root, pkg.IgnoredFiles)
+		cp.Errors = replaceInAll(pkg.Errors, root, rootInMessage)
 		out[path] = &cp
 	}
 	return out
@@ -437,7 +441,24 @@ func fromDiskPackages(pkgs map[string]*Package, root string) map[string]*Package
 		cp.GoFiles = absFiles(root, pkg.GoFiles)
 		cp.TestGoFiles = absFiles(root, pkg.TestGoFiles)
 		cp.IgnoredFiles = absFiles(root, pkg.IgnoredFiles)
+		cp.Errors = replaceInAll(pkg.Errors, rootInMessage, root)
 		out[path] = &cp
+	}
+	return out
+}
+
+// rootInMessage stands for the workspace root in a stored error message,
+// which another worktree reads under its own.
+const rootInMessage = "${workspace}"
+
+// replaceInAll returns msgs with every old replaced by replacement.
+func replaceInAll(msgs []string, old, replacement string) []string {
+	if len(msgs) == 0 || old == "" {
+		return msgs
+	}
+	out := make([]string, len(msgs))
+	for i, m := range msgs {
+		out[i] = strings.ReplaceAll(m, old, replacement)
 	}
 	return out
 }

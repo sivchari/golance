@@ -9,6 +9,7 @@ package check
 import (
 	"bytes"
 	"fmt"
+	"go/scanner"
 	"go/token"
 	"go/types"
 	"reflect"
@@ -62,19 +63,27 @@ func typeErrorRange(fset *token.FileSet, err types.Error) (start, end token.Posi
 	return fset.Position(startPos), fset.Position(endPos), true
 }
 
-// delimiterEnd returns the offset of the first byte after offset that ends a
-// word, or offset itself if the byte at offset is such a delimiter or none
-// follows. It is how far gopls extends an error that go/types reports at a
-// position only; the set of delimiters is that of golang.org/x/tools'
-// TypeErrorEndPos (BSD license, see errorcodenames.go).
+// delimiterEnd returns where gopls ends an error that go/types reports at a
+// position only: past the token starting at offset, so that a quoted import
+// path is spanned whole, and on to the next byte that ends an operand. It
+// returns offset if neither extends it. The rule is that of gopls'
+// typeErrorEndPos (BSD license, see errorcodenames.go).
 func delimiterEnd(text []byte, offset int) int {
 	if offset < 0 || offset >= len(text) {
 		return offset
 	}
-	if n := bytes.IndexAny(text[offset:], " \n,():;[]+-*/"); n > 0 {
-		return offset + n
+	end := offset
+	fset := token.NewFileSet()
+	f := fset.AddFile("", fset.Base(), len(text)-offset)
+	var s scanner.Scanner
+	s.Init(f, text[offset:], nil, scanner.ScanComments)
+	if pos, tok, lit := s.Scan(); tok != token.SEMICOLON {
+		end += f.Offset(pos) + len(lit)
 	}
-	return offset
+	if n := bytes.IndexAny(text[end:], " \n,():;[]+-*/"); n > 0 {
+		end += n
+	}
+	return end
 }
 
 const (
@@ -84,21 +93,26 @@ const (
 	unnamed = ` (invalid package name: "")`
 )
 
-// NoProviderReason returns why path cannot be imported when no file of it has
-// a package clause, as gopls words it.
-func NoProviderReason(path string) string {
+// NoProviderError is what an importer answers for a package no file of which
+// has a package clause. It is shown as the reason the import failed, which it
+// words as gopls does.
+type NoProviderError struct{ Path string }
+
+func (e NoProviderError) Error() string { return noProviderReason(e.Path) }
+
+func noProviderReason(path string) string {
 	return fmt.Sprintf("no required module provides package %q", path)
 }
 
 // NoProviderImport returns the path message, a type error's, says cannot be
-// imported for [NoProviderReason].
+// imported for the reason a [NoProviderError] gives.
 func NoProviderImport(message string) (path string, ok bool) {
 	rest, ok := strings.CutPrefix(message, couldNotImport)
 	if !ok {
 		return "", false
 	}
 	path, _, ok = strings.Cut(rest, " (")
-	return path, ok && message == couldNotImport+path+" ("+NoProviderReason(path)+")"
+	return path, ok && message == couldNotImport+path+" ("+noProviderReason(path)+")"
 }
 
 // importMessage returns msg, a go/types message, as gopls words it where the
@@ -112,5 +126,5 @@ func importMessage(msg string) string {
 	if !ok {
 		return msg
 	}
-	return couldNotImport + path + " (" + NoProviderReason(path) + ")"
+	return couldNotImport + path + " (" + noProviderReason(path) + ")"
 }

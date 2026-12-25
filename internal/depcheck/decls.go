@@ -8,6 +8,8 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // CheckDecls type-checks pkgPath's declarations into fset, resolving every
@@ -36,6 +38,7 @@ func (p *Provider) CheckDecls(ctx context.Context, pkgPath string, fset *token.F
 		return nil, "", err
 	}
 	var firstErr string
+	var pkg *types.Package
 	conf := types.Config{
 		Importer:         imp,
 		IgnoreFuncBodies: true,
@@ -46,7 +49,10 @@ func (p *Provider) CheckDecls(ctx context.Context, pkgPath string, fset *token.F
 			}
 		},
 	}
-	pkg, _ := conf.Check(pkgPath, fset, files, nil)
+	typecheck.RetryTornImports(func() {
+		firstErr = ""
+		pkg, _ = conf.Check(pkgPath, fset, files, nil)
+	})
 	p.mu.Lock()
 	p.checked++
 	p.mu.Unlock()

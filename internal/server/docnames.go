@@ -93,7 +93,7 @@ func (d *docScope) resolveName(name string) (token.Position, bool) {
 func (d *docScope) resolveImported(path string, names []string) (token.Position, bool) {
 	if len(names) > 0 {
 		if pkg := d.linked(path); pkg != nil {
-			if obj := pkg.Scope().Lookup(names[0]); obj != nil {
+			if obj := scopeLookup(pkg, names[0]); obj != nil {
 				return d.locate(deepestMember(obj, names[1:]))
 			}
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"go/ast"
+	"go/types"
 	"os"
 	"path/filepath"
 	"sort"
@@ -93,14 +94,22 @@ func (e *Engine) typeCheck(ctx context.Context, key unitKey, pi pkgInfo, keepPar
 		return nil, err
 	}
 
+	var problems map[string]ImportProblem
+	// An excluded file's unit reports syntax errors only. A detached check
+	// reports what the index would, which looks up no imports, and has no one
+	// to tell what a lookup finds.
+	if e.opts.CheckImports != nil && excludedFile == "" && keepParsed {
+		problems = e.opts.CheckImports(key.dir, pkgPath, importPaths(astFiles))
+	}
 	imp := e.newImporter(ctx)
 	if p, ok := imp.(prefetcher); ok {
-		p.Prefetch(ctx, importPaths(astFiles))
+		p.Prefetch(ctx, usableImports(importPaths(astFiles), problems))
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 	}
-	pkg, info, typeErrs := e.checkUnit(key, fset, astFiles, pkgPath, cancelable(ctx, imp), typecheck.WithGoVersion(src.goVersion))
+	pkg, info, typeErrs := e.checkUnit(key, fset, astFiles, pkgPath, cancelable(ctx, guard(imp, problems, e.opts.ImportFailed)), typecheck.WithGoVersion(src.goVersion))
+	typeErrs, notes, pending := applyImportProblems(astFiles, typeErrs, problems)
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -116,14 +125,25 @@ func (e *Engine) typeCheck(ctx context.Context, key unitKey, pi pkgInfo, keepPar
 		info:         info,
 		parseErrs:    parseErrs,
 		typeErrs:     typeErrs,
+		notes:        notes,
+		pending:      pending,
 		texts:        texts,
 		contentHash:  src.hash,
 		builtAt:      time.Now(),
 	}
-	if p, ok := imp.(partialImporter); ok {
-		cp.partial = p.Partial()
-	}
+	cp.partial = e.partial(imp, problems)
 	return cp, nil
+}
+
+// partial reports whether a check through imp, told of problems, was missing
+// dependencies that are still to come.
+func (e *Engine) partial(imp types.ImporterFrom, problems map[string]ImportProblem) bool {
+	if p, ok := imp.(partialImporter); ok && p.Partial() {
+		return true
+	}
+	// An import answered for the importer never reaches it, so it cannot have
+	// said that the dependencies are not all there yet.
+	return e.opts.PartialExpired != nil && !e.opts.PartialExpired() && anyUnresolved(problems)
 }
 
 // partialImporter is implemented by an importer that can leave an import

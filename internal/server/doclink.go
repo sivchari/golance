@@ -138,13 +138,34 @@ func (d *docScope) lookupPackage(name string) (string, bool) {
 				}
 			}
 		}
-		for _, imp := range d.pkg.Imports() {
-			if imp.Name() == name {
-				return imp.Path(), true
-			}
+		if path, ok := importedNamed(d.pkg, name); ok {
+			return path, true
 		}
 	}
 	return comment.DefaultLookupPackage(name)
+}
+
+// importedNamed returns the path of the package called name among those pkg
+// lists.
+func importedNamed(pkg *types.Package, name string) (path string, ok bool) {
+	// The documented object may be of a package only referred to, which a
+	// decode writes into.
+	typecheck.ReadScopes(func() {
+		for _, imp := range pkg.Imports() {
+			if imp.Name() == name {
+				path, ok = imp.Path(), true
+				return
+			}
+		}
+	})
+	return path, ok
+}
+
+// scopeLookup returns the object called name in pkg's package scope, nil if
+// there is none. pkg may be one a decode is still writing into.
+func scopeLookup(pkg *types.Package, name string) (obj types.Object) {
+	typecheck.ReadScopes(func() { obj = pkg.Scope().Lookup(name) })
+	return obj
 }
 
 func (d *docScope) lookupSym(recv, name string) bool {
@@ -159,7 +180,7 @@ func (d *docScope) lookupSym(recv, name string) bool {
 // everywhere.
 func lookupName(pkg *types.Package, name string) types.Object {
 	if pkg != nil {
-		if obj := pkg.Scope().Lookup(name); obj != nil {
+		if obj := scopeLookup(pkg, name); obj != nil {
 			return obj
 		}
 	}

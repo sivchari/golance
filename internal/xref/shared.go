@@ -107,7 +107,7 @@ func (r *Resolver) Corresponding(ctx context.Context, sym Symbol) ([]Symbol, err
 }
 
 // EmbeddedFields returns the fields that embedding a type at any of uses
-// declares, which a rename of the type renames too (see Rename).
+// declares, which a rename of the type renames too.
 func (r *Resolver) EmbeddedFields(ctx context.Context, uses []Location) ([]Symbol, error) {
 	fields, err := r.embeddedFieldSymbols(ctx, uses)
 	if err != nil {
