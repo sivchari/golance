@@ -1058,9 +1058,9 @@ func (w *workspace) borrowingTypes(dir string) map[string]bool {
 }
 
 // declaresField reports whether a field is among what is renamed.
-func (f *renamed) declaresField() bool {
-	return slices.ContainsFunc(f.uses, func(r ref) bool {
-		v, ok := r.declares.(*types.Var)
+func (r *renamed) declaresField() bool {
+	return slices.ContainsFunc(r.uses, func(use ref) bool {
+		v, ok := use.declares.(*types.Var)
 		return ok && v.IsField()
 	})
 }

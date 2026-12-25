@@ -7,6 +7,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/sivchari/golance/internal/graph"
 )
 
 // golance type-checks without running cgo, so what comes from C has no type,
@@ -37,18 +41,16 @@ type renaming struct {
 }
 
 // beyond returns where file, checked into info, leaves the rename to the
-// compiler, and whether it is a value meeting C rather than an identifier. It
-// returns nil if there is no such place.
-func (r renaming) beyond(file *ast.File, info *types.Info) (node ast.Node, meets bool) {
+// compiler: an identifier it cannot tell the meaning of, or else a value
+// meeting C. Both are nil if there is no such place.
+func (r renaming) beyond(file *ast.File, info *types.Info) (id *ast.Ident, met ast.Expr) {
 	if id := r.unresolved(file, info); id != nil {
-		return id, false
+		return id, nil
 	}
 	if r.member {
-		if e := r.meets(file, info); e != nil {
-			return e, true
-		}
+		return nil, r.meets(file, info)
 	}
-	return nil, false
+	return nil, nil
 }
 
 // unresolved returns an identifier of either name that the checker resolved to
@@ -477,22 +479,123 @@ func (r renaming) anyTermHolds(iface *types.Interface) bool {
 // checkUntyped refuses a rename that a place without types leaves to the
 // compiler.
 func (a *Analysis) checkUntyped(found *renamed) error {
-	r := renaming{old: a.old, next: a.next, member: a.member, field: a.member && found.declaresField()}
+	var units []*unit
 	for _, u := range a.prog.units {
-		if u.info == nil || !u.bodies {
-			continue
+		if u.info != nil && u.bodies {
+			units = append(units, u)
 		}
+	}
+	// An ordinary rename has nothing to look for, and does not walk a file.
+	if !a.mayHoldC(units) {
+		return nil
+	}
+	r := renaming{old: a.old, next: a.next, member: a.member, field: a.member && found.declaresField()}
+	for _, u := range units {
 		for _, file := range u.asts {
-			node, meets := r.beyond(file, u.info)
-			if node == nil {
-				continue
+			id, met := r.beyond(file, u.info)
+			if id != nil {
+				pos := a.prog.fset.PositionFor(id.Pos(), false)
+				return refusef("cannot rename %s: golance does not run cgo, and cannot tell what %s at %s:%d refers to", a.old, id.Name, filepath.Base(pos.Filename), pos.Line)
 			}
-			pos := a.prog.fset.PositionFor(node.Pos(), false)
-			if meets {
+			if met != nil {
+				pos := a.prog.fset.PositionFor(met.Pos(), false)
 				return refusef("cannot rename %s: a value that has it meets one from C at %s:%d, which golance cannot check without running cgo", a.old, filepath.Base(pos.Filename), pos.Line)
 			}
-			return refusef("cannot rename %s: golance does not run cgo, and cannot tell what %s at %s:%d refers to", a.old, node.(*ast.Ident).Name, filepath.Base(pos.Filename), pos.Line)
 		}
 	}
 	return nil
+}
+
+// mayHoldC reports whether a value without a type can be in units: C reaches
+// them, or the checker complained of one.
+func (a *Analysis) mayHoldC(units []*unit) bool {
+	var files []*ast.File
+	for _, u := range units {
+		if slices.ContainsFunc(u.errs, fromC) {
+			return true
+		}
+		files = append(files, u.asts...)
+	}
+	return seesC(a.src, files)
+}
+
+// seesC reports whether a value of C can be in files: one of them imports "C",
+// or a package outside the standard library that they import, directly or not,
+// uses cgo. It is true where that cannot be told.
+func seesC(src *Source, files []*ast.File) bool {
+	var queue []string
+	for _, f := range files {
+		for _, spec := range f.Imports {
+			path, err := strconv.Unquote(spec.Path.Value)
+			if err != nil || path == "C" {
+				return true
+			}
+			queue = append(queue, path)
+		}
+	}
+	return src.cgoAmong(queue)
+}
+
+// cgoAmong reports whether a package of paths, or one they import, uses cgo,
+// or is unknown. No package of the standard library has a C type in its API,
+// so those are passed over unless the workspace is theirs.
+func (s *Source) cgoAmong(paths []string) bool {
+	std := s.standardDir()
+	seen := map[string]bool{"unsafe": true}
+	for len(paths) > 0 {
+		path := paths[len(paths)-1]
+		paths = paths[:len(paths)-1]
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
+		if s.Snapshot == nil {
+			return true
+		}
+		meta, ok := s.Snapshot.Package(path)
+		switch {
+		case !ok:
+			return true
+		case std != "" && strings.HasPrefix(meta.Dir, std) && !s.owned(path):
+		case s.usesCgo(meta):
+			return true
+		default:
+			paths = append(paths, meta.Imports...)
+		}
+	}
+	return false
+}
+
+// standardDir returns the directory holding the standard library's packages,
+// with a trailing separator, or "" if the graph does not show it.
+func (s *Source) standardDir() string {
+	if s.Snapshot == nil {
+		return ""
+	}
+	p, ok := s.Snapshot.Package("runtime")
+	if !ok || p.Dir == "" {
+		return ""
+	}
+	return filepath.Dir(p.Dir) + string(filepath.Separator)
+}
+
+// usesCgo reports whether a file of meta imports "C", or cannot be read. The
+// answer is kept with the graph, but not for a package with a file open, which
+// may change.
+func (s *Source) usesCgo(meta *graph.Package) bool {
+	if s.Cache == nil {
+		s.Cache = &Cache{}
+	}
+	open := slices.ContainsFunc(meta.GoFiles, func(path string) bool { return slices.Contains(s.OpenFiles, path) })
+	if uses, ok := s.Cache.cgoUse(s.Snapshot, meta.ImportPath); ok && !open {
+		return uses
+	}
+	uses := slices.ContainsFunc(meta.GoFiles, func(path string) bool {
+		data, err := s.ReadFile(path)
+		return err != nil || slices.Contains(readHeader(path, data).imports, "C")
+	})
+	if !open {
+		s.Cache.setCgoUse(s.Snapshot, meta.ImportPath, uses)
+	}
+	return uses
 }
