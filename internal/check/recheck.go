@@ -2,21 +2,18 @@ package check
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/parser"
-	"go/scanner"
-	"go/token"
+	"go/types"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/typecheck"
 )
 
@@ -34,15 +31,9 @@ import (
 // after both parsing and type-checking so a canceled recheck returns
 // promptly without touching the cache.
 func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, error) {
-	e.mu.Lock()
-	pi, ok := e.dirs[key]
-	e.mu.Unlock()
-	if !ok {
-		var err error
-		pi, err = e.resolvePackage(key)
-		if err != nil {
-			return nil, err
-		}
+	pi, err := e.unitInfo(key)
+	if err != nil {
+		return nil, err
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -51,11 +42,41 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 
 	gen := e.nextGen(key)
 
-	files, err := e.resolveFiles(pi, key.dir)
+	cp, err := e.typeCheck(ctx, key, pi, true)
 	if err != nil {
 		return nil, err
 	}
-	hash, err := e.contentHash(files)
+	cp.gen = gen
+
+	e.commit(key, gen, cp)
+
+	return cp, nil
+}
+
+// CheckDetached type-checks the unit of dir's package, or of its external test
+// package, from what the reader holds now, without caching or publishing the
+// result: for a package nothing is open in.
+func (e *Engine) CheckDetached(ctx context.Context, dir string, externalTest bool) (*CheckedPackage, error) {
+	if e.retired.Load() {
+		return nil, context.Canceled
+	}
+	key := unitKey{dir: dir, variant: variantBase}
+	if externalTest {
+		key.variant = variantExternalTest
+	}
+	// Looked up anew: the snapshot may list other files by now. Recording
+	// the unit would have InvalidateDependency check and publish it.
+	pi, err := e.lookupPackage(key)
+	if err != nil {
+		return nil, err
+	}
+	return e.typeCheck(ctx, key, pi, false)
+}
+
+// typeCheck builds key's unit. keepParsed retains the parsed files for the
+// unit's next check.
+func (e *Engine) typeCheck(ctx context.Context, key unitKey, pi pkgInfo, keepParsed bool) (*CheckedPackage, error) {
+	src, err := e.readUnit(pi, key.dir)
 	if err != nil {
 		return nil, err
 	}
@@ -64,37 +85,116 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 		return nil, err
 	}
 
-	fset := token.NewFileSet()
-	astFiles, texts, parseErrs := parseFiles(fset, e.reader, files)
+	fset, astFiles, texts, parseErrs := e.parseUnit(key, src.files, keepParsed)
+	clauseless := make([]string, 0, len(src.clauseless))
+	for _, f := range src.clauseless {
+		clauseless = append(clauseless, f.path)
+		texts[f.path] = f.data
+		parseErrs = append(parseErrs, parseAt(1, f.path, f.data).errs...)
+	}
+	parseErrs.Sort()
+
+	pkgPath, excludedFile := pi.pkgPath, ""
+	if base, file, ok := excludedVariant(pi.pkgPath); ok {
+		pkgPath, excludedFile = e.excludedImportPath(base, file), file
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
+	var problems map[string]ImportProblem
+	// An excluded file's unit reports syntax errors only. A detached check
+	// reports what the index would, which looks up no imports, and has no one
+	// to tell what a lookup finds.
+	if e.opts.CheckImports != nil && excludedFile == "" && keepParsed {
+		problems = e.opts.CheckImports(key.dir, pkgPath, importPaths(astFiles))
+	}
 	imp := e.newImporter(ctx)
-	pkg, info, typeErrs := typecheck.CheckPackage(fset, astFiles, pi.pkgPath, imp)
+	if p, ok := imp.(prefetcher); ok {
+		p.Prefetch(ctx, usableImports(importPaths(astFiles), problems))
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	pkg, info, typeErrs := e.checkUnit(key, fset, astFiles, pkgPath, cancelable(ctx, guard(imp, problems, e.opts.ImportFailed)), typecheck.WithGoVersion(src.goVersion))
+	typeErrs, notes, pending := applyImportProblems(astFiles, typeErrs, problems)
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
 	cp := &CheckedPackage{
-		pkgPath:     pi.pkgPath,
-		dir:         key.dir,
-		fset:        fset,
-		files:       astFiles,
-		pkg:         pkg,
-		info:        info,
-		parseErrs:   parseErrs,
-		typeErrs:    typeErrs,
-		texts:       texts,
-		contentHash: hash,
-		builtAt:     time.Now(),
+		pkgPath:      pkgPath,
+		excludedFile: excludedFile,
+		dir:          key.dir,
+		fset:         fset,
+		files:        astFiles,
+		clauseless:   clauseless,
+		pkg:          pkg,
+		info:         info,
+		parseErrs:    parseErrs,
+		typeErrs:     typeErrs,
+		notes:        notes,
+		pending:      pending,
+		texts:        texts,
+		contentHash:  src.hash,
+		builtAt:      time.Now(),
 	}
-
-	e.commit(key, gen, cp)
-
+	cp.partial = e.partial(imp, problems)
 	return cp, nil
+}
+
+// partial reports whether a check through imp, told of problems, was missing
+// dependencies that are still to come.
+func (e *Engine) partial(imp types.ImporterFrom, problems map[string]ImportProblem) bool {
+	if p, ok := imp.(partialImporter); ok && p.Partial() {
+		return true
+	}
+	// An import answered for the importer never reaches it, so it cannot have
+	// said that the dependencies are not all there yet.
+	return e.opts.PartialExpired != nil && !e.opts.PartialExpired() && anyUnresolved(problems)
+}
+
+// partialImporter is implemented by an importer that can leave an import
+// unresolved for now, and says whether it did.
+type partialImporter interface {
+	Partial() bool
+}
+
+// unitInfo returns the package key's unit holds.
+func (e *Engine) unitInfo(key unitKey) (pkgInfo, error) {
+	e.mu.Lock()
+	pi, ok := e.dirs[key]
+	e.mu.Unlock()
+	if ok {
+		return pi, nil
+	}
+	return e.resolvePackage(key)
+}
+
+// prefetcher is implemented by an importer that can prepare several imports
+// at once, in parallel, before type-checking asks for them one at a time.
+type prefetcher interface {
+	Prefetch(ctx context.Context, paths []string)
+}
+
+// importPaths returns the distinct paths files import, excluding the
+// pseudo-packages "C" and "unsafe".
+func importPaths(files []*ast.File) []string {
+	seen := map[string]bool{"C": true, "unsafe": true}
+	var paths []string
+	for _, f := range files {
+		for _, spec := range f.Imports {
+			path, err := strconv.Unquote(spec.Path.Value)
+			if err != nil || seen[path] {
+				continue
+			}
+			seen[path] = true
+			paths = append(paths, path)
+		}
+	}
+	return paths
 }
 
 // resolvePackage determines key's package by probing SnapshotSource with
@@ -105,6 +205,18 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 // Used when a unit is invalidated before any file in it has been resolved
 // via Get or SetFocus.
 func (e *Engine) resolvePackage(key unitKey) (pkgInfo, error) {
+	pi, err := e.lookupPackage(key)
+	if err != nil {
+		return pkgInfo{}, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.dirs[key] = pi
+	return pi, nil
+}
+
+// lookupPackage is resolvePackage without making the unit one Engine knows.
+func (e *Engine) lookupPackage(key unitKey) (pkgInfo, error) {
 	candidates, err := e.listCandidateFiles(key.dir)
 	if err != nil {
 		return pkgInfo{}, err
@@ -114,11 +226,7 @@ func (e *Engine) resolvePackage(key unitKey) (pkgInfo, error) {
 		if !ok || d != key.dir || unitKeyFor(pkgPath, d) != key {
 			continue
 		}
-		pi := pkgInfo{pkgPath: pkgPath, goFiles: goFiles}
-		e.mu.Lock()
-		e.dirs[key] = pi
-		e.mu.Unlock()
-		return pi, nil
+		return pkgInfo{pkgPath: pkgPath, goFiles: goFiles}, nil
 	}
 	return pkgInfo{}, fmt.Errorf("check: no known package for directory %s", key.dir)
 }
@@ -127,27 +235,57 @@ func (e *Engine) resolvePackage(key unitKey) (pkgInfo, error) {
 // those declaring pi's package: for the base variant, the non-test files
 // SnapshotSource already knows about, plus any _test.go file in the same
 // package (the external "_test"-suffixed test package is excluded — see
-// canonicalPackageName); for the external test variant (recognized from
+// canonicalPackageName); files build constraints exclude are left out. For an
+// excluded file's own unit see excludedUnitFiles; for the external test
+// variant (recognized from
 // pi.pkgPath, see externalTestVariant), the reverse — only the "_test"
 // -suffixed package's own files.
-func (e *Engine) resolveFiles(pi pkgInfo, dir string) ([]string, error) {
+//
+// The base variant also gets, as clauseless, the files whose package clause
+// does not parse. A directory with no other has a base unit all the same.
+func (e *Engine) resolveFiles(pi pkgInfo, dir string) (files, clauseless []string, err error) {
 	candidates, err := e.listCandidateFiles(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if _, file, ok := excludedVariant(pi.pkgPath); ok {
+		return e.excludedUnitFiles(file, candidates), nil, nil
+	}
+	built := candidates[:0]
+	for _, path := range candidates {
+		if !e.fileExcluded(path) {
+			built = append(built, path)
+		}
+	}
+	candidates = built
+
+	if _, external := externalTestVariant(pi.pkgPath); !external {
+		for _, path := range candidates {
+			if _, ok := e.packageClauseName(path); ok {
+				continue
+			}
+			// Gone since it was listed is not the same.
+			if _, err := e.readFile(path); err == nil {
+				clauseless = append(clauseless, path)
+			}
+		}
 	}
 
 	name, err := e.canonicalPackageName(pi, candidates)
 	if err != nil {
-		return nil, err
+		if len(clauseless) > 0 {
+			return nil, clauseless, nil
+		}
+		return nil, nil, err
 	}
 
-	files := make([]string, 0, len(candidates))
+	files = make([]string, 0, len(candidates))
 	for _, path := range candidates {
 		if pn, ok := e.packageClauseName(path); ok && pn == name {
 			files = append(files, path)
 		}
 	}
-	return files, nil
+	return files, clauseless, nil
 }
 
 // canonicalPackageName determines the Go package name resolveFiles should
@@ -179,21 +317,6 @@ func (e *Engine) canonicalPackageName(pi pkgInfo, candidates []string) (string, 
 	return "", fmt.Errorf("check: no package clause found among %v", candidates)
 }
 
-// packageClauseName reads path's package clause without parsing the rest of
-// the file. ok is false if the file cannot be read or has no parseable
-// package clause.
-func (e *Engine) packageClauseName(path string) (string, bool) {
-	src, err := e.readFile(path)
-	if err != nil {
-		return "", false
-	}
-	f, err := parser.ParseFile(token.NewFileSet(), path, src, parser.PackageClauseOnly)
-	if err != nil || f == nil {
-		return "", false
-	}
-	return f.Name.Name, true
-}
-
 // fileCacheEntry is one readFile memoization: path's content as of modTime
 // and size, both read straight from the same os.Stat call that validates
 // it.
@@ -219,9 +342,9 @@ type openChecker interface {
 // same as calling e.reader.ReadFile directly, except a path the reader
 // reports as not open (see openChecker) is memoized by disk (mtime, size)
 // in e.fc. Both resolveFiles' package-clause filter (packageClauseName) and
-// contentHash read every candidate file of a package on every single Get —
+// readUnit read every candidate file of a package on every single Get —
 // including a Get that ends up being an unchanged-content cache hit, since
-// contentHash's result is what Get compares against the cache to know that.
+// readUnit's hash is what Get compares against the cache to know that.
 // Without this, a package of N files pays N full reads-and-parses plus N
 // full reads-and-hashes on every request that touches it, even when
 // nothing has changed since the last one; with it, an unchanged disk file
@@ -290,10 +413,12 @@ type dirLister interface {
 
 // listCandidateFiles lists dir's regular *.go files, skipping names the Go
 // tool itself ignores (leading "." or "_"), unioning disk content with any
-// open overlay documents in dir the reader can report (see dirLister).
+// open overlay documents in dir the reader can report (see dirLister). A
+// directory that does not exist has none on disk: an editor may hold a new
+// file of a directory it has yet to create.
 func (e *Engine) listCandidateFiles(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("check: read dir %s: %w", dir, err)
 	}
 	seen := make(map[string]bool, len(entries))
@@ -324,57 +449,4 @@ func isCandidateGoFile(name string) bool {
 		return false
 	}
 	return !strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "_")
-}
-
-// parseFiles parses each of files (in order) with parser.AllErrors so a
-// syntax error in one file still yields a partial AST rather than aborting
-// the whole package, collecting every error into a single ErrorList sorted
-// by position. It also returns the exact source bytes each file was parsed
-// from, keyed by path, so the caller can attach them to the resulting
-// CheckedPackage (see CheckedPackage.FileText) instead of leaving callers
-// to re-read the overlay afterward.
-func parseFiles(fset *token.FileSet, reader overlay.FileReader, files []string) ([]*ast.File, map[string][]byte, scanner.ErrorList) {
-	var errs scanner.ErrorList
-	var out []*ast.File
-	texts := make(map[string][]byte, len(files))
-	for _, path := range files {
-		src, err := reader.ReadFile(path)
-		if err != nil {
-			errs.Add(token.Position{Filename: path}, err.Error())
-			continue
-		}
-		texts[path] = src
-		f, err := parser.ParseFile(fset, path, src, parser.ParseComments|parser.AllErrors)
-		if f != nil {
-			out = append(out, f)
-		}
-		if err != nil {
-			var list scanner.ErrorList
-			if errors.As(err, &list) {
-				errs = append(errs, list...)
-			} else {
-				errs.Add(token.Position{Filename: path}, err.Error())
-			}
-		}
-	}
-	errs.Sort()
-	return out, texts, errs
-}
-
-// contentHash hashes files' content (overlay-aware and, for an unchanged
-// disk file, memoized — see readFile) together with their paths, so both
-// edits and additions/removals change the hash.
-func (e *Engine) contentHash(files []string) (string, error) {
-	h := sha256.New()
-	for _, path := range files {
-		data, err := e.readFile(path)
-		if err != nil {
-			return "", fmt.Errorf("check: read %s: %w", path, err)
-		}
-		h.Write([]byte(path))
-		h.Write([]byte{0})
-		h.Write(data)
-		h.Write([]byte{0})
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }

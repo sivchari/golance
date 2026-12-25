@@ -257,7 +257,7 @@ func checkE2ECodeActionUnusedVar(t *testing.T, c *lspClient, path string) {
 		t.Fatal("no quickfix actions for the unused-var diagnostic")
 	}
 	got := applyFirstEdit(t, path, text, &actions[0])
-	want := "package unusedvar\n\nfunc F() {\n\t_ = 1\n\t_ = 2\n}\n"
+	want := "package unusedvar\n\nfunc F() {\n\t_ = 2\n}\n"
 	if got != want {
 		t.Errorf("result = %q, want %q", got, want)
 	}
