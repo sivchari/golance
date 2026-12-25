@@ -293,26 +293,3 @@ func valueEdits(pass *goanalysis.Pass, file *ast.File, decl *ast.GenDecl, spec *
 	}
 	return deletion(pass, file, nameCuts(spec, i)...)
 }
-
-// receiverTypes returns the types methods are declared on, as their receivers
-// name them.
-func receiverTypes(pass *goanalysis.Pass) map[types.Object]bool {
-	out := make(map[types.Object]bool)
-	for _, f := range pass.Files {
-		for _, decl := range f.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv == nil {
-				continue
-			}
-			for _, field := range fn.Recv.List {
-				ast.Inspect(field.Type, func(n ast.Node) bool {
-					if id, ok := n.(*ast.Ident); ok {
-						out[pass.TypesInfo.Uses[id]] = true
-					}
-					return true
-				})
-			}
-		}
-	}
-	return out
-}
