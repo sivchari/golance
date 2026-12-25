@@ -359,8 +359,14 @@ func (p *program) checkUnit(u *unit, position map[*unit]int, index int) {
 	if !u.bodies {
 		check = typecheck.CheckDeclarations
 	}
-	u.types, u.info, u.errs = check(p.fset, u.asts, u.path, imp, p.goVersion(u.pkg.dir))
+	u.types, u.info, u.errs = check(p.fset, u.asts, u.path, imp, p.goVersion(u.pkg.dir), p.arch())
 	p.record(u.types)
+}
+
+// arch returns the option sizing a package for the architecture the workspace
+// is built for.
+func (p *program) arch() typecheck.Option {
+	return typecheck.WithArch(p.src.Snapshot.BuildContext().GOARCH)
 }
 
 // goVersion returns the option checking the package in dir with the Go
@@ -427,7 +433,7 @@ func (i *unitImporter) rebased(path string) (*types.Package, error) {
 		return nil, fmt.Errorf("rename: package %s is not checked", path)
 	}
 	i.copies[path] = nil
-	pkg, _, _ := typecheck.CheckDeclarations(i.p.fset, u.asts, path, i, i.p.goVersion(u.pkg.dir))
+	pkg, _, _ := typecheck.CheckDeclarations(i.p.fset, u.asts, path, i, i.p.goVersion(u.pkg.dir), i.p.arch())
 	i.p.record(pkg)
 	i.copies[path] = pkg
 	return pkg, nil

@@ -129,7 +129,7 @@ func (s *Snapshot) With(pkgs map[string]*Package) *Snapshot {
 		return s
 	}
 	next := newSnapshot(merged, s.dir)
-	next.loadOpts, next.build, next.buildFlagsFP = s.loadOpts, s.build, s.buildFlagsFP
+	next.loadOpts, next.build, next.buildFlagsFP, next.toolchain = s.loadOpts, s.build, s.buildFlagsFP, s.toolchain
 	maps.Copy(added, s.extra)
 	next.extra, next.extraDigest = added, moduleContentDigest(s.dir)
 	return next
@@ -139,7 +139,7 @@ func (s *Snapshot) With(pkgs map[string]*Package) *Snapshot {
 // prev was extended with, provided the configuration and the module files are
 // still those they were looked up under.
 func (s *Snapshot) Keep(prev *Snapshot) *Snapshot {
-	if len(prev.extra) == 0 || prev.ConfigKey() != s.ConfigKey() || prev.extraDigest != moduleContentDigest(s.dir) {
+	if len(prev.extra) == 0 || prev.ConfigKey() != s.ConfigKey() || prev.toolchain.ID() != s.toolchain.ID() || prev.extraDigest != moduleContentDigest(s.dir) {
 		return s
 	}
 	return s.With(prev.extra)

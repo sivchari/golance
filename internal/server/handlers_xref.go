@@ -653,7 +653,7 @@ func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	resolver, ok := s.resolverOrWarn(ctx)
+	resolver, ok := s.repairedResolver(ctx)
 	if !ok {
 		if locs, ok := s.packageNameReferencesFallback(ctx, p.TextDocument.URI, p.Position, p.Context.IncludeDeclaration); ok {
 			return locs, nil
@@ -752,7 +752,7 @@ func (s *Server) handleImplementation(ctx context.Context, params json.RawMessag
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	resolver, ok := s.resolverOrWarn(ctx)
+	resolver, ok := s.repairedResolver(ctx)
 	if !ok {
 		return nil, s.indexUnavailableError(ctx, "implementation")
 	}

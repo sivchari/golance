@@ -74,6 +74,9 @@ type stdKey struct {
 	// in root and under env.
 	runtimeDir, root, env string
 
+	// toolchain tells apart what an upgrade put in the same GOROOT.
+	toolchain string
+
 	goos, goarch, tags string
 	cgo                bool
 }
@@ -185,7 +188,8 @@ func stdSettings(ws *workspace) (key stdKey, buildContext build.Context, env []s
 	buildContext = ws.snap.BuildContext()
 	key = stdKey{
 		goos: buildContext.GOOS, goarch: buildContext.GOARCH, cgo: buildContext.CgoEnabled,
-		tags: strings.Join(buildContext.BuildTags, ","),
+		tags:      strings.Join(buildContext.BuildTags, ","),
+		toolchain: ws.snap.Toolchain().ID(),
 	}
 	for name, value := range ws.snap.LoadOptions().Env {
 		env = append(env, name+"="+value)

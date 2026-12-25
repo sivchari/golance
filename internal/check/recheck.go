@@ -157,7 +157,8 @@ func (e *Engine) importProblems(dir, pkgPath string, files []*ast.File) map[stri
 // its function bodies, and gives cp what that finds. Imports are resolved
 // through imp, but for those with one of problems.
 func (e *Engine) typeCheck(ctx context.Context, key unitKey, cp *CheckedPackage, files []*ast.File, imp types.ImporterFrom, problems map[string]ImportProblem, goVersion string) {
-	pkg, info, typeErrs := e.checkUnit(key, cp.fset, files, cp.pkgPath, cancelable(ctx, guard(imp, problems, e.opts.ImportFailed)), typecheck.WithGoVersion(goVersion))
+	pkg, info, typeErrs := e.checkUnit(key, cp.fset, files, cp.pkgPath, cancelable(ctx, guard(imp, problems, e.opts.ImportFailed)),
+		typecheck.WithGoVersion(goVersion), typecheck.WithArch(e.opts.Arch))
 	cp.pkg, cp.info = pkg, info
 	cp.typeErrs, cp.notes, cp.pending = applyImportProblems(files, typeErrs, problems)
 	cp.partial = e.partial(imp, problems)

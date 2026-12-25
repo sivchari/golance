@@ -151,6 +151,9 @@ type Options struct {
 	// GoVersion, if set, returns the Go version of the module enclosing
 	// dir, such as "go1.26", which packages there are type-checked with.
 	GoVersion func(dir string) string
+	// Arch is the GOARCH packages are sized for, "" for go/types' own
+	// assumption of amd64.
+	Arch string
 	// Logf receives what a background recheck has no caller to tell: that a
 	// check panicked, and where. Defaults to log.Printf.
 	Logf func(format string, args ...any)
