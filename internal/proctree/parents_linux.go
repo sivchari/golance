@@ -20,7 +20,7 @@ func parents() (map[int]int, error) {
 		if err != nil {
 			continue
 		}
-		stat, err := os.ReadFile(filepath.Clean(filepath.Join("/proc", e.Name(), "stat")))
+		stat, err := os.ReadFile(filepath.Clean("/proc/" + e.Name() + "/stat"))
 		if err != nil {
 			continue // it has ended since
 		}
