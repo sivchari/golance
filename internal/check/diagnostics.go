@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sivchari/golance/internal/overlay"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // Severity is a diagnostic's severity, independent of any LSP protocol
@@ -65,7 +66,9 @@ type Related struct {
 // readable) is dropped rather than reported with a wrong location.
 //
 // A file with a syntax error gets its first one only, and none of its type
-// errors: what follows usually comes from that one error.
+// errors: what follows usually comes from that one error. A type error about
+// an operand without a type is left out (see [typecheck.OfUntyped]): where C
+// is involved, the code may well compile.
 func Diagnostics(cp *CheckedPackage, reader overlay.FileReader) []Diag {
 	// The content cp was checked against is the only one its positions are
 	// valid for; an edit may already have replaced it in reader.
@@ -89,6 +92,9 @@ func Diagnostics(cp *CheckedPackage, reader overlay.FileReader) []Diag {
 		}
 	}
 	for _, group := range groupTypeErrors(cp.typeErrs) {
+		if typecheck.OfUntyped(group[0].Msg) {
+			continue
+		}
 		for _, d := range typeDiags(reader, cp.fset, group) {
 			if !unparsed[d.File] {
 				out = append(out, d)

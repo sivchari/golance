@@ -9,6 +9,7 @@ import (
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/store"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // Report is what the check of one package found wrong.
@@ -60,6 +61,11 @@ func DecodeReport(encoded []byte, root string, relative bool) (Report, error) {
 	if err := json.Unmarshal(encoded, &r); err != nil {
 		return Report{}, fmt.Errorf("index: decode report: %w", err)
 	}
+	// One recorded before these were left out still has them, and no upgrade
+	// rebuilds it.
+	r.Diagnostics = slices.DeleteFunc(r.Diagnostics, func(d check.Diag) bool {
+		return d.Source == check.SourceCompiler && typecheck.OfUntyped(d.Message)
+	})
 	if relative {
 		mapFiles(r.Diagnostics, func(path string) string {
 			if filepath.IsAbs(path) {

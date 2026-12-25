@@ -396,7 +396,9 @@ func (a *analyzerScheduler) packageOf(cp *check.CheckedPackage) *analysis.Packag
 		Types:      cp.Package(),
 		Info:       cp.Info(),
 		TypeErrors: cp.TypeErrors(),
-		Broken:     len(check.Diagnostics(cp, a.s.overlay)) > 0,
+		// A type error left out of the diagnostics still leaves its code
+		// unfit for most analyzers.
+		Broken: len(cp.TypeErrors()) > 0 || len(check.Diagnostics(cp, a.s.overlay)) > 0,
 		ReadFile: func(file string) ([]byte, error) {
 			if text, ok := cp.FileText(file); ok {
 				return text, nil

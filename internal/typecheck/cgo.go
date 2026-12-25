@@ -33,6 +33,21 @@ var cgoFollowUps = []string{
 	"has no field or method ",
 }
 
+// quotedText matches a quoted string in a message: a constant's value or an
+// import path.
+var quotedText = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+
+// OfUntyped reports whether message, of a type error, is about an operand
+// without a type, or with a type made of one, which go/types holds to follow
+// from another error and reports only as the first of a package. C is such a
+// cause with no error of its own, as cgo is not run, so the code may well
+// compile. Every other cause has its own error.
+func OfUntyped(message string) bool {
+	msg := quotedText.ReplaceAllString(message, `""`)
+	// The words go/types itself looks for, past the start of the message.
+	return strings.Index(msg, "invalid type") > 0 || strings.Index(msg, "invalid operand") > 0
+}
+
 // typeInMessage matches the text go/types prints where it names a type. For
 // an operand of a type with no underlying type it prints "of invalid type
 // type T", hence the optional second word.

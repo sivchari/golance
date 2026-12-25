@@ -4,8 +4,11 @@ import (
 	"context"
 	"go/token"
 	"go/types"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -189,4 +192,248 @@ func newCgoEngine(t *testing.T, files map[string]string) (*Engine, *overlay.Over
 	}, Options{})
 	t.Cleanup(func() { e.Stop() })
 	return e, reader, root
+}
+
+// valuesOfC are modules that build and that go/types cannot type without cgo
+// preprocessing. Each is checked alone: go/types reports an error about an
+// operand without a type only when it is the first one of a package.
+var valuesOfC = map[string]map[string]string{
+	"conversions of C structs": {"cgo.go": `package cgows
+
+/*
+struct handle { void *data; };
+*/
+import "C"
+
+import "unsafe"
+
+type handle = struct{ data unsafe.Pointer }
+
+type named struct{ data unsafe.Pointer }
+
+func take(handle) {}
+
+// Convert is a fixture function.
+func Convert(ch chan handle) handle {
+	n := named(C.struct_handle{})
+	p := (*named)(&C.struct_handle{})
+	var h handle = C.struct_handle{}
+	take(C.struct_handle{})
+	_ = []handle{C.struct_handle{}}
+	_ = map[handle]int{C.struct_handle{}: 1}
+	_ = h == C.struct_handle{}
+	ch <- C.struct_handle{}
+	_ = C.struct_handle(n)
+	_ = p
+	return C.struct_handle{}
+}
+`},
+	"enums and unions": {"cgo.go": `package cgows
+
+/*
+enum color { RED, GREEN };
+union number { int i; float f; };
+*/
+import "C"
+
+// Color is a fixture type.
+type Color C.enum_color
+
+// Red is a fixture value.
+const Red Color = C.RED
+
+// Use is a fixture function.
+func Use(c Color) (int, [4]byte) {
+	e := C.enum_color(C.GREEN)
+	var u C.union_number
+	var raw [4]byte = C.union_number{}
+	switch c {
+	case Red, C.GREEN:
+		c++
+	}
+	return int(e) + int(c) + len(u), raw
+}
+`},
+	"fields of function results": {"cgo.go": `package cgows
+
+/*
+struct point { int x; int y; };
+static struct point make_point(void) { struct point p = {1, 2}; return p; }
+static struct point *point_ptr(void) { static struct point p; return &p; }
+static const char *name(void) { return "n"; }
+*/
+import "C"
+
+// Use is a fixture function.
+func Use() (int, string) {
+	p := C.make_point()
+	q := C.point_ptr()
+	q.x = 3
+	s := C.GoString(C.name())
+	return int(p.x) + int(C.make_point().y) + int(q.x), s
+}
+`},
+	"callbacks": {"cgo.go": `package cgows
+
+/*
+typedef void (*callback_t)(int);
+static inline void run(callback_t cb) { cb(1); }
+extern void goCallback(int);
+*/
+import "C"
+
+var last int
+
+//export goCallback
+func goCallback(n C.int) { last = int(n) }
+
+// Register is a fixture function.
+func Register() int {
+	C.run(C.callback_t(C.goCallback))
+	return last
+}
+`},
+	"C arrays": {"cgo.go": `package cgows
+
+/*
+#define SIZE 4
+int table[SIZE];
+struct frame { unsigned char body[SIZE]; };
+*/
+import "C"
+
+// Use is a fixture function.
+func Use(f C.struct_frame) (int, [4]byte) {
+	var buf [C.SIZE]byte
+	var fixed [4]byte = buf
+	total := 0
+	for i, v := range C.table {
+		total += i + int(v)
+	}
+	s := C.table[:]
+	for _, b := range f.body {
+		total += int(b)
+	}
+	return total + len(buf) + len(s) + len(f.body), fixed
+}
+`},
+	"errno": {"cgo.go": `package cgows
+
+/*
+#include <errno.h>
+static int fail(void) { errno = EINVAL; return -1; }
+static void touch(void) {}
+*/
+import "C"
+
+import (
+	"errors"
+	"syscall"
+)
+
+// Use is a fixture function.
+func Use() error {
+	n, err := C.fail()
+	if n < 0 && err != nil {
+		return err
+	}
+	if _, err := C.touch(); errors.Is(err, syscall.EINVAL) {
+		return err
+	}
+	var errno syscall.Errno
+	if _, err = C.fail(); errors.As(err, &errno) {
+		return errno
+	}
+	return err
+}
+`},
+	"a dependent without C": {
+		"bind/bind.go": `package bind
+
+/*
+struct handle { void *Data; };
+*/
+import "C"
+
+// Make is a fixture function.
+func Make() C.struct_handle { return C.struct_handle{} }
+`,
+		"use.go": `package cgows
+
+import (
+	"unsafe"
+
+	"example.com/cgows/bind"
+)
+
+type handle = struct{ Data unsafe.Pointer }
+
+// V is a fixture value.
+var V handle = bind.Make()
+`,
+	},
+}
+
+// TestDiagnostics_ValuesOfC pins that nothing is reported for code that builds
+// only because of what cgo gives C's values.
+func TestDiagnostics_ValuesOfC(t *testing.T) {
+	for name, module := range valuesOfC {
+		t.Run(name, func(t *testing.T) {
+			e, reader, root := newCgoEngine(t, maps.Clone(module))
+			build := exec.Command("go", "build", "./...")
+			build.Dir = root
+			if out, err := build.CombinedOutput(); err != nil {
+				t.Fatalf("the module does not build: %v\n%s", err, out)
+			}
+			for file := range module {
+				cp, err := e.Get(context.Background(), filepath.Join(root, filepath.FromSlash(file)))
+				if err != nil {
+					t.Fatalf("Get(%s): %v", file, err)
+				}
+				for _, d := range Diagnostics(cp, reader) {
+					t.Errorf("%s: unexpected diagnostic at %d:%d: %s", file, d.StartLine+1, d.StartCol+1, d.Message)
+				}
+			}
+		})
+	}
+}
+
+// TestDiagnostics_ValuesOfCKeepRealErrors pins that mistakes beside values
+// of C are still reported.
+func TestDiagnostics_ValuesOfCKeepRealErrors(t *testing.T) {
+	files := maps.Clone(valuesOfC["conversions of C structs"])
+	files["mistakes.go"] = `package cgows
+
+// Mistakes is a fixture function.
+func Mistakes() {
+	var n int = "one"
+	undefinedName()
+	take()
+	var h handle
+	h.nope = 1
+	_ = n
+	unused := 1
+}
+`
+	e, reader, root := newCgoEngine(t, files)
+	cp, err := e.Get(context.Background(), filepath.Join(root, "mistakes.go"))
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	diags := Diagnostics(cp, reader)
+	want := []string{
+		"as int value",
+		"undefined: undefinedName",
+		"not enough arguments in call to take",
+		"h.nope undefined",
+		"declared and not used: unused",
+	}
+	if len(diags) != len(want) {
+		t.Errorf("got %d diagnostics, want %d: %+v", len(diags), len(want), diags)
+	}
+	for _, sub := range want {
+		if !slices.ContainsFunc(diags, func(d Diag) bool { return strings.Contains(d.Message, sub) }) {
+			t.Errorf("no diagnostic contains %q", sub)
+		}
+	}
 }

@@ -5,12 +5,12 @@ import (
 	"go/token"
 	"go/types"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // golance type-checks without running cgo, so what comes from C has no type,
@@ -23,14 +23,8 @@ import (
 // with the field meets one from C, or where one with the method goes to such a
 // generic call.
 
-// invalidOperand matches how go/types describes an operand, or a part of its
-// type, that it could not type.
-var invalidOperand = regexp.MustCompile(`(?:of|with) (?:type )?\S*invalid type\b`)
-
-// fromC reports whether e can be the checker's ignorance of C: it is about an
-// operand without a type. If something else took the type away, that is an
-// error of its own, which is not one of these.
-func fromC(e types.Error) bool { return invalidOperand.MatchString(e.Msg) }
+// fromC reports whether e can be the checker's ignorance of C.
+func fromC(e types.Error) bool { return typecheck.OfUntyped(e.Msg) }
 
 // renaming is a rename a file is searched for what the checker cannot vouch
 // for.
