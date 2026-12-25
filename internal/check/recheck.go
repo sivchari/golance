@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -333,19 +334,13 @@ type dirLister interface {
 // tool itself ignores (leading "." or "_"), unioning disk content with any
 // open overlay documents in dir the reader can report (see dirLister).
 func (e *Engine) listCandidateFiles(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
+	files, err := e.diskGoFiles(dir)
 	if err != nil {
-		return nil, fmt.Errorf("check: read dir %s: %w", dir, err)
+		return nil, err
 	}
-	seen := make(map[string]bool, len(entries))
-	var files []string
-	for _, ent := range entries {
-		if ent.IsDir() || !isCandidateGoFile(ent.Name()) {
-			continue
-		}
-		path := filepath.Join(dir, ent.Name())
+	seen := make(map[string]bool, len(files))
+	for _, path := range files {
 		seen[path] = true
-		files = append(files, path)
 	}
 	if lister, ok := e.reader.(dirLister); ok {
 		for _, path := range lister.OpenFilesInDir(dir) {
@@ -357,6 +352,63 @@ func (e *Engine) listCandidateFiles(dir string) ([]string, error) {
 		}
 	}
 	sort.Strings(files)
+	return files, nil
+}
+
+// listingSettled is how old a directory's modification time must be for a
+// listing to be trusted while the time stays the same: a file added within
+// the file system's timestamp granularity of an earlier change does not move
+// it. FAT and some network file systems count in steps of two seconds.
+const listingSettled = 2 * time.Second
+
+// maxListings bounds Engine.listings.
+const maxListings = 1024
+
+// dirListing is the Go files of a directory as of its modification time.
+type dirListing struct {
+	modTime time.Time
+	files   []string
+}
+
+// diskGoFiles returns the Go files on disk in dir, sorted, as a slice the
+// caller may change.
+//
+// Every request lists its package's directory, so a listing is kept and the
+// directory read again only once its modification time moved.
+func (e *Engine) diskGoFiles(dir string) ([]string, error) {
+	// Taken before reading: a change during the read moves the time past it.
+	info, err := os.Stat(dir)
+	if err != nil {
+		return nil, fmt.Errorf("check: read dir %s: %w", dir, err)
+	}
+	modTime := info.ModTime()
+	e.fcMu.Lock()
+	listing, ok := e.listings[dir]
+	e.fcMu.Unlock()
+	if ok && listing.modTime.Equal(modTime) {
+		return slices.Clone(listing.files), nil
+	}
+
+	settled := time.Since(modTime) > listingSettled
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("check: read dir %s: %w", dir, err)
+	}
+	var files []string
+	for _, ent := range entries {
+		if ent.IsDir() || !isCandidateGoFile(ent.Name()) {
+			continue
+		}
+		files = append(files, filepath.Join(dir, ent.Name()))
+	}
+	if settled {
+		e.fcMu.Lock()
+		if len(e.listings) >= maxListings {
+			clear(e.listings)
+		}
+		e.listings[dir] = dirListing{modTime: modTime, files: slices.Clone(files)}
+		e.fcMu.Unlock()
+	}
 	return files, nil
 }
 

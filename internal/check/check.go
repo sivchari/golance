@@ -289,9 +289,10 @@ type Engine struct {
 	// (parseFiles, contentHash), which never holds mu, and giving it its
 	// own lock keeps a slow disk read from contending with Get's own
 	// bookkeeping on unrelated directories.
-	fcMu sync.Mutex
-	fc   map[string]fileCacheEntry
-	meta map[string]fileMeta
+	fcMu     sync.Mutex
+	fc       map[string]fileCacheEntry
+	meta     map[string]fileMeta
+	listings map[string]dirListing // guarded by fcMu
 
 	// pendingWG counts every background worker (scheduleLocked Adds,
 	// runBackground Dones) and every flight (startFlightLocked Adds,
@@ -332,6 +333,7 @@ func New(snap SnapshotSource, reader overlay.FileReader, imp Importer, opts Opti
 		flights:     make(map[unitKey]*flight),
 		fc:          make(map[string]fileCacheEntry),
 		meta:        make(map[string]fileMeta),
+		listings:    make(map[string]dirListing),
 		parsed:      make(map[unitKey]map[string]*parsedFile),
 		nextBase:    1,
 		idle:        idle,
