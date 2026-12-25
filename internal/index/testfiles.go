@@ -12,10 +12,12 @@ import (
 )
 
 // testFilesInPackage returns the in-package _test.go files found in pkg.Dir
-// alongside pkg.GoFiles — files internal/graph's loadMode (go/packages
-// without Tests mode) never reports at all, so without this a unit's facts
-// index has nothing to say about a definition, reference, or implementation
-// query for a position inside one. Mirrors internal/check.Engine's
+// alongside pkg.GoFiles, without which a unit's facts index has nothing to
+// say about a definition, reference, or implementation query for a position
+// inside one. The directory is listed, rather than pkg.TestGoFiles used, so
+// that a test file created since the graph was loaded is indexed too; a file
+// build constraints exclude is left out (see graph.Package.Excluded). For a
+// directory holding only test files, the package's name comes from the graph. Mirrors internal/check.Engine's
 // resolveFiles/canonicalPackageName (in place since v0.1.7 for hover/
 // completion/inlay hints in test files): a file only counts as "in package"
 // if its own package clause matches pkg's canonical (non-test) package
@@ -51,6 +53,9 @@ func testFilesInPackage(pkg *graph.Package, reader FileReader) []string {
 		return nil
 	}
 	name, ok := canonicalPackageName(pkg.GoFiles, reader)
+	if len(pkg.GoFiles) == 0 {
+		name, ok = pkg.Name, pkg.Name != ""
+	}
 	if !ok {
 		return nil
 	}
@@ -64,7 +69,7 @@ func testFilesInPackage(pkg *graph.Package, reader FileReader) []string {
 			continue
 		}
 		path := filepath.Join(pkg.Dir, ent.Name())
-		if pn, ok := packageClauseName(path, reader); ok && pn == name {
+		if pn, ok := packageClauseName(path, reader); ok && pn == name && !pkg.Excluded(path, reader, false) {
 			tests = append(tests, path)
 		}
 	}

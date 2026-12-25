@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -20,8 +21,10 @@ import (
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
 	"github.com/sivchari/golance/internal/depexport"
+	"github.com/sivchari/golance/internal/depindex"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/typecheck"
+	"github.com/sivchari/golance/internal/xref"
 )
 
 // maxDepCacheBytes bounds depCache's decode cache, measured by
@@ -162,6 +165,7 @@ const coldGateMissMarker = "golance: dependency export data not indexed yet (col
 // reports true, the very next importer() call (the next recheck) resolves
 // every import fully again, exactly as before this gate existed.
 func (d *depCacheHolder) importer() types.ImporterFrom {
+	ready := d.indexReady() // may wait, so not under d.mu
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.cache.Bytes() > maxDepCacheBytes {
@@ -169,7 +173,7 @@ func (d *depCacheHolder) importer() types.ImporterFrom {
 		d.cache = typecheck.NewCache()
 	}
 	exports := d.exports
-	if !d.indexReady() {
+	if !ready {
 		if cold, ok := exports.(coldExportSource); ok {
 			exports = coldGateSource{cold}
 		}
@@ -296,11 +300,14 @@ func (d *depMetadataSource) Package(pkgPath string) (dir string, goFiles, import
 	if snap == nil {
 		return "", nil, nil, false
 	}
-	pkg, ok := snap.Package(pkgPath)
-	if !ok {
-		return "", nil, nil, false
-	}
-	return pkg.Dir, pkg.GoFiles, pkg.Imports, true
+	return depcheck.NewGraphMetadataSource(snap).Package(pkgPath)
+}
+
+// IsWorkspace reports whether pkgPath is one of the current snapshot's
+// workspace packages (see depcheck.GraphMetadataSource.IsWorkspace).
+func (d *depMetadataSource) IsWorkspace(pkgPath string) bool {
+	snap := d.snap.Load()
+	return snap == nil || depcheck.NewGraphMetadataSource(snap).IsWorkspace(pkgPath)
 }
 
 // depsKey returns a stable digest of snap's non-workspace package set — the
@@ -402,7 +409,11 @@ func depsKey(snap *graph.Snapshot) string {
 // nothing in correctness. Rebuilding it — correctly, from scratch —
 // whenever depsKey differs is what keeps that safe.
 func (s *Server) ensureDepProvider(snap *graph.Snapshot) (navProvider, exportProvider *depcheck.Provider, exports *depexport.Cache) {
-	key := depsKey(snap)
+	// The build flags fingerprint is part of every export data key, and must
+	// be the one the indexer used (index.Build derives it from its own
+	// snapshot the same way) for its blobs to be found here.
+	buildFP := snap.BuildFlagsFingerprint()
+	key := depsKey(snap) + buildFP
 
 	s.depProviderMu.Lock()
 	defer s.depProviderMu.Unlock()
@@ -429,7 +440,7 @@ func (s *Server) ensureDepProvider(snap *graph.Snapshot) (navProvider, exportPro
 		providerCap := depcheck.RecommendedCap(nonRootPackageCount(snap), s.resolvedIndexJobs())
 		s.depProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap})
 		s.depExportProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap})
-		s.depExportsVal = depexport.NewCache(s.depExportCAS, s.depProviderSrc, s.depExportProviderVal, depexport.Options{})
+		s.depExportsVal = depexport.NewCache(s.depExportCAS, s.depProviderSrc, s.depExportProviderVal, depexport.Options{BuildFlagsFingerprint: buildFP})
 		// Lets depProviderVal's own recursive import resolution (ctxImporter,
 		// walking a checked package's own transitive imports) consult
 		// depExportsVal's persistent, machine-global CAS instead of always
@@ -441,10 +452,20 @@ func (s *Server) ensureDepProvider(snap *graph.Snapshot) (navProvider, exportPro
 		// importer that reaches it again". depExportProviderVal deliberately
 		// never gets this call — see this method's own doc.
 		s.depProviderVal.SetExportSource(s.depExportsVal)
+		s.depMethodSetsVal = depindex.NewLazy(snap, os.ReadFile)
 		s.depProviderKey = key
 	}
 	s.depProviderSrc.retarget(snap)
 	return s.depProviderVal, s.depExportProviderVal, s.depExportsVal
+}
+
+// dependencyOptions makes a Resolver over snap answer about dependencies
+// too, from the same per-dependency-set state navigation uses.
+func (s *Server) dependencyOptions(snap *graph.Snapshot) []xref.Option {
+	provider, _, _ := s.ensureDepProvider(snap)
+	s.depProviderMu.Lock()
+	defer s.depProviderMu.Unlock()
+	return []xref.Option{xref.WithDependencies(provider), xref.WithMethodSets(s.depMethodSetsVal)}
 }
 
 // resolvedIndexJobs returns s.opts.IndexJobs, defaulted exactly like
@@ -668,7 +689,12 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		rootFallback = old.rootFallback
 	} else {
 		graphSrc = check.NewGraphSource(snap, s.overlay)
-		depCache = newDepCacheHolder(depExports, depProvider, depExportProvider, func() bool { return s.idx.Load() != nil })
+		depCache = newDepCacheHolder(depExports, depProvider, depExportProvider, func() bool {
+			// The wait has no request to end it, and needs none: an open holds
+			// the gate no longer than lockedOpenLimit.
+			_ = s.warmOpen.wait(context.Background())
+			return s.idx.Load() != nil
+		})
 		// rootExport resolves a ROOT package's already-persisted export data
 		// straight from the facts index (see its own doc): built once here,
 		// bound to graphSrc and to a closure reading s.idx live, so it stays

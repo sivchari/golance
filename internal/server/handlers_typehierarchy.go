@@ -37,7 +37,7 @@ func (s *Server) handlePrepareTypeHierarchy(ctx context.Context, params json.Raw
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
+	cf := s.identifierAt(ctx, p.TextDocument.URI, p.Position)
 	if !cf.ok {
 		return []protocol.TypeHierarchyItem(nil), nil
 	}
@@ -80,7 +80,7 @@ func (s *Server) typeHierarchyItemFromPrepare(ctx context.Context, info *langfea
 		var unavailable bool
 		loc, ok, unavailable = s.crossPackageFuncLocation(ctx, info.PkgPath, info.ObjPath)
 		if unavailable {
-			return protocol.TypeHierarchyItem{}, false, s.indexUnavailableError("type hierarchy")
+			return protocol.TypeHierarchyItem{}, false, s.indexUnavailableError(ctx, "type hierarchy")
 		}
 	}
 	if !ok {
@@ -116,9 +116,9 @@ func (s *Server) handleTypeHierarchySubtypes(ctx context.Context, params json.Ra
 // why no further de-duplication is needed here, unlike gopls's own
 // CompactFunc pass.
 func (s *Server) relatedTypeHierarchy(ctx context.Context, item *protocol.TypeHierarchyItem, feature string, query func(*xref.Resolver, context.Context, string, int, int) ([]xref.TypeHierarchyItemInfo, error)) (any, error) {
-	resolver, ok := s.resolverOrWarn()
+	resolver, ok := s.resolverOrWarn(ctx)
 	if !ok {
-		return nil, s.indexUnavailableError("type hierarchy " + feature)
+		return nil, s.indexUnavailableError(ctx, "type hierarchy "+feature)
 	}
 	path := item.URI.FsPath()
 	line, col, ok := s.xrefPosition(path, item.Range.Start)

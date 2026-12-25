@@ -119,6 +119,7 @@ type variant int
 const (
 	variantBase variant = iota
 	variantExternalTest
+	variantExcluded
 )
 
 // unitKey identifies one of Engine's type-checked units: a directory plus
@@ -126,6 +127,7 @@ const (
 type unitKey struct {
 	dir     string
 	variant variant
+	file    string // the excluded file a variantExcluded unit is built for
 }
 
 // unitKeyFor returns the unitKey a PackageForFile result identifies: the
@@ -133,6 +135,9 @@ type unitKey struct {
 // GraphSource.PackageForFile and externalTestVariant), the base variant
 // otherwise.
 func unitKeyFor(pkgPath, dir string) unitKey {
+	if _, file, ok := excludedVariant(pkgPath); ok {
+		return unitKey{dir: dir, variant: variantExcluded, file: file}
+	}
 	if _, ok := externalTestVariant(pkgPath); ok {
 		return unitKey{dir: dir, variant: variantExternalTest}
 	}
@@ -470,6 +475,7 @@ func (e *Engine) Invalidate(dir string) {
 	if extKey := (unitKey{dir: dir, variant: variantExternalTest}); e.unitKnownLocked(extKey) {
 		keys = append(keys, extKey)
 	}
+	keys = append(keys, e.excludedKeysLocked(dir)...)
 	for _, key := range keys {
 		e.armDebounceLocked(key)
 	}
@@ -502,8 +508,8 @@ func (e *Engine) InvalidateDependency(dirs []string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, dir := range dirs {
-		for _, v := range [...]variant{variantBase, variantExternalTest} {
-			key := unitKey{dir: dir, variant: v}
+		keys := append(e.excludedKeysLocked(dir), unitKey{dir: dir, variant: variantBase}, unitKey{dir: dir, variant: variantExternalTest})
+		for _, key := range keys {
 			if !e.unitKnownLocked(key) {
 				continue
 			}
@@ -511,6 +517,18 @@ func (e *Engine) InvalidateDependency(dirs []string) {
 			e.armDebounceLocked(key)
 		}
 	}
+}
+
+// excludedKeysLocked returns the excluded-file units Engine has resolved for
+// dir. Callers must hold e.mu.
+func (e *Engine) excludedKeysLocked(dir string) []unitKey {
+	var keys []unitKey
+	for key := range e.dirs {
+		if key.dir == dir && key.variant == variantExcluded {
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
 // unitKnownLocked reports whether Engine has ever resolved or cached key.
@@ -702,7 +720,11 @@ func (e *Engine) commitCache(key unitKey, gen uint64, cp *CheckedPackage) (st *d
 // publish after it, leaving the editor showing stale diagnostics until the
 // next edit.
 func (e *Engine) commitPublish(gen uint64, st *dirState, cp *CheckedPackage) {
-	result := newResult(cp, Diagnostics(cp, e.reader))
+	diags := Diagnostics(cp, e.reader)
+	result := newResult(cp, diags)
+	if cp.excludedFile != "" {
+		restrictToFile(result, cp, diags)
+	}
 
 	st.pubMu.Lock()
 	defer st.pubMu.Unlock()

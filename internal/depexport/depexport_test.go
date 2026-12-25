@@ -341,16 +341,12 @@ func TestCache_Singleflight(t *testing.T) {
 }
 
 // TestCache_CgoDependency verifies a dependency go/packages reports cgo
-// source files for (its GoFiles includes a raw `import "C"` file — see
-// internal/depcheck's own existing best-effort handling of an unresolved
-// "C" import, imported here unchanged) still produces usable, decodable
-// export data for its non-cgo-typed public API: depexport deliberately
-// adds no cgo-specific handling of its own (see the package doc), relying
-// entirely on depcheck.Provider's pre-existing degrade-gracefully behavior
-// (types.Config.Error swallowed, IgnoreFuncBodies so a body-only C
-// reference never even surfaces). This exercises the real "plugin" stdlib
-// package, whose GoFiles includes plugin_dlopen.go (import "C") on
-// platforms that support it; skipped elsewhere.
+// source files for (its GoFiles includes a raw `import "C"` file, which
+// internal/depcheck checks without cgo preprocessing) produces usable,
+// decodable export data for its public API: depexport adds no cgo-specific
+// handling of its own. This exercises the real "plugin" stdlib package,
+// whose GoFiles includes plugin_dlopen.go (import "C") on platforms that
+// support it; skipped elsewhere.
 func TestCache_CgoDependency(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "freebsd" {
 		t.Skip("plugin package is not available on this platform")

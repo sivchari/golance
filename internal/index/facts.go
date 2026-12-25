@@ -325,16 +325,14 @@ func fingerprintQualifier(p *types.Package) string {
 	return p.Path()
 }
 
-// MethodFingerprint returns a deterministic hash of sig's canonical,
-// fully-qualified rendering, for [store.MethodEntry.Fingerprint]. It
-// excludes the receiver — types.TypeString on a *types.Signature never
-// prints one — matching how Go itself compares method identity for
-// interface satisfaction: name plus parameter/result types, irrespective of
-// receiver. Exported for internal/xref, which computes the same fingerprint
-// for a queried interface's own (already decoded, live) methods to compare
-// against a candidate's index-recorded one.
+// MethodFingerprint returns a hash of sig's CanonicalSignature, for
+// [store.MethodEntry.Fingerprint]: equal for the signatures Go considers
+// identical when comparing method sets. Exported for internal/xref, which
+// computes the same fingerprint for a queried interface's own (already
+// decoded, live) methods to compare against a candidate's index-recorded
+// one.
 func MethodFingerprint(sig *types.Signature) uint64 {
-	return store.Hash(types.TypeString(sig, fingerprintQualifier))
+	return store.Hash(CanonicalSignature(sig))
 }
 
 // isSkippedObject reports whether obj denotes something facts extraction
@@ -380,6 +378,14 @@ func symbolID(obj types.Object, enc *objectpath.Encoder, fset *token.FileSet) st
 	}
 	pos := fset.Position(obj.Pos())
 	return store.BuildSymbolID(pkgPath, fmt.Sprintf("%s:%d:%d", pos.Filename, pos.Line, pos.Column))
+}
+
+// ObjectSymbolID returns the SymbolID the facts index records for obj, which
+// must belong to a package: the identity under which a reference to it from
+// any package is posted. fset resolves the position of an object that
+// objectpath cannot name.
+func ObjectSymbolID(obj types.Object, fset *token.FileSet) string {
+	return symbolID(obj, new(objectpath.Encoder), fset)
 }
 
 // classify maps a types.Object to its store Kind byte plus flags.
