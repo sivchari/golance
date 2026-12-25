@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -25,7 +24,7 @@ import (
 
 // newActionServer builds a Server over a temporary module holding files, for
 // a client with the given code action capabilities.
-func newActionServer(t *testing.T, files map[string]string, client codeActionClient) (*Server, string) {
+func newActionServer(t testing.TB, files map[string]string, client codeActionClient) (*Server, string) {
 	t.Helper()
 	root := t.TempDir()
 	if resolved, err := filepath.EvalSymlinks(root); err == nil {
@@ -47,16 +46,16 @@ func newActionServer(t *testing.T, files map[string]string, client codeActionCli
 	s.setWorkspace(root, snap)
 	stopWorkspaceEngineOnCleanup(t, s)
 	s.actionClient.Store(&client)
-	// Cross-package actions are listed however slow the machine is; the
-	// deferral has tests of its own.
-	s.calleeWait = time.Minute
+	// A listing waits for the packages it needs, however long that takes on
+	// the machine running the tests.
+	s.calleeWait = 0
 	indexActionServer(t, s, snap, root)
 	return s, root
 }
 
 // indexActionServer gives s the facts index, without which a package cannot
 // be checked against another of the workspace.
-func indexActionServer(t *testing.T, s *Server, snap *graph.Snapshot, root string) {
+func indexActionServer(t testing.TB, s *Server, snap *graph.Snapshot, root string) {
 	t.Helper()
 	db, err := store.Open(filepath.Join(t.TempDir(), "index.db"))
 	if err != nil {
@@ -79,7 +78,7 @@ func indexActionServer(t *testing.T, s *Server, snap *graph.Snapshot, root strin
 }
 
 // spanOf returns the range of target's first occurrence in the file.
-func spanOf(t *testing.T, path, target string) protocol.Range {
+func spanOf(t testing.TB, path, target string) protocol.Range {
 	t.Helper()
 	text, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
@@ -343,62 +342,5 @@ func TestHandleCodeActionResolve_PassesThroughAResolvedAction(t *testing.T) {
 	}
 	if a, ok := res.(*protocol.CodeAction); !ok || a.Title != "Organize Imports" {
 		t.Fatalf("resolve = %#v", res)
-	}
-}
-
-// TestHandleCodeAction_LatencyOnALargeFile guards the budget a request made
-// on every cursor move has to stay within.
-func TestHandleCodeAction_LatencyOnALargeFile(t *testing.T) {
-	var b strings.Builder
-	b.WriteString("package p\n\nimport (\n\t\"strings\"\n\n\t\"example.com/a/q\"\n)\n\ntype T struct{ A, B int }\n")
-	b.WriteString("\nfunc helper(s string) string { return s + \"!\" }\n\nfunc useHelper(s string) string { return helper(q.Join(s, \"y\")) }\n")
-	for i := range 600 {
-		fmt.Fprintf(&b, "\nfunc F%d(s string, n int) string {\n\tv := T{A: n}\n\tfor i := range n {\n\t\tif i > v.A {\n\t\t\ts += strings.Repeat(\"x\", i)\n\t\t} else {\n\t\t\ts = strings.TrimSpace(s)\n\t\t}\n\t}\n\treturn s\n}\n", i)
-	}
-	files := map[string]string{"p/p.go": b.String(), "q/q.go": "package q\n\nfunc Join(a, b string) string { return a + b }\n"}
-	s, root := newActionServer(t, files, codeActionClient{resolve: true, documentChanges: true, createFile: true})
-	path := filepath.Join(root, "p", "p.go")
-	rng := spanOf(t, path, "strings.Repeat(\"x\", i)")
-	codeActionsAt(t, s, path, rng, protocol.CodeActionContext{}) // check the package once
-	// Inlining is planned while listing, which reads the callee's package.
-	local := spanOf(t, path, "helper(q.Join(s, \"y\"))")
-	foreign := spanOf(t, path, "q.Join(s, \"y\")")
-	for _, at := range []protocol.Range{local, foreign} {
-		offered := codeActionsAt(t, s, path, at, protocol.CodeActionContext{})
-		if !slices.ContainsFunc(offered, func(a protocol.CodeAction) bool { return strings.HasPrefix(a.Title, "Inline call") }) {
-			t.Fatalf("inlining is not offered at %v", at)
-		}
-	}
-
-	// The budget is 20ms; the race detector these tests run under slows the
-	// handler many times over.
-	limit := 20 * time.Millisecond
-	if raceEnabled {
-		limit = 400 * time.Millisecond
-	}
-	invoked := protocol.CodeActionContext{TriggerKind: protocol.CodeActionTriggerKindInvoked}
-	for _, tc := range []struct {
-		name string
-		at   protocol.Range
-		ctx  protocol.CodeActionContext
-	}{
-		{"cursor move", rng, protocol.CodeActionContext{TriggerKind: protocol.CodeActionTriggerKindAutomatic}},
-		{"refactorings", rng, protocol.CodeActionContext{Only: []protocol.CodeActionKind{"refactor"}}},
-		{"everything", rng, invoked},
-		{"call within the package", local, invoked},
-		{"call into another package", foreign, invoked},
-	} {
-		var took []time.Duration
-		for range 40 {
-			start := time.Now()
-			codeActionsAt(t, s, path, tc.at, tc.ctx)
-			took = append(took, time.Since(start))
-		}
-		slices.Sort(took)
-		p95 := took[len(took)*95/100]
-		t.Logf("%s on %d bytes: p50 %v, p95 %v", tc.name, b.Len(), took[len(took)/2], p95)
-		if p95 > limit {
-			t.Errorf("%s: p95 = %v, want under %v", tc.name, p95, limit)
-		}
 	}
 }

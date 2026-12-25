@@ -1,12 +1,15 @@
 package server
 
 import (
+	"context"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"go.lsp.dev/protocol"
+
+	"github.com/sivchari/golance/internal/check"
 )
 
 // coldInlineSite serves a call into a package nothing has checked yet, and
@@ -30,16 +33,28 @@ func inlineOffered(t *testing.T, s *Server, path string, only ...protocol.CodeAc
 }
 
 func TestHandleCodeAction_AColdCalleeDoesNotHoldTheList(t *testing.T) {
-	// No check of another package finishes within a nanosecond.
 	s, path := coldInlineSite(t, time.Nanosecond)
+	// The callee cannot be had until it is released, so that a list made
+	// before then did not wait for it, however fast the machine is.
+	released := make(chan struct{})
+	load := s.loadPackage
+	s.loadPackage = func(ctx context.Context, ws *workspace, pkgPath string) (*check.CheckedPackage, error) {
+		select {
+		case <-released:
+		case <-time.After(time.Minute): // a list that does wait fails below
+		}
+		return load(ctx, ws, pkgPath)
+	}
+
 	inline, others := inlineOffered(t, s, path)
 	if inline || !others {
-		t.Fatalf("inline offered %v, other actions %v; want the list without inlining", inline, others)
+		t.Errorf("inline offered %v, other actions %v; want the list without inlining", inline, others)
 	}
-	// The check went on: a later request finds the package.
-	s.calleeWait = time.Minute
+	// The check goes on: a later request finds the package.
+	close(released)
+	s.calleeWait = 0
 	if inline, _ := inlineOffered(t, s, path); !inline {
-		t.Error("inlining is not offered once the callee is checked")
+		t.Error("inlining is not offered once the callee can be had")
 	}
 }
 
