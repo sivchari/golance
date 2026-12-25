@@ -47,8 +47,8 @@ type Diag struct {
 	Unnecessary bool
 	// Related lists the other locations a type error is about.
 	Related []Related
-	// Rule marks what [ImportDiagnostics] found: it follows from the import
-	// graph, not from what an import resolved to.
+	// Rule marks a finding about an import that follows from the import graph,
+	// not from what an import resolved to.
 	Rule bool `json:",omitempty"`
 }
 
@@ -87,7 +87,7 @@ func Diagnostics(cp *CheckedPackage, reader overlay.FileReader) []Diag {
 	}
 	for _, n := range cp.notes {
 		if d, ok := spanDiag(reader, cp.fset.Position(n.pos), cp.fset.Position(n.end), n.msg, SeverityError); ok && !unparsed[d.File] {
-			d.Source = n.source
+			d.Source, d.Rule = n.source, true
 			out = append(out, d)
 		}
 	}
@@ -149,6 +149,7 @@ func typeDiag(reader overlay.FileReader, fset *token.FileSet, err types.Error) (
 		return Diag{}, false
 	}
 	d.Source = SourceCompiler
+	d.Rule = refusedByRule(err.Msg)
 	d.Code = errorCode(err)
 	d.Unnecessary = d.Code == "UnusedVar" || d.Code == "UnusedImport"
 	return d, true

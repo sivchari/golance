@@ -104,11 +104,14 @@ func (e *Engine) typeCheck(ctx context.Context, key unitKey, pi pkgInfo, keepPar
 	}
 
 	var problems map[string]ImportProblem
-	// An excluded file's unit reports syntax errors only. A detached check
-	// reports what the index would, which looks up no imports, and has no one
-	// to tell what a lookup finds.
-	if e.opts.CheckImports != nil && excludedFile == "" && keepParsed {
+	switch {
+	case excludedFile != "": // the unit reports syntax errors only
+	case keepParsed && e.opts.CheckImports != nil:
 		problems = e.opts.CheckImports(key.dir, pkgPath, importPaths(astFiles))
+	// A detached check reports what the index would, which looks up no
+	// imports, and has no one to tell what a lookup finds.
+	case !keepParsed && e.opts.ImportRules != nil:
+		problems = e.opts.ImportRules(pkgPath, importPaths(astFiles))
 	}
 	imp := e.newImporter(ctx)
 	if p, ok := imp.(prefetcher); ok {

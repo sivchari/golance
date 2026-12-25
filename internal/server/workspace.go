@@ -780,6 +780,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 			GoVersion:      s.moduleVersions.GoVersion,
 			Logf:           s.logger.Printf,
 			CheckImports:   s.imports.check,
+			ImportRules:    s.importRules,
 			ImportFailed:   s.imports.failed,
 		})
 		// rootFallback is a SEPARATE, small Engine dedicated to resolving a
@@ -819,6 +820,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 			GoVersion:      s.moduleVersions.GoVersion,
 			Logf:           s.logger.Printf,
 			CheckImports:   s.imports.check,
+			ImportRules:    s.importRules,
 			ImportFailed:   s.imports.failed,
 		})
 		ei.fallback = rootFallback

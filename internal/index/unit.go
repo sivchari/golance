@@ -12,7 +12,6 @@ import (
 	"go/types"
 	"log"
 	"runtime/debug"
-	"slices"
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/graph"
@@ -267,7 +266,9 @@ func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, snap *gr
 			files = f
 		}
 	}
-	addImportRules(&result.report, snap, pkg, slices.Concat(goFiles, extraFiles), reader, root, opts.RelativePaths)
+	if problems := check.RuleProblems(snap, pkg.ImportPath, check.ImportPaths(result.files)); len(problems) > 0 {
+		result.report = result.told(problems)
+	}
 	report, err := encodeReport(&result.report)
 	if err != nil {
 		return nil, err
@@ -378,6 +379,11 @@ type checkResult struct {
 	FirstError string
 	// report is what either pass found wrong.
 	report Report
+	// files are those report is of.
+	files []*ast.File
+	// told type-checks the same files again, told of problems, the import rules'
+	// among their imports, and returns what report is then.
+	told func(problems map[string]check.ImportProblem) Report
 }
 
 // checkOnePackage parses goFiles (via readFile), type-checks them as
@@ -432,14 +438,7 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 	}
 
 	version := typecheck.WithGoVersion(goVersion)
-	var tpkg *types.Package
-	var info *types.Info
-	var errs []types.Error
-	if len(subject) > 0 && subject[0] != nil {
-		tpkg, info, errs = typecheck.CheckExternalTest(fset, files, pkgPath, imp, subject[0], version)
-	} else {
-		tpkg, info, errs = typecheck.CheckPackage(fset, files, pkgPath, imp, version)
-	}
+	tpkg, info, errs := checkFiles(fset, files, pkgPath, imp, version, subject)
 	if tpkg == nil {
 		return checkResult{}, fmt.Errorf("index: type-check %s produced no package", pkgPath)
 	}
@@ -476,7 +475,10 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 		incomplete = true
 		firstError = roundTripErr.Error()
 	}
+	// The check whose errors are reported is the one of factsFiles, and of
+	// reportedSubject if that holds one.
 	reported, unresolved := errs, check.UnresolvedImport(errs)
+	reportedSubject := subject
 	if len(testFiles) > 0 {
 		testASTs, testFileList, testParseErrs := parseSources(fset, testFiles, readFile, texts)
 		parseErrs = append(parseErrs, testParseErrs...)
@@ -488,6 +490,7 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 		}
 		factsTpkg, factsInfo = ftpkg, finfo
 		// The pass with the test files sees all the package declares.
+		reportedSubject = nil
 		reported, unresolved = testErrs, unresolved || check.UnresolvedImport(testErrs)
 		if firstError == "" && len(testErrs) > 0 {
 			firstError = testErrs[0].Error()
@@ -503,9 +506,29 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 		return checkResult{}, fmt.Errorf("index: build facts blob for %s: %w", pkgPath, err)
 	}
 
-	report := newReport(pkgPath, &check.Source{Fset: fset, Files: factsFiles, Pkg: factsTpkg, Info: factsInfo, ParseErrs: parseErrs, TypeErrs: reported, Texts: texts}, root, relative)
+	src := check.Source{Fset: fset, Files: factsFiles, Pkg: factsTpkg, Info: factsInfo, ParseErrs: parseErrs, TypeErrs: reported, Texts: texts}
+	report := newReport(pkgPath, &src, root, relative)
 	report.Unresolved = unresolved
-	return checkResult{Facts: factsBlob, Export: exportBlob, Index: idx, Incomplete: incomplete, FirstError: firstError, report: report}, nil
+	told := func(problems map[string]check.ImportProblem) Report {
+		ruled := src
+		ruled.Problems = problems
+		_, _, ruled.TypeErrs = checkFiles(fset, factsFiles, pkgPath, check.Guard(imp, problems), version, reportedSubject)
+		r := newReport(pkgPath, &ruled, root, relative)
+		// Whether the dependencies can be trusted is for the check that
+		// resolves them all to say.
+		r.Unresolved = unresolved
+		return r
+	}
+	return checkResult{Facts: factsBlob, Export: exportBlob, Index: idx, Incomplete: incomplete, FirstError: firstError, report: report, files: factsFiles, told: told}, nil
+}
+
+// checkFiles type-checks files as pkgPath, as the external test package of
+// subject if it holds one.
+func checkFiles(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom, version typecheck.Option, subject []func() (typecheck.Subject, bool)) (*types.Package, *types.Info, []types.Error) {
+	if len(subject) > 0 && subject[0] != nil {
+		return typecheck.CheckExternalTest(fset, files, pkgPath, imp, subject[0], version)
+	}
+	return typecheck.CheckPackage(fset, files, pkgPath, imp, version)
 }
 
 // writeAndValidateExport first refuses tpkg outright if

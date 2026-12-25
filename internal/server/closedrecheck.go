@@ -178,9 +178,7 @@ func (s *Server) checkClosed(ctx context.Context, ws *workspace, pkgPath string)
 		}
 		return index.Report{}, false
 	}
-	// A detached check is told of no import's problems.
-	diags := check.WithImportRules(check.Diagnostics(cp, s.overlay), cp.ImportRules(ws.snap, pkgPath, s.overlay.ReadFile))
-	return index.NewReport(pkgPath, cp, diags), true
+	return index.NewReport(pkgPath, cp, check.Diagnostics(cp, s.overlay)), true
 }
 
 // recheckTargets returns up to limit packages whose check the unsaved content

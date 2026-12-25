@@ -109,6 +109,10 @@ type Options struct {
 	// the unit of package pkgPath in dir, before it is type-checked. An import
 	// with a problem is not resolved. It must not call into Engine.
 	CheckImports func(dir, pkgPath string, paths []string) map[string]ImportProblem
+	// ImportRules, if set, is CheckImports for a detached check, which looks
+	// up no imports: it returns what the rules of [RuleProblems] say. It must
+	// not call into Engine.
+	ImportRules func(pkgPath string, paths []string) map[string]ImportProblem
 	// ImportFailed, if set, is told why resolving path failed, which the
 	// diagnostic then leaves out.
 	ImportFailed func(path string, err error)

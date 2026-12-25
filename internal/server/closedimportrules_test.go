@@ -16,10 +16,13 @@ const (
 	ruleClause  = "package beta; expected package alpha"
 )
 
+// ruleWorkspaceFiles is a workspace breaking each import rule once, with an
+// unrelated type error beside one of them.
 func ruleWorkspaceFiles() map[string]string {
 	return map[string]string{
 		"lib/internal/secret/s.go": "package secret\n\nconst Name = \"s\"\n",
 		"own/a.go":                 "package own\n\nimport \"" + ruleSecret + "\"\n\nvar _ int = secret.Name\n",
+		"own/b.go":                 "package own\n\nvar B int = \"b\"\n",
 		"prog/main.go":             "package main\n\nfunc main() {}\n",
 		"useprog/a.go":             "package useprog\n\nimport _ \"example.com/ws/prog\"\n",
 		"mixed/a.go":               "package alpha\n\nconst A = 1\n",
@@ -109,6 +112,51 @@ func TestClosedImportRules_UnsavedDependency(t *testing.T) {
 	for i, messages := range w.out.publications(t)[w.paths["own/a.go"]] {
 		if len(messages) != 2 || !containsMessage(messages, ruleRefused) || !containsMessage(messages, ruleInvalid) {
 			t.Errorf("publication %d of own/a.go = %q, want the two of the import rule", i, messages)
+		}
+	}
+	for i, messages := range w.out.publications(t)[w.paths["own/b.go"]] {
+		if len(messages) != 1 || !containsMessage(messages, "cannot use") {
+			t.Errorf("publication %d of own/b.go = %q, want its type error", i, messages)
+		}
+	}
+}
+
+// A refused import takes no type error with it: the closed files of its
+// package say what the open ones do.
+func TestClosedImportRules_KeepsOtherTypeErrors(t *testing.T) {
+	w := newIndexedWorkspace(t, ruleWorkspaceFiles())
+	w.s.revalidateIndex(context.Background(), w.root)
+	w.waitExactly(t, "own/a.go", ruleRefused, ruleInvalid)
+	w.waitExactly(t, "own/b.go", "cannot use")
+
+	rels := []string{"own/a.go", "own/b.go"}
+	shown := func() map[string][]string {
+		t.Helper()
+		out := make(map[string][]string, len(rels))
+		for _, rel := range rels {
+			messages, _ := w.last(t, rel)
+			out[rel] = slices.Sorted(slices.Values(messages))
+		}
+		return out
+	}
+	closed := shown()
+
+	for _, rel := range rels {
+		openFromDisk(t, w.s, w.paths[rel])
+	}
+	_, before := w.raw(t, "own/b.go")
+	w.edit(t, "own/b.go", 2, "package own\n\nvar B int = \"b\"\n\n// edited\n")
+	waitFor(t, "the open package to be published", func() bool {
+		_, now := w.raw(t, "own/b.go")
+		return now > before
+	})
+	w.s.bg.Wait()
+	w.s.workspace().engine.Wait()
+
+	open := shown()
+	for _, rel := range rels {
+		if !slices.Equal(open[rel], closed[rel]) {
+			t.Errorf("%s: open %q, closed %q", rel, open[rel], closed[rel])
 		}
 	}
 }

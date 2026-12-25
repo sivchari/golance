@@ -126,6 +126,15 @@ func (r *importResolver) check(dir, pkgPath string, paths []string) map[string]c
 	return problems
 }
 
+// importRules implements check.Options.ImportRules.
+func (s *Server) importRules(pkgPath string, paths []string) map[string]check.ImportProblem {
+	ws := s.workspace()
+	if ws == nil {
+		return nil
+	}
+	return check.RuleProblems(ws.snap, pkgPath, paths)
+}
+
 // isDependency reports whether pkgPath is a package of the standard library
 // or a module dependency, whose imports are not edited.
 func isDependency(ws *workspace, pkgPath string) bool {
