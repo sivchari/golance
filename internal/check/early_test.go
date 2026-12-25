@@ -179,6 +179,16 @@ func TestEngine_Invalidate_PublishesEditedFilesFirst(t *testing.T) {
 			},
 		},
 		{
+			name: "broken package clause",
+			opts: Options{EarlyBytes: 1},
+			file: earlyBName,
+			text: "pack p\n",
+			want: []string{
+				"subset b.go [b.go:expected 'package', found pack]",
+				"full a.go,a_test.go,b.go [" + otherErrors + "b.go:expected 'package', found pack]",
+			},
+		},
+		{
 			name: "unit too small to be worth two checks",
 			file: earlyAName,
 			text: "package p\n\nfunc A() string { return \"\" }\n",

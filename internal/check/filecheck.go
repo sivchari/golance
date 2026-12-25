@@ -104,22 +104,14 @@ func (e *Engine) checkFiles(ctx context.Context, key unitKey, pi pkgInfo, src un
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	fset, files, texts, parseErrs := e.parseUnit(key, src)
+	cp := e.unitPackage(key, src, true)
+	cp.pkgPath, cp.fileOnly = pi.pkgPath, true
+	files := cp.files
 	problems := e.importProblems(key.dir, pi.pkgPath, files)
 	imp := e.newImporter(ctx)
-	stripped := keepBodies(fset, files, keep)
+	stripped := keepBodies(cp.fset, files, keep)
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-	cp := &CheckedPackage{
-		pkgPath:     pi.pkgPath,
-		dir:         key.dir,
-		fset:        fset,
-		files:       files,
-		parseErrs:   parseErrs,
-		texts:       texts,
-		contentHash: src.hash,
-		fileOnly:    true,
 	}
 	e.typeCheck(ctx, key, cp, stripped, imp, problems, src.goVersion)
 	if err := ctx.Err(); err != nil {

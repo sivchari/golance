@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"time"
 
 	"go.lsp.dev/protocol"
@@ -40,7 +42,8 @@ const errorCodeURL = "https://pkg.go.dev/golang.org/x/tools/internal/typesintern
 // file gets an empty list — whether it previously had diagnostics that are
 // now gone, or it has never had any diagnostics at all — so the client can
 // tell a file is clean instead of hearing nothing. A file that is not open,
-// or that this unit is not authoritative for, is never sent an empty list:
+// or that this unit is not authoritative for, is sent an empty list only when
+// the client was shown errors the index had recorded for it:
 // the latter matters now that two units can share res.Dir, so one
 // publishing must not clear or otherwise speak for a file only the other
 // one checked. A partial result is published by publishPartial instead.
@@ -50,6 +53,9 @@ func (s *Server) publishDiagnostics(res *check.Result) {
 		// The unit's own result follows, and asks for the refreshes.
 		s.publishSubset(res)
 		return
+	// A package nothing is open in is the index's to speak for, once it can:
+	// what were sent from here the index would never withdraw.
+	case s.indexDiags.verified.Load() && !s.hasOpenGoFile(res.Dir):
 	case res.Partial:
 		s.publishPartial(res)
 	default:
@@ -68,9 +74,25 @@ func (s *Server) publishSubset(res *check.Result) {
 	defer s.analyzers.publishMu.Unlock()
 	s.analyzers.superseded(res.PkgPath)
 
-	s.updateSubsetFiles(res.PkgPath, res.Files, byFile)
+	// Held until they are sent, as for a unit's own result, so that no reading
+	// of the index comes between.
+	s.indexDiags.mu.Lock()
+	defer s.indexDiags.mu.Unlock()
+	// A file closed since it was checked is the index's again, which would not
+	// take back what was sent for it here.
+	files := slices.DeleteFunc(slices.Clone(res.Files), func(file string) bool {
+		_, _, _, open := s.overlay.Get(uri.File(file))
+		return !open
+	})
+	found := make(map[string]bool, len(byFile))
+	for f := range byFile {
+		found[f] = true
+	}
+	// Those it shows clean are among files, which are all sent.
+	s.claimCheckedLocked(res.Dir, files, found)
+	s.updateSubsetFiles(res.PkgPath, files, byFile)
 
-	for _, file := range res.Files {
+	for _, file := range files {
 		s.notifyDiagnostics(file, byFile[file])
 	}
 }
@@ -117,7 +139,20 @@ func (s *Server) publishComplete(res *check.Result) {
 		owned[f] = true
 	}
 
+	s.indexDiags.mu.Lock()
+	defer s.indexDiags.mu.Unlock()
+
+	found := make(map[string]bool, len(byFile))
+	for f := range byFile {
+		found[f] = true
+	}
+	clean := s.claimCheckedLocked(res.Dir, res.Files, found)
 	empty := s.updateDiagFiles(res.PkgPath, res.Dir, owned, byFile)
+	for _, f := range clean {
+		if !slices.Contains(empty, f) {
+			empty = append(empty, f)
+		}
+	}
 
 	for _, file := range empty {
 		s.notifyDiagnostics(file, nil)
@@ -148,7 +183,10 @@ func (s *Server) publishPartial(res *check.Result) {
 	defer s.analyzers.publishMu.Unlock()
 	s.analyzers.superseded(res.PkgPath)
 
+	s.indexDiags.mu.Lock()
 	fixed := s.updateSyntaxFiles(res.PkgPath, res.Files, byFile)
+	s.markPublishedElsewhereLocked(fixed)
+	s.markPublishedElsewhereLocked(slices.Collect(maps.Keys(byFile)))
 
 	for _, file := range fixed {
 		s.notifyDiagnostics(file, nil)
@@ -156,6 +194,7 @@ func (s *Server) publishPartial(res *check.Result) {
 	for file, diags := range byFile {
 		s.notifyDiagnostics(file, diags)
 	}
+	s.indexDiags.mu.Unlock()
 
 	if s.gateLifted() {
 		// Not from here: OnResult must not call into the engine.

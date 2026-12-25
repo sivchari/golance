@@ -73,6 +73,11 @@ func (g guardImporter) ImportFrom(path, dir string, mode types.ImportMode) (*typ
 		return nil, errors.New(p.Reason)
 	}
 	pkg, err := g.base.ImportFrom(path, dir, mode)
+	// A reason meant to be shown stays.
+	var none NoProviderError
+	if errors.As(err, &none) {
+		return nil, none
+	}
 	if err != nil && g.failed != nil {
 		g.failed(path, err)
 		return nil, fmt.Errorf("no package data for import %q", path)

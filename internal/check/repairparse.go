@@ -9,43 +9,42 @@ import (
 	"slices"
 )
 
-// parseRepaired parses data, a file the parser reports syntax errors in, with
-// its unfinished selectors repaired (see RepairSelectors), into a file at
-// token base base+1. The positions of the result are those of data. ok is
-// false if there is nothing to repair.
+// ParseRepaired parses src as [parser.ParseFile] does, adding one file of
+// src's size to fset, and reads it with its unfinished selectors repaired (see
+// RepairSelectors), as gopls does. The positions of the result are those of
+// src, and the error is that of src as it is. The "_" standing for a name not
+// typed yet is right after its ".", one byte wide, although src holds no such
+// byte.
 //
-// The "_" standing for a name not typed yet is right after its ".", one byte
-// wide, although data holds no such byte.
-func parseRepaired(base int, path string, data []byte) (file *ast.File, tok *token.File, ok bool) {
-	// A line directive is recorded in the file parsed, not in the one made
-	// for the result.
-	if bytes.Contains(data, []byte("//line ")) || bytes.Contains(data, []byte("/*line ")) {
-		return nil, nil, false
+// It is the one place a repaired file is read where positions matter.
+func ParseRepaired(fset *token.FileSet, path string, src []byte, mode parser.Mode) (*ast.File, error) {
+	file, err := parser.ParseFile(fset, path, src, mode)
+	if err == nil || file == nil || !file.FileStart.IsValid() {
+		return file, err
 	}
-	repaired := RepairSelectors(data)
-	if bytes.Equal(repaired, data) {
-		return nil, nil, false
+	repaired := RepairSelectors(src)
+	if bytes.Equal(repaired, src) {
+		return file, err
 	}
 	parsed := token.NewFileSet()
-	// The errors told are those of data as it is.
-	file, _ = parser.ParseFile(parsed, path, repaired, parseMode)
-	if file == nil || !file.FileStart.IsValid() {
-		return nil, nil, false
+	again, _ := parser.ParseFile(parsed, path, repaired, mode)
+	if again == nil || !again.FileStart.IsValid() {
+		return file, err
 	}
-	from := parsed.File(file.FileStart)
+	// The file of the first parse, with the line directives it recorded, is
+	// the one the positions of src belong to. A parse that gave up early has
+	// not seen all its lines.
+	tok := fset.File(file.FileStart)
+	tok.SetLinesForContent(src)
 
-	fset := token.NewFileSet()
-	fset.AddFile("", base, 0)
-	tok = fset.AddFile(path, -1, len(data))
-	tok.SetLinesForContent(data)
-
-	inserted := insertedAt(data, repaired)
-	shiftPositions(file, func(p token.Pos) token.Pos {
+	from := parsed.File(again.FileStart)
+	inserted := insertedAt(src, repaired)
+	shiftPositions(again, func(p token.Pos) token.Pos {
 		offset := from.Offset(p)
 		before, _ := slices.BinarySearch(inserted, offset)
-		return tok.Pos(min(offset-before, len(data)))
+		return tok.Pos(min(offset-before, len(src)))
 	})
-	return file, tok, true
+	return again, err
 }
 
 // insertedAt returns the offsets in repaired of the bytes it has beyond those

@@ -126,8 +126,8 @@ func buildGraphIndex(snap *graph.Snapshot) *graphIndex {
 // since no sibling is known ahead of time — Engine.resolveFiles's
 // canonicalPackageName falls back to scanning the directory's own package
 // clauses for that case already. This third fallback still returns
-// ok=false if path has no readable or parseable package clause, so an
-// empty buffer or a non-Go file continues to get no language features.
+// ok=false if path is neither a readable Go file nor has a parseable package
+// clause, so a non-Go file continues to get no language features.
 func (g *GraphSource) PackageForFile(path string) (pkgPath, dir string, goFiles []string, ok bool) {
 	idx := g.idx.Load()
 	if pp, pkg, ok := g.excludedPackageForFile(idx, path); ok {
@@ -277,6 +277,15 @@ func (g *GraphSource) packageClauseName(path string) (string, bool) {
 	return f.Name.Name, true
 }
 
+// readableGoFile reports whether path names a Go file that can be read.
+func (g *GraphSource) readableGoFile(path string) bool {
+	if g.reader == nil || !strings.HasSuffix(path, ".go") {
+		return false
+	}
+	_, err := g.reader.ReadFile(path)
+	return err == nil
+}
+
 // PackageDir implements SnapshotSource: it resolves pkgPath directly, by
 // import path, rather than PackageForFile's by-file lookup — used to
 // resolve a package another root package imports (see Engine.GetPackage)
@@ -310,7 +319,9 @@ func (g *GraphSource) Snapshot() *graph.Snapshot {
 
 // adhocPackageForFile is PackageForFile's final fallback; see its doc.
 func (g *GraphSource) adhocPackageForFile(path string) (pkgPath, dir string, goFiles []string, ok bool) {
-	if _, ok := g.packageClauseName(path); !ok {
+	// A Go file whose package clause does not parse has a unit too, which
+	// reports why.
+	if _, ok := g.packageClauseName(path); !ok && !g.readableGoFile(path) {
 		return "", "", nil, false
 	}
 	dir = filepath.Dir(path)

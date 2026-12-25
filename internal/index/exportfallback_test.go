@@ -65,7 +65,7 @@ func TestCheckOnePackage_WithheldRootExportFallsBackToDeclarationCheck(t *testin
 	if !ok {
 		t.Fatalf("package %s not found in snapshot", pkgLeaf)
 	}
-	leafResult, err := checkOnePackage(fset, buildImp, pkgLeaf, leafPkg.GoFiles, nil, readFile, "", false)
+	leafResult, err := checkOnePackage(fset, buildImp, pkgLeaf, leafPkg.GoFiles, nil, readFile, "", false, "")
 	if err != nil {
 		t.Fatalf("checkOnePackage(leaf): %v", err)
 	}
@@ -75,7 +75,7 @@ func TestCheckOnePackage_WithheldRootExportFallsBackToDeclarationCheck(t *testin
 	if !ok {
 		t.Fatalf("package %s not found in snapshot", pkgMid)
 	}
-	midResult, err := checkOnePackage(fset, buildImp, pkgMid, midPkg.GoFiles, nil, readFile, "", false)
+	midResult, err := checkOnePackage(fset, buildImp, pkgMid, midPkg.GoFiles, nil, readFile, "", false, "")
 	if err != nil {
 		t.Fatalf("checkOnePackage(mid): %v", err)
 	}
@@ -99,7 +99,7 @@ func TestCheckOnePackage_WithheldRootExportFallsBackToDeclarationCheck(t *testin
 	if !ok {
 		t.Fatalf("package %s not found in snapshot", pkgTop)
 	}
-	topResult, err := checkOnePackage(fset, topImp, pkgTop, topPkg.GoFiles, nil, readFile, "", false)
+	topResult, err := checkOnePackage(fset, topImp, pkgTop, topPkg.GoFiles, nil, readFile, "", false, "")
 	if err != nil {
 		t.Fatalf("checkOnePackage(top): %v", err)
 	}

@@ -116,7 +116,7 @@ func (e *Engine) editedFiles(prev *CheckedPackage, src unitSource, early []strin
 	}
 	var edited []string
 	rest := 0
-	for _, f := range src.files {
+	for _, f := range slices.Concat(src.files, src.clauseless) {
 		if was, ok := prev.texts[f.path]; ok && bytes.Equal(was, f.data) && !slices.Contains(early, f.path) {
 			rest += len(f.data)
 			continue

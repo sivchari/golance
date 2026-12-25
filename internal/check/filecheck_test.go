@@ -7,6 +7,7 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -386,5 +387,33 @@ func TestEngine_GetFile_ImportCycle(t *testing.T) {
 	}
 	if _, ok := cp.FileText(file); !ok {
 		t.Errorf("the answer lacks %s", file)
+	}
+}
+
+// TestEngine_GetFile_ClauselessSibling asserts that a check of one file
+// reports the syntax errors of a file without a package clause, as the check
+// of the unit does.
+func TestEngine_GetFile_ClauselessSibling(t *testing.T) {
+	e, ov, _, root := newEarlyEngine(t, Options{EarlyBytes: 1})
+	release := holdUnitChecks(e)
+	defer release()
+	broken := filepath.Join(root, earlyBName)
+	openText(ov, broken, "pack p\n")
+	e.Invalidate(root)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cp, err := e.GetFile(ctx, filepath.Join(root, earlyAName))
+	if err != nil {
+		t.Fatalf("GetFile: %v", err)
+	}
+	if !cp.FileOnly() {
+		t.Fatal("FileOnly() = false, want a check of the file alone")
+	}
+	reported := slices.ContainsFunc(Diagnostics(cp, ov), func(d Diag) bool {
+		return d.File == broken && d.Source == SourceSyntax
+	})
+	if !reported {
+		t.Errorf("diagnostics = %+v, want the syntax error of %s", Diagnostics(cp, ov), broken)
 	}
 }
