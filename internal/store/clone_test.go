@@ -106,23 +106,36 @@ func TestReplaceByCopy_FailedCopyLeavesDestination(t *testing.T) {
 			if !errors.Is(err, cut) {
 				t.Fatalf("replaceByCopy = %v, want %v", err, cut)
 			}
-			got, err := os.ReadFile(filepath.Clean(dst))
-			if existing == "" {
-				if !errors.Is(err, fs.ErrNotExist) {
-					t.Errorf("read %s = %q, %v; want no file", dst, got, err)
-				}
-			} else if string(got) != existing {
-				t.Errorf("read %s = %q, %v; want %q", dst, got, err, existing)
-			}
-			entries, err := os.ReadDir(dir)
-			if err != nil {
-				t.Fatalf("read %s: %v", dir, err)
-			}
-			for _, e := range entries {
-				if e.Name() != filepath.Base(dst) {
-					t.Errorf("left %s behind", e.Name())
-				}
-			}
+			assertContent(t, dst, existing)
+			assertNoOtherFiles(t, dst)
 		})
+	}
+}
+
+// assertContent fails t unless path holds want; an empty want means no file.
+func assertContent(t *testing.T, path, want string) {
+	t.Helper()
+	got, err := os.ReadFile(filepath.Clean(path))
+	switch {
+	case want == "":
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("read %s = %q, %v; want no file", path, got, err)
+		}
+	case string(got) != want:
+		t.Errorf("read %s = %q, %v; want %q", path, got, err, want)
+	}
+}
+
+// assertNoOtherFiles fails t if path's directory holds anything but path.
+func assertNoOtherFiles(t *testing.T, path string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatalf("read %s: %v", filepath.Dir(path), err)
+	}
+	for _, e := range entries {
+		if e.Name() != filepath.Base(path) {
+			t.Errorf("left %s behind", e.Name())
+		}
 	}
 }
