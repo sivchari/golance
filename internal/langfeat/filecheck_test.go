@@ -247,15 +247,18 @@ func compareAnswers(t *testing.T, got, want map[string]string, size int) {
 func TestFileCheck_AnswersAsTheWholeCheck(t *testing.T) {
 	tests := []struct {
 		name string
-		// line is typed at the end of Greet. Nothing follows it there that the
-		// parser would take for the rest of an unfinished line.
-		line string
+		// line is typed at the end of Greet, after its return unless
+		// beforeReturn: nothing follows it there that the parser would take for
+		// the rest of an unfinished line.
+		line         string
+		beforeReturn bool
 	}{
 		{name: "statement", line: "_ = Sum(total, len(msg))"},
 		{name: "package member", line: "_ = strings."},
 		{name: "field and method", line: "sq."},
 		{name: "call being typed", line: "_ = Sum(total, )"},
 		{name: "bare prefix", line: "S"},
+		{name: "selector before return", line: "sq.", beforeReturn: true},
 		{name: "generic instance used twice", line: "list.Push(len(list.items))\n\t_, _ = list.items, List[int]{}.items"},
 	}
 	for _, tt := range tests {
@@ -269,7 +272,11 @@ func TestFileCheck_AnswersAsTheWholeCheck(t *testing.T) {
 
 			release := hold()
 			defer release()
-			text := strings.Replace(fileCheckEdited, "\treturn msg\n", "\treturn msg\n\t"+tt.line+"\n", 1)
+			typed := "\treturn msg\n\t" + tt.line + "\n"
+			if tt.beforeReturn {
+				typed = "\t" + tt.line + "\n\treturn msg\n"
+			}
+			text := strings.Replace(fileCheckEdited, "\treturn msg\n", typed, 1)
 			ov.DidOpen(&protocol.DidOpenTextDocumentParams{TextDocument: protocol.TextDocumentItem{URI: uri.File(path), Text: text}})
 			ranked, err := e.GetRanked(ctx, path)
 			if err != nil {

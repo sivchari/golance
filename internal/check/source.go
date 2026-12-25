@@ -225,19 +225,27 @@ func (e *Engine) reserveBases(n int) (base int, epoch uint64) {
 	return base, e.baseEpoch
 }
 
-// parseAt parses data as path at token base base+1, with parser.AllErrors so
+// parseMode is how the files of a unit are parsed: with parser.AllErrors, so
 // that a syntax error still yields a partial AST.
+const parseMode = parser.ParseComments | parser.AllErrors | parser.SkipObjectResolution
+
+// parseAt parses data as path at token base base+1. The errors are those of
+// data as it is; a file with an unfinished selector is otherwise read
+// repaired (see parseRepaired), as gopls reads it.
 func parseAt(base int, path string, data []byte) *parsedFile {
 	fset := token.NewFileSet()
 	// An empty placeholder moves fset's next base to the reserved one.
 	fset.AddFile("", base, 0)
-	f, err := parser.ParseFile(fset, path, data, parser.ParseComments|parser.AllErrors|parser.SkipObjectResolution)
+	f, err := parser.ParseFile(fset, path, data, parseMode)
 	p := &parsedFile{src: data, file: f, tok: fset.File(token.Pos(base + 1))}
 	if err != nil {
 		if list, ok := errors.AsType[scanner.ErrorList](err); ok {
 			p.errs = list
 		} else {
 			p.errs.Add(token.Position{Filename: path}, err.Error())
+		}
+		if file, tok, ok := parseRepaired(base, path, data); ok {
+			p.file, p.tok = file, tok
 		}
 	}
 	return p
