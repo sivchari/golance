@@ -31,3 +31,22 @@ func TestGraph_Wait(t *testing.T) {
 	bc()
 	wait("c", "b", true)
 }
+
+// TestGraph_Wait_IsOverWhenAChannelCloses allows what a waiter that has been
+// answered, but has not called done, would otherwise refuse.
+func TestGraph_Wait_IsOverWhenAChannelCloses(t *testing.T) {
+	var g Graph[string]
+	answered, abandoned := make(chan struct{}), make(chan struct{})
+	if _, ok := g.Wait("a", "b", answered, abandoned); !ok {
+		t.Fatal("Wait(a, b) refused")
+	}
+	if _, ok := g.Wait("b", "a"); ok {
+		t.Fatal("Wait(b, a) allowed while a waits for b")
+	}
+	close(abandoned)
+	done, ok := g.Wait("b", "a")
+	if !ok {
+		t.Fatal("Wait(b, a) refused after a gave up waiting")
+	}
+	done()
+}
