@@ -72,11 +72,12 @@ type engineImporter struct {
 	// hold, see affected.
 	unsaved *unsavedAPI
 
-	// mu guards the memos below: decodeRoot's successful results and
-	// source's by import path, and closure's by import path for closureSnap.
+	// mu guards the memos below: decodeRoot's successful results by import
+	// path, the current sourcedView, and closure's results by import path for
+	// closureSnap.
 	mu          sync.Mutex
 	decoded     map[string]rootDecode
-	sourced     map[string]sourcedPackage
+	sourced     *sourcedView
 	closureSnap *graph.Snapshot
 	closures    map[string]map[string]bool
 }
@@ -192,12 +193,17 @@ func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
 		return ei.decodeRoot(ctx, pkgPath, target)
 	}
 	imp := &rootAwareImporter{ctx: ctx, base: base, isRoot: ei.graphSrc.IsRoot, getRoot: ei.fallback.GetPackage, decodeRoot: decodeRoot, rootBlob: ei.rootExport.blob}
+	// view is the check's, from its first import that needs one on.
+	var view *sourcedView
 	imp.sourceRoot = func(ctx context.Context, pkgPath string) (*types.Package, bool, error) {
 		sig, ok := ei.affected(pkgPath)
 		if !ok {
 			return nil, false, nil
 		}
-		pkg, err := ei.source(ctx, pkgPath, sig, imp, target)
+		if view == nil {
+			view = ei.sourcedView(sourcedView{sig: sig, snap: ei.graphSrc.Snapshot(), cache: target.cache})
+		}
+		pkg, err := ei.source(ctx, pkgPath, view, imp)
 		return pkg, true, err
 	}
 	imp.checkRoot = func(ctx context.Context, pkgPath string, with types.ImporterFrom) (*types.Package, bool, error) {
@@ -206,6 +212,9 @@ func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
 		}
 		pkg, err := ei.checkSource(ctx, pkgPath, with)
 		return pkg, true, err
+	}
+	imp.importsRoot = func(pkgPath, target string) bool {
+		return imports(ei.graphSrc.Snapshot(), pkgPath, target)
 	}
 	return imp
 }
@@ -345,6 +354,9 @@ type rootAwareImporter struct {
 	// With.
 	checkRoot func(ctx context.Context, pkgPath string, with types.ImporterFrom) (pkg *types.Package, handled bool, err error)
 	rootBlob  func(ctx context.Context, pkgPath string) ([]byte, bool)
+	// importsRoot, set with checkRoot, reports whether a package imports
+	// another, directly or not, outside its tests.
+	importsRoot func(pkgPath, target string) bool
 	// partial is set once getRoot answers with a partial package.
 	partial bool
 }
