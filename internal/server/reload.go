@@ -88,11 +88,13 @@ func (s *Server) buildIndex(ctx context.Context, root string) {
 	s.idxMu.Lock()
 	defer s.idxMu.Unlock()
 	if s.idx.Load() != nil {
+		s.warmOpen.release()
 		return
 	}
 	if idx, ok := s.tryWarmOpen(root); ok {
 		s.installWarmIndex(idx)
 	} else {
+		s.warmOpen.release()
 		s.buildIndexLocked(ctx, root, false)
 	}
 }

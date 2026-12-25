@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -21,8 +22,10 @@ import (
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
 	"github.com/sivchari/golance/internal/depexport"
+	"github.com/sivchari/golance/internal/depindex"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/typecheck"
+	"github.com/sivchari/golance/internal/xref"
 )
 
 // maxDepCacheBytes bounds depCache's decode cache, measured by
@@ -184,13 +187,14 @@ func isPartial(imp types.ImporterFrom) bool {
 // coming: nothing duplicates the work then, and a check must not stay partial
 // for good.
 func (d *depCacheHolder) importer() types.ImporterFrom {
+	ready := d.indexReady() // may wait, so not under d.mu
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.cache.Bytes() > maxDepCacheBytes {
 		d.fset = token.NewFileSet()
 		d.cache = typecheck.NewCache()
 	}
-	if !d.indexReady() && (d.gaveUp == nil || !d.gaveUp()) {
+	if !ready && (d.gaveUp == nil || !d.gaveUp()) {
 		if cold, ok := d.exports.(coldExportSource); ok {
 			return &gatedImporter{Importer: typecheck.NewImporter(d.fset, nil, coldGateSource{cold}, d.cache)}
 		}
@@ -476,10 +480,20 @@ func (s *Server) ensureDepProvider(snap *graph.Snapshot) (navProvider, exportPro
 		// importer that reaches it again". depExportProviderVal deliberately
 		// never gets this call — see this method's own doc.
 		s.depProviderVal.SetExportSource(s.depExportsVal)
+		s.depMethodSetsVal = depindex.NewLazy(snap, os.ReadFile)
 		s.depProviderKey = key
 	}
 	s.depProviderSrc.retarget(snap)
 	return s.depProviderVal, s.depExportProviderVal, s.depExportsVal
+}
+
+// dependencyOptions makes a Resolver over snap answer about dependencies
+// too, from the same per-dependency-set state navigation uses.
+func (s *Server) dependencyOptions(snap *graph.Snapshot) []xref.Option {
+	provider, _, _ := s.ensureDepProvider(snap)
+	s.depProviderMu.Lock()
+	defer s.depProviderMu.Unlock()
+	return []xref.Option{xref.WithDependencies(provider), xref.WithMethodSets(s.depMethodSetsVal)}
 }
 
 // resolvedIndexJobs returns s.opts.IndexJobs, defaulted exactly like
@@ -703,7 +717,12 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		rootFallback = old.rootFallback
 	} else {
 		graphSrc = check.NewGraphSource(snap, s.overlay)
-		depCache = newDepCacheHolder(depExports, depProvider, depExportProvider, func() bool { return s.idx.Load() != nil })
+		depCache = newDepCacheHolder(depExports, depProvider, depExportProvider, func() bool {
+			// The wait has no request to end it, and needs none: an open holds
+			// the gate no longer than lockedOpenLimit.
+			_ = s.warmOpen.wait(context.Background())
+			return s.idx.Load() != nil
+		})
 		depCache.gaveUp = s.indexGivenUp.Load
 		// rootExport resolves a ROOT package's already-persisted export data
 		// straight from the facts index (see its own doc): built once here,

@@ -21,6 +21,7 @@ import (
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
 	"github.com/sivchari/golance/internal/depexport"
+	"github.com/sivchari/golance/internal/depindex"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/overlay"
@@ -214,6 +215,11 @@ type Server struct {
 	// it, never independently — see ensureDepProvider), backed by
 	// depExportCAS below for cross-session persistence.
 	depExportsVal *depexport.Cache
+	// depMethodSetsVal indexes the method sets of the same dependency set,
+	// for implementation queries; built on the first one.
+	depMethodSetsVal *depindex.Lazy
+	// warmOpen holds queries while an existing index is being opened.
+	warmOpen warmOpenGate
 	// depExportCAS is the machine-global, content-addressed store
 	// internal/depexport persists checked non-root dependency export data
 	// into (see its own package doc): unlike depProviderVal, this is opened
@@ -266,9 +272,11 @@ type Server struct {
 	// indexGivenUp is set while there is no index and none is being built.
 	indexGivenUp atomic.Bool
 
-	watch           *watchDebouncer    // coalesces workspace/didChangeWatchedFiles .go events into revalidateWorkspace passes
-	watchFP         *watchFingerprints // recognizes and suppresses a no-op watched-files event before it reaches s.watch (see watchFingerprints)
-	watchDynamicReg atomic.Bool        // client declared workspace.didChangeWatchedFiles.dynamicRegistration support at initialize (see handleInitialized)
+	watch           *watchDebouncer                     // coalesces workspace/didChangeWatchedFiles .go events into revalidateWorkspace passes
+	watchFP         *watchFingerprints                  // recognizes and suppresses a no-op watched-files event before it reaches s.watch (see watchFingerprints)
+	contentFormat   atomic.Pointer[protocol.MarkupKind] // what the client asks for hovers in (see clientContentFormat)
+	hoverSettings   atomic.Pointer[hoverOptions]
+	watchDynamicReg atomic.Bool // client declared workspace.didChangeWatchedFiles.dynamicRegistration support at initialize (see handleInitialized)
 
 	inlayHintRefreshSupport      atomic.Bool // client declared workspace.inlayHint.refreshSupport at initialize (see refreshInlayHints)
 	semanticTokensRefreshSupport atomic.Bool // client declared workspace.semanticTokens.refreshSupport at initialize (see refreshSemanticTokens)

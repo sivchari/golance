@@ -392,7 +392,7 @@ func sortedLocations(locs []xref.Location) []xref.Location {
 // index is ready, ok=false if none is.
 func (s *Server) workspaceSymbols(ctx context.Context, query string) (infos []xref.SymbolInfo, ok bool, err error) {
 	if s.set == nil || s.set.single() {
-		resolver, ok := s.resolverOrWarn()
+		resolver, ok := s.resolverOrWarn(ctx)
 		if !ok {
 			return nil, false, nil
 		}

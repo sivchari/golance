@@ -196,7 +196,7 @@ func revalidateImpl(ctx context.Context, snap *graph.Snapshot, db *store.DB, too
 	var firstErr firstErrRecorder
 	var wg sync.WaitGroup
 	for path, pkg := range snap.Packages {
-		if !schedulableRoot(snap, pkg) || len(pkg.GoFiles) == 0 {
+		if !schedulableRoot(snap, pkg) || (len(pkg.GoFiles) == 0 && len(testFilesInPackage(pkg, readFileDisk)) == 0) {
 			continue
 		}
 		wg.Add(1)
@@ -259,7 +259,7 @@ func packageChanged(ctx context.Context, db *store.DB, cas *store.CAS, keys *key
 	// actually did. Always disk-based (readFileDisk): unlike Reindex,
 	// Revalidate never runs against an editor overlay.
 	testFiles := testFilesInPackage(pkg, readFileDisk)
-	effectiveFiles := effectiveGoFiles(pkg.GoFiles, testFiles)
+	effectiveFiles := keyFiles(snap, pkg, testFiles, readFileDisk)
 
 	var ownHash uint64
 	if len(old.Files) > 0 && filesStatMatch(effectiveFiles, old.Files, root, relative) {

@@ -289,3 +289,26 @@ func TestCacheFile_PerDirectoryOfARepository(t *testing.T) {
 		}
 	}
 }
+
+// Starting git costs a process on every document open and every location the
+// server converts, and the answer is fixed for the server's lifetime.
+func TestRepoKey_AsksGitOncePerRoot(t *testing.T) {
+	mainRoot, otherRoot := gitModuleRepoWithWorktree(t)
+	plain := t.TempDir()
+	type answer struct {
+		key    string
+		shared bool
+	}
+	ask := func() (out [3]answer) {
+		for i, root := range []string{mainRoot, otherRoot, plain} {
+			out[i].key, out[i].shared = RepoKey(root)
+		}
+		return out
+	}
+
+	first := ask()
+	t.Setenv("PATH", t.TempDir()) // git can no longer be started
+	if again := ask(); again != first {
+		t.Errorf("RepoKey answers = %+v after git ran once, want %+v", again, first)
+	}
+}

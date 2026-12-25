@@ -15,6 +15,9 @@ import (
 type CheckedPackage struct {
 	pkgPath string
 	dir     string
+	// excludedFile is the file this package was checked for, when build
+	// constraints exclude it from the package of its directory.
+	excludedFile string
 
 	fset  *token.FileSet
 	files []*ast.File

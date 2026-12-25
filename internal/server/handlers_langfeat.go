@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"go/types"
 	"math"
+	"strings"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -142,11 +144,12 @@ func (s *Server) handleHover(ctx context.Context, params json.RawMessage) (any, 
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
+	cf := s.identifierAt(ctx, p.TextDocument.URI, p.Position)
 	if !cf.ok {
 		return nil, nil
 	}
-	info, err := langfeat.Hover(cf.cp, cf.path, cf.offset)
+	find := s.declarationFinder(ctx)
+	info, err := langfeat.Hover(cf.cp, cf.path, cf.offset, langfeat.WithDeclarations(find))
 	if err != nil {
 		s.logger.Printf("server: hover %s: %v", cf.path, err)
 		return nil, nil
@@ -158,13 +161,45 @@ func (s *Server) handleHover(ctx context.Context, params json.RawMessage) (any, 
 	if !ok {
 		return nil, nil
 	}
-	if info.Doc == "" && info.PkgPath != "" {
-		info.Doc = s.crossPackageDoc(ctx, info.PkgPath, info.ObjPath)
+	style := s.hoverStyle()
+	value := s.hoverContent(ctx, cf.cp, info, find, style)
+	if value == "" {
+		return nil, nil
+	}
+	kind := protocol.MarkupKindMarkdown
+	if style.plaintext {
+		kind = protocol.MarkupKindPlainText
 	}
 	return &protocol.Hover{
-		Contents: &protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: hoverMarkdown(info)},
+		Contents: &protocol.MarkupContent{Kind: kind, Value: value},
 		Range:    &rng,
 	}, nil
+}
+
+// hoverContent gathers what info does not carry and writes the hover.
+func (s *Server) hoverContent(ctx context.Context, cp *check.CheckedPackage, info *langfeat.HoverInfo, find func(types.Object) (langfeat.Declaration, bool), style hoverStyle) string {
+	text := hoverText{info: info, since: sinceLine(info.Link), link: s.linkURL(info.Link, style)}
+	switch obj := info.Object.(type) {
+	case *types.PkgName:
+		// gopls documents nothing about unsafe under its name.
+		if obj.Imported() != types.Unsafe {
+			info.Doc, _, _ = s.packageDoc(obj.Imported().Path())
+		}
+	case nil:
+		if info.PackageClause {
+			text.module = s.moduleLines(cp)
+		}
+	default:
+		// An object whose source cannot be read may still have its doc
+		// comment on record.
+		if info.PkgPath != "" && !info.Declared {
+			info.Doc = s.crossPackageDoc(ctx, info.PkgPath, info.ObjPath)
+		}
+	}
+	if info.Doc != "" {
+		text.scope = s.docScopeOf(ctx, cp, info, find, style)
+	}
+	return text.write(style)
 }
 
 // crossPackageDoc resolves the doc comment for the object identified by
@@ -183,7 +218,7 @@ func (s *Server) crossPackageDoc(ctx context.Context, pkgPath, objPath string) s
 		return ""
 	}
 	if pkg, ok := ws.snap.Packages[pkgPath]; ok && pkg.Root {
-		if resolver, ok := s.resolverOrWarn(); ok {
+		if resolver, ok := s.resolverOrWarn(ctx); ok {
 			if doc, ok := resolver.SymbolDoc(ctx, pkgPath, objPath); ok {
 				return doc
 			}
@@ -196,14 +231,6 @@ func (s *Server) crossPackageDoc(ctx context.Context, pkgPath, objPath string) s
 		return ""
 	}
 	return doc
-}
-
-func hoverMarkdown(info *langfeat.HoverInfo) string {
-	md := "```go\n" + info.Signature + "\n```"
-	if info.Doc != "" {
-		md += "\n\n" + info.Doc
-	}
-	return md
 }
 
 func (s *Server) handleCompletion(ctx context.Context, params json.RawMessage) (any, error) {
@@ -220,7 +247,7 @@ func (s *Server) handleCompletion(ctx context.Context, params json.RawMessage) (
 		s.logger.Printf("server: completion %s: %v", cf.path, err)
 		return protocol.CompletionItemSlice(nil), nil
 	}
-	items = s.appendUnimportedCompletions(cf, items)
+	items = s.appendUnimportedCompletions(ctx, cf, items)
 	out := make(protocol.CompletionItemSlice, len(items))
 	for i, it := range items {
 		out[i] = protocol.CompletionItem{
@@ -264,7 +291,7 @@ func (s *Server) handleSignatureHelp(ctx context.Context, params json.RawMessage
 	if !cf.ok {
 		return nil, nil
 	}
-	info, err := langfeat.SignatureHelp(cf.cp, cf.path, cf.offset)
+	info, err := langfeat.SignatureHelp(cf.cp, cf.path, cf.offset, langfeat.WithDeclarations(s.declarationFinder(ctx)))
 	if err != nil {
 		s.logger.Printf("server: signature help %s: %v", cf.path, err)
 		return nil, nil
@@ -292,11 +319,32 @@ func (s *Server) handleSignatureHelp(ctx context.Context, params json.RawMessage
 	return &protocol.SignatureHelp{
 		Signatures: []protocol.SignatureInformation{{
 			Label:           info.Label,
+			Documentation:   s.signatureDocumentation(info.Doc),
 			Parameters:      sigParams,
 			ActiveParameter: protocol.NewNullable(uint32(activeParam)),
 		}},
 		ActiveParameter: protocol.NewNullable(uint32(activeParam)),
 	}, nil
+}
+
+// signatureDocumentation writes doc, the callee's doc comment, the way the
+// client asked for hovers.
+func (s *Server) signatureDocumentation(doc string) *protocol.MarkupContent {
+	style := s.hoverStyle()
+	if style.plaintext {
+		return &protocol.MarkupContent{Kind: protocol.MarkupKindPlainText, Value: doc}
+	}
+	return &protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: strings.TrimSuffix(commentMarkdown(doc, style), "\n")}
+}
+
+// completionDocumentation writes doc, a candidate's doc comment, the way the
+// client asked for hovers: as a plain string unless it asked for markdown.
+func (s *Server) completionDocumentation(doc string) protocol.InlayHintTooltip {
+	style := s.hoverStyle()
+	if !style.markdown {
+		return protocol.String(doc)
+	}
+	return &protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: commentMarkdown(doc, style)}
 }
 
 // handleDocumentSymbol resolves ws through waitWorkspace, not workspace()
