@@ -7,11 +7,15 @@ import (
 	"github.com/sivchari/golance/internal/store"
 )
 
+// toolchainMark precedes, in a recorded fingerprint, the identity of a Go
+// toolchain.
+const toolchainMark = " go-toolchain/"
+
 // toolchainTag marks, in a recorded fingerprint, the Go toolchain whose
 // standard library snap was loaded with, or is "" if snap does not tell.
 func toolchainTag(snap *graph.Snapshot) string {
 	if id := snap.Toolchain().ID(); id != "" {
-		return " go-toolchain/" + id
+		return toolchainMark + id
 	}
 	return ""
 }
@@ -30,8 +34,12 @@ func OtherToolchain(db *store.DB, snap *graph.Snapshot) bool {
 	if tag == "" {
 		return false
 	}
-	// A database with no fingerprint was never finished, which revalidation
-	// deals with.
+	// A database recording no toolchain was never finished, or was built by
+	// a golance that recorded none; revalidation deals with both.
 	fp, err := db.BuildFingerprint()
-	return err == nil && !strings.HasSuffix(fp, tag)
+	if err != nil {
+		return false
+	}
+	at := strings.LastIndex(fp, toolchainMark)
+	return at >= 0 && fp[at:] != tag
 }

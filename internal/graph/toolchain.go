@@ -51,10 +51,14 @@ func findToolchain(dir string, env []string) Toolchain {
 	return Toolchain{GOROOT: root, Version: versionOf(root), Selection: selection}
 }
 
-// current reports whether the go command run in dir under env still uses t.
-// It runs the go command only if what that chooses from has changed.
+// current reports whether the go command run in dir under env still uses t,
+// which an unknown toolchain cannot contradict. It runs the go command only if
+// what that chooses from has changed.
 func (t Toolchain) current(dir string, env []string) bool {
-	if t.GOROOT == "" || versionOf(t.GOROOT) != t.Version {
+	if t.GOROOT == "" {
+		return true
+	}
+	if versionOf(t.GOROOT) != t.Version {
 		return false
 	}
 	if t.Selection != "" && selectionState(dir, env) == t.Selection {
@@ -90,7 +94,7 @@ func versionOf(root string) string {
 	return fileState(filepath.Join(root, "bin", "go"))
 }
 
-// selectionState describes what the go command picks its toolchain from: the
+// selectionState digests what the go command picks its toolchain from: the
 // go command itself, the environment, the go env file and the module files
 // governing dir. It is "" for a go command that is not in a GOROOT, since a
 // wrapper or version manager chooses by files this cannot know of.
@@ -108,11 +112,13 @@ func selectionState(dir string, env []string) string {
 		return ""
 	}
 	work := envLookup(env, "GOWORK")
-	return strings.Join([]string{
+	h := fnv.New64a()
+	_, _ = fmt.Fprint(h, strings.Join([]string{
 		fileState(path), versionOf(root),
 		envLookup(env, "GOTOOLCHAIN"), envLookup(env, "GOROOT"), goEnvStamp(env),
-		governingState(dir, goModFile), governingState(dir, goWorkFile), work, fileState(work),
-	}, "\x00")
+		governingContent(dir, goModFile), governingContent(dir, goWorkFile), work, fileState(work),
+	}, "\x00"))
+	return fmt.Sprintf("%016x", h.Sum64())
 }
 
 func hasVersionFile(root string) bool {
@@ -124,12 +130,12 @@ func hasVersionFile(root string) bool {
 	return false
 }
 
-// governingState is the fileState of the nearest file of this name in dir or
-// above it.
-func governingState(dir, name string) string {
+// governingContent is the content of the nearest file of this name in dir or
+// above it: the same for every checkout holding the same file.
+func governingContent(dir, name string) string {
 	for {
-		if state := fileState(filepath.Join(dir, name)); state != "" {
-			return state
+		if b, err := os.ReadFile(filepath.Clean(filepath.Join(dir, name))); err == nil {
+			return string(b)
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
