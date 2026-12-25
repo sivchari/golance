@@ -20,6 +20,7 @@ import (
 
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/modfeat"
+	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/tmplfeat"
 )
 
@@ -218,10 +219,19 @@ func templateHover(text []byte, offset int) any {
 	return &protocol.Hover{Contents: &protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: value}, Range: &rng}
 }
 
+// convertRange is offsetRangeToLSP for many ranges of one text: in order of
+// their offsets, the converter passes over the text once.
+func convertRange(c *overlay.UTF16PositionConverter, r tmplfeat.Range) (protocol.Range, bool) {
+	start, startOK := c.Position(r.Start)
+	end, endOK := c.Position(r.End)
+	return protocol.Range{Start: start, End: end}, startOK && endOK
+}
+
 func templateHighlights(text []byte, offset int) []protocol.DocumentHighlight {
 	var out []protocol.DocumentHighlight
+	positions := overlay.NewUTF16PositionConverter(text)
 	for _, h := range tmplfeat.Parse(text).Highlight(offset) {
-		if rng, ok := offsetRangeToLSP(text, h.Range.Start, h.Range.End); ok {
+		if rng, ok := convertRange(positions, h.Range); ok {
 			out = append(out, protocol.DocumentHighlight{Range: rng, Kind: protocol.DocumentHighlightKind(h.Kind)})
 		}
 	}
@@ -230,12 +240,18 @@ func templateHighlights(text []byte, offset int) []protocol.DocumentHighlight {
 
 func (s *Server) templateLocations(found []tmplfeat.Location) protocol.LocationSlice {
 	var out protocol.LocationSlice
+	files := make(map[string]*overlay.UTF16PositionConverter)
 	for _, l := range found {
-		text, err := s.overlay.ReadFile(l.Path)
-		if err != nil {
-			continue
+		positions, seen := files[l.Path]
+		if !seen {
+			text, err := s.overlay.ReadFile(l.Path)
+			if err != nil {
+				continue
+			}
+			positions = overlay.NewUTF16PositionConverter(text)
+			files[l.Path] = positions
 		}
-		if rng, ok := offsetRangeToLSP(text, l.Range.Start, l.Range.End); ok {
+		if rng, ok := convertRange(positions, l.Range); ok {
 			out = append(out, protocol.Location{URI: uri.File(l.Path), Range: rng})
 		}
 	}
@@ -258,9 +274,10 @@ var templateSymbolKinds = map[tmplfeat.Kind]struct {
 
 func templateSymbols(text []byte) protocol.DocumentSymbolSlice {
 	var out protocol.DocumentSymbolSlice
+	positions := overlay.NewUTF16PositionConverter(text)
 	for _, sym := range tmplfeat.Parse(text).Symbols() {
 		shown, ok := templateSymbolKinds[sym.Kind]
-		rng, inText := offsetRangeToLSP(text, sym.Range.Start, sym.Range.End)
+		rng, inText := convertRange(positions, sym.Range)
 		if !ok || !inText || sym.Name == "" {
 			continue
 		}
