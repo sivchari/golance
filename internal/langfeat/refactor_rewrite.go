@@ -396,15 +396,17 @@ func (c *actionContext) taggableFields() []*ast.Field {
 }
 
 // modifyTags offers to add JSON tags to the selected struct fields, or to
-// remove their tags.
+// remove their tags. Tags go on the exported fields, or, if none of the
+// selected ones is, as in a table test's case type, on all of them.
 func (c *actionContext) modifyTags() {
 	fields := c.taggableFields()
+	exported := slices.ContainsFunc(fields, func(f *ast.Field) bool { return len(f.Names) == 1 && f.Names[0].IsExported() })
 	var add, remove []Edit
 	for _, f := range fields {
 		if f.Tag != nil {
 			remove = append(remove, c.edit(f.Type.End(), f.Tag.End(), ""))
 		}
-		if len(f.Names) != 1 || !f.Names[0].IsExported() {
+		if len(f.Names) != 1 || exported && !f.Names[0].IsExported() {
 			continue
 		}
 		key := `json:"` + snakeCase(f.Names[0].Name) + `"`

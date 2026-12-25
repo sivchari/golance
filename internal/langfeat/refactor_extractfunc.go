@@ -1,8 +1,10 @@
 package langfeat
 
 import (
+	"bytes"
 	"context"
 	"go/ast"
+	"go/scanner"
 	"go/token"
 	"go/types"
 	"slices"
@@ -24,19 +26,24 @@ type selection struct {
 
 func (s *selection) contains(pos token.Pos) bool { return s.from <= pos && pos < s.to }
 
-// selectedStatements returns the statements the selection covers exactly.
+// selectedStatements returns the statements the selection covers exactly. A
+// selection running on over the closing brackets of what surrounds its
+// statements covers the same ones.
 func (c *actionContext) selectedStatements() (*selection, bool) {
 	start, end := c.trimmedSelection()
 	if start == end {
 		return nil, false
 	}
-	list, at := c.statementList(start, end)
-	if at < 0 {
-		return nil, false
-	}
-	sel := &selection{from: start, to: end, path: c.path[at:]}
-	if !sel.cover(list) {
-		return nil, false
+	sel, ok := c.coveredStatements(c.path, start, end)
+	if !ok {
+		cut := c.beforeUnopened(start, end)
+		if cut == end || cut <= start {
+			return nil, false
+		}
+		end = cut
+		if sel, ok = c.coveredStatements(enclosingPath(c.file, start, end), start, end); !ok {
+			return nil, false
+		}
 	}
 	first, last := sel.stmts[0], sel.stmts[len(sel.stmts)-1]
 	if !c.onlyComments(start, first.Pos()) {
@@ -47,6 +54,52 @@ func (c *actionContext) selectedStatements() (*selection, bool) {
 	}
 	sel.findFunction()
 	return sel, sel.decl != nil
+}
+
+// coveredStatements returns the statements of the innermost list of path that
+// lie in [start, end).
+func (c *actionContext) coveredStatements(path []ast.Node, start, end token.Pos) (*selection, bool) {
+	list, at := statementList(path, start, end)
+	if at < 0 {
+		return nil, false
+	}
+	sel := &selection{from: start, to: end, path: path[at:]}
+	return sel, sel.cover(list)
+}
+
+// beforeUnopened returns where the first bracket of [start, end) closing one
+// opened before start is, if only such brackets and comments follow it, the
+// space before it left out, and end otherwise.
+func (c *actionContext) beforeUnopened(start, end token.Pos) token.Pos {
+	text := []byte(c.slice(start, end))
+	fset := token.NewFileSet()
+	var s scanner.Scanner
+	s.Init(fset.AddFile("", fset.Base(), len(text)), text, nil, 0)
+	depth, cut := 0, -1
+	for {
+		pos, tok, _ := s.Scan()
+		switch tok {
+		case token.EOF:
+			if cut < 0 {
+				return end
+			}
+			return start + token.Pos(len(bytes.TrimRight(text[:cut], " \t\r\n")))
+		case token.LPAREN, token.LBRACK, token.LBRACE:
+			depth++
+		case token.RPAREN, token.RBRACK, token.RBRACE:
+			if depth > 0 {
+				depth--
+			} else if cut < 0 {
+				cut = fset.Position(pos).Offset
+			}
+			continue
+		case token.SEMICOLON:
+			continue
+		}
+		if cut >= 0 {
+			return end
+		}
+	}
 }
 
 // cover records the statements of list inside the selection; it fails if
@@ -67,10 +120,10 @@ func (s *selection) cover(list []ast.Stmt) bool {
 }
 
 // statementList returns the innermost statement list with a statement inside
-// [start, end), and the index in c.path of the node holding it, or -1.
-func (c *actionContext) statementList(start, end token.Pos) ([]ast.Stmt, int) {
+// [start, end), and the index in path of the node holding it, or -1.
+func statementList(path []ast.Node, start, end token.Pos) ([]ast.Stmt, int) {
 	covered := func(s ast.Stmt) bool { return s.Pos() >= start && s.End() <= end }
-	for i, n := range c.path {
+	for i, n := range path {
 		var list []ast.Stmt
 		switch n := n.(type) {
 		case *ast.BlockStmt:
