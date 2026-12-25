@@ -16,6 +16,7 @@ import (
 	"context"
 	"fmt"
 	"go/types"
+	"math"
 	"runtime"
 	"slices"
 	"sync"
@@ -32,6 +33,9 @@ const (
 	// defaultMaxOpen is the Options.MaxOpen used when the field is left zero.
 	// It covers the files an editor session keeps open at once.
 	defaultMaxOpen = 32
+	// defaultMaxOpenBytes is the Options.MaxOpenBytes used when the field is
+	// left zero.
+	defaultMaxOpenBytes = 6 << 20
 
 	// maxFileCache bounds Engine.fc, the per-file disk-content cache (see
 	// Engine.readFile): large enough to hold every file of the biggest
@@ -90,6 +94,10 @@ type Options struct {
 	// beside them: an editor asks about any of its open files at any time,
 	// and checking a package again for that is slow. Defaults to 32.
 	MaxOpen int
+	// MaxOpenBytes bounds the source of those packages, which what a checked
+	// package holds grows with, at about 25 times its size. Defaults to
+	// 6 MiB.
+	MaxOpenBytes int
 	// OnResult, if set, is called after every successful (non-canceled)
 	// recheck with a publishable summary of the result. Calls for the same
 	// directory are serialized and strictly ordered by the recheck's
@@ -323,6 +331,9 @@ func New(snap SnapshotSource, reader overlay.FileReader, imp Importer, opts Opti
 	}
 	if opts.MaxOpen <= 0 {
 		opts.MaxOpen = defaultMaxOpen
+	}
+	if opts.MaxOpenBytes <= 0 {
+		opts.MaxOpenBytes = defaultMaxOpenBytes
 	}
 	if opts.EarlyBytes <= 0 {
 		opts.EarlyBytes = defaultEarlyBytes
@@ -790,9 +801,9 @@ func (e *Engine) Wait() {
 }
 
 // evictLocked drops the least recently used packages until those without an
-// open document are within MaxLRU and those with one within MaxOpen. It keeps
-// added, which was just cached, and the focused package. Callers must hold
-// e.mu.
+// open document are within MaxLRU and those with one within MaxOpen and
+// MaxOpenBytes. It keeps added, which was just cached, and the focused
+// package. Callers must hold e.mu.
 func (e *Engine) evictLocked(added unitKey) {
 	oc, _ := e.reader.(openChecker)
 	var open, closed []unitKey
@@ -803,29 +814,44 @@ func (e *Engine) evictLocked(added unitKey) {
 			closed = append(closed, key)
 		}
 	}
-	e.trimLocked(open, e.opts.MaxOpen, added)
-	e.trimLocked(closed, e.opts.MaxLRU, added)
+	e.trimLocked(open, e.opts.MaxOpen, e.opts.MaxOpenBytes, added)
+	e.trimLocked(closed, e.opts.MaxLRU, math.MaxInt, added)
 }
 
 // trimLocked evicts the least recently used of keys until at most limit are
-// left, sparing added and the focused package.
-func (e *Engine) trimLocked(keys []unitKey, limit int, added unitKey) {
+// left, holding at most maxBytes of source, sparing added and the focused
+// package.
+func (e *Engine) trimLocked(keys []unitKey, limit, maxBytes int, added unitKey) {
 	excess := len(keys) - limit
-	if excess <= 0 {
+	bytes := 0
+	for _, key := range keys {
+		bytes += e.cache[key].pkg.sourceBytes()
+	}
+	if excess <= 0 && bytes <= maxBytes {
 		return
 	}
 	slices.SortFunc(keys, func(a, b unitKey) int { return e.cache[a].lastUsed.Compare(e.cache[b].lastUsed) })
 	for _, key := range keys {
-		if excess == 0 {
+		if excess <= 0 && bytes <= maxBytes {
 			return
 		}
 		if key == added || key.dir == e.focus {
 			continue
 		}
+		bytes -= e.cache[key].pkg.sourceBytes()
 		delete(e.cache, key)
 		delete(e.parsed, key)
 		excess--
 	}
+}
+
+// sourceBytes returns the size of the source cp was checked from.
+func (cp *CheckedPackage) sourceBytes() int {
+	n := 0
+	for _, text := range cp.texts {
+		n += len(text)
+	}
+	return n
 }
 
 // hasOpenFile reports whether the editor has a file of cp open.

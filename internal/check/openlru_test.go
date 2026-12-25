@@ -16,16 +16,18 @@ import (
 
 // TestEngine_Get_OpenDocumentsKeepTheirPackages asserts that a package the
 // editor has a document of is not evicted to make room for another, up to
-// Options.MaxOpen packages: switching between open files must not check
-// their packages again.
+// Options.MaxOpen packages and Options.MaxOpenBytes of source: switching
+// between open files must not check their packages again.
 func TestEngine_Get_OpenDocumentsKeepTheirPackages(t *testing.T) {
 	tests := []struct {
-		name    string
-		maxOpen int
-		want    int64
+		name     string
+		maxOpen  int
+		maxBytes int
+		want     int64
 	}{
 		{name: "both kept", maxOpen: 2, want: 2},
 		{name: "more open packages than MaxOpen", maxOpen: 1, want: 3},
+		{name: "more open source than MaxOpenBytes", maxOpen: 2, maxBytes: 1, want: 3},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -37,7 +39,7 @@ func TestEngine_Get_OpenDocumentsKeepTheirPackages(t *testing.T) {
 				}
 			}
 			ov := overlay.New()
-			e, root := newTestEngineWithImporterHook(t, ov, Options{MaxLRU: 1, MaxOpen: tt.maxOpen}, hook)
+			e, root := newTestEngineWithImporterHook(t, ov, Options{MaxLRU: 1, MaxOpen: tt.maxOpen, MaxOpenBytes: tt.maxBytes}, hook)
 			first := filepath.Join(root, "basic", "basic.go")
 			second := filepath.Join(root, "lru", "pkg1", "pkg1.go")
 			for _, path := range []string{first, second} {
