@@ -850,7 +850,6 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		depCache: depCache, depProvider: depProvider, pkgNameIndex: pkgNameIndex,
 	}
 	s.ws.Store(newWS)
-	s.imports.prime(newWS)
 	// Any failure failWorkspaceLoad recorded is now moot: requests stop
 	// reporting it and go.mod changes go back to the ordinary reload path.
 	s.wsLoadErr.Store(nil)
@@ -1086,6 +1085,7 @@ func (s *Server) reloadGraph(opts graph.Options, patterns []string) (switched, o
 		}
 		switched = s.installSnapshot(opts.Dir, snap)
 		s.imports.stale()
+		s.imports.prime(s.workspace())
 		return switched, true
 	}
 }
