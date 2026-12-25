@@ -14,6 +14,7 @@ package check
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"go/types"
 	"runtime"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sivchari/golance/internal/overlay"
+	"github.com/sivchari/golance/internal/waitfor"
 )
 
 // defaultMaxLRU is the Options.MaxLRU used when the field is left zero.
@@ -230,6 +232,14 @@ type flight struct {
 	canceled  bool
 }
 
+// ErrImportCycle is returned by Get and GetPackage, called from within a
+// recheck, when waiting for the package would be waiting for that recheck.
+var ErrImportCycle = errors.New("check: import cycle")
+
+// callerKey is the context key under which a flight's context holds the
+// flight, one per engine: engines do not wait for each other in circles.
+type callerKey struct{ e *Engine }
+
 // cancelLocked cancels fl's recheck. Callers must hold Engine.mu.
 func (fl *flight) cancelLocked() {
 	fl.canceled = true
@@ -251,6 +261,10 @@ type Engine struct {
 	// Stop, which is the only thing that ends a flight early.
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	// waits holds which flight's recheck is blocked on which other flight,
+	// as resolving imports through GetPackage does.
+	waits waitfor.Graph[*flight]
 
 	// retired is set by both Retire and Stop. commit consults it to
 	// suppress Options.OnResult for a recheck that completes after either —
@@ -456,6 +470,14 @@ func (e *Engine) getUnit(ctx context.Context, key unitKey, pi pkgInfo, dir strin
 	e.mu.Unlock()
 
 	fl := e.getOrStartFlight(key, src.hash)
+	// A recheck waiting here is itself a flight others may wait for.
+	if caller, ok := ctx.Value(callerKey{e}).(*flight); ok {
+		done, ok := e.waits.Wait(caller, fl)
+		if !ok {
+			return nil, fmt.Errorf("check: %s: %w", dir, ErrImportCycle)
+		}
+		defer done()
+	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -505,7 +527,8 @@ func (e *Engine) joinableLocked(key unitKey, hash string) *flight {
 // flight. Callers must hold e.mu.
 func (e *Engine) startFlightLocked(key unitKey, hash string) *flight {
 	ctx, cancel := context.WithCancel(e.ctx)
-	fl := &flight{hash: hash, depSeq: e.jobStateLocked(key).depSeq, done: make(chan struct{}), ctx: ctx, cancel: cancel}
+	fl := &flight{hash: hash, depSeq: e.jobStateLocked(key).depSeq, done: make(chan struct{}), cancel: cancel}
+	fl.ctx = context.WithValue(ctx, callerKey{e}, fl)
 	e.flights[key] = fl
 	e.pendingWG.Add(1)
 	go e.runFlight(key, fl)

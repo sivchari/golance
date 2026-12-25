@@ -331,7 +331,9 @@ type Provider struct {
 
 	fset *token.FileSet
 
-	sf     singleflight.Group
+	// decls runs the declarations-only checks, which wait for each other
+	// along import edges. Nothing checking a package waits on fullSF.
+	decls  flights
 	fullSF singleflight.Group
 
 	mu          sync.Mutex
@@ -464,15 +466,8 @@ func (p *Provider) packageScoped(ctx context.Context, pkgPath string, scope *clo
 		return cp, nil
 	}
 
-	// A package still being checked in this closure is one an import cycle
-	// came back to: joining its flight would wait for itself.
-	if !scope.enter(pkgPath) {
-		return nil, fmt.Errorf("depcheck: %s is part of an import cycle", pkgPath)
-	}
-	defer scope.leave(pkgPath)
-
 	p.enterWait(pkgPath)
-	v, err, _ := p.sf.Do(pkgPath, func() (any, error) {
+	cp, err := p.decls.do(ctx, pkgPath, scope, func() (*CheckedPackage, error) {
 		if cp, ok := p.getFull(pkgPath); ok {
 			return cp, nil
 		}
@@ -489,11 +484,6 @@ func (p *Provider) packageScoped(ctx context.Context, pkgPath string, scope *clo
 	if err != nil {
 		p.exitWait(pkgPath)
 		return nil, err
-	}
-	cp, ok := v.(*CheckedPackage)
-	if !ok {
-		p.exitWait(pkgPath)
-		return nil, fmt.Errorf("depcheck: singleflight for %s returned %T, want *CheckedPackage", pkgPath, v)
 	}
 	p.exitWaitAndPin(pkgPath, cp, scope)
 	return cp, nil
@@ -678,12 +668,12 @@ func (p *Provider) tryPin(pkgPath string, scope *closureScope) (*CheckedPackage,
 
 // enterWait registers the calling goroutine as a pending waiter for
 // pkgPath's declarations-only singleflight check — called before entering
-// p.sf.Do, by every caller (the eventual leader and every follower
+// p.decls.do, by every caller (the eventual leader and every follower
 // singleflight collapses onto it alike), so put (see its own doc) knows to
 // give the entry it is about to insert a birth pin. Every enterWait call
 // must be matched by exactly one later exitWait (on failure) or
 // exitWaitAndPin (on success) call, from the same goroutine, after its own
-// p.sf.Do call returns.
+// p.decls.do call returns.
 func (p *Provider) enterWait(pkgPath string) {
 	p.mu.Lock()
 	p.waiters[pkgPath]++
@@ -1018,28 +1008,6 @@ type closureScope struct {
 	// consistent; never caching a placeholder-carrying result (see
 	// CheckedPackage.importFailed) keeps it from outliving the closure.
 	placeholders map[string]*types.Package
-	// checking holds the paths this closure is resolving right now.
-	checking map[string]bool
-}
-
-// enter marks pkgPath as being resolved, and reports false if it already is.
-func (s *closureScope) enter(pkgPath string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.checking[pkgPath] {
-		return false
-	}
-	if s.checking == nil {
-		s.checking = make(map[string]bool)
-	}
-	s.checking[pkgPath] = true
-	return true
-}
-
-func (s *closureScope) leave(pkgPath string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.checking, pkgPath)
 }
 
 // newClosureScope returns an empty closureScope.

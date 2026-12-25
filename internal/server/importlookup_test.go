@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -165,4 +166,30 @@ func TestImportResolver_LooksAgainAfterFilesChangedDuringALookup(t *testing.T) {
 		}
 	}
 	wait("after files changed during the first")
+}
+
+// TestImports_UnsavedCycleBetweenSourcedPackages covers a package checked
+// against two others that unsaved edits make both out of date and, together
+// with what is saved, a cycle: type-checking them from the editor's content
+// must not go round it.
+func TestImports_UnsavedCycleBetweenSourcedPackages(t *testing.T) {
+	// Going round without end fails at once rather than after gigabytes.
+	previous := debug.SetMaxStack(64 << 20)
+	t.Cleanup(func() { debug.SetMaxStack(previous) })
+
+	const before = "package b\n\nconst B = 1\n"
+	s, log, root := newAnalysisServer(t, map[string]string{
+		"a/a.go": "package a\n\nimport \"example.com/m/b\"\n\nconst A = b.B\n",
+		"b/b.go": before,
+		"c/c.go": "package c\n\nimport \"example.com/m/a\"\n\nvar C = a.A\n",
+	})
+	edited := filepath.Join(root, "b", "b.go")
+	didOpenFile(t, s, edited, before)
+	log.await(t, edited, "clean", describedAs())
+	didChangeFile(t, s, edited, 2, "package b\n\nimport \"example.com/m/a\"\n\nconst B = 1\n\nconst D = a.A\n")
+
+	importer := filepath.Join(root, "c", "c.go")
+	if _, err := s.workspace().engine.Get(context.Background(), importer); err != nil {
+		t.Errorf("Get: %v", err)
+	}
 }
