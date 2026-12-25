@@ -905,6 +905,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	s.refreshIndexResolver(root, snap, s.idx.Load())
 
 	s.refreshOnWorkspaceReady()
+	s.scheduleModuleDiagnostics()
 
 	// Last, as it reads files: nothing above may wait for it.
 	s.warnNewerGo(root, snap)
@@ -1123,6 +1124,9 @@ func (s *Server) handleDidChangeWatchedFiles(_ context.Context, params json.RawM
 // watchedFilesChanged applies the watched-file events that concern s (see
 // handleDidChangeWatchedFiles).
 func (s *Server) watchedFilesChanged(changes []protocol.FileEvent) {
+	if slices.ContainsFunc(changes, func(ch protocol.FileEvent) bool { return s.hasTemplateExtension(ch.URI.FsPath()) }) {
+		s.forgetTemplates()
+	}
 	ws := s.workspace()
 	if ws == nil {
 		s.retryFailedWorkspaceLoad(changes)
@@ -1207,7 +1211,7 @@ func (s *Server) restartFailedLoad() {
 // whose change can alter the import graph.
 func isModuleFile(path string) bool {
 	switch filepath.Base(path) {
-	case goModFile, "go.sum", goWorkFile, "go.work.sum":
+	case goModFile, goSumFile, goWorkFile, "go.work.sum":
 		return true
 	default:
 		return false

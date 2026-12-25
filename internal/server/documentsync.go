@@ -14,8 +14,8 @@ import (
 	"github.com/sivchari/golance/internal/index"
 )
 
-// handleDidOpen tracks the document's overlay content, focuses its
-// package in the check engine (exempting it from LRU eviction), and
+// handleDidOpen tracks the document's overlay content and, for Go source,
+// focuses its package in the check engine (exempting it from LRU eviction), and
 // schedules a recheck so diagnostics are published for a freshly opened
 // file even before any edit. A file inside a graph-known NON-workspace
 // package (GOROOT/module-cache — see workspace.nonWorkspacePackageForFile)
@@ -44,6 +44,12 @@ func (s *Server) handleDidOpen(ctx context.Context, params json.RawMessage) erro
 	}
 	s.overlay.DidOpen(&p)
 	path := p.TextDocument.URI.FsPath()
+	s.scheduleModuleDiagnostics()
+	if s.kindOf(path) != kindGo {
+		// Syntax errors show at once, without a workspace.
+		s.republishDiagnostics(path)
+		return nil
+	}
 	ws := s.workspace()
 	if ws == nil {
 		s.markPendingOpen(path)
@@ -115,11 +121,16 @@ func (s *Server) handleDidChange(_ context.Context, params json.RawMessage) erro
 	if err := s.overlay.DidChange(&p); err != nil {
 		return err
 	}
+	path := p.TextDocument.URI.FsPath()
+	s.scheduleModuleDiagnostics()
+	if s.kindOf(path) != kindGo {
+		s.republishDiagnostics(path)
+		return nil
+	}
 	ws := s.workspace()
 	if ws == nil {
 		return nil
 	}
-	path := p.TextDocument.URI.FsPath()
 	if _, ok := ws.nonWorkspacePackageForFile(path); ok {
 		return nil
 	}
@@ -183,11 +194,20 @@ func (s *Server) handleDidSave(_ context.Context, params json.RawMessage) error 
 	if err := s.overlay.DidSave(&p); err != nil {
 		return err
 	}
+	path := p.TextDocument.URI.FsPath()
+	if s.kindOf(path) != kindGo {
+		s.scheduleModuleDiagnostics()
+		s.republishDiagnostics(path)
+		return nil
+	}
+	s.modules.mu.Lock()
+	s.modules.saves++
+	s.modules.mu.Unlock()
+	s.scheduleModuleDiagnostics()
 	ws := s.workspace()
 	if ws == nil {
 		return nil
 	}
-	path := p.TextDocument.URI.FsPath()
 	// A save inside a graph-known non-workspace package (GOROOT/module-cache
 	// — see handleDidOpen's doc) needs neither an Engine recheck nor
 	// reindexing: dependency source outside the workspace is never a facts
@@ -314,6 +334,8 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	defer s.analyzers.publishMu.Unlock()
 	s.analyzers.closed(path)
 	s.clearDiagnosticsForClosedFile(path)
+	// Withdraws what only the module diagnostics published.
+	s.republishDiagnostics(path)
 	return nil
 }
 

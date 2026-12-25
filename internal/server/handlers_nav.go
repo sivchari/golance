@@ -30,14 +30,14 @@ import (
 // rangeFormatting, documentLink, textDocument/completion, and
 // completionItem/resolve.
 func (s *Server) registerNavHandlers() {
-	s.rpc.Handle(protocol.MethodTextDocumentTypeDefinition, rpc.Background, s.routed((*Server).handleTypeDefinition))
-	s.rpc.Handle(protocol.MethodTextDocumentDeclaration, rpc.Background, s.routed((*Server).handleDeclaration))
-	s.rpc.Handle(protocol.MethodTextDocumentDocumentHighlight, rpc.Interactive, s.routed((*Server).handleDocumentHighlight))
-	s.rpc.Handle(protocol.MethodTextDocumentPrepareRename, rpc.Background, s.routed((*Server).handlePrepareRename))
-	s.rpc.Handle(protocol.MethodTextDocumentFoldingRange, rpc.Interactive, s.routed((*Server).handleFoldingRange))
-	s.rpc.Handle(protocol.MethodTextDocumentSelectionRange, rpc.Interactive, s.routed((*Server).handleSelectionRange))
-	s.rpc.Handle(protocol.MethodTextDocumentRangeFormatting, rpc.Interactive, s.routed((*Server).handleDocumentRangeFormatting))
-	s.rpc.Handle(protocol.MethodTextDocumentDocumentLink, rpc.Interactive, s.routed((*Server).handleDocumentLink))
+	s.rpc.Handle(protocol.MethodTextDocumentTypeDefinition, rpc.Background, s.forDocument(protocol.MethodTextDocumentTypeDefinition, (*Server).handleTypeDefinition))
+	s.rpc.Handle(protocol.MethodTextDocumentDeclaration, rpc.Background, s.forDocument(protocol.MethodTextDocumentDeclaration, (*Server).handleDeclaration))
+	s.rpc.Handle(protocol.MethodTextDocumentDocumentHighlight, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentDocumentHighlight, (*Server).handleDocumentHighlight))
+	s.rpc.Handle(protocol.MethodTextDocumentPrepareRename, rpc.Background, s.forDocument(protocol.MethodTextDocumentPrepareRename, (*Server).handlePrepareRename))
+	s.rpc.Handle(protocol.MethodTextDocumentFoldingRange, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentFoldingRange, (*Server).handleFoldingRange))
+	s.rpc.Handle(protocol.MethodTextDocumentSelectionRange, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentSelectionRange, (*Server).handleSelectionRange))
+	s.rpc.Handle(protocol.MethodTextDocumentRangeFormatting, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentRangeFormatting, (*Server).handleDocumentRangeFormatting))
+	s.rpc.Handle(protocol.MethodTextDocumentDocumentLink, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentDocumentLink, (*Server).handleDocumentLink))
 	s.rpc.Handle(protocol.MethodCompletionItemResolve, rpc.Interactive, s.routed((*Server).handleCompletionResolve))
 
 	// handleCompletionWithData wraps handleCompletion, embedding enough Data
@@ -46,7 +46,7 @@ func (s *Server) registerNavHandlers() {
 	// (see internal/langfeat.ResolveCompletionDoc). It is the sole
 	// registration for textDocument/completion; handleCompletion itself is
 	// not registered directly.
-	s.rpc.Handle(protocol.MethodTextDocumentCompletion, rpc.Interactive, s.routed((*Server).handleCompletionWithData))
+	s.rpc.Handle(protocol.MethodTextDocumentCompletion, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentCompletion, (*Server).handleCompletionWithData))
 }
 
 // handleTypeDefinition answers textDocument/typeDefinition: the declaration

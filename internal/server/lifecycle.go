@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"go.lsp.dev/protocol"
@@ -356,6 +357,9 @@ func (s *Server) registerWatchedFiles(ctx context.Context) {
 	defer cancel()
 
 	globs := []string{"**/*.go", "**/go.mod", "**/go.sum", "**/go.work", "**/go.work.sum"}
+	for _, ext := range s.templateExtensions() {
+		globs = append(globs, "**/*."+strings.TrimPrefix(ext, "."))
+	}
 	watchers := make([]protocol.FileSystemWatcher, len(globs))
 	for i, glob := range globs {
 		watchers[i] = protocol.FileSystemWatcher{

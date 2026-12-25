@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -1080,7 +1081,7 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 // to dirs the engine already knows about, which every currently open file
 // already is.
 func (s *Server) recheckOpenFilesAfterIndexReady(ws *workspace) {
-	dirs := openFileDirs(s.openFiles())
+	dirs := openFileDirs(slices.DeleteFunc(s.openFiles(), func(path string) bool { return s.kindOf(path) != kindGo }))
 	if len(dirs) == 0 {
 		return
 	}

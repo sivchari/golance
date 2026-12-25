@@ -150,8 +150,12 @@ func (s *Server) recheckNewlyCovered(old, ws *workspace) {
 }
 
 // focusAndCheck keeps path's package resident in ws's check engine and
-// schedules its diagnostics, unless it is a dependency file, which has none.
+// schedules its diagnostics, unless it is not Go source or a dependency file,
+// which have none.
 func (s *Server) focusAndCheck(ws *workspace, path string) {
+	if s.kindOf(path) != kindGo {
+		return
+	}
 	if _, ok := ws.nonWorkspacePackageForFile(path); ok {
 		return
 	}

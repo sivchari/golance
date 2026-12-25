@@ -42,6 +42,8 @@ type userSettings struct {
 	buildFlags       *[]string
 	env              map[string]string
 	directoryFilters *[]string
+	// templateExtensions are the file name extensions of Go templates.
+	templateExtensions *[]string
 }
 
 // parsedSettings is the outcome of reading one configuration payload.
@@ -120,6 +122,8 @@ func (p *parsedSettings) readSection(section map[string]json.RawMessage, reportU
 			}
 		case "buildFlags":
 			p.settings.buildFlags = p.stringList(name, raw)
+		case "templateExtensions":
+			p.settings.templateExtensions = p.stringList(name, raw)
 		case "directoryFilters":
 			p.settings.directoryFilters = p.directoryFilterList(name, raw)
 		case "env":
@@ -234,6 +238,9 @@ func (base userSettings) overlay(over userSettings) userSettings {
 	}
 	if over.directoryFilters != nil {
 		out.directoryFilters = over.directoryFilters
+	}
+	if over.templateExtensions != nil {
+		out.templateExtensions = over.templateExtensions
 	}
 	return out
 }
