@@ -433,7 +433,13 @@ func (imp *Importer) decode(data []byte, path string, size int64) (*types.Packag
 // can follow from that are not returned (see dropCgoFollowUps). opts adjust
 // the configuration, which by default allows every language feature this
 // binary knows.
-func CheckPackage(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom, opts ...Option) (*types.Package, *types.Info, []types.Error) {
+func CheckPackage(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom, opts ...Option) (pkg *types.Package, info *types.Info, errs []types.Error) {
+	RetryTornImports(func() { pkg, info, errs = checkPackage(fset, files, pkgPath, imp, opts...) })
+	return pkg, info, errs
+}
+
+// checkPackage is one attempt of CheckPackage.
+func checkPackage(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom, opts ...Option) (*types.Package, *types.Info, []types.Error) {
 	var errs []types.Error
 	conf := types.Config{
 		Importer:    imp,

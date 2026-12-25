@@ -800,15 +800,7 @@ func (p *Provider) check(ctx context.Context, pkgPath string, withBodies bool, s
 		return nil, err
 	}
 
-	info := &types.Info{
-		Defs:       make(map[*ast.Ident]types.Object),
-		Uses:       make(map[*ast.Ident]types.Object),
-		Selections: make(map[*ast.SelectorExpr]*types.Selection),
-		Types:      make(map[ast.Expr]types.TypeAndValue),
-		Scopes:     make(map[ast.Node]*types.Scope),
-		Instances:  make(map[*ast.Ident]types.Instance),
-		Implicits:  make(map[ast.Node]types.Object),
-	}
+	var info *types.Info
 	imp := &ctxImporter{p: p, ctx: ctx, scope: scope}
 	var hadErr bool
 	var firstErr string
@@ -831,7 +823,20 @@ func (p *Provider) check(ctx context.Context, pkgPath string, withBodies bool, s
 			}
 		},
 	}
-	pkg, _ := conf.Check(pkgPath, p.fset, files, info)
+	var pkg *types.Package
+	typecheck.RetryTornImports(func() {
+		hadErr, firstErr = false, ""
+		info = &types.Info{
+			Defs:       make(map[*ast.Ident]types.Object),
+			Uses:       make(map[*ast.Ident]types.Object),
+			Selections: make(map[*ast.SelectorExpr]*types.Selection),
+			Types:      make(map[ast.Expr]types.TypeAndValue),
+			Scopes:     make(map[ast.Node]*types.Scope),
+			Instances:  make(map[*ast.Ident]types.Instance),
+			Implicits:  make(map[ast.Node]types.Object),
+		}
+		pkg, _ = conf.Check(pkgPath, p.fset, files, info)
+	})
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
