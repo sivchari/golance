@@ -28,6 +28,8 @@ type overlayDoc struct {
 	version int32
 	text    []byte
 	hash    [sha256.Size]byte
+	// languageID is what didOpen said the document holds; it never changes.
+	languageID string
 }
 
 // Overlay is the in-memory store of open documents' unsaved content. It
@@ -138,10 +140,22 @@ func (o *Overlay) DidOpen(p *protocol.DidOpenTextDocumentParams) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.docs[p.TextDocument.URI] = &overlayDoc{
-		version: p.TextDocument.Version,
-		text:    text,
-		hash:    sha256.Sum256(text),
+		version:    p.TextDocument.Version,
+		text:       text,
+		hash:       sha256.Sum256(text),
+		languageID: string(p.TextDocument.LanguageID),
 	}
+}
+
+// LanguageID returns the language id path was opened as, or "" if it is not
+// open.
+func (o *Overlay) LanguageID(path string) string {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	if doc, ok := o.docs[uri.File(path)]; ok {
+		return doc.languageID
+	}
+	return ""
 }
 
 // DidChange applies p's content changes to the tracked overlay for

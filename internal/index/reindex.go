@@ -1,10 +1,12 @@
 package index
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"go/token"
+	"slices"
 	"time"
 
 	"github.com/sivchari/golance/internal/depcheck"
@@ -30,16 +32,27 @@ type FileReader func(path string) ([]byte, error)
 // downstream of it ever needs revisiting; a signature change does, and
 // each further hop cuts off the same way in turn).
 func Reindex(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.CAS, changedPkg string, reader FileReader, opts *Options) (Stats, error) {
-	// o is Reindex's own private, defaulted copy of *opts — see Build's
-	// identical comment for why (gocritic hugeParam: &o is threaded through
-	// the call chain in place of a second Options parameter copy per hop).
-	o := opts.withDefaults()
-	o.BuildFlagsFingerprint = resolveBuildFlagsFingerprint(snap, o.BuildFlagsFingerprint)
-	start := time.Now()
-
 	if _, ok := snap.Package(changedPkg); !ok {
 		return Stats{}, fmt.Errorf("index: reindex: unknown package %s", changedPkg)
 	}
+	return ReindexPackages(ctx, snap, db, cas, []string{changedPkg}, reader, opts)
+}
+
+// ReindexPackages is [Reindex] for several packages changed at once, read
+// through reader like the one. Every package they affect is processed once, in
+// the order of [Affected], so that what is recorded for it never mixes the old
+// state of one change with the new state of another.
+//
+// What depends on a changed package that could not be processed keeps what is
+// recorded for it.
+func ReindexPackages(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.CAS, changed []string, reader FileReader, opts *Options) (Stats, error) {
+	// o is this call's own private, defaulted copy of *opts — see Build's
+	// identical comment for why (gocritic hugeParam: &o is threaded through
+	// the call chain in place of a second Options parameter copy per hop).
+	o := opts.withDefaults()
+	o.BuildFlagsFingerprint = snap.WithToolchain(resolveBuildFlagsFingerprint(snap, o.BuildFlagsFingerprint))
+	o.ToolchainFingerprint = withToolchain(o.ToolchainFingerprint, snap)
+	start := time.Now()
 
 	// gen orders this call's writes against every other concurrent Reindex
 	// call against db (see genTable's doc): assigned once, up front, and
@@ -61,7 +74,7 @@ func Reindex(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store
 	// otherwise leave open across this one call's own separate top-level
 	// resolutions (see depexport.Cache's own doc).
 	depMeta := depcheck.NewGraphMetadataSource(snap)
-	depProvider := depcheck.NewProvider(depMeta, depcheck.Options{Cap: depcheck.RecommendedCap(nonRootCount(snap), o.Parallelism)})
+	depProvider := depcheck.NewProvider(depMeta, depcheck.Options{Cap: depcheck.RecommendedCap(nonRootCount(snap), o.Parallelism), Arch: snap.BuildContext().GOARCH})
 	depExp := depexport.NewCache(o.DepCAS, depMeta, depProvider, depexport.Options{BuildFlagsFingerprint: o.BuildFlagsFingerprint, MemoizeForRun: true})
 	// gens rotates the shared (fset, typecheck.Cache) pair by decoded bytes
 	// exactly like Build's own does (see cacheGenerations' doc); acquired
@@ -74,25 +87,39 @@ func Reindex(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store
 	})
 
 	var stats Stats
-	// trustStat=false: reader may be an editor overlay whose content
-	// differs from disk while disk's own stat stays untouched (see
-	// processUnit's doc).
-	if _, err := reindexOne(ctx, gens, exp, db, cas, keys, snap, &o, changedPkg, reader, false, gt, gen, &stats); err != nil {
-		stats.Elapsed = time.Since(start)
-		stats.CacheGenerations = gens.count()
-		return stats, err
+	edited := make(map[string]bool, len(changed))
+	for _, path := range changed {
+		edited[path] = true
 	}
-
+	// lost holds the changed packages that failed and what depends on them.
+	lost := make(map[string]bool)
 	var firstErr error
-	for _, path := range orderedReverseClosure(snap, changedPkg) {
+	for _, path := range Affected(snap, changed) {
 		if err := ctx.Err(); err != nil {
 			firstErr = errors.Join(firstErr, err)
 			break
 		}
-		// trustStat=true: every closure hop is always read from disk.
-		fatal, err := reindexOne(ctx, gens, exp, db, cas, keys, snap, &o, path, readFileDisk, true, gt, gen, &stats)
+		if pkg, ok := snap.Package(path); ok && dependsOn(pkg, lost) {
+			lost[path] = true
+			continue
+		}
+		// trustStat=false for a changed package: reader may be an editor
+		// overlay whose content differs from disk while disk's own stat
+		// stays untouched (see processUnit's doc). Every other hop is
+		// always read from disk.
+		read, trustStat := FileReader(readFileDisk), true
+		if edited[path] {
+			read, trustStat = reader, false
+		}
+		fatal, err := reindexOne(ctx, gens, exp, db, cas, keys, snap, &o, path, read, trustStat, gt, gen, &stats)
+		if o.Checked != nil {
+			o.Checked(path, err)
+		}
 		if err != nil {
 			firstErr = errors.Join(firstErr, err)
+			if edited[path] {
+				lost[path] = true
+			}
 			if fatal {
 				// A broken db would make every remaining hop's own
 				// persist attempt fail identically (see reindexOne's
@@ -109,18 +136,91 @@ func Reindex(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store
 	return stats, firstErr
 }
 
-// orderedReverseClosure returns every package (other than changedPkg
-// itself) that transitively imports it, in the snapshot's topological
-// order — the order processUnit's dependency-key lookups require.
-func orderedReverseClosure(snap *graph.Snapshot, changedPkg string) []string {
-	closureSet := make(map[string]bool)
-	for _, p := range snap.ClosureUnits(changedPkg) {
-		closureSet[p] = true
+// dependsOn reports whether pkg imports one of paths, from its production or
+// its in-package test files.
+func dependsOn(pkg *graph.Package, paths map[string]bool) bool {
+	has := func(imp string) bool { return paths[imp] }
+	return len(paths) > 0 && (slices.ContainsFunc(pkg.Imports, has) || slices.ContainsFunc(pkg.TestImports, has))
+}
+
+// Affected returns the packages a change to changed can affect, changed
+// included, in the order [ReindexPackages] processes them: each after those of
+// them it imports, which the dependency-key lookups require, and otherwise the
+// nearest importers of a changed package first. A path snap does not have is
+// left out.
+func Affected(snap *graph.Snapshot, changed []string) []string {
+	return inDependencyOrder(snap, distances(snap, changed))
+}
+
+// distances returns, for every package of changed and every one importing one,
+// how many imports lie between it and the nearest of changed.
+func distances(snap *graph.Snapshot, changed []string) map[string]int {
+	distance := make(map[string]int)
+	var queue []string
+	for _, path := range changed {
+		if _, ok := snap.Package(path); ok {
+			if _, seen := distance[path]; !seen {
+				distance[path] = 0
+				queue = append(queue, path)
+			}
+		}
 	}
-	var ordered []string
-	for _, p := range snap.Order {
-		if p != changedPkg && closureSet[p] {
-			ordered = append(ordered, p)
+	for i := 0; i < len(queue); i++ {
+		for _, importer := range snap.Importers(queue[i]) {
+			if _, seen := distance[importer]; !seen {
+				distance[importer] = distance[queue[i]] + 1
+				queue = append(queue, importer)
+			}
+		}
+	}
+
+	return distance
+}
+
+// inDependencyOrder returns the packages of distance, each after those of them
+// it imports, and otherwise the nearest first.
+func inDependencyOrder(snap *graph.Snapshot, distance map[string]int) []string {
+	// waiting counts the imports each package still waits for. An import
+	// snap.Order does not place earlier, of a test-only cycle, is none.
+	waiting := make(map[string]int, len(distance))
+	for path := range distance {
+		for _, importer := range snap.Importers(path) {
+			if snap.Before(path, importer) {
+				waiting[importer]++
+			}
+		}
+	}
+	nearer := func(a, b string) int {
+		if c := cmp.Compare(distance[a], distance[b]); c != 0 {
+			return c
+		}
+		if snap.Before(a, b) {
+			return -1
+		}
+		return 1
+	}
+	var ready []string
+	for path := range distance {
+		if waiting[path] == 0 {
+			ready = append(ready, path)
+		}
+	}
+	slices.SortFunc(ready, nearer)
+
+	ordered := make([]string, 0, len(distance))
+	for len(ready) > 0 {
+		path := ready[0]
+		ready = ready[1:]
+		ordered = append(ordered, path)
+		for _, importer := range snap.Importers(path) {
+			if !snap.Before(path, importer) {
+				continue
+			}
+			waiting[importer]--
+			if waiting[importer] == 0 {
+				at, _ := slices.BinarySearchFunc(ready, importer, nearer)
+				ready = slices.Insert(ready, at, importer)
+			}
 		}
 	}
 	return ordered
@@ -157,6 +257,11 @@ func reindexOne(ctx context.Context, gens *cacheGenerations, exp *casExportSourc
 	outcome, skipped, typeChecked, err := processUnitRecovered(ctx, cg.fset, cg.imp, exp, snap, db, cas, keys, opts, path, reader, trustStat)
 	if err != nil {
 		stats.Errors++
+		// What was recorded may no longer hold. A write that fails here fails
+		// again where the next package is persisted.
+		if ctx.Err() == nil && gt.tryCommit(store.Hash(path), gen) {
+			_ = db.DeleteReport(store.Hash(path))
+		}
 		return false, fmt.Errorf("index: reindex: %s: %w", path, err)
 	}
 	if skipped {

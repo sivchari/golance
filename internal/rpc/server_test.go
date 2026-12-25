@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -907,6 +908,52 @@ func TestServe_DrainTimeoutAbandonsWedgedHandler(t *testing.T) {
 
 		if got := logBuf.String(); !strings.Contains(got, "shutdown drain timed out") {
 			t.Fatalf("log output = %q, want it to mention the drain timeout", got)
+		}
+	})
+}
+
+func TestServe_SessionEndSurroundsCancel(t *testing.T) {
+	var (
+		s     *Server
+		steps []string
+	)
+	state := func(step string) {
+		if s.Context().Err() == nil {
+			steps = append(steps, step+" live")
+			return
+		}
+		steps = append(steps, step+" canceled")
+	}
+	s = NewServer(WithSessionEnd(func() func() {
+		state("before")
+		return func() { state("after") }
+	}))
+	if err := s.Serve(t.Context(), strings.NewReader(""), io.Discard); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if want := []string{"before live", "after canceled"}; !slices.Equal(steps, want) {
+		t.Errorf("steps = %q, want %q", steps, want)
+	}
+}
+
+func TestServe_WithDrainTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewServer(WithLogger(log.New(io.Discard, "", 0)), WithDrainTimeout(time.Second))
+		block := make(chan struct{})
+		defer close(block)
+		var out bytes.Buffer
+		in := &bytes.Buffer{}
+		s.Handle("initialize", Interactive, func(context.Context, json.RawMessage) (any, error) {
+			<-block
+			return nil, nil
+		})
+		in.WriteString(frame(t, `{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+		start := time.Now()
+		if err := s.Serve(t.Context(), in, &out); err != nil {
+			t.Fatalf("Serve: %v", err)
+		}
+		if got := time.Since(start); got != time.Second {
+			t.Errorf("Serve returned after %s, want 1s", got)
 		}
 	})
 }

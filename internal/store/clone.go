@@ -1,10 +1,13 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 )
 
 // ClonePath copies the bbolt database file at src to dst without ever
@@ -21,6 +24,33 @@ import (
 // can never contend for, or otherwise disturb, whatever exclusive lock a
 // live writer holds on it.
 func ClonePath(src, dst string) error {
+	return replaceByCopy(src, dst, cloneOrCopy)
+}
+
+// cloneSeq tells apart the copies one process has in progress.
+var cloneSeq atomic.Uint64
+
+// replaceByCopy makes copyTo write a copy of src beside dst and renames it to
+// dst, so that a process that ends mid-copy leaves no dst that reads as a
+// database.
+func replaceByCopy(src, dst string, copyTo func(src, tmp string) error) error {
+	tmp := fmt.Sprintf("%s.tmp-%d-%d", dst, os.Getpid(), cloneSeq.Add(1))
+	err := copyTo(src, tmp)
+	if err == nil {
+		if err = os.Rename(tmp, dst); err != nil {
+			err = fmt.Errorf("store: clone %s to %s: %w", src, dst, err)
+		}
+	}
+	if err != nil {
+		if rmErr := os.Remove(tmp); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("store: remove partial clone: %w", rmErr))
+		}
+	}
+	return err
+}
+
+// cloneOrCopy writes src's bytes to dst, which must not exist.
+func cloneOrCopy(src, dst string) error {
 	if err := platformClone(src, dst); err == nil {
 		return nil
 	}
