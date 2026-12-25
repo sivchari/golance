@@ -41,7 +41,7 @@ func TestSession_NestedModule_RunsAnalyzers(t *testing.T) {
 	})
 
 	params := fmt.Sprintf(`{"textDocument":{"uri":%q},"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}},`+
-		`"context":{"only":["quickfix"],"diagnostics":[{"source":"golance","message":%s,`+
+		`"context":{"only":["quickfix"],"diagnostics":[{"source":"compiler","message":%s,`+
 		`"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}}}]}}`, uri.File(x), jsonString(t, finding))
 	var actions []protocol.CodeAction
 	raw := c.call(protocol.MethodTextDocumentCodeAction, params)
@@ -66,4 +66,49 @@ func TestDocumentPath_CodeActionData(t *testing.T) {
 	if got := documentPath(params); got != want {
 		t.Errorf("documentPath(%s) = %q, want %q", params, got, want)
 	}
+}
+
+// What the client says at initialize, and its settings then and later, hold
+// in a module opened alongside another.
+func TestSession_NestedModule_FollowsClientSettings(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := writeModule(t, map[string]string{
+		"go.mod":      "module example.com/root\n\ngo 1.26\n",
+		"r/r.go":      "package r\n",
+		"test/go.mod": "module example.com/root/test\n\ngo 1.26\n",
+		"test/x/x.go": "package x\n\n// T drops the first element.\nfunc T(s []int) []int { return s[1:len(s)] }\n",
+		"test/y/y.go": "package y\n\n// Take returns n.\nfunc Take(n int) int { return n }\n\nfunc use() {\n\tTak\n}\n",
+	})
+	prebuildIndex(t, root)
+	prebuildIndex(t, filepath.Join(root, "test"))
+	c := newSessionClient(t)
+	c.call(protocol.MethodInitialize, fmt.Sprintf(`{"capabilities":{"textDocument":{"completion":{"completionItem":{"snippetSupport":true}}}},`+
+		`"initializationOptions":{"usePlaceholders":true,"hoverKind":"NoDocumentation"},"workspaceFolders":%s}`, folderList(t, []string{root})))
+	c.notify(protocol.MethodInitialized, `{}`)
+
+	x, y := filepath.Join(root, "test", "x", "x.go"), filepath.Join(root, "test", "y", "y.go")
+	c.open(x)
+	c.open(y)
+	c.awaitDiagnostic(x, "unneeded:")
+	c.awaitDiagnostic(y, "undefined: Tak")
+
+	completion := c.call(protocol.MethodTextDocumentCompletion,
+		fmt.Sprintf(`{"textDocument":{"uri":%q},"position":{"line":6,"character":4}}`, uri.File(y)))
+	if want := "Take(${1:n int})"; !strings.Contains(string(completion), want) {
+		t.Errorf("completion = %s, want the placeholders %q", completion, want)
+	}
+
+	hover := func() string {
+		return string(c.call(protocol.MethodTextDocumentHover,
+			fmt.Sprintf(`{"textDocument":{"uri":%q},"position":{"line":3,"character":5}}`, uri.File(y))))
+	}
+	const doc = "Take returns n."
+	if got := hover(); !strings.Contains(got, "func Take") || strings.Contains(got, doc) {
+		t.Errorf("hover = %s, want the declaration without %q", got, doc)
+	}
+
+	c.notify(protocol.MethodWorkspaceDidChangeConfiguration,
+		`{"settings":{"gopls":{"hoverKind":"FullDocumentation","staticcheck":false,"analyses":{"simplifyslice":false}}}}`)
+	awaitLoaded(t, "the documentation in the hover", func() bool { return strings.Contains(hover(), doc) })
+	c.awaitClean(x)
 }

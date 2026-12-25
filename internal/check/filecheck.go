@@ -3,6 +3,7 @@ package check
 import (
 	"context"
 	"fmt"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -89,6 +90,8 @@ func (e *Engine) runFileCheck(key unitKey, pi pkgInfo, src unitSource, keep []st
 	defer func() {
 		if r := recover(); r != nil {
 			fl.cp, fl.err = nil, fmt.Errorf("check: panic during check of %s in %s: %v", strings.Join(keep, ", "), key.dir, r)
+			// Nothing may be waiting to report it to.
+			e.opts.Logf("%v\n%s", fl.err, debug.Stack())
 		}
 		fl.cancel()
 		close(fl.done)
@@ -109,7 +112,7 @@ func (e *Engine) checkFiles(ctx context.Context, key unitKey, pi pkgInfo, src un
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	pkg, info, typeErrs := e.checkUnit(key, fset, stripped, pi.pkgPath, cancelable(ctx, imp))
+	pkg, info, typeErrs := e.checkUnit(key, fset, stripped, pi.pkgPath, cancelable(ctx, imp), typecheck.WithGoVersion(src.goVersion))
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -121,9 +124,6 @@ func (e *Engine) checkFiles(ctx context.Context, key unitKey, pi pkgInfo, src un
 				delete(info.Scopes, f)
 			}
 		}
-	}
-	if e.opts.GoVersion != nil {
-		typecheck.RecordGoVersion(pkg, e.opts.GoVersion(key.dir))
 	}
 	cp := &CheckedPackage{
 		pkgPath:     pi.pkgPath,

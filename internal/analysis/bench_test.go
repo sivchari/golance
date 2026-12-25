@@ -28,11 +28,11 @@ func (f *fixture) checkListed(pkgPath string) *Package {
 		}
 		files = append(files, file)
 	}
-	pkg, info, errs := typecheck.CheckPackage(fset, files, pkgPath, f.Importer(fset))
+	pkg, info, errs := typecheck.CheckPackage(fset, files, pkgPath, f.Importer(fset),
+		typecheck.WithGoVersion(typecheck.LangVersion(new(ModuleVersions).GoVersion(listed.Dir))))
 	if len(errs) > 0 {
 		f.t.Fatalf("type errors: %v", errs)
 	}
-	typecheck.RecordGoVersion(pkg, new(ModuleVersions).GoVersion(listed.Dir))
 	return &Package{
 		Path: pkgPath, Dir: listed.Dir, Fset: fset, Files: files,
 		Types: pkg, Info: info, ReadFile: os.ReadFile,

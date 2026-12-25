@@ -281,9 +281,9 @@ func (c *actionContext) reevaluableCall(call *ast.CallExpr) bool {
 		return false
 	}
 	switch id.Name {
-	case "min", "max", "real", "imag", "complex":
+	case builtinMin, builtinMax, builtinReal, builtinImag, builtinComplex:
 		return true
-	case "len", "cap":
+	case builtinLen, builtinCap:
 		// A map's or channel's length changes under the same value.
 		switch c.info.TypeOf(call.Args[0]).Underlying().(type) {
 		case *types.Slice, *types.Array, *types.Basic:

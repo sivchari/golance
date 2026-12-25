@@ -26,24 +26,27 @@ type sourceFile struct {
 	sum  [sha256.Size]byte
 }
 
-// unitSource is the content of every file of a unit, and the hash that
-// identifies it.
+// unitSource is what a check of a unit reads: the content of every file, the
+// Go version it is checked with, and the hash that identifies the two.
 type unitSource struct {
-	files []sourceFile
-	hash  string
+	files     []sourceFile
+	goVersion string
+	hash      string
 }
 
 // readUnit reads pi's files in dir (see resolveFiles) and hashes their
 // content together with their paths, so both edits and additions/removals
-// change the hash.
+// change the hash, as does the module declaring another Go version.
 func (e *Engine) readUnit(pi pkgInfo, dir string) (unitSource, error) {
 	r := e.newUnitReader()
 	paths, err := e.resolveFiles(pi, dir, r)
 	if err != nil {
 		return unitSource{}, err
 	}
-	src := unitSource{files: make([]sourceFile, 0, len(paths))}
+	src := unitSource{files: make([]sourceFile, 0, len(paths)), goVersion: e.goVersion(dir)}
 	h := sha256.New()
+	h.Write([]byte(src.goVersion))
+	h.Write([]byte{0})
 	for _, path := range paths {
 		data, err := r.read(path)
 		if err != nil {

@@ -13,7 +13,6 @@ import (
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
-	"golang.org/x/tools/go/types/objectpath"
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
@@ -21,6 +20,7 @@ import (
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/rpc"
+	"github.com/sivchari/golance/internal/typecheck"
 	"github.com/sivchari/golance/internal/xref"
 )
 
@@ -639,7 +639,7 @@ func (s *Server) unimportedCompletionDoc(ctx context.Context, ws *workspace, own
 		if obj == nil || !obj.Exported() {
 			continue
 		}
-		objPath, err := objectpath.For(depcheck.OriginObject(obj))
+		objPath, err := typecheck.ObjectPath(depcheck.OriginObject(obj))
 		if err != nil {
 			continue
 		}

@@ -390,7 +390,6 @@ func findingsByFile(diags []analysis.Diagnostic) map[string][]analysis.Diagnosti
 
 // packageOf describes cp to the analysis driver.
 func (a *analyzerScheduler) packageOf(cp *check.CheckedPackage) *analysis.Package {
-	diags := check.Diagnostics(cp, a.s.overlay)
 	return &analysis.Package{
 		Path:       cp.PkgPath(),
 		Dir:        cp.Dir(),
@@ -398,8 +397,8 @@ func (a *analyzerScheduler) packageOf(cp *check.CheckedPackage) *analysis.Packag
 		Files:      cp.Files(),
 		Types:      cp.Package(),
 		Info:       cp.Info(),
-		TypeErrors: typeErrorsOf(cp, diags),
-		Broken:     len(diags) > 0,
+		TypeErrors: cp.TypeErrors(),
+		Broken:     len(check.Diagnostics(cp, a.s.overlay)) > 0,
 		ReadFile: func(file string) ([]byte, error) {
 			if text, ok := cp.FileText(file); ok {
 				return text, nil
@@ -407,34 +406,6 @@ func (a *analyzerScheduler) packageOf(cp *check.CheckedPackage) *analysis.Packag
 			return a.s.overlay.ReadFile(file)
 		},
 	}
-}
-
-// typeErrorsOf turns cp's published errors back into the positions analyzers
-// work with.
-func typeErrorsOf(cp *check.CheckedPackage, diags []check.Diag) []types.Error {
-	files := make(map[string]*token.File, len(cp.Files()))
-	for _, f := range cp.Files() {
-		if tf := cp.FileSet().File(f.Pos()); tf != nil {
-			files[tf.Name()] = tf
-		}
-	}
-	var out []types.Error
-	for _, d := range diags {
-		tf := files[d.File]
-		text, ok := cp.FileText(d.File)
-		if tf == nil || !ok {
-			continue
-		}
-		offset, ok := byteOffsetForPosition(text, protocol.Position{Line: d.StartLine, Character: d.StartCol})
-		if !ok || offset > tf.Size() {
-			continue
-		}
-		out = append(out, types.Error{
-			Fset: cp.FileSet(), Pos: tf.Pos(offset), Msg: d.Message,
-			Soft: d.Severity == check.SeverityWarning,
-		})
-	}
-	return out
 }
 
 // record stores job's findings, partial while it still runs, and publishes the
@@ -505,15 +476,20 @@ func sameFinding(typed *protocol.Diagnostic, finding *analysis.Diagnostic) bool 
 }
 
 // mergeFindings appends findings to a file's type errors. A finding that
-// repeats a type error adds nothing but its fix, which code actions serve.
+// repeats a type error adds nothing but its fix, which code actions serve, and,
+// if it is about the same range, its tags, as in gopls.
 func mergeFindings(typed []protocol.Diagnostic, findings []analysis.Diagnostic) []protocol.Diagnostic {
 	out := slices.Clone(typed)
 	for i := range findings {
 		f := &findings[i]
-		if slices.ContainsFunc(typed, func(d protocol.Diagnostic) bool { return sameFinding(&d, f) }) {
+		at := slices.IndexFunc(typed, func(d protocol.Diagnostic) bool { return sameFinding(&d, f) })
+		if at < 0 {
+			out = append(out, protocolFinding(f))
 			continue
 		}
-		out = append(out, protocolFinding(f))
+		if len(f.Tags) > 0 && out[at].Range == protocolRange(f.Start, f.End) {
+			out[at].Tags = protocolFinding(f).Tags
+		}
 	}
 	return out
 }
@@ -664,7 +640,7 @@ func (a *analyzerScheduler) actions(path string, text []byte, diags []protocol.D
 		for j := range found {
 			f := &found[j]
 			source, _ := d.Source.Get()
-			if !sameFinding(d, f) || (source != f.Analyzer && source != diagnosticSource) {
+			if !sameFinding(d, f) || (source != f.Analyzer && source != check.SourceCompiler) {
 				continue
 			}
 			for _, fix := range f.Fixes {

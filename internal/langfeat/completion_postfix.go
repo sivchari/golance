@@ -201,11 +201,11 @@ func (p *postfix) errorResults() {
 	} else {
 		results = []types.Type{p.t}
 	}
-	errType := types.Universe.Lookup("error").Type()
+	errType := types.Universe.Lookup(errorName).Type()
 	if len(results) == 0 || !types.Identical(results[len(results)-1], errType) {
 		return
 	}
-	body, _, ok := p.c.errorHandling("err")
+	body, _, ok := p.c.errorHandling(errVarName)
 	if !ok {
 		body = "${1:}"
 	}
@@ -213,14 +213,14 @@ func (p *postfix) errorResults() {
 	for i := range len(results) - 1 {
 		names[i] = shortName(results[i])
 	}
-	names[len(results)-1] = "err"
+	names[len(results)-1] = errVarName
 	lhs := strings.Join(names, ", ")
 	p.add("iferr", "check the error", "if "+lhs+" := "+p.x+"; err != nil {\n\t"+body+"\n}")
 	p.add("variferr", "assign and check the error", lhs+" := "+p.x+"\nif err != nil {\n\t"+body+"\n}")
 }
 
 func (p *postfix) length() {
-	p.add("len", "len(s)", "len("+p.x+")")
+	p.add(builtinLen, "len(s)", "len("+p.x+")")
 }
 
 // iterate adds the loops over an indexable receiver.

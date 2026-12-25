@@ -471,7 +471,12 @@ func reindexDBClosedUnderfoot(err error) bool {
 // to drop a self-heal failure silently, uses it to report the failure to
 // the client instead of only to this log.
 func (s *Server) reindex(ctx context.Context, ws *workspace, idx *indexState, pkgPath string) error {
-	stats, err := index.Reindex(ctx, ws.snap, idx.db, idx.cas, pkgPath, diskReadFile, &index.Options{RelativePaths: RelativeIndexPaths(ws.root)})
+	// Without the dependency export cache every dependency is checked from
+	// source and held, syntax trees and all.
+	stats, err := index.Reindex(ctx, ws.snap, idx.db, idx.cas, pkgPath, diskReadFile, &index.Options{
+		RelativePaths: RelativeIndexPaths(ws.root),
+		DepCAS:        s.depExportCAS,
+	})
 	if err != nil {
 		if reindexDBClosedUnderfoot(err) {
 			return nil

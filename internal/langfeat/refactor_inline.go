@@ -702,7 +702,7 @@ func hasControl(info *types.Info, body ast.Node, returns bool) bool {
 		case *ast.FuncLit:
 			found = found || !returns
 		case *ast.Ident:
-			if n.Name == "recover" && info.Uses[n] == types.Universe.Lookup("recover") {
+			if n.Name == builtinRecover && info.Uses[n] == types.Universe.Lookup(builtinRecover) {
 				found = true
 			}
 		}

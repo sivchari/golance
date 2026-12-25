@@ -70,14 +70,10 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 			return nil, err
 		}
 	}
-	pkg, info, typeErrs := e.checkUnit(key, fset, astFiles, pkgPath, cancelable(ctx, imp))
+	pkg, info, typeErrs := e.checkUnit(key, fset, astFiles, pkgPath, cancelable(ctx, imp), typecheck.WithGoVersion(src.goVersion))
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-
-	if e.opts.GoVersion != nil {
-		typecheck.RecordGoVersion(pkg, e.opts.GoVersion(key.dir))
 	}
 
 	cp := &CheckedPackage{

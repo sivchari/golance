@@ -17,7 +17,9 @@ import (
 	"context"
 	"fmt"
 	"go/types"
+	"log"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -113,12 +115,15 @@ type Options struct {
 	// that it is checked again instead of being served from the cache.
 	PartialExpired func() bool
 	// GoVersion, if set, returns the Go version of the module enclosing
-	// dir, which checked packages then report to analyzers.
+	// dir, such as "go1.26", which packages there are type-checked with.
 	GoVersion func(dir string) string
 	// EarlyBytes is how much source a unit must hold beside its edited files
 	// for their diagnostics to be published ahead of the whole unit's (see
 	// Result.Subset). Defaults to 96 KiB.
 	EarlyBytes int
+	// Logf receives what a background recheck has no caller to tell: that a
+	// check panicked, and where. Defaults to log.Printf.
+	Logf func(format string, args ...any)
 }
 
 // pkgInfo is what Engine remembers about a unit once it has resolved the
@@ -300,6 +305,10 @@ type Engine struct {
 	// completion, see Checks.
 	unitChecks, fileChecks atomic.Int64
 
+	// goVersions holds the Go version each unit was last checked with, kept
+	// when its cache entry is dropped (see OutdatedGoVersions).
+	goVersions map[unitKey]string
+
 	// parsed holds each unit's latest parse, keyed by path, for reuse by the
 	// next one (see parseUnit). A map stored here is never mutated. nextBase
 	// and baseEpoch are the token base allocator (see reserveBases).
@@ -354,6 +363,9 @@ func New(snap SnapshotSource, reader overlay.FileReader, imp Importer, opts Opti
 	if opts.EarlyBytes <= 0 {
 		opts.EarlyBytes = defaultEarlyBytes
 	}
+	if opts.Logf == nil {
+		opts.Logf = log.Printf
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	idle := make(chan struct{})
 	close(idle)
@@ -373,6 +385,7 @@ func New(snap SnapshotSource, reader overlay.FileReader, imp Importer, opts Opti
 		meta:        make(map[string]fileMeta),
 		listings:    make(map[string]dirListing),
 		parsed:      make(map[unitKey]map[string]*parsedFile),
+		goVersions:  make(map[unitKey]string),
 		nextBase:    1,
 		idle:        idle,
 		depSlots:    make(chan struct{}, max(1, runtime.NumCPU()/4)),
@@ -598,6 +611,8 @@ func (e *Engine) runFlight(key unitKey, fl *flight) {
 	defer func() {
 		if r := recover(); r != nil {
 			fl.cp, fl.err = nil, fmt.Errorf("check: panic during recheck of %s: %v", key.dir, r)
+			// A background recheck has no caller to report it to.
+			e.opts.Logf("%v\n%s", fl.err, debug.Stack())
 		}
 		e.mu.Lock()
 		if cur, ok := e.flights[key]; ok && cur == fl {
@@ -716,6 +731,9 @@ func (e *Engine) commitCache(key unitKey, gen uint64, cp *CheckedPackage) (st *d
 	}
 	st.doneGen = gen
 	e.cache[key] = &cacheEntry{pkg: cp, lastUsed: time.Now()}
+	if cp.pkg != nil {
+		e.goVersions[key] = cp.pkg.GoVersion()
+	}
 	// The unit answers for what a file check of it did.
 	if fl := e.fileFlights[key]; fl != nil && fl.hash == cp.contentHash && fl.waiters == 0 {
 		e.dropFileCheckLocked(key, fl)

@@ -329,7 +329,7 @@ func TestAnalysis_TypeErrorFixMergesIntoTypeError(t *testing.T) {
 	s, log, root := newAnalysisServer(t, map[string]string{"a.go": src})
 	file := filepath.Join(root, "a.go")
 	didOpenFile(t, s, file, src)
-	got := log.await(t, file, "with the type error", hasSources("golance"))
+	got := log.await(t, file, "with the type error", hasSources("compiler"))
 
 	var actions []protocol.CodeAction
 	deadline := time.After(publishWait)

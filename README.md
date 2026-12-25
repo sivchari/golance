@@ -58,14 +58,21 @@ vim.lsp.config("golance", {
 vim.lsp.enable("golance")
 ```
 
-| Setting              | Effect                                                                                                                        |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `buildFlags`         | Passed to the go command for loading, indexing, and the test and generate lenses.                                             |
-| `env`                | Added to the environment of the same go commands.                                                                             |
-| `directoryFilters`   | `+dir` / `-dir` entries (default `-**/node_modules`); imported packages are kept.                                             |
-| `templateExtensions` | Extensions of workspace files that are Go templates, such as `["tmpl"]`.                                                      |
-| `hints`              | Inlay hint kinds. Every kind is on unless set to `false`.                                                                     |
-| `codelenses`         | `generate`, `regenerate_cgo`, `tidy`, `upgrade_dependency`, `vendor` and `run_govulncheck` (on by default), and `test` (off). |
+| Setting                          | Effect                                                                                                                        |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `buildFlags`                     | Passed to the go command for loading, indexing, and the test and generate lenses.                                             |
+| `env`                            | Added to the environment of the same go commands.                                                                             |
+| `directoryFilters`               | `+dir` / `-dir` entries (default `-**/node_modules`); imported packages are kept.                                             |
+| `templateExtensions`             | Extensions of workspace files that are Go templates, such as `["tmpl"]`.                                                      |
+| `hints`                          | Inlay hint kinds. Every kind is on unless set to `false`.                                                                     |
+| `codelenses`                     | `generate`, `regenerate_cgo`, `tidy`, `upgrade_dependency`, `vendor` and `run_govulncheck` (on by default), and `test` (off). |
+| `analyses`                       | Turns analyzers on or off by name.                                                                                            |
+| `staticcheck`                    | `true` runs every staticcheck check, `false` none; unset runs the default ones.                                               |
+| `hoverKind`                      | `FullDocumentation` (default), `NoDocumentation`, `SynopsisDocumentation` or `SingleLine`.                                    |
+| `linkTarget`                     | Where the link under a hover points (default `pkg.go.dev`); `""` leaves it out.                                               |
+| `linksInHover`                   | `false` leaves links out of hovers.                                                                                           |
+| `usePlaceholders`                | Completion fills in parameter names (off by default).                                                                         |
+| `experimentalPostfixCompletions` | Postfix snippets in completion (on by default).                                                                               |
 
 Settings are read from `initializationOptions` and, on top of those, from the
 client's configuration (`workspace/configuration` or
