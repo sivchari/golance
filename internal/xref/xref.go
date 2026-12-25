@@ -53,10 +53,13 @@ func (r *Resolver) Definition(ctx context.Context, file string, line, col int) (
 	}
 	_, _, loc, err := r.symbolByHash(ctx, target.PkgHash, target.IDHash)
 	if err != nil {
-		if errors.Is(err, errSymbolNotFound) {
-			return nil, fmt.Errorf("xref: definition of %s not found in its own package facts", target.Name)
+		if !errors.Is(err, errSymbolNotFound) {
+			return nil, err
 		}
-		return nil, err
+		if target.Name == "" {
+			return nil, ErrNotRecorded // nothing is known of it, not even its name
+		}
+		return nil, fmt.Errorf("xref: definition of %s not found in its own package facts", target.Name)
 	}
 	return []Location{loc}, nil
 }

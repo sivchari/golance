@@ -319,6 +319,11 @@ type resolvedSymbol struct {
 // instead of matching message text.
 var ErrNoSymbolAt = errors.New("xref: no symbol at this position")
 
+// ErrNotRecorded reports that the facts of the package declaring what is
+// referred to have nothing about it, as for a dependency that was not
+// indexed.
+var ErrNotRecorded = errors.New("xref: target not recorded in its package's facts")
+
 // resolveAt resolves the symbol at (file, line, col): a reference there
 // resolves to what it points to; a definition there resolves to itself.
 func (r *Resolver) resolveAt(ctx context.Context, file string, line, col uint32) (resolvedSymbol, error) {

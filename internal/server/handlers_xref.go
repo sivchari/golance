@@ -250,8 +250,13 @@ func (s *Server) handleDefinition(ctx context.Context, params json.RawMessage) (
 		// something to surface as a protocol error. Log it so a genuine
 		// facts-read failure is still visible, rather than silently
 		// indistinguishable from an ordinary miss.
-		s.logger.Printf("server: definition at %s:%d:%d: %v", path, line, col, err)
-		return s.definitionFallback(ctx, p.TextDocument.URI, p.Position), nil
+		locs := s.definitionFallback(ctx, p.TextDocument.URI, p.Position)
+		// An index that records nothing about the target is no failure when
+		// the fallback answers.
+		if !errors.Is(err, xref.ErrNotRecorded) || len(locs) == 0 {
+			s.logger.Printf("server: definition at %s:%d:%d: %v", path, line, col, err)
+		}
+		return locs, nil
 	}
 	if len(locs) == 0 {
 		// The facts index only ever covers root (workspace) packages (see
