@@ -15,11 +15,10 @@ func implements(iface *types.Interface, named *types.Named) bool {
 	}
 	set := types.NewMethodSet(types.NewPointer(named))
 	bound := make(map[*types.TypeParam]types.Type)
-	for i := range iface.NumMethods() {
-		want := iface.Method(i)
+	for want := range iface.Methods() {
 		var have *types.Func
-		for j := range set.Len() {
-			if fn, ok := set.At(j).Obj().(*types.Func); ok && sameID(fn, want) {
+		for method := range set.Methods() {
+			if fn, ok := method.Obj().(*types.Func); ok && sameID(fn, want) {
 				have = fn
 				break
 			}

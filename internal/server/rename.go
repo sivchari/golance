@@ -162,6 +162,8 @@ func (s *Server) renameError(path string, err error) error {
 	var refused *rename.RefusalError
 	var rpcErr *rpc.Error
 	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return err
 	case errors.As(err, &rpcErr):
 		return rpcErr
 	case errors.As(err, &refused):

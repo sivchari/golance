@@ -3,6 +3,7 @@ package rename
 import (
 	"go/ast"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/refactor/satisfy"
@@ -142,7 +143,7 @@ func (x *index) refs(u *unit, names []string, f func(ref)) {
 				}
 			}
 			id, ok := n.(*ast.Ident)
-			if !ok || len(names) > 0 && !contains(names, id.Name) {
+			if !ok || len(names) > 0 && !slices.Contains(names, id.Name) {
 				return true
 			}
 			r := ref{unit: u, file: name, ident: id, ord: ids.ords[tf.Offset(id.Pos())]}
@@ -161,15 +162,6 @@ func (x *index) refs(u *unit, names []string, f func(ref)) {
 			return true
 		})
 	}
-}
-
-func contains(names []string, name string) bool {
-	for _, n := range names {
-		if n == name {
-			return true
-		}
-	}
-	return false
 }
 
 // typeSwitchSymbol returns the identifier declaring s's symbolic variable,

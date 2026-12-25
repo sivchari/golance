@@ -30,10 +30,9 @@ func (x *index) constraints(names []string) (out []constraint, err error) {
 	}
 	for _, pairs := range all {
 		for _, c := range pairs {
-			set := types.NewMethodSet(c.LHS)
-			for i := range set.Len() {
-				required, ok := set.At(i).Obj().(*types.Func)
-				if !ok || !contains(names, required.Name()) {
+			for method := range types.NewMethodSet(c.LHS).Methods() {
+				required, ok := method.Obj().(*types.Func)
+				if !ok || !slices.Contains(names, required.Name()) {
 					continue
 				}
 				obj, _, _ := types.LookupFieldOrMethod(c.RHS, true, required.Pkg(), required.Name())
@@ -69,11 +68,10 @@ func (x *index) satisfied() ([][]satisfy.Constraint, error) {
 			continue
 		}
 		slots <- struct{}{}
-		wg.Add(1)
-		go func() {
-			defer func() { <-slots; wg.Done() }()
+		wg.Go(func() {
+			defer func() { <-slots }()
 			pairs[i], errs[i] = satisfiedBy(u)
-		}()
+		})
 	}
 	wg.Wait()
 	for _, err := range errs {
@@ -270,9 +268,8 @@ func (p *program) namedTypes(within map[string]bool) []*types.Named {
 // methodNamed returns the method called like want in named's pointer method
 // set, unless it is promoted from an interface.
 func methodNamed(named *types.Named, want *types.Func) (*types.Func, bool) {
-	set := types.NewMethodSet(types.NewPointer(named))
-	for i := range set.Len() {
-		fn, ok := set.At(i).Obj().(*types.Func)
+	for method := range types.NewMethodSet(types.NewPointer(named)).Methods() {
+		fn, ok := method.Obj().(*types.Func)
 		if !ok || !sameID(fn, want) {
 			continue
 		}

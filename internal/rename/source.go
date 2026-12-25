@@ -131,9 +131,8 @@ func scan(src *Source) *workspace {
 	slots := make(chan struct{}, 2*runtime.GOMAXPROCS(0))
 	for i, path := range paths {
 		slots <- struct{}{}
-		wg.Add(1)
-		go func() {
-			defer func() { <-slots; wg.Done() }()
+		wg.Go(func() {
+			defer func() { <-slots }()
 			meta := src.Snapshot.Packages[path]
 			p := &dirPackage{path: path, name: meta.Name, dir: meta.Dir, meta: meta}
 			p.files = readDir(src, seed, meta, open[meta.Dir])
@@ -141,7 +140,7 @@ func scan(src *Source) *workspace {
 				p.name = guessName(p.files)
 			}
 			read[i] = p
-		}()
+		})
 	}
 	wg.Wait()
 	for _, p := range read {

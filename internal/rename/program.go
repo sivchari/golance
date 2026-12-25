@@ -306,9 +306,7 @@ func (p *program) check(ctx context.Context) error {
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
 	for i, u := range order {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			defer close(u.done)
 			for _, d := range p.deps(u) {
 				// A dependency later in the order closes an import cycle.
@@ -321,7 +319,7 @@ func (p *program) check(ctx context.Context) error {
 			if ctx.Err() == nil {
 				p.checkUnit(u, position, i)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	return ctx.Err()

@@ -22,8 +22,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-
-	"github.com/sivchari/golance/internal/xref"
 )
 
 // ErrNoIdentifier is returned for a position naming nothing that can be
@@ -747,7 +745,7 @@ func (a *Analysis) find(keys map[objectKey]bool) *renamed {
 			}
 			out.declaredIn[r.key] = u.path
 			out.targets[r.key] = Position{File: r.file, Offset: offset(r.ident.Pos())}
-			for _, pos := range xref.DocMentions(a.prog.fset, asts[r.file], r.ident) {
+			for _, pos := range docMentions(a.prog.fset, asts[r.file], r.ident) {
 				out.add(r.file, offset(pos))
 			}
 		})

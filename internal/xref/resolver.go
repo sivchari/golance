@@ -36,13 +36,6 @@ type SymbolInfo struct {
 	Location  Location
 }
 
-// Edit is a single-line text replacement, in the same byte-column
-// coordinate system as Location.
-type Edit struct {
-	Line, Col, EndCol uint32
-	NewText           string
-}
-
 // Resolver answers cross-reference queries over db's per-root index, cas's
 // content-addressed blobs, and snap's import graph. A Resolver decodes
 // export data through one shared internal/typecheck.Cache and
@@ -404,8 +397,8 @@ func (r *Resolver) fieldDefinedAt(ctx context.Context, file string, line, col ui
 // this case (Kind's zero, KindFunc, is never index.KindMethod, so
 // References' corresponding-method lookup is safely skipped for a target
 // whose real kind is unknown here — see References' own doc). A caller
-// that specifically needs the target's own name or declaration (Definition,
-// Rename) still fails for such a target exactly as before, since it must
+// that specifically needs the target's own name or declaration (Definition)
+// still fails for such a target exactly as before, since it must
 // call symbolByHash again for (PkgHash, IDHash) to get that.
 func (r *Resolver) resolveRefTarget(ctx context.Context, ref store.Ref) (resolvedSymbol, error) {
 	name, kind, _, err := r.symbolByHash(ctx, ref.ToPkgHash(), ref.ToSymbolIDHash())
