@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"weak"
 
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
@@ -36,9 +37,33 @@ const (
 // type-checked, so that offering a package the workspace does not import
 // costs no more memory than the names.
 type stdLibrary struct {
-	mu       sync.Mutex
-	index    *stdIndex
-	packages map[string]*stdPackage // by import path
+	mu    sync.Mutex
+	index *stdIndex // the reading this session completes from
+}
+
+// stdIndexes holds the readings of the standard library that the sessions of
+// one Go environment share. A reading no session refers to any more is
+// garbage collected.
+type stdIndexes struct {
+	mu    sync.Mutex
+	byKey map[stdKey]weak.Pointer[stdIndex]
+}
+
+// of returns the reading for key, making it with create if no session holds
+// one. created reports that it did.
+func (x *stdIndexes) of(key *stdKey, create func() *stdIndex) (index *stdIndex, created bool) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if held := x.byKey[*key].Value(); held != nil {
+		return held, false
+	}
+	if x.byKey == nil {
+		x.byKey = map[stdKey]weak.Pointer[stdIndex]{}
+	}
+	maps.DeleteFunc(x.byKey, func(_ stdKey, p weak.Pointer[stdIndex]) bool { return p.Value() == nil })
+	index = create()
+	x.byKey[*key] = weak.Make(index)
+	return index, true
 }
 
 // stdKey is what a reading of the standard library depends on: the GOROOT,
@@ -64,6 +89,9 @@ type stdIndex struct {
 	paths  []string
 	byName map[string][]string
 	has    map[string]bool
+
+	mu       sync.Mutex
+	packages map[string]*stdPackage // by import path, as they are asked for
 }
 
 // stdPackage is what one package of the standard library exports.
@@ -110,30 +138,44 @@ func awaitStd(ctx context.Context, done <-chan struct{}, started bool, deadline 
 // stdIndexOf returns the index of ws's standard library, beginning to make
 // it if needed. ok is false if it is not ready by deadline.
 func (s *Server) stdIndexOf(ctx context.Context, ws *workspace, deadline time.Time) (*stdIndex, bool) {
+	index, started := s.stdReading(ws)
+	return index, awaitStd(ctx, index.done, started, deadline)
+}
+
+// stdReading returns the reading of ws's standard library that s completes
+// from, shared with every session of the same Go environment. started
+// reports that this call began it.
+func (s *Server) stdReading(ws *workspace) (index *stdIndex, started bool) {
 	key, buildContext, env := stdSettings(ws)
 
 	lib := &s.completions.std
 	lib.mu.Lock()
-	index := lib.index
-	started := index == nil || index.key != key
+	defer lib.mu.Unlock()
+	if lib.index != nil && lib.index.key == key {
+		return lib.index, false
+	}
+	// The primary outlives every other session, so that a reading others
+	// share does not end with the one that began it.
+	primary := s.primary()
+	index, started = primary.completions.shared.of(&key, func() *stdIndex {
+		return &stdIndex{key: key, build: buildContext, done: make(chan struct{}), packages: map[string]*stdPackage{}}
+	})
+	lib.index = index
 	if started {
-		index = &stdIndex{key: key, build: buildContext, done: make(chan struct{})}
-		lib.index, lib.packages = index, map[string]*stdPackage{}
-		s.spawn(func(ctx context.Context) {
+		primary.spawn(func(ctx context.Context) {
 			defer close(index.done)
 			src := filepath.Dir(key.runtimeDir)
 			if key.runtimeDir == "" {
 				var err error
 				if src, err = gorootSrc(ctx, key.root, env); err != nil {
-					s.logger.Printf("server: locating the standard library: %v", err)
+					primary.logger.Printf("server: locating the standard library: %v", err)
 					return
 				}
 			}
 			index.fill(src)
 		})
 	}
-	lib.mu.Unlock()
-	return index, awaitStd(ctx, index.done, started, deadline)
+	return index, started
 }
 
 // stdSettings returns what the standard library of ws is read by: the key
@@ -250,19 +292,18 @@ func unimportableDir(name string) bool {
 // beginning to read it if needed. ok is false if it is not read by
 // deadline.
 func (s *Server) stdPackageOf(ctx context.Context, index *stdIndex, importPath string, deadline time.Time) (*stdPackage, bool) {
-	lib := &s.completions.std
-	lib.mu.Lock()
-	pkg, known := lib.packages[importPath]
+	index.mu.Lock()
+	pkg, known := index.packages[importPath]
 	if !known {
 		pkg = &stdPackage{done: make(chan struct{})}
-		lib.packages[importPath] = pkg
+		index.packages[importPath] = pkg
 		dir := filepath.Join(index.src, filepath.FromSlash(importPath))
-		s.spawn(func(context.Context) {
+		s.primary().spawn(func(context.Context) {
 			defer close(pkg.done)
 			pkg.read(&index.build, dir)
 		})
 	}
-	lib.mu.Unlock()
+	index.mu.Unlock()
 	return pkg, awaitStd(ctx, pkg.done, !known, deadline)
 }
 
@@ -271,8 +312,14 @@ func (s *Server) stdPackageOf(ctx context.Context, index *stdIndex, importPath s
 func (s *Server) stdDoc(importPath, label string) string {
 	lib := &s.completions.std
 	lib.mu.Lock()
-	pkg, ok := lib.packages[importPath]
+	index := lib.index
 	lib.mu.Unlock()
+	if index == nil {
+		return ""
+	}
+	index.mu.Lock()
+	pkg, ok := index.packages[importPath]
+	index.mu.Unlock()
 	if !ok {
 		return ""
 	}
