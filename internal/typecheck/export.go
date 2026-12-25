@@ -50,6 +50,10 @@ func WriteExport(pkg *types.Package, fset *token.FileSet) ([]byte, error) {
 // exported declarations can possibly reference, without needing to walk
 // tpkg's declarations/types directly.
 func DuplicateImportPath(tpkg *types.Package) string {
+	// The imports of a package only referred to so far are set by the decode
+	// that completes it.
+	scopes.Lock()
+	defer scopes.Unlock()
 	seen := map[string]*types.Package{tpkg.Path(): tpkg}
 	queue := tpkg.Imports()
 	for len(queue) > 0 {
