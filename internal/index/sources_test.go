@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/store"
 )
 
@@ -48,6 +49,46 @@ func rewriteAfterRead(t *testing.T, suffix string, nth int, changed string) {
 	t.Cleanup(func() { diskRead = read })
 }
 
+// buildThenTouch builds snap, the module in dir, and then changes the
+// modification time of leaf.go and nothing else.
+func buildThenTouch(t *testing.T, dir string, snap *graph.Snapshot, db *store.DB, cas *store.CAS) {
+	t.Helper()
+	if _, err := Build(context.Background(), snap, db, cas, &Options{}); err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	then := time.Now().Add(-30 * time.Minute)
+	if err := os.Chtimes(filepath.Join(dir, "leaf", "leaf.go"), then, then); err != nil {
+		t.Fatalf("Chtimes: %v", err)
+	}
+}
+
+// checkLeafNotTakenForCurrent fails t unless leaf is found stale or its unit
+// records what is on disk.
+func checkLeafNotTakenForCurrent(t *testing.T, snap *graph.Snapshot, db *store.DB) {
+	t.Helper()
+	stale, _ := compareStale(t, snap, db)
+	if slices.Contains(stale, pkgLeaf) {
+		return
+	}
+
+	unit, err := db.GetUnit(context.Background(), store.Hash(pkgLeaf))
+	if err != nil {
+		t.Fatalf("GetUnit: %v", err)
+	}
+	leaf, ok := snap.Package(pkgLeaf)
+	if !ok {
+		t.Fatalf("no package %s", pkgLeaf)
+	}
+	fp := snap.WithToolchain(resolveBuildFlagsFingerprint(snap, ""))
+	onDisk, err := contentHash(leaf.GoFiles, fp, os.ReadFile, snap.Dir(), false)
+	if err != nil {
+		t.Fatalf("contentHash: %v", err)
+	}
+	if unit.ContentHash != onDisk {
+		t.Error("the unit is taken for current but records other content than is on disk")
+	}
+}
+
 // A file changed while it is being indexed must not end up recorded as current
 // under what was read of it before.
 func TestBuild_AFileChangedWhileIndexedIsNotTakenForCurrent(t *testing.T) {
@@ -57,43 +98,16 @@ func TestBuild_AFileChangedWhileIndexedIsNotTakenForCurrent(t *testing.T) {
 				dir := mutableTestModule(t)
 				snap := loadSnapshot(t, dir)
 				db, cas := openTestDB(t), openTestCAS(t)
-				ctx := context.Background()
 				touchGoFiles(t, dir)
 				if again {
-					if _, err := Build(ctx, snap, db, cas, &Options{}); err != nil {
-						t.Fatalf("Build: %v", err)
-					}
-					then := time.Now().Add(-30 * time.Minute)
-					if err := os.Chtimes(filepath.Join(dir, "leaf", "leaf.go"), then, then); err != nil {
-						t.Fatalf("Chtimes: %v", err)
-					}
+					buildThenTouch(t, dir, snap, db, cas)
 				}
 
 				changeAfterRead(t, filepath.Join("leaf", "leaf.go"), nth)
-				if _, err := Build(ctx, snap, db, cas, &Options{}); err != nil {
+				if _, err := Build(context.Background(), snap, db, cas, &Options{}); err != nil {
 					t.Fatalf("Build: %v", err)
 				}
-				stale, _ := compareStale(t, snap, db)
-				if slices.Contains(stale, pkgLeaf) {
-					return
-				}
-
-				unit, err := db.GetUnit(ctx, store.Hash(pkgLeaf))
-				if err != nil {
-					t.Fatalf("GetUnit: %v", err)
-				}
-				leaf, ok := snap.Package(pkgLeaf)
-				if !ok {
-					t.Fatalf("no package %s", pkgLeaf)
-				}
-				fp := snap.WithToolchain(resolveBuildFlagsFingerprint(snap, ""))
-				onDisk, err := contentHash(leaf.GoFiles, fp, os.ReadFile, snap.Dir(), false)
-				if err != nil {
-					t.Fatalf("contentHash: %v", err)
-				}
-				if unit.ContentHash != onDisk {
-					t.Error("the unit is taken for current but records other content than is on disk")
-				}
+				checkLeafNotTakenForCurrent(t, snap, db)
 			})
 		}
 	}
