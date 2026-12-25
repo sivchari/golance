@@ -5,8 +5,9 @@ A memory-bounded LSP server for Go, built for large monorepos.
 golance keeps its resident memory independent of workspace size. It indexes
 the whole workspace once, persists the analysis to disk (content-hash keyed,
 so editor restarts never re-index), and answers cross-reference queries by
-reading the on-disk index on demand. While you edit, only the package you
-are editing is type-checked, with dependencies resolved from export data.
+reading the on-disk index on demand. While you edit, the package you are
+editing is type-checked, with dependencies resolved from export data, and the
+workspace packages importing it follow at low priority.
 
 Inspired by [rust-glancer](https://rust-glancer.github.io/blog/hello-world/)'s
 frozen-analysis design, reusing Go's own `go/parser` + `go/types` for
@@ -81,6 +82,11 @@ client's configuration (`workspace/configuration` or
 index, so switching back does not rebuild it. Other gopls settings are ignored
 and listed in the log.
 
+With `GOLANCE_DEBUG` set in the environment, the log also says how each request
+about one file was answered: from a check of that file alone, from the check of
+its whole package and why, or, for a definition, from the last check of the
+package, with a running count of each.
+
 ## go.mod, go.work and templates
 
 These work as in gopls: diagnostics while typing, hover, formatting, document
@@ -92,7 +98,21 @@ and semantic tokens for Go templates.
   never use the network. Only a command you run yourself does.
 - The commands are named `golance.*`, not `gopls.*`.
 - `run_govulncheck` needs `govulncheck` on the `PATH`.
-- Diagnostics are reported for open files only.
+- Diagnostics of go.mod, go.work and templates are reported for open files
+  only.
+
+## Diagnostics of files that are not open
+
+Once the index is built, the errors of the workspace's Go files are shown
+whether or not they are open.
+
+- Where golance cannot vouch for a type error, it leaves the error of a closed
+  file out: in a package that imports "C", or that depends on an import that
+  does not resolve.
+- An unsaved edit that changes what a package declares has the importers with
+  no open file checked once you pause, 500 of them at most; the others follow
+  when you save.
+- Analyzers report on open files only.
 
 ## Development
 
@@ -124,11 +144,22 @@ go run ./internal/bench/goplsbench -compare bin/bench-gopls.json
   the first hover, that error's diagnostic and the first references arrive;
   `first_edit_clear` is how long the diagnostic then takes to go away.
   Requests that time out or fail are counted apart from the latencies.
+- After an edit, `edit_diagnostics` is the time until the edited file shows the
+  error, and `edit_package_diagnostics` until another file of the same package
+  shows the one the edit makes there, which takes a check of the whole package.
+  golance publishes the edited file ahead of its package, so quote both.
+- `completion_after_edit` completes a declaration the preceding edit added, and
+  `completion_after_keystroke` completes right after a keystroke inside a
+  function body. Neither waits for diagnostics.
 - The first request in each package is reported on its own row, and the
   method that goes first rotates.
 - `-check` compares p50, p95, timeouts, errors, memory and answers, not the
   maximum latency. `goplsbench -h` lists the tolerances. Answers that differ
   from gopls count against golance even where gopls is the one that is wrong.
+- `BENCH_FLAGS='-repeat 10'` additionally sends each kind of request by itself,
+  that many times over every position, once the server has settled, and reports
+  CPU time and heap allocation per request. `-only` limits the kinds, and
+  `-dump` writes their results to a directory, to compare two builds.
 
 ### Linting
 

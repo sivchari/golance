@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -109,6 +110,16 @@ func printTable(p *printer, report *Report) {
 		}
 		row(label, func(r *Run) string { return seriesCell(r.lookup(name)) })
 	}
+	for _, name := range repeatedGroups(report) {
+		row(repeatPrefix+name, func(r *Run) string { return seriesCell(r.lookup(repeatPrefix + name)) })
+		row("  cpu ms / alloc KB", func(r *Run) string {
+			c, ok := r.Costs[name]
+			if !ok {
+				return "-"
+			}
+			return formatMS(c.CPUMillis) + " / " + formatMS(c.AllocKB)
+		})
+	}
 	row("rss ready/end/peak MB", func(r *Run) string {
 		return fmt.Sprintf("%.0f/%.0f/%.0f", r.Memory.Ready, r.Memory.End, r.Memory.Peak)
 	})
@@ -126,6 +137,17 @@ func printTable(p *printer, report *Report) {
 			p.printf("note: %s %s was shut down with background work still running\n", r.Server, r.Mode)
 		}
 	}
+}
+
+// repeatedGroups returns the kinds of repeated requests any run measured.
+func repeatedGroups(report *Report) []string {
+	seen := map[string]bool{}
+	for i := range report.Runs {
+		for name := range report.Runs[i].Costs {
+			seen[name] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
 }
 
 func seriesCell(s *Series) string {

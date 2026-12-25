@@ -79,7 +79,7 @@ func newImportResolver(s *Server) *importResolver {
 // close abandons the running lookups.
 func (r *importResolver) close() { r.cancel() }
 
-// check implements check.Options.CheckImports. It starts the lookups the
+// check implements check.ImportHooks.Check. It starts the lookups the
 // unit's imports need and abandons those no importer wants any more.
 func (r *importResolver) check(dir, pkgPath string, paths []string) map[string]check.ImportProblem {
 	ws := r.s.workspace()
@@ -101,7 +101,7 @@ func (r *importResolver) check(dir, pkgPath string, paths []string) map[string]c
 		case known && len(node.GoFiles) > 0:
 			if p, ok := cycleProblem(ws.snap, pkgPath, path); ok {
 				problems[path] = p
-			} else if p, ok := ruleProblem(ws.snap, pkgPath, path, node); ok {
+			} else if p, ok := check.RuleProblem(ws.snap, pkgPath, path, node); ok {
 				problems[path] = p
 			}
 		case !lookupable(path):
@@ -124,6 +124,21 @@ func (r *importResolver) check(dir, pkgPath string, paths []string) map[string]c
 	}
 	r.startLocked(ws, dir, pkgPath, wanted)
 	return problems
+}
+
+// importHooks returns the server's say in how the imports of its engines'
+// checks resolve.
+func (s *Server) importHooks() *check.ImportHooks {
+	return &check.ImportHooks{Check: s.imports.check, Rules: s.importRules, Failed: s.imports.failed}
+}
+
+// importRules implements check.ImportHooks.Rules.
+func (s *Server) importRules(pkgPath string, paths []string) map[string]check.ImportProblem {
+	ws := s.workspace()
+	if ws == nil {
+		return nil
+	}
+	return check.RuleProblems(ws.snap, pkgPath, paths)
 }
 
 // isDependency reports whether pkgPath is a package of the standard library
@@ -343,7 +358,7 @@ func (r *importResolver) stale() {
 	}
 }
 
-// failed implements check.Options.ImportFailed: it logs, once, what the
+// failed implements check.ImportHooks.Failed: it logs, once, what the
 // diagnostic leaves out.
 func (r *importResolver) failed(path string, err error) {
 	if errors.Is(err, context.Canceled) || errors.Is(err, errColdGate) {

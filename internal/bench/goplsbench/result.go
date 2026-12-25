@@ -31,9 +31,17 @@ const (
 	mSemantic        = "semantic_tokens"
 	mCodeAction      = "code_action"
 
-	sEditDiag   = "edit_diagnostics"
-	sEditClear  = "edit_clear"
+	// sEditDiag is the time until the edited file shows the error an edit
+	// makes, and sEditPackage until another file of its package does, which
+	// takes a check of the whole package.
+	sEditDiag    = "edit_diagnostics"
+	sEditPackage = "edit_package_diagnostics"
+	sEditClear   = "edit_clear"
+	// sComplTyped is completion of a declaration the preceding edit added, and
+	// sComplKey completion after a keystroke inside a function body. Neither
+	// waits for diagnostics.
 	sComplTyped = "completion_after_edit"
+	sComplKey   = "completion_after_keystroke"
 
 	// firstPrefix marks the series of requests that were the first in their package.
 	firstPrefix = "first/"
@@ -119,9 +127,11 @@ type Run struct {
 	Memory  Memory             `json:"memory"`
 	// Unsettled reports that background work was still running when the
 	// server was shut down.
-	Unsettled bool     `json:"unsettled,omitempty"`
-	Answers   []Answer `json:"answers,omitempty"`
-	Seconds   float64  `json:"seconds"`
+	Unsettled bool `json:"unsettled,omitempty"`
+	// Costs are what the repeated requests of each group cost.
+	Costs   map[string]Cost `json:"costs,omitempty"`
+	Answers []Answer        `json:"answers,omitempty"`
+	Seconds float64         `json:"seconds"`
 }
 
 func (r *Run) series(name string) *Series {

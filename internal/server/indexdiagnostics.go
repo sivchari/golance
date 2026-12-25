@@ -192,7 +192,9 @@ func (s *Server) publishIndexDiagnostics() {
 		}
 		return
 	}
-	s.publishFromIndexLocked(closedFileDiagnostics(ws.snap, withUnsaved(reports, d.unsaved), s.overlay.ReadFile), d.pendingFilesLocked(ws.snap))
+	want := closedFileDiagnostics(ws.snap, withUnsaved(reports, d.unsaved), s.overlay.ReadFile)
+	s.addClauseFindings(ws, want)
+	s.publishFromIndexLocked(want, d.pendingFilesLocked(ws.snap))
 }
 
 // publishFromIndexLocked sends what differs between want and what was last
@@ -272,7 +274,8 @@ func closedFileDiagnostics(snap *graph.Snapshot, reports []index.Report, read fu
 		current := currentFiles{pkg: pkg, seen: make(map[string]bool)}
 		for _, diag := range r.Diagnostics {
 			vouched := trusted && (testsTrusted || !strings.HasSuffix(diag.File, "_test.go"))
-			if diag.Source != check.SourceSyntax && !vouched && !doubt.noProvider(&diag) {
+			// An import rule holds whatever did not resolve.
+			if diag.Source != check.SourceSyntax && !diag.Rule && !vouched && !doubt.noProvider(&diag) {
 				continue
 			}
 			if current.has(diag.File) {

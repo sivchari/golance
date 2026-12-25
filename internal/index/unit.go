@@ -1,7 +1,6 @@
 package index
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -157,7 +156,7 @@ func processUnit(ctx context.Context, fset *token.FileSet, imp *typecheck.Import
 		return nil, false, false, err
 	}
 	settings := checkSettings{subject: subjectLoader(fset, snap, pkg, reader), arch: snap.BuildContext().GOARCH}
-	outcome, err = checkAndStoreOutcome(fset, imp, cas, exp, keys, pkgHash, path, pkg, testFiles, effectiveFiles, settings, combined, ownHash, opts, src, root, trustStat)
+	outcome, err = checkAndStoreOutcome(fset, imp, snap, cas, exp, keys, pkgHash, path, pkg, testFiles, effectiveFiles, settings, combined, ownHash, opts, src, root, trustStat)
 	if err != nil {
 		return nil, false, false, err
 	}
@@ -207,6 +206,9 @@ func unitKeys(snap *graph.Snapshot, keys *keyTable, pkg *graph.Package, ownHash 
 		return 0, 0, err
 	}
 	deps = append(deps, keys.versionEntry(pkg))
+	if rules, ok := ruleEntry(snap, pkg); ok {
+		deps = append(deps, rules)
+	}
 	local := keys.local.entries(snap, pkg, opts.BuildFlagsFingerprint, root, opts.RelativePaths)
 	if len(local) == 0 {
 		return computeUnitKey(ownHash, deps), 0, nil
@@ -288,7 +290,7 @@ func casHitOutcome(pkgHash uint64, path string, combined, ownHash uint64, blob [
 // checkAndStoreOutcome type-checks pkg (plus testFiles, pkg's in-package
 // _test.go files — see checkOnePackage's doc), writes the result to cas
 // under combined, and folds it into the outcome processUnit returns.
-func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, cas *store.CAS, exp *casExportSource, keys *keyTable, pkgHash uint64, path string, pkg *graph.Package, testFiles, ownFiles []string, settings checkSettings, combined, ownHash uint64, opts *Options, src *sources, root string, trustStat bool) (*unitOutcome, error) {
+func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, snap *graph.Snapshot, cas *store.CAS, exp *casExportSource, keys *keyTable, pkgHash uint64, path string, pkg *graph.Package, testFiles, ownFiles []string, settings checkSettings, combined, ownHash uint64, opts *Options, src *sources, root string, trustStat bool) (*unitOutcome, error) {
 	reader := src.read
 	// A directory holding only in-package test files is checked, exported
 	// included, as those files: nothing but its own external test package can
@@ -312,6 +314,9 @@ func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, cas *sto
 			files = f
 		}
 	}
+	if problems := check.RuleProblems(snap, pkg.ImportPath, check.ImportPaths(result.files)); len(problems) > 0 {
+		result.report = result.told(problems)
+	}
 	report, err := encodeReport(&result.report)
 	if err != nil {
 		return nil, err
@@ -328,12 +333,11 @@ func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, cas *sto
 
 // directDepExports returns pkg's direct workspace (root) dependencies'
 // current contributions to its own [computeUnitKey] (see
-// [unitKeyRecord.apiHash]), resolved
-// through keys — walking both pkg.Imports and pkg.TestImports (an
-// in-package test file's own extra imports, disjoint from Imports by
-// construction — see graph.Package.TestImports's doc), so a package whose
-// only edge to a dependency is through its own _test.go file still gets a
-// combined key that changes when that dependency's export data does; this
+// [unitKeyRecord.apiHash]), resolved through keys — walking both pkg.Imports
+// and pkg.TestImports (an in-package test file's own extra imports, disjoint
+// from Imports by construction — see graph.Package.TestImports's doc), so a
+// package whose only edge to a dependency is through its own _test.go file
+// still gets a combined key that changes when that contribution does; this
 // is what actually makes [graph.Snapshot.ClosureUnits] walking it worth
 // doing (see Reindex's closure walk) rather than every visit resolving to
 // an unchanged no-op. Dependency-ordered processing (Build's scheduler, or
@@ -423,6 +427,11 @@ type checkResult struct {
 	FirstError string
 	// report is what either pass found wrong.
 	report Report
+	// files are those report is of.
+	files []*ast.File
+	// told type-checks the same files again, told of problems, the import rules'
+	// among their imports, and returns what report is then.
+	told func(problems map[string]check.ImportProblem) Report
 }
 
 // checkOnePackage parses goFiles (via readFile), type-checks them as
@@ -481,14 +490,7 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 	}
 
 	options := []typecheck.Option{typecheck.WithGoVersion(goVersion), typecheck.WithArch(set.arch)}
-	var tpkg *types.Package
-	var info *types.Info
-	var errs []types.Error
-	if set.subject != nil {
-		tpkg, info, errs = typecheck.CheckExternalTest(fset, files, pkgPath, imp, set.subject, options...)
-	} else {
-		tpkg, info, errs = typecheck.CheckPackage(fset, files, pkgPath, imp, options...)
-	}
+	tpkg, info, errs := checkFiles(fset, files, pkgPath, imp, set.subject, options...)
 	if tpkg == nil {
 		return checkResult{}, fmt.Errorf("index: type-check %s produced no package", pkgPath)
 	}
@@ -525,7 +527,10 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 		incomplete = true
 		firstError = roundTripErr.Error()
 	}
+	// The check whose errors are reported is the one of factsFiles, and of
+	// reportedSubject if that holds one.
 	reported, unresolved := errs, check.UnresolvedImport(errs)
+	reportedSubject := set.subject
 	if len(testFiles) > 0 {
 		testASTs, testFileList, testParseErrs := parseSources(fset, testFiles, readFile, texts)
 		parseErrs = append(parseErrs, testParseErrs...)
@@ -537,6 +542,7 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 		}
 		factsTpkg, factsInfo = ftpkg, finfo
 		// The pass with the test files sees all the package declares.
+		reportedSubject = nil
 		reported, unresolved = testErrs, unresolved || check.UnresolvedImport(testErrs)
 		if firstError == "" && len(testErrs) > 0 {
 			firstError = testErrs[0].Error()
@@ -552,9 +558,29 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 		return checkResult{}, fmt.Errorf("index: build facts blob for %s: %w", pkgPath, err)
 	}
 
-	report := newReport(pkgPath, &check.Source{Fset: fset, Files: factsFiles, Pkg: factsTpkg, Info: factsInfo, ParseErrs: parseErrs, TypeErrs: reported, Texts: texts}, root, relative)
+	src := check.Source{Fset: fset, Files: factsFiles, Pkg: factsTpkg, Info: factsInfo, ParseErrs: parseErrs, TypeErrs: reported, Texts: texts}
+	report := newReport(pkgPath, &src, root, relative)
 	report.Unresolved = unresolved
-	return checkResult{Facts: factsBlob, Export: exportBlob, Index: idx, Incomplete: incomplete, FirstError: firstError, report: report}, nil
+	told := func(problems map[string]check.ImportProblem) Report {
+		ruled := src
+		ruled.Problems = problems
+		_, _, ruled.TypeErrs = checkFiles(fset, factsFiles, pkgPath, check.Guard(imp, problems), reportedSubject, options...)
+		r := newReport(pkgPath, &ruled, root, relative)
+		// Whether the dependencies can be trusted is for the check that
+		// resolves them all to say.
+		r.Unresolved = unresolved
+		return r
+	}
+	return checkResult{Facts: factsBlob, Export: exportBlob, Index: idx, Incomplete: incomplete, FirstError: firstError, report: report, files: factsFiles, told: told}, nil
+}
+
+// checkFiles type-checks files as pkgPath, as the external test package of
+// subject if that is not nil.
+func checkFiles(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom, subject func() (typecheck.Subject, bool), options ...typecheck.Option) (*types.Package, *types.Info, []types.Error) {
+	if subject != nil {
+		return typecheck.CheckExternalTest(fset, files, pkgPath, imp, subject, options...)
+	}
+	return typecheck.CheckPackage(fset, files, pkgPath, imp, options...)
 }
 
 // writeUnitExport is writeAndValidateExport, replaced by tests, which so must
@@ -641,16 +667,13 @@ func parseSources(fset *token.FileSet, goFiles []string, readFile func(string) (
 		if err != nil {
 			continue
 		}
-		f, err := parser.ParseFile(fset, gf, src, parseMode)
+		// The errors are those of the file as it is; what it declares is
+		// read as gopls reads it.
+		f, err := check.ParseRepaired(fset, gf, src, parseMode)
 		texts[gf] = src
 		var list scanner.ErrorList
 		if errors.As(err, &list) {
 			errs = append(errs, list...)
-			// The errors are those of the file as it is; what it declares to
-			// its importers is read as gopls reads it.
-			if repaired := check.RepairSelectors(src); !bytes.Equal(repaired, src) {
-				f, _ = parser.ParseFile(fset, gf, repaired, parseMode)
-			}
 		}
 		if f == nil {
 			continue

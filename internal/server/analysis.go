@@ -98,6 +98,8 @@ type analyzerScheduler struct {
 	// driver is built for driverDeps' dependency set.
 	driver     *analysis.Driver
 	driverDeps *depcheck.Provider
+
+	fixed fixAllMemo
 }
 
 func newAnalyzerScheduler(s *Server) *analyzerScheduler {

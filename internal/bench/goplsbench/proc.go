@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -50,6 +51,22 @@ func parseProcTable(out []byte) []procRow {
 // The process group covers children that were re-parented after their parent
 // exited.
 func processTree(rows []procRow, root int) (rssKB int64, children int) {
+	in := treeMembers(rows, root)
+	for _, r := range rows {
+		if !in[r.pid] {
+			continue
+		}
+		rssKB += r.rssKB
+		if r.pid != root {
+			children++
+		}
+	}
+	return rssKB, children
+}
+
+// treeMembers returns root, its descendants and the members of its process
+// group.
+func treeMembers(rows []procRow, root int) map[int]bool {
 	in := map[int]bool{root: true}
 	for _, r := range rows {
 		if r.pgid == root {
@@ -65,16 +82,53 @@ func processTree(rows []procRow, root int) (rssKB int64, children int) {
 			}
 		}
 	}
-	for _, r := range rows {
-		if !in[r.pid] {
+	return in
+}
+
+// treeCPU returns the processor seconds used by root, its descendants and the
+// members of its process group.
+func treeCPU(ctx context.Context, root int) (float64, error) {
+	out, err := exec.CommandContext(ctx, "ps", "-A", "-o", "pid=,ppid=,pgid=,time=").Output()
+	if err != nil {
+		return 0, fmt.Errorf("goplsbench: list processes: %w", err)
+	}
+	var (
+		rows  []procRow
+		spent = map[int]float64{}
+	)
+	for line := range strings.Lines(string(out)) {
+		f := strings.Fields(line)
+		if len(f) != 4 {
 			continue
 		}
-		rssKB += r.rssKB
-		if r.pid != root {
-			children++
+		pid, err1 := strconv.Atoi(f[0])
+		ppid, err2 := strconv.Atoi(f[1])
+		pgid, err3 := strconv.Atoi(f[2])
+		seconds, err4 := parseCPUTime(f[3])
+		if err := errors.Join(err1, err2, err3, err4); err != nil {
+			continue
 		}
+		rows = append(rows, procRow{pid: pid, ppid: ppid, pgid: pgid})
+		spent[pid] = seconds
 	}
-	return rssKB, children
+	total := 0.0
+	for pid := range treeMembers(rows, root) {
+		total += spent[pid]
+	}
+	return total, nil
+}
+
+// parseCPUTime parses the time column of ps, [hours:]minutes:seconds.
+func parseCPUTime(s string) (float64, error) {
+	total := 0.0
+	for part := range strings.SplitSeq(s, ":") {
+		v, err := strconv.ParseFloat(part, 64)
+		if err != nil {
+			return 0, fmt.Errorf("goplsbench: parse CPU time %q: %w", s, err)
+		}
+		total = total*60 + v
+	}
+	return total, nil
 }
 
 // sampleTree reads the process table and measures the tree under root.

@@ -147,3 +147,68 @@ func TestE2E_GoplsParity_ImportErrors(t *testing.T) {
 		})
 	}
 }
+
+// awaitFiles returns what was last published for each path of counts once
+// each has as many diagnostics as counts gives it. The files are published in
+// any order, so none is read past.
+func (c *lspClient) awaitFiles(t *testing.T, who string, counts map[string]int) map[string][]string {
+	t.Helper()
+	last := make(map[string][]string, len(counts))
+	done := func() bool {
+		for path, count := range counts {
+			if lines, ok := last[string(uri.File(path))]; !ok || len(lines) != count {
+				return false
+			}
+		}
+		return true
+	}
+	deadline := time.After(e2eIndexBudget)
+	for !done() {
+		select {
+		case n := <-c.diagnostics:
+			last[n.uri] = diagnosticLines(n.diags)
+		case <-deadline:
+			t.Fatalf("%s published %q last, want the counts %v", who, last, counts)
+		}
+	}
+	return last
+}
+
+// TestE2E_GoplsParity_ClosedImportRules compares what golance and gopls say of
+// the import rules in files nothing is open in.
+func TestE2E_GoplsParity_ClosedImportRules(t *testing.T) {
+	skipUnlessE2E(t)
+
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"go.mod":                   "module example.com/m\n\ngo 1.26\n",
+		"lib/internal/secret/s.go": "package secret\n\nconst Name = \"s\"\n",
+		"own/a.go":                 "package own\n\nimport \"example.com/m/lib/internal/secret\"\n\nvar _ int = secret.Name\n",
+		"program/main.go":          "package main\n\nfunc main() {}\n",
+		"useprog/a.go":             "package useprog\n\nimport _ \"example.com/m/program\"\n",
+		"mixed/a.go":               "package alpha\n\nconst A = 1\n",
+		"mixed/b.go":               "package beta\n\nconst B = 1\n",
+	})
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := make(map[string]int)
+	for file, count := range map[string]int{"own/a.go": 2, "useprog/a.go": 1, "mixed/a.go": 1, "mixed/b.go": 2} {
+		counts[filepath.Join(root, filepath.FromSlash(file))] = count
+	}
+
+	gl := startClient(t, root)
+	gl.initialize(t, root)
+	gp := startGoplsClient(t, root)
+	gp.initialize(t, root)
+
+	want := gp.awaitFiles(t, "gopls", counts)
+	got := gl.awaitFiles(t, "golance", counts)
+	for path := range counts {
+		key := string(uri.File(path))
+		if !slices.Equal(got[key], want[key]) {
+			t.Errorf("%s closed: golance %q, gopls %q", path, got[key], want[key])
+		}
+	}
+}

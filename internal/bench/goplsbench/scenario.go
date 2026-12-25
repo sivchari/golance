@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -55,6 +56,9 @@ const (
 	keyURI          = "uri"
 	keyVersion      = "version"
 	keyName         = "name"
+	keyRange        = "range"
+	keyContext      = "context"
+	keyQuery        = "query"
 )
 
 var errRunBudget = errors.New("goplsbench: run exceeded its time budget")
@@ -78,6 +82,13 @@ type runConfig struct {
 	budget  time.Duration
 	settle  time.Duration
 
+	// rounds is how often the repeated requests of each group are sent; 0
+	// leaves them out. only limits the groups, and dump is the directory
+	// their results are written to.
+	rounds int
+	only   *regexp.Regexp
+	dump   string
+
 	log io.Writer
 }
 
@@ -87,6 +98,8 @@ type session struct {
 	client  *client
 	sampler *rssSampler
 	run     *Run
+	pid     int
+	logPath string
 	// open holds the on-disk text of every open document.
 	open    map[string]string
 	version int
@@ -124,6 +137,9 @@ func runServer(ctx context.Context, cfg *runConfig, spec *serverSpec, mode strin
 	cmd := exec.Command(spec.path, spec.args...)
 	cmd.Dir = cfg.root
 	cmd.Env = serverEnv(os.Environ(), home, &cfg.env)
+	if cfg.rounds > 0 {
+		cmd.Env = append(cmd.Env, "GODEBUG=gctrace=1")
+	}
 	cmd.Stderr = stderr
 	cmd.WaitDelay = exitTimeout
 	ownProcessGroup(cmd)
@@ -145,6 +161,8 @@ func runServer(ctx context.Context, cfg *runConfig, spec *serverSpec, mode strin
 		client:  newClient(stdout, stdin, cfg.settings),
 		sampler: startSampler(cmd.Process.Pid),
 		run:     &run,
+		pid:     cmd.Process.Pid,
+		logPath: stderr.Name(),
 		open:    map[string]string{},
 		version: 1,
 	}
@@ -193,7 +211,9 @@ func (s *session) scenario(ctx context.Context, started time.Time) error {
 		{"file requests", s.fileRequests},
 		{"edits", s.edits},
 		{"completion after edit", s.typedCompletion},
+		{"completion after keystroke", s.keystrokeCompletion},
 		{"settle", s.finish},
+		{"repeated requests", s.repeat},
 	} {
 		s.logf("%s %s +%.1fs: %s", s.run.Server, s.run.Mode, time.Since(started).Seconds(), step.name)
 		err := step.run(ctx)
@@ -407,7 +427,7 @@ func typed(name string) string {
 }
 
 func withDeclaration(position map[string]any) map[string]any {
-	params := map[string]any{"context": map[string]any{"includeDeclaration": true}}
+	params := map[string]any{keyContext: map[string]any{"includeDeclaration": true}}
 	maps.Copy(params, position)
 	return params
 }
@@ -442,7 +462,7 @@ func (s *session) record(pos int, method string, r reply) {
 
 func (s *session) workspaceSymbols(ctx context.Context) error {
 	for _, q := range s.cfg.plan.Symbols {
-		r := s.request(ctx, mWorkspaceSymbol, map[string]any{"query": q})
+		r := s.request(ctx, mWorkspaceSymbol, map[string]any{keyQuery: q})
 		s.run.series(mWorkspaceSymbol).add(r.outcome, r.elapsed)
 		s.run.Answers = append(s.run.Answers, Answer{Pos: -1, Method: mWorkspaceSymbol, Outcome: r.outcome, Count: listLen(r.result)})
 	}
@@ -482,7 +502,7 @@ func (s *session) fileRequest(ctx context.Context, p *Position) error {
 		{mSemantic, map[string]any{keyTextDocument: s.document(path)}},
 		{mCodeAction, map[string]any{
 			keyTextDocument: s.document(path),
-			"range":         lspRange{Start: cursor, End: cursor},
+			keyRange:        lspRange{Start: cursor, End: cursor},
 			"context":       map[string]any{"diagnostics": []any{}},
 		}},
 	} {
@@ -511,20 +531,72 @@ func hasMessage(diags []diagnostic, substr string) bool {
 	return slices.ContainsFunc(diags, func(d diagnostic) bool { return strings.Contains(d.Message, substr) })
 }
 
+// peerFunc is the function of the edited file that the peer file refers to.
+const peerFunc = "gbPeer"
+
+// peerDecl declares peerFunc returning typ, which is wrong for the peer file
+// unless typ is string.
+func peerDecl(typ string) string {
+	zero := `""`
+	if typ != "string" {
+		zero = "0"
+	}
+	return fmt.Sprintf("\nfunc %s() %s { return %s }\n", peerFunc, typ, zero)
+}
+
 // edits measures how long a type error takes to be reported and to disappear.
+// With a peer file the edit also changes the type of a function the peer uses,
+// and the time until the peer shows it is that of the package's diagnostics.
 func (s *session) edits(ctx context.Context) error {
 	path := s.path(s.cfg.plan.EditFile)
 	text := s.open[path]
+	base, bad := text, text
+	var peer string
+	hasPeerError := func(d []diagnostic) bool { return hasMessage(d, peerFunc) }
+	noPeerError := func(d []diagnostic) bool { return !hasPeerError(d) }
+	if s.cfg.plan.PeerFile != "" {
+		var err error
+		if peer, err = s.openDocument(ctx, s.cfg.plan.PeerFile); err != nil {
+			return err
+		}
+		base, bad = text+peerDecl("string"), text+peerDecl("int")
+		// The peer is wrong until the function is there, which tells when the
+		// server has taken in both changes.
+		since := time.Now()
+		if err := s.change(ctx, peer, s.open[peer]+"\nvar _ string = "+peerFunc+"()\n"); err != nil {
+			return err
+		}
+		s.client.waitDiagnostics(ctx, peer, since, since.Add(s.cfg.request), hasPeerError)
+		since = time.Now()
+		if err := s.change(ctx, path, base); err != nil {
+			return err
+		}
+		s.client.waitDiagnostics(ctx, peer, since, since.Add(s.cfg.request), noPeerError)
+	}
 	for i := 1; i <= editRounds; i++ {
 		marker := fmt.Sprintf("%s%dz", brokenMarker, i)
-		if err := s.timeDiagnostics(ctx, sEditDiag, path, broken(text, i), func(d []diagnostic) bool { return hasMessage(d, marker) }); err != nil {
+		since := time.Now()
+		if err := s.timeDiagnostics(ctx, sEditDiag, path, broken(bad, i), func(d []diagnostic) bool { return hasMessage(d, marker) }); err != nil {
 			return err
 		}
-		if err := s.timeDiagnostics(ctx, sEditClear, path, text, isClean); err != nil {
+		if peer != "" {
+			s.sampleDiagnostics(ctx, sEditPackage, peer, since, hasPeerError)
+		}
+		since = time.Now()
+		if err := s.timeDiagnostics(ctx, sEditClear, path, base, isClean); err != nil {
 			return err
+		}
+		if peer != "" {
+			s.client.waitDiagnostics(ctx, peer, since, since.Add(s.cfg.request), noPeerError)
 		}
 	}
-	return nil
+	if peer == "" {
+		return nil
+	}
+	if err := s.change(ctx, path, text); err != nil {
+		return err
+	}
+	return s.change(ctx, peer, s.open[peer])
 }
 
 func (s *session) timeDiagnostics(ctx context.Context, series, path, text string, match func([]diagnostic) bool) error {
@@ -532,13 +604,19 @@ func (s *session) timeDiagnostics(ctx context.Context, series, path, text string
 	if err := s.change(ctx, path, text); err != nil {
 		return err
 	}
+	s.sampleDiagnostics(ctx, series, path, since, match)
+	return nil
+}
+
+// sampleDiagnostics adds to series the time from since until path has
+// diagnostics that match.
+func (s *session) sampleDiagnostics(ctx context.Context, series, path string, since time.Time, match func([]diagnostic) bool) {
 	at, ok := s.client.waitDiagnostics(ctx, path, since, since.Add(s.cfg.request), match)
 	if ok {
 		s.run.series(series).add(outcomeOK, at.Sub(since))
 	} else {
 		s.run.series(series).add(outcomeTimeout, 0)
 	}
-	return nil
 }
 
 // typedCompletion asks for completion right after an edit that declares a
@@ -560,6 +638,56 @@ func (s *session) typedCompletion(ctx context.Context) error {
 		s.run.Answers = append(s.run.Answers, Answer{Pos: -1, Method: sComplTyped, Outcome: r.outcome, Present: fresh})
 	}
 	// Nothing is timed after this, so there is no diagnostic to wait for.
+	return s.change(ctx, path, text)
+}
+
+// keystrokeCompletion asks for completion right after a keystroke inside a
+// function body, without waiting for the diagnostics of it.
+func (s *session) keystrokeCompletion(ctx context.Context) error {
+	const (
+		local = "gbLocalValue"
+		typed = "gbLoc"
+		round = "gbRound"
+		use   = "\t_ = "
+	)
+	path := s.path(s.cfg.plan.EditFile)
+	text := s.open[path]
+	head := fmt.Sprintf("%s\nfunc gbKeystrokes() {\n\tvar %s int\n", text, local)
+	// The declaration of a local named for the round, which is never used,
+	// makes the diagnostics of each round tell themselves apart.
+	body := func(i int, expr string) string {
+		return fmt.Sprintf("%s\tvar %s%dz int\n%s%s\n}\n", head, round, i, use, expr)
+	}
+	await := func(i int, since time.Time) {
+		marker := fmt.Sprintf("%s%dz", round, i)
+		s.client.waitDiagnostics(ctx, path, since, since.Add(s.cfg.request), func(d []diagnostic) bool { return hasMessage(d, marker) })
+	}
+
+	since := time.Now()
+	if err := s.change(ctx, path, body(0, "0")); err != nil {
+		return err
+	}
+	await(0, since)
+	// The function is new: let the server finish with it, as it has long
+	// done with a function being typed in.
+	select {
+	case <-ctx.Done():
+		return nil
+	case <-time.After(quietPeriod):
+	}
+
+	line := strings.Count(head, "\n") + 1
+	for i := 1; i <= editRounds; i++ {
+		since := time.Now()
+		if err := s.change(ctx, path, body(i, typed)); err != nil {
+			return err
+		}
+		r := s.request(ctx, mCompletion, s.at(path, line, len(use)+len(typed)))
+		s.run.series(sComplKey).add(r.outcome, r.elapsed)
+		fresh := r.outcome == outcomeOK && completionRank(completionItems(r.result), typed, local) >= 0
+		s.run.Answers = append(s.run.Answers, Answer{Pos: -1, Method: sComplKey, Outcome: r.outcome, Present: fresh})
+		await(i, since)
+	}
 	return s.change(ctx, path, text)
 }
 

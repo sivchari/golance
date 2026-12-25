@@ -67,6 +67,8 @@ type Resolver struct {
 	exportCacheResets int64 // exportCache's own reset count; see exportCacheResetCount
 
 	units *unitCache
+	// methods serves ownMethodEntries, which units cannot: it keeps no Index.
+	methods methodCache
 
 	// deps and methodSets reach the packages the facts index does not cover;
 	// either may be nil (see WithDependencies and WithMethodSets).
@@ -247,12 +249,21 @@ func New(db *store.DB, cas *store.CAS, snap *graph.Snapshot, relative bool, opts
 // which is what r.units is keyed by (see its doc) — cheap relative to the
 // os.ReadFile plus decode a cache hit then goes on to skip.
 func (r *Resolver) unitBlob(ctx context.Context, pkgHash uint64) (store.UnitBlob, error) {
+	pin, pinned := ctx.Value(exportCachePinKey{}).(exportCachePin)
+	if pinned && ctx.Err() == nil {
+		if u, ok := r.pinnedBlob(pin, pkgHash); ok {
+			return u, nil
+		}
+	}
 	ptr, err := r.db.GetUnit(ctx, pkgHash)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return store.UnitBlob{}, fmt.Errorf("xref: no facts recorded for %s: %w", r.pkgPathForHash(pkgHash), store.ErrNotFound)
 		}
 		return store.UnitBlob{}, err
+	}
+	if pinned {
+		pin.blobKeys.Store(pkgHash, ptr.BlobKey)
 	}
 	if u, ok := r.units.get(ptr.BlobKey); ok {
 		return u, nil
@@ -263,6 +274,17 @@ func (r *Resolver) unitBlob(ctx context.Context, pkgHash uint64) (store.UnitBlob
 	}
 	r.units.put(ptr.BlobKey, &u)
 	return u, nil
+}
+
+// pinnedBlob returns the blob pin's query already resolved pkgHash to, if it
+// is still cached.
+func (r *Resolver) pinnedBlob(pin exportCachePin, pkgHash uint64) (store.UnitBlob, bool) {
+	loaded, _ := pin.blobKeys.Load(pkgHash)
+	key, ok := loaded.(uint64)
+	if !ok {
+		return store.UnitBlob{}, false
+	}
+	return r.units.get(key)
 }
 
 // decodeUnitBlob fetches and decodes blobKey's blob straight from r.cas,
@@ -486,6 +508,10 @@ const defaultExportCacheBytes = 256 << 20
 type exportCachePin struct {
 	fset  *token.FileSet
 	cache *typecheck.Cache
+	// blobKeys holds the facts blob of each package the query has read, by
+	// package hash: a query reads a package's facts once per candidate and
+	// method name, and looking its unit up allocates each time.
+	blobKeys *sync.Map
 }
 
 // exportCachePinKey is the context key pinExportCache/exportCacheFor use.
@@ -506,7 +532,7 @@ func (r *Resolver) pinExportCache(ctx context.Context) context.Context {
 		return ctx
 	}
 	fset, cache := r.exportCache()
-	return context.WithValue(ctx, exportCachePinKey{}, exportCachePin{fset: fset, cache: cache})
+	return context.WithValue(ctx, exportCachePinKey{}, exportCachePin{fset: fset, cache: cache, blobKeys: new(sync.Map)})
 }
 
 // exportCacheFor returns ctx's pinned (fset, cache) pair (see
@@ -631,17 +657,14 @@ func (r *Resolver) ownMethodEntries(ctx context.Context, pkgHash, typeIDHash uin
 		}
 		return nil, err
 	}
+	if entries, ok := r.methods.get(ptr.BlobKey, typeIDHash); ok {
+		return entries, nil
+	}
 	u, err := r.decodeUnitBlob(ctx, pkgHash, ptr.BlobKey)
 	if err != nil {
 		return nil, err
 	}
-	var out []store.MethodSymbolEntry
-	for _, m := range u.Index.Methods {
-		if m.Entry.TypeSymbolIDHash == typeIDHash {
-			out = append(out, m)
-		}
-	}
-	return out, nil
+	return r.methods.put(ptr.BlobKey, u.Index.Methods)[typeIDHash], nil
 }
 
 // SetLogger installs l as r's diagnostic logger for implementation-query

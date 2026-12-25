@@ -110,6 +110,7 @@ func (b *buildReports) publish() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	want := closedFileDiagnostics(ws.snap, reports, b.s.overlay.ReadFile)
+	b.s.addClauseFindings(ws, want)
 	held := make(map[string]bool)
 	for file := range d.published {
 		if _, ok := want[file]; !ok {
