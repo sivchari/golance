@@ -96,13 +96,13 @@ func (*T) M() {}
 
 // definitionAt returns what definition answers at the offset of text, the
 // content of path.
-func definitionAt(t *testing.T, s *Server, path string, text string, offset int) string {
+func definitionAt(t *testing.T, s *Server, path, text string, offset int) string {
 	t.Helper()
-	line, character := lineAndCharacter(text, offset)
+	at := positionIn(text, offset)
 	result, err := s.handleDefinition(context.Background(), mustMarshal(t, &protocol.DefinitionParams{
 		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
 			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(path)},
-			Position:     protocol.Position{Line: line, Character: character},
+			Position:     at,
 		},
 	}))
 	if err != nil {
@@ -115,10 +115,10 @@ func definitionAt(t *testing.T, s *Server, path string, text string, offset int)
 	return string(b)
 }
 
-// lineAndCharacter returns the LSP position of offset in text, which is ASCII.
-func lineAndCharacter(text string, offset int) (line, character uint32) {
-	before := text[:offset]
-	return uint32(strings.Count(before, "\n")), uint32(offset - strings.LastIndexByte(before, '\n') - 1)
+// positionIn returns the LSP position of offset in text, which is ASCII.
+func positionIn(text string, offset int) protocol.Position {
+	line, col := lineColForByteOffset([]byte(text), offset)
+	return protocol.Position{Line: line - 1, Character: col - 1}
 }
 
 // TestDefinition_EditedFile_ReadsTheContentHeld covers a definition asked for
@@ -151,8 +151,8 @@ func TestDefinition_TypesAnswerAsTheIndex(t *testing.T) {
 
 	differing, answered := 0, 0
 	for offset := range len(text) {
-		line, character := lineAndCharacter(text, offset)
-		fromTypes := s.definitionFallback(context.Background(), uri.File(path), protocol.Position{Line: line, Character: character})
+		at := positionIn(text, offset)
+		fromTypes := s.definitionFallback(context.Background(), uri.File(path), at)
 		if len(fromTypes) == 0 {
 			continue
 		}
@@ -165,7 +165,7 @@ func TestDefinition_TypesAnswerAsTheIndex(t *testing.T) {
 		if string(b) != want {
 			differing++
 			if differing <= 5 {
-				t.Errorf("at %d:%d (%q) from types:\n%s\nfrom the index:\n%s", line, character, text[offset:min(offset+12, len(text))], b, want)
+				t.Errorf("at %d:%d (%q) from types:\n%s\nfrom the index:\n%s", at.Line, at.Character, text[offset:min(offset+12, len(text))], b, want)
 			}
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -101,6 +102,22 @@ var (
 	byRanked = getter{"GetRanked", (*Engine).GetRanked}
 )
 
+// traceOf turns e's debug log on and returns what it has said.
+func traceOf(e *Engine) func() string {
+	var mu sync.Mutex
+	var lines []string
+	e.SetTrace(func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		lines = append(lines, fmt.Sprintf(format, args...))
+	})
+	return func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Join(lines, "\n")
+	}
+}
+
 // TestEngine_GetFile_AnswersWhileTheUnitCheckIsHeld asserts that a request
 // about an edited file is answered from a check of that file, without waiting
 // for the check of its unit.
@@ -108,6 +125,7 @@ func TestEngine_GetFile_AnswersWhileTheUnitCheckIsHeld(t *testing.T) {
 	for _, g := range []getter{byFile, byRanked} {
 		t.Run(g.name, func(t *testing.T) {
 			e, ov, out, root := newEarlyEngine(t, Options{EarlyBytes: 1})
+			said := traceOf(e)
 			release := holdUnitChecks(e)
 			defer release()
 			path := filepath.Join(root, earlyAName)
@@ -140,6 +158,16 @@ func TestEngine_GetFile_AnswersWhileTheUnitCheckIsHeld(t *testing.T) {
 			if cp.FileOnly() {
 				t.Error("FileOnly() = true after the unit's check completed")
 			}
+			kind := "file"
+			if g.name == byRanked.name {
+				kind = "ranked"
+			}
+			log := said()
+			for _, outcome := range []string{"file check", "whole check at hand"} {
+				if want := "check: " + kind + " request: " + outcome + " (1 so far): " + path; !strings.Contains(log, want) {
+					t.Errorf("debug log:\n%s\nwant %q", log, want)
+				}
+			}
 		})
 	}
 }
@@ -161,19 +189,23 @@ func TestEngine_GetFile_WaitsForTheUnitWhenAFileCheckCannotAnswer(t *testing.T) 
 		opts  Options
 		by    getter
 		texts map[string]string
+		// why is what the debug log says about the first request.
+		why string
 	}{
-		{name: "unit too small", by: byFile, texts: map[string]string{earlyAName: bodyEdit}},
+		{name: "unit too small", by: byFile, texts: map[string]string{earlyAName: bodyEdit}, why: "file request: whole check, unit too small"},
 		{
 			name:  "declaration changed",
 			opts:  Options{EarlyBytes: 1},
 			by:    byRanked,
 			texts: map[string]string{earlyAName: "package p\n\nfunc A() int { return 1 }\n\nfunc C() {}\n"},
+			why:   "ranked request: whole check, declarations changed",
 		},
 		{
 			name:  "signature changed",
 			opts:  Options{EarlyBytes: 1},
 			by:    byRanked,
 			texts: map[string]string{earlyAName: "package p\n\nfunc A() string { return \"\" }\n"},
+			why:   "ranked request: whole check, declarations changed",
 		},
 		{
 			name: "another file changed too",
@@ -183,11 +215,13 @@ func TestEngine_GetFile_WaitsForTheUnitWhenAFileCheckCannotAnswer(t *testing.T) 
 				earlyAName: bodyEdit,
 				earlyBName: "package p\n\nfunc B() int { return A() }\n",
 			},
+			why: "ranked request: whole check, other files changed",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			e, ov, _, root := newEarlyEngine(t, tt.opts)
+			said := traceOf(e)
 			release := holdUnitChecks(e)
 			defer release()
 			for name, text := range tt.texts {
@@ -200,6 +234,9 @@ func TestEngine_GetFile_WaitsForTheUnitWhenAFileCheckCannotAnswer(t *testing.T) 
 			path := filepath.Join(root, earlyAName)
 			if _, err := tt.by.get(e, ctx, path); !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("%s while the unit's check is held: err = %v, want the deadline", tt.by.name, err)
+			}
+			if log, want := said(), "check: "+tt.why+" (1 so far): "+path; !strings.Contains(log, want) {
+				t.Errorf("debug log:\n%s\nwant %q", log, want)
 			}
 
 			release()

@@ -34,10 +34,11 @@ import (
 const (
 	defaultMaxLRU = 6
 
-	// defaultMaxOpen is the Options.MaxOpen used when the field is left zero.
+	// defaultMaxOpen is the OpenLimits.Packages used when the field is left
+	// zero.
 	// It covers the files an editor session keeps open at once.
 	defaultMaxOpen = 32
-	// defaultMaxBytes is the Options.MaxBytes used when the field is left
+	// defaultMaxBytes is the OpenLimits.Bytes used when the field is left
 	// zero.
 	defaultMaxBytes = 6 << 20
 
@@ -88,20 +89,42 @@ type SnapshotSource interface {
 // instead of a separate path — see GetPackage's doc.
 type Importer func(ctx context.Context) types.ImporterFrom
 
+// OpenLimits bounds the packages an Engine caches beside Options.MaxLRU.
+type OpenLimits struct {
+	// Packages is the number of packages with an open document kept cached:
+	// an editor asks about any of its open files at any time, and checking a
+	// package again for that is slow. Defaults to 32.
+	Packages int
+	// Bytes bounds the source of the packages cached, open or not, which
+	// what a checked package holds grows with, at about 25 times its size.
+	// Those without an open document go first. Defaults to 6 MiB.
+	Bytes int
+}
+
+// openLimits returns limits with the defaults in place of what it leaves unset.
+func openLimits(limits *OpenLimits) OpenLimits {
+	var out OpenLimits
+	if limits != nil {
+		out = *limits
+	}
+	if out.Packages <= 0 {
+		out.Packages = defaultMaxOpen
+	}
+	if out.Bytes <= 0 {
+		out.Bytes = defaultMaxBytes
+	}
+	return out
+}
+
 // Options configures an Engine. The zero value is valid: MaxLRU falls back
 // to its default, and a nil OnResult simply disables result notifications.
 type Options struct {
 	// MaxLRU is the number of packages without an open document kept cached
 	// at once. The focused package is never evicted. Defaults to 6.
 	MaxLRU int
-	// MaxOpen is the number of packages with an open document kept cached
-	// beside them: an editor asks about any of its open files at any time,
-	// and checking a package again for that is slow. Defaults to 32.
-	MaxOpen int
-	// MaxBytes bounds the source of the packages cached, open or not, which
-	// what a checked package holds grows with, at about 25 times its size.
-	// Those without an open document go first. Defaults to 6 MiB.
-	MaxBytes int
+	// Open, if set, replaces the default bounds on what is cached for open
+	// documents.
+	Open *OpenLimits
 	// OnResult, if set, is called after every successful (non-canceled)
 	// recheck with a publishable summary of the result. Calls for the same
 	// directory are serialized and strictly ordered by the recheck's
@@ -293,6 +316,7 @@ type Engine struct {
 	reader      overlay.FileReader
 	newImporter Importer
 	opts        Options
+	open        OpenLimits
 
 	// ctx and cancel are the engine's own lifecycle context: every flight
 	// (see runFlight) runs on ctx, not on any individual Get caller's
@@ -322,6 +346,10 @@ type Engine struct {
 	flights map[unitKey]*flight
 	// fileFlights holds, per unit, the latest file check (see fileFlight).
 	fileFlights map[unitKey]*fileFlight
+	// trace is the debug log, or nil (see SetTrace). answers counts
+	// CountAnswer's calls by kind and outcome.
+	trace   func(format string, args ...any)
+	answers map[string]int
 	// unitChecks and fileChecks count the checks of each kind that ran to
 	// completion, see Checks.
 	unitChecks, fileChecks atomic.Int64
@@ -375,12 +403,6 @@ func New(snap SnapshotSource, reader overlay.FileReader, imp Importer, opts Opti
 	if opts.MaxLRU <= 0 {
 		opts.MaxLRU = defaultMaxLRU
 	}
-	if opts.MaxOpen <= 0 {
-		opts.MaxOpen = defaultMaxOpen
-	}
-	if opts.MaxBytes <= 0 {
-		opts.MaxBytes = defaultMaxBytes
-	}
 	if opts.EarlyBytes <= 0 {
 		opts.EarlyBytes = defaultEarlyBytes
 	}
@@ -395,6 +417,7 @@ func New(snap SnapshotSource, reader overlay.FileReader, imp Importer, opts Opti
 		reader:      reader,
 		newImporter: imp,
 		opts:        opts,
+		open:        openLimits(opts.Open),
 		ctx:         ctx,
 		cancel:      cancel,
 		dirs:        make(map[unitKey]pkgInfo),
@@ -904,8 +927,8 @@ func (e *Engine) Wait() {
 }
 
 // evictLocked drops the least recently used packages until those without an
-// open document are within MaxLRU, those with one within MaxOpen and all of
-// them within MaxBytes of source, those without one going first. It keeps
+// open document are within MaxLRU, those with one within open.Packages and all of
+// them within open.Bytes of source, those without one going first. It keeps
 // added, which was just cached, and the focused package. Callers must hold
 // e.mu.
 func (e *Engine) evictLocked(added unitKey) {
@@ -921,20 +944,20 @@ func (e *Engine) evictLocked(added unitKey) {
 		}
 	}
 	bytes = e.trimLocked(closed, e.opts.MaxLRU, bytes, added)
-	e.trimLocked(open, e.opts.MaxOpen, bytes, added)
+	e.trimLocked(open, e.open.Packages, bytes, added)
 }
 
 // trimLocked evicts the least recently used of keys while more than limit are
-// left or the cache, holding bytes of source, is over MaxBytes, sparing added
+// left or the cache, holding bytes of source, is over open.Bytes, sparing added
 // and the focused package. It returns the source the cache then holds.
 func (e *Engine) trimLocked(keys []unitKey, limit, bytes int, added unitKey) int {
 	excess := len(keys) - limit
-	if excess <= 0 && bytes <= e.opts.MaxBytes {
+	if excess <= 0 && bytes <= e.open.Bytes {
 		return bytes
 	}
 	slices.SortFunc(keys, func(a, b unitKey) int { return e.cache[a].lastUsed.Compare(e.cache[b].lastUsed) })
 	for _, key := range keys {
-		if excess <= 0 && bytes <= e.opts.MaxBytes {
+		if excess <= 0 && bytes <= e.open.Bytes {
 			break
 		}
 		if key == added || key.dir == e.focus {

@@ -150,6 +150,8 @@ type request struct {
 	key unitKey
 	pi  pkgInfo
 	src unitSource
+	// kind is what CountAnswer counts the request as.
+	kind string
 }
 
 // GetFile is Get for a caller that reads only what is known about filePath:
@@ -163,7 +165,7 @@ func (e *Engine) GetFile(ctx context.Context, filePath string) (*CheckedPackage,
 
 // getFile is GetFile, with usable, if set, deciding whether a file check can
 // stand in for the unit's and completing the one it is given.
-func (e *Engine) getFile(ctx context.Context, filePath string, usable func(request) (func(*CheckedPackage) (*CheckedPackage, bool), bool)) (*CheckedPackage, error) {
+func (e *Engine) getFile(ctx context.Context, filePath string, usable func(request) (finisher, string)) (*CheckedPackage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -187,26 +189,39 @@ func (e *Engine) getFile(ctx context.Context, filePath string, usable func(reque
 	}
 	req.src = src
 
-	finish := func(cp *CheckedPackage) (*CheckedPackage, bool) { return cp, true }
-	worthwhile := e.worthFileCheck(src, filePath)
-	if worthwhile && usable != nil {
-		finish, worthwhile = usable(req)
+	req.kind = "file"
+	finish := finisher(func(cp *CheckedPackage) (*CheckedPackage, string) { return cp, "" })
+	why := ""
+	if usable != nil {
+		req.kind = "ranked"
+	}
+	switch {
+	case !e.worthFileCheck(src, filePath):
+		why = wholeSmallUnit
+	case usable != nil:
+		finish, why = usable(req)
 	}
 
-	whole, cached := e.unitCheck(req.key, src.hash, worthwhile)
+	whole, cached := e.unitCheck(req.key, src.hash, why == "")
 	if cached != nil {
+		e.CountAnswer(req.kind, filePath, answeredAtHand)
 		return cached, nil
 	}
-	if !worthwhile {
+	if why != "" {
+		e.CountAnswer(req.kind, filePath, why)
 		return e.waitUnit(ctx, req.key, whole)
 	}
 	return e.firstCheck(ctx, &req, filePath, whole, finish)
 }
 
+// finisher completes a file check into what the request needs, or returns why
+// it cannot.
+type finisher func(*CheckedPackage) (*CheckedPackage, string)
+
 // firstCheck returns whichever answers first: a file check of filePath, which
 // finish completes or turns down, or whole, the flight checking req's unit, if
 // there is one yet.
-func (e *Engine) firstCheck(ctx context.Context, req *request, filePath string, whole *flight, finish func(*CheckedPackage) (*CheckedPackage, bool)) (*CheckedPackage, error) {
+func (e *Engine) firstCheck(ctx context.Context, req *request, filePath string, whole *flight, finish finisher) (*CheckedPackage, error) {
 	fl := e.joinFileCheck(req.key, req.pi, req.src, []string{filePath})
 	defer e.leaveFileCheck(req.key, fl)
 	var wholeDone <-chan struct{}
@@ -216,17 +231,23 @@ func (e *Engine) firstCheck(ctx context.Context, req *request, filePath string, 
 	select {
 	case <-ctx.Done():
 		e.leaveUnit(req.key, whole)
+		e.CountAnswer(req.kind, filePath, answeredCanceled)
 		return nil, ctx.Err()
 	case <-wholeDone:
+		e.CountAnswer(req.kind, filePath, wholeFinishedFirst)
 		return e.waitUnit(ctx, req.key, whole)
 	case <-fl.done:
 	}
+	why := wholeFileCheckFailed
 	if fl.err == nil && !fl.cp.partial {
-		if cp, ok := finish(fl.cp); ok {
+		var cp *CheckedPackage
+		if cp, why = finish(fl.cp); why == "" {
 			e.leaveUnit(req.key, whole)
+			e.CountAnswer(req.kind, filePath, answeredByFileCheck)
 			return cp, nil
 		}
 	}
+	e.CountAnswer(req.kind, filePath, why)
 	e.mu.Lock()
 	if whole == nil {
 		whole = e.requestFlightLocked(req.key, req.src.hash)

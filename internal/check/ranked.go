@@ -15,17 +15,24 @@ import (
 // but the inside of filePath's function bodies has changed since, which leaves
 // what every other body refers to as it was; otherwise GetRanked is Get.
 func (e *Engine) GetRanked(ctx context.Context, filePath string) (*CheckedPackage, error) {
-	return e.getFile(ctx, filePath, func(req request) (func(*CheckedPackage) (*CheckedPackage, bool), bool) {
+	return e.getFile(ctx, filePath, func(req request) (finisher, string) {
 		e.mu.Lock()
 		entry := e.cache[req.key]
 		depSeq := e.jobStateLocked(req.key).depSeq
 		e.mu.Unlock()
-		if entry == nil || entry.pkg.partial || entry.pkg.pending || entry.pkg.depSeq != depSeq || !unchangedBeside(entry.pkg, req.src, filePath) {
-			return nil, false
+		switch {
+		case entry == nil:
+			return nil, wholeNoEarlier
+		case entry.pkg.partial || entry.pkg.pending:
+			return nil, wholeEarlierLacking
+		case entry.pkg.depSeq != depSeq:
+			return nil, wholeDependency
+		case !unchangedBeside(entry.pkg, req.src, filePath):
+			return nil, wholeOtherFiles
 		}
-		return func(cp *CheckedPackage) (*CheckedPackage, bool) {
+		return func(cp *CheckedPackage) (*CheckedPackage, string) {
 			return e.rankedBy(cp, req.key, entry, filePath)
-		}, true
+		}, ""
 	})
 }
 
@@ -45,13 +52,16 @@ func unchangedBeside(prev *CheckedPackage, src unitSource, path string) bool {
 }
 
 // rankedBy returns the file check cp of path with the uses that other files'
-// bodies make, taken from entry, the last check of the whole unit. ok is false
+// bodies make, taken from entry, the last check of the whole unit. why is set
 // if they need not be the same any more: the declarations of path changed, or
 // an import is no longer the package entry resolved it to.
-func (e *Engine) rankedBy(cp *CheckedPackage, key unitKey, entry *cacheEntry, path string) (*CheckedPackage, bool) {
+func (e *Engine) rankedBy(cp *CheckedPackage, key unitKey, entry *cacheEntry, path string) (ranked *CheckedPackage, why string) {
 	prev := entry.pkg
-	if !sameDeclarations(prev, cp, path) || !sameImports(prev.pkg, cp.pkg) {
-		return nil, false
+	switch {
+	case !sameDeclarations(prev, cp, path):
+		return nil, wholeDeclarations
+	case !sameImports(prev.pkg, cp.pkg):
+		return nil, wholeObjectIdentity
 	}
 
 	e.mu.Lock()
@@ -66,9 +76,9 @@ func (e *Engine) rankedBy(cp *CheckedPackage, key unitKey, entry *cacheEntry, pa
 		e.mu.Unlock()
 	}
 
-	ranked := *cp
-	ranked.uses = uses
-	return &ranked, true
+	withUses := *cp
+	withUses.uses = uses
+	return &withUses, ""
 }
 
 // sameImports reports whether every package now imports is the very one prev

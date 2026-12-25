@@ -781,6 +781,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 			CheckImports:   s.imports.check,
 			ImportFailed:   s.imports.failed,
 		})
+		engine.SetTrace(s.debugLog())
 		// rootFallback is a SEPARATE, small Engine dedicated to resolving a
 		// root import decodeRoot could not answer (no index yet for it, an
 		// open/dirty file, or a stale blob) — deliberately never engine

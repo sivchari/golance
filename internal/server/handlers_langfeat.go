@@ -604,3 +604,11 @@ func formattingTextEdits(text, formatted []byte) ([]protocol.TextEdit, bool) {
 	}
 	return out, true
 }
+
+// countWholeRetry tells the debug log that the file check completion was
+// answered from did not do for path.
+func (s *Server) countWholeRetry(path string) {
+	if ws := s.workspace(); ws != nil {
+		ws.engine.CountAnswer("ranked", path, check.NeedsWholePackage)
+	}
+}
