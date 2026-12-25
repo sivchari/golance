@@ -35,7 +35,7 @@ func TestCheckOnePackage_ChecksCgoFiles(t *testing.T) {
 
 	fset := token.NewFileSet()
 	imp := typecheck.NewImporter(fset, nil, nil, typecheck.NewCache())
-	result, err := checkOnePackage(fset, imp, pkgPath, []string{"plain.go", "cgo.go"}, nil, readFile, "", false)
+	result, err := checkOnePackage(fset, imp, pkgPath, []string{"plain.go", "cgo.go"}, nil, readFile, "", false, "")
 	if err != nil {
 		t.Fatalf("checkOnePackage: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestCheckOnePackage_OnlyCgoFiles(t *testing.T) {
 
 	fset := token.NewFileSet()
 	imp := typecheck.NewImporter(fset, nil, nil, typecheck.NewCache())
-	result, err := checkOnePackage(fset, imp, pkgPath, []string{"only.go"}, nil, readFile, "", false)
+	result, err := checkOnePackage(fset, imp, pkgPath, []string{"only.go"}, nil, readFile, "", false, "")
 	if err != nil {
 		t.Fatalf("checkOnePackage: %v", err)
 	}

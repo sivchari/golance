@@ -30,7 +30,7 @@ func (e *Engine) subject(dir string, fset *token.FileSet) (typecheck.Subject, bo
 	e.mu.Unlock()
 	if !ok {
 		var err error
-		if pi, err = e.resolvePackage(key); err != nil {
+		if pi, err = e.lookupPackage(key); err != nil {
 			return typecheck.Subject{}, false
 		}
 	}

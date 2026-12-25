@@ -657,7 +657,7 @@ func kahnPass(scope map[string]bool, edgesOf func(path string) []string) (order 
 
 // Before reports whether a is guaranteed to finish processing strictly
 // before b in the dependency-ordered walk both Build's scheduler
-// (schedulableDepsOf) and Reindex's closure walk (orderedReverseClosure)
+// (schedulableDepsOf) and Reindex's closure walk (Affected)
 // derive from Order — the single shared definition of "safely
 // processed-before" every caller that needs to know whether it may rely on
 // b's result while processing a should use, instead of each deriving its
@@ -738,6 +738,10 @@ func (s *Snapshot) Dir() string { return s.dir }
 // (build flags plus GOFLAGS/GOOS/GOARCH/CGO_ENABLED) Load actually resolved
 // s's packages under (see buildFlagsFingerprint).
 func (s *Snapshot) BuildFlagsFingerprint() string { return s.buildFlagsFP }
+
+// Importers returns the packages directly importing pkgPath, from their
+// production or in-package test files, sorted. The caller must not modify it.
+func (s *Snapshot) Importers(pkgPath string) []string { return s.revDeps[pkgPath] }
 
 // WithToolchain qualifies fp with the toolchain s was loaded with.
 func (s *Snapshot) WithToolchain(fp string) string { return fp + s.toolchain.fingerprintSuffix() }

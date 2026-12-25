@@ -587,7 +587,7 @@ func isExternalTestOfRoot(snap *graph.Snapshot, pkg *graph.Package) bool {
 // in the same reload, e.g. a package's only importer deleted alongside
 // it) — either alone can miss an importer the other still knows about.
 // Mirrors index.Reindex's own reverse-closure invalidation
-// (internal/index/reindex.go's orderedReverseClosure), driven here off a
+// (internal/index/reindex.go's Affected), driven here off a
 // GoFiles diff across two snapshots rather than off one caller-supplied
 // changed package.
 //
@@ -1056,6 +1056,7 @@ func (s *Server) revalidateGraph(opts graph.Options, patterns []string) {
 	if !ok {
 		return
 	}
+	s.recheckGoVersionChanges()
 	if switched {
 		s.buildIndex(s.context(), opts.Dir)
 		s.refreshOnWorkspaceReady()

@@ -1,15 +1,19 @@
 package index
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"go/types"
 	"log"
 	"runtime/debug"
 
+	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/store"
 	"github.com/sivchari/golance/internal/typecheck"
@@ -18,7 +22,7 @@ import (
 // parseMode is the parser mode used for every package file: full comments
 // (needed for Doc extraction) without the legacy ast.Object resolution
 // pass, which type-checking makes redundant.
-const parseMode = parser.ParseComments | parser.SkipObjectResolution
+const parseMode = parser.ParseComments | parser.AllErrors | parser.SkipObjectResolution
 
 // unitOutcome is what [processUnit] computed for one package, for the
 // caller (Build's worker, or Reindex's per-hop step) to persist.
@@ -154,6 +158,7 @@ func unitKeys(snap *graph.Snapshot, keys *keyTable, pkg *graph.Package, ownHash 
 	if err != nil {
 		return 0, 0, err
 	}
+	deps = append(deps, keys.versionEntry(pkg))
 	local := keys.local.entries(snap, pkg, opts.BuildFlagsFingerprint, root, opts.RelativePaths)
 	if len(local) == 0 {
 		return computeUnitKey(ownHash, deps), 0, nil
@@ -225,7 +230,11 @@ func casHitOutcome(pkgHash uint64, path string, combined, ownHash uint64, blob [
 	eh := hashExport(u.Export)
 	keys.set(path, unitKeyRecord{blobKey: combined, exportHash: eh})
 	pointer := store.UnitPointer{BlobKey: combined, ContentHash: ownHash, ExportHash: eh, ToolchainFingerprint: opts.ToolchainFingerprint, Files: u.Files}
-	return &unitOutcome{pkgHash: pkgHash, entry: &store.UnitEntry{PkgHash: pkgHash, Pointer: pointer, Index: u.Index}}, nil
+	report, err := renameReport(u.Report, path)
+	if err != nil {
+		return nil, err
+	}
+	return &unitOutcome{pkgHash: pkgHash, entry: &store.UnitEntry{PkgHash: pkgHash, Pointer: pointer, Index: u.Index, Report: report}}, nil
 }
 
 // checkAndStoreOutcome type-checks pkg (plus testFiles, pkg's in-package
@@ -235,11 +244,11 @@ func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, cas *sto
 	// A directory holding only in-package test files is checked, exported
 	// included, as those files: nothing but its own external test package can
 	// import it, and that one sees exactly them.
-	goFiles, extraFiles := pkg.GoFiles, testFiles
+	goFiles, extraFiles := includedGoFiles(pkg, reader), testFiles
 	if len(goFiles) == 0 {
 		goFiles, extraFiles = testFiles, nil
 	}
-	result, err := checkOnePackage(fset, imp, path, goFiles, extraFiles, reader, root, opts.RelativePaths, subject)
+	result, err := checkOnePackage(fset, imp, path, goFiles, extraFiles, reader, root, opts.RelativePaths, keys.goVersion(pkg), subject)
 	if err != nil {
 		return nil, err
 	}
@@ -254,14 +263,18 @@ func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, cas *sto
 			files = f
 		}
 	}
-	if err := cas.Put(combined, store.EncodeUnitBlob(&store.UnitBlob{Facts: result.Facts, Export: result.Export, Files: files, Index: result.Index})); err != nil {
+	report, err := encodeReport(&result.report)
+	if err != nil {
+		return nil, err
+	}
+	if err := cas.Put(combined, store.EncodeUnitBlob(&store.UnitBlob{Facts: result.Facts, Export: result.Export, Files: files, Index: result.Index, Report: report})); err != nil {
 		return nil, err
 	}
 	exp.Put(path, result.Export)
 	eh := hashExport(result.Export)
 	keys.set(path, unitKeyRecord{blobKey: combined, exportHash: eh})
 	pointer := store.UnitPointer{BlobKey: combined, ContentHash: ownHash, ExportHash: eh, ToolchainFingerprint: opts.ToolchainFingerprint, Files: files}
-	return &unitOutcome{pkgHash: pkgHash, entry: &store.UnitEntry{PkgHash: pkgHash, Pointer: pointer, Index: result.Index}, incomplete: result.Incomplete, firstError: result.FirstError}, nil
+	return &unitOutcome{pkgHash: pkgHash, entry: &store.UnitEntry{PkgHash: pkgHash, Pointer: pointer, Index: result.Index, Report: report}, incomplete: result.Incomplete, firstError: result.FirstError}, nil
 }
 
 // directDepExports returns pkg's direct workspace (root) dependencies'
@@ -358,6 +371,8 @@ type checkResult struct {
 	// Incomplete is true — a diagnostic sample for the per-package log line,
 	// since the full error list is too noisy to persist.
 	FirstError string
+	// report is what either pass found wrong.
+	report Report
 }
 
 // checkOnePackage parses goFiles (via readFile), type-checks them as
@@ -404,19 +419,21 @@ type checkResult struct {
 // referenced" from "this one specific reference was lost to error
 // recovery." Incomplete is the closest signal available short of a full
 // store-schema change to record which positions those were.
-func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath string, goFiles, testFiles []string, readFile func(string) ([]byte, error), root string, relative bool, subject ...func() (typecheck.Subject, bool)) (checkResult, error) {
-	files, fileList := parseGoFiles(fset, goFiles, readFile)
+func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath string, goFiles, testFiles []string, readFile func(string) ([]byte, error), root string, relative bool, goVersion string, subject ...func() (typecheck.Subject, bool)) (checkResult, error) {
+	texts := make(map[string][]byte, len(goFiles)+len(testFiles))
+	files, fileList, parseErrs := parseSources(fset, goFiles, readFile, texts)
 	if len(files) == 0 {
 		return checkResult{}, fmt.Errorf("index: no parseable files for %s", pkgPath)
 	}
 
+	version := typecheck.WithGoVersion(goVersion)
 	var tpkg *types.Package
 	var info *types.Info
 	var errs []types.Error
 	if len(subject) > 0 && subject[0] != nil {
-		tpkg, info, errs = typecheck.CheckExternalTest(fset, files, pkgPath, imp, subject[0])
+		tpkg, info, errs = typecheck.CheckExternalTest(fset, files, pkgPath, imp, subject[0], version)
 	} else {
-		tpkg, info, errs = typecheck.CheckPackage(fset, files, pkgPath, imp)
+		tpkg, info, errs = typecheck.CheckPackage(fset, files, pkgPath, imp, version)
 	}
 	if tpkg == nil {
 		return checkResult{}, fmt.Errorf("index: type-check %s produced no package", pkgPath)
@@ -454,15 +471,19 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 		incomplete = true
 		firstError = roundTripErr.Error()
 	}
+	reported, unresolved := errs, check.UnresolvedImport(errs)
 	if len(testFiles) > 0 {
-		testASTs, testFileList := parseGoFiles(fset, testFiles, readFile)
+		testASTs, testFileList, testParseErrs := parseSources(fset, testFiles, readFile, texts)
+		parseErrs = append(parseErrs, testParseErrs...)
 		factsFiles = append(append([]*ast.File(nil), files...), testASTs...)
 		factsFileList = append(append([]string(nil), fileList...), testFileList...)
-		ftpkg, finfo, testErrs := typecheck.CheckPackage(fset, factsFiles, pkgPath, imp)
+		ftpkg, finfo, testErrs := typecheck.CheckPackage(fset, factsFiles, pkgPath, imp, version)
 		if ftpkg == nil {
 			return checkResult{}, fmt.Errorf("index: type-check %s (with test files) produced no package", pkgPath)
 		}
 		factsTpkg, factsInfo = ftpkg, finfo
+		// The pass with the test files sees all the package declares.
+		reported, unresolved = testErrs, unresolved || check.UnresolvedImport(testErrs)
 		if firstError == "" && len(testErrs) > 0 {
 			firstError = testErrs[0].Error()
 		}
@@ -477,7 +498,9 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 		return checkResult{}, fmt.Errorf("index: build facts blob for %s: %w", pkgPath, err)
 	}
 
-	return checkResult{Facts: factsBlob, Export: exportBlob, Index: idx, Incomplete: incomplete, FirstError: firstError}, nil
+	report := newReport(pkgPath, &check.Source{Fset: fset, Files: factsFiles, Pkg: factsTpkg, Info: factsInfo, ParseErrs: parseErrs, TypeErrs: reported, Texts: texts}, root, relative)
+	report.Unresolved = unresolved
+	return checkResult{Facts: factsBlob, Export: exportBlob, Index: idx, Incomplete: incomplete, FirstError: firstError, report: report}, nil
 }
 
 // writeAndValidateExport first refuses tpkg outright if
@@ -546,6 +569,13 @@ func writeAndValidateExport(tpkg *types.Package, fset *token.FileSet) (blob []by
 // that cannot be read or produce no AST at all. It returns the parsed files
 // alongside the matching subset of goFiles.
 func parseGoFiles(fset *token.FileSet, goFiles []string, readFile func(string) ([]byte, error)) (files []*ast.File, fileList []string) {
+	files, fileList, _ = parseSources(fset, goFiles, readFile, make(map[string][]byte, len(goFiles)))
+	return files, fileList
+}
+
+// parseSources is parseGoFiles, returning the syntax errors too and recording
+// in texts what each file held.
+func parseSources(fset *token.FileSet, goFiles []string, readFile func(string) ([]byte, error), texts map[string][]byte) (files []*ast.File, fileList []string, errs scanner.ErrorList) {
 	files = make([]*ast.File, 0, len(goFiles))
 	fileList = make([]string, 0, len(goFiles))
 	for _, gf := range goFiles {
@@ -553,12 +583,22 @@ func parseGoFiles(fset *token.FileSet, goFiles []string, readFile func(string) (
 		if err != nil {
 			continue
 		}
-		f, _ := parser.ParseFile(fset, gf, src, parseMode)
+		f, err := parser.ParseFile(fset, gf, src, parseMode)
+		texts[gf] = src
+		var list scanner.ErrorList
+		if errors.As(err, &list) {
+			errs = append(errs, list...)
+			// The errors are those of the file as it is; what it declares to
+			// its importers is read as gopls reads it.
+			if repaired := check.RepairSelectors(src); !bytes.Equal(repaired, src) {
+				f, _ = parser.ParseFile(fset, gf, repaired, parseMode)
+			}
+		}
 		if f == nil {
 			continue
 		}
 		files = append(files, f)
 		fileList = append(fileList, gf)
 	}
-	return files, fileList
+	return files, fileList, errs
 }

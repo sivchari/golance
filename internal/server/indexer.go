@@ -659,6 +659,7 @@ func (s *Server) revalidateIndex(ctx context.Context, root string) {
 	defer s.indexLag.caughtUp(s.indexLag.fallBehind())
 	s.idxMu.Lock()
 	defer s.idxMu.Unlock()
+	defer s.publishVerifiedDiagnostics()
 	pkgs, wholeDBStale := s.staleIndexPackages(ctx)
 	seeded := false
 	if idx := s.idx.Load(); idx != nil {
@@ -701,8 +702,8 @@ func (s *Server) revalidateIndex(ctx context.Context, root string) {
 	s.buildIndexLocked(ctx, root, true)
 }
 
-// repairIndexPackagesLocked reindexes each of pkgs in place, via the same
-// s.reindex call handleDidSave makes for a saved package — including its
+// repairIndexPackagesLocked reindexes pkgs in place, as handleDidSave does a
+// saved package (see reindexPackages) — including its
 // reverse-dependency-closure fan-out and depCache/resolver invalidation.
 // Unlike buildIndexLocked's close-and-rebuild path, s.idx is never touched:
 // cross-reference queries keep answering throughout, from increasingly
@@ -710,8 +711,8 @@ func (s *Server) revalidateIndex(ctx context.Context, root string) {
 // index-unavailable for however long a full subprocess rebuild would take.
 // Called only from revalidateIndex, which already holds s.idxMu.
 //
-// A package s.reindex fails to repair is left exactly as stale as it was
-// before this call (reindex writes nothing on failure), same as always, but
+// A package the reindex fails to repair is left exactly as stale as it was
+// before this call (a reindex writes nothing on failure), same as always, but
 // unlike before this now tells the client about it via one window/
 // logMessage listing every such package, instead of only s.reindex's own
 // server-side log line: revalidateIndex's repair pass runs at most once per
@@ -725,15 +726,27 @@ func (s *Server) revalidateIndex(ctx context.Context, root string) {
 // next edit to any of these packages repairs it) rather than a failure
 // severe enough to warrant a modal.
 func (s *Server) repairIndexPackagesLocked(ctx context.Context, ws *workspace, idx *indexState, pkgs []string) {
+	// All at once: one by one, what imports two of them would be checked and
+	// shown against one as it is now and the other as it was.
 	var failed []string
-	for _, pkgPath := range pkgs {
-		if err := s.reindex(ctx, ws, idx, pkgPath); err != nil {
-			failed = append(failed, pkgPath)
-		}
+	err := s.reindexPackages(ctx, ws, idx, pkgs, func(pkgPath string) { failed = append(failed, pkgPath) })
+	if err != nil && len(failed) == 0 {
+		failed = pkgs
 	}
 	if len(failed) > 0 {
 		s.logMessage(fmt.Sprintf("golance: %d package(s) failed to self-heal during startup index revalidation and remain stale until next edited: %s", len(failed), strings.Join(failed, ", ")))
 	}
+}
+
+// publishVerifiedDiagnostics publishes what the index records once it has been
+// compared with the files on disk. s.idxMu must be held.
+func (s *Server) publishVerifiedDiagnostics() {
+	if s.idx.Load() == nil {
+		return
+	}
+	s.indexDiags.verified.Store(true)
+	s.publishIndexDiagnostics()
+	s.invalidateClosedRecheck()
 }
 
 // staleIndexPackages reports which of the currently warm-opened index's
@@ -838,6 +851,7 @@ func (s *Server) giveUpOnIndexIfMissing(ctx context.Context) {
 	if ctx.Err() != nil || s.idx.Load() != nil {
 		return
 	}
+	s.withdrawPublished()
 	s.indexGivenUp.Store(true)
 	s.indexBuild.release()
 	if ws := s.workspace(); ws != nil {
@@ -910,13 +924,15 @@ func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild
 	var statsErrors int
 	var began bool
 	var summary string
+	reports := s.startBuildReports()
 	go func() {
 		defer close(done)
-		statsErrors, began, summary = s.relayIndexProgress(stdout)
+		statsErrors, began, summary = s.relayIndexOutput(stdout, reports.add)
 	}()
 
 	waitErr := cmd.Wait()
 	<-done
+	reports.end()
 	if ctx.Err() != nil {
 		// Canceled by a configuration switch or shutdown: there is no result
 		// to install and no failure to report.
@@ -1065,7 +1081,9 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 	s.indexGivenUp.Store(false)
 	s.indexBuild.release()
 	s.logger.Printf("golance: workspace index is now ready")
+	s.indexDiags.verified.Store(true) // just built from disk
 	s.drainDirty(ctx, ws)
+	s.publishIndexDiagnostics()
 	s.recheckOpenFilesAfterIndexReady(ws)
 	return false
 }
@@ -1280,6 +1298,12 @@ const indexProgressToken = "golance/index"
 // these notifications; this is a known v0.1 limitation of the transport
 // layer, not a bug in the relay itself.
 func (s *Server) relayIndexProgress(r io.Reader) (statsErrors int, began bool, summary string) {
+	return s.relayIndexOutput(r, func([]byte) {})
+}
+
+// relayIndexOutput is relayIndexProgress, which also passes on the report of
+// each package the subprocess writes out to report.
+func (s *Server) relayIndexOutput(r io.Reader, report func([]byte)) (statsErrors int, began bool, summary string) {
 	// maxProgressLine bounds a single line of the subprocess's stdout.
 	// "PROGRESS %d %d" and "STATS ..." lines are always a few dozen bytes;
 	// this is a generous, explicit safety margin rather than
@@ -1292,6 +1316,10 @@ func (s *Server) relayIndexProgress(r io.Reader) (statsErrors int, began bool, s
 	sc.Buffer(make([]byte, 0, 4096), maxProgressLine)
 	for sc.Scan() {
 		line := sc.Text()
+		if encoded, ok := strings.CutPrefix(line, reportLinePrefix); ok {
+			report([]byte(encoded))
+			continue
+		}
 		var done, total int
 		if _, err := fmt.Sscanf(line, "PROGRESS %d %d", &done, &total); err == nil {
 			if !began {
