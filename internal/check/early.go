@@ -40,6 +40,9 @@ func (e *Engine) publishEdited(ctx context.Context, key unitKey, pi pkgInfo, src
 	st := e.jobStateLocked(key)
 	invalGen, depSeq, early := st.invalGen, st.depSeq, st.early
 	e.mu.Unlock()
+	st.pubMu.Lock()
+	published := st.pubGen
+	st.pubMu.Unlock()
 	if entry == nil || entry.pkg.partial {
 		return
 	}
@@ -71,8 +74,10 @@ func (e *Engine) publishEdited(ctx context.Context, key unitKey, pi pkgInfo, src
 		return
 	}
 	e.mu.Lock()
-	// A check committed or a change recorded meanwhile publishes instead.
-	current := e.cache[key] == entry && st.invalGen == invalGen && st.depSeq == depSeq
+	// A unit's result published or a change recorded meanwhile speaks for
+	// these files. A superseded check that merely committed does not: its
+	// result is dropped, as the one of a content no longer open.
+	current := st.pubGen == published && st.invalGen == invalGen && st.depSeq == depSeq
 	if current {
 		st.early = edited
 	}
