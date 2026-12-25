@@ -109,11 +109,11 @@ func processUnit(ctx context.Context, fset *token.FileSet, imp *typecheck.Import
 		return nil, false, false, err
 	}
 
-	deps, err := directDepExports(snap, keys, pkg)
+	combined, sourceKey, err := unitKeys(snap, keys, pkg, ownHash, opts, root)
 	if err != nil {
 		return nil, false, false, err
 	}
-	combined := computeUnitKey(ownHash, deps)
+	defer func() { setSourceKey(outcome, sourceKey) }()
 
 	if trusted && combined == old.BlobKey && cas.Has(old.BlobKey) {
 		return unchangedOutcome(pkgHash, path, old, effectiveFiles, opts, root, statOK, trustStat, keys), true, false, nil
@@ -146,6 +146,29 @@ func processUnit(ctx context.Context, fset *token.FileSet, imp *typecheck.Import
 		return nil, false, false, err
 	}
 	return outcome, false, true, nil
+}
+
+// unitKeys returns pkg's unit key and, if the key covers dependencies in
+// mutable directories, the key without them (see
+// [store.UnitPointer].SourceKey), which is otherwise 0.
+func unitKeys(snap *graph.Snapshot, keys *keyTable, pkg *graph.Package, ownHash uint64, opts *Options, root string) (key, sourceKey uint64, err error) {
+	deps, err := directDepExports(snap, keys, pkg)
+	if err != nil {
+		return 0, 0, err
+	}
+	local := keys.local.entries(snap, pkg, opts.BuildFlagsFingerprint, root, opts.RelativePaths)
+	if len(local) == 0 {
+		return computeUnitKey(ownHash, deps), 0, nil
+	}
+	return computeUnitKey(ownHash, append(deps, local...)), computeUnitKey(ownHash, deps), nil
+}
+
+// setSourceKey records sourceKey on the unit pointer outcome is about to
+// write, if it writes one. A refreshed pointer keeps the one it had.
+func setSourceKey(outcome *unitOutcome, sourceKey uint64) {
+	if outcome != nil && outcome.entry != nil {
+		outcome.entry.Pointer.SourceKey = sourceKey
+	}
 }
 
 // resolveOwnHash returns pkg's own content hash: the already-recorded

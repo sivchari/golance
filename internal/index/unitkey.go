@@ -95,12 +95,12 @@ const factsSchemaVersion uint16 = 5
 //     previously-visited branch costs nothing beyond the key comparison
 //     itself), or a real re-type-check otherwise.
 //
-// Only direct *workspace* (root) dependencies are folded in: an external
-// module or stdlib dependency's identity is already fully determined by
-// go.mod/go.sum, a change to which triggers a fresh graph load
-// (internal/server's revalidateGraph) independent of this key — folding
-// those in as well is unaddressed scope for this redesign, unchanged from
-// the pre-redesign behavior.
+// Workspace (root) dependencies contribute their export hash. Of the others,
+// those whose import closure holds mutable content, a module replaced by a
+// local directory above all, contribute a hash of that content (see
+// localDeps). A module cache or stdlib dependency contributes nothing: its
+// content is determined by go.mod/go.sum and the toolchain, a change to which
+// triggers a fresh graph load (internal/server's revalidateGraph).
 func computeUnitKey(ownContentHash uint64, deps []depExportEntry) uint64 {
 	sorted := append([]depExportEntry(nil), deps...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].path < sorted[j].path })
@@ -164,6 +164,7 @@ type keyTable struct {
 	mu     sync.Mutex
 	m      map[string]unitKeyRecord
 	failed map[string]error
+	local  localDeps // the run's dependencies that have no unitKeyRecord
 }
 
 // newKeyTable returns a keyTable for one Build, Reindex, or Revalidate run,

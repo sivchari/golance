@@ -1,0 +1,83 @@
+package index
+
+import (
+	"hash/fnv"
+	"sync"
+
+	"github.com/sivchari/golance/internal/depexport"
+	"github.com/sivchari/golance/internal/graph"
+)
+
+// localDeps hashes the content that dependencies outside the workspace keep in
+// mutable directories, such as a module replaced by a local directory. A unit
+// key has to cover it: such a package has no unit of its own whose export hash
+// could stand for it, and no go.mod or go.sum change announces an edit of it.
+//
+// A localDeps serves one Build, Reindex or Revalidate run, and reads each file
+// at most once in it.
+type localDeps struct {
+	mu     sync.Mutex
+	hashes map[string]uint64
+}
+
+// entries returns the key contributions of pkg's direct imports whose closure
+// holds mutable content, leaving out the workspace packages directDepImports
+// covers.
+func (l *localDeps) entries(snap *graph.Snapshot, pkg *graph.Package, buildFlagsFP, root string, relative bool) []depExportEntry {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.hashes == nil {
+		l.hashes = make(map[string]uint64)
+	}
+
+	var out []depExportEntry
+	for _, imports := range [][]string{pkg.Imports, pkg.TestImports} {
+		for _, imp := range imports {
+			if d, ok := snap.Packages[imp]; !ok || d.Root && len(d.GoFiles) > 0 {
+				continue
+			}
+			if h := l.hash(snap, imp, buildFlagsFP, root, relative); h != 0 {
+				out = append(out, depExportEntry{path: imp, exportHash: h})
+			}
+		}
+	}
+	return out
+}
+
+// hash returns a hash of the mutable content in path's import closure, path
+// included, or 0 if there is none. l.mu must be held.
+func (l *localDeps) hash(snap *graph.Snapshot, path, buildFlagsFP, root string, relative bool) uint64 {
+	if h, ok := l.hashes[path]; ok {
+		return h
+	}
+	l.hashes[path] = 0 // ends an import cycle, which only a broken graph has
+	pkg, ok := snap.Packages[path]
+	if !ok {
+		return 0
+	}
+
+	var imports []depExportEntry
+	for _, imp := range pkg.Imports {
+		if h := l.hash(snap, imp, buildFlagsFP, root, relative); h != 0 {
+			imports = append(imports, depExportEntry{path: imp, exportHash: h})
+		}
+	}
+	var own uint64
+	if len(pkg.GoFiles) > 0 && !depexport.Immutable(pkg.Dir) {
+		h, err := contentHash(pkg.GoFiles, buildFlagsFP, readFileDisk, root, relative)
+		if err != nil {
+			// A file gone since the graph was loaded: a value no readable
+			// content has, so that importers count as changed.
+			u := fnv.New64a()
+			_, _ = u.Write([]byte(err.Error()))
+			h = u.Sum64()
+		}
+		own = h
+	}
+	if own == 0 && len(imports) == 0 {
+		return 0
+	}
+	h := computeUnitKey(own, imports)
+	l.hashes[path] = h
+	return h
+}

@@ -59,6 +59,29 @@ func TestDBUnitPointerRoundTrip(t *testing.T) {
 	}
 }
 
+// SourceKey follows the file list, and only when set.
+func TestDBUnitPointerRoundTrip_SourceKey(t *testing.T) {
+	db := openTestDB(t)
+	for name, want := range map[string]UnitPointer{
+		"set":            {BlobKey: 7, SourceKey: 11, Files: []FileStat{{Path: "/a.go", Size: 10, ModTimeNanos: 1234}}},
+		"set, no files":  {BlobKey: 7, SourceKey: 11, Files: []FileStat{}},
+		"unset":          {BlobKey: 7, Files: []FileStat{{Path: "/a.go", Size: 10, ModTimeNanos: 1234}}},
+		"unset, no file": {BlobKey: 7, Files: []FileStat{}},
+	} {
+		hash := Hash(name)
+		if err := db.PutUnit(&UnitEntry{PkgHash: hash, Pointer: want}); err != nil {
+			t.Fatalf("PutUnit(%s): %v", name, err)
+		}
+		got, err := db.GetUnit(context.Background(), hash)
+		if err != nil {
+			t.Fatalf("GetUnit(%s): %v", name, err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("GetUnit(%s) = %+v, want %+v", name, got, want)
+		}
+	}
+}
+
 func TestDBPutUnitAppliesIndexEntries(t *testing.T) {
 	db := openTestDB(t)
 	entry := UnitEntry{
