@@ -656,10 +656,12 @@ func samplePkgs(pkgs []string) string {
 // Store(nil)/Close, and never runs a second indexer subprocess
 // concurrently with the first's.
 func (s *Server) revalidateIndex(ctx context.Context, root string) {
-	defer s.indexLag.caughtUp(s.indexLag.fallBehind())
+	lag := s.indexLag.fallBehind()
 	s.idxMu.Lock()
 	defer s.idxMu.Unlock()
 	defer s.publishVerifiedDiagnostics()
+	// Deferred last to run first: queries need not wait for the diagnostics.
+	defer s.indexLag.caughtUp(lag)
 	pkgs, wholeDBStale := s.staleIndexPackages(ctx)
 	seeded := false
 	if idx := s.idx.Load(); idx != nil {
