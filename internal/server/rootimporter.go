@@ -71,6 +71,9 @@ type engineImporter struct {
 	// unsaved names the open files whose declarations the index does not
 	// hold, see affected.
 	unsaved *unsavedAPI
+	// goVersion, if set, returns the Go version of the module enclosing a
+	// directory, as check.Options.GoVersion does.
+	goVersion func(dir string) string
 
 	// mu guards the memos below: decodeRoot's successful results and
 	// source's by import path, and closure's by import path for closureSnap.

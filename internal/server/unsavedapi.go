@@ -321,7 +321,7 @@ func (ei *engineImporter) source(ctx context.Context, pkgPath string, sig [sha25
 // checkSource is source without the memo: it type-checks pkgPath's
 // declarations from the editor's content, resolving its imports through imp.
 func (ei *engineImporter) checkSource(ctx context.Context, pkgPath string, imp types.ImporterFrom) (*types.Package, error) {
-	_, goFiles, ok := ei.graphSrc.PackageDir(pkgPath)
+	dir, goFiles, ok := ei.graphSrc.PackageDir(pkgPath)
 	if !ok {
 		return nil, fmt.Errorf("server: %s is not a known package", pkgPath)
 	}
@@ -342,6 +342,9 @@ func (ei *engineImporter) checkSource(ctx context.Context, pkgPath string, imp t
 		FakeImportC:      true,
 		// The package's own diagnostics come from its own check.
 		Error: func(error) {},
+	}
+	if ei.goVersion != nil {
+		conf.GoVersion = typecheck.LangVersion(ei.goVersion(dir))
 	}
 	pkg, _ := conf.Check(pkgPath, fset, files, nil)
 	// A canceled check left imports unresolved, which must not be remembered.
