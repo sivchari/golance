@@ -217,6 +217,9 @@ type Server struct {
 	// never registered (and so never attempted) at all.
 	reindexWG sync.WaitGroup
 
+	// analyzers runs go/analysis analyzers over checked packages.
+	analyzers *analyzerScheduler
+
 	diagMu sync.Mutex
 	// diagFiles is keyed by check.Result.PkgPath, not directory: a directory
 	// can hold two independent units (its base package and, separately, its
@@ -351,6 +354,7 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 	s.watch = newWatchDebouncer(opts.WatchDebounce, s.revalidateWorkspace)
 	s.watchFP = newWatchFingerprints()
 	s.wire()
+	s.analyzers = newAnalyzerScheduler(s)
 	return s
 }
 
@@ -458,6 +462,7 @@ func (s *Server) instrument(method string, h rpc.RequestHandler) rpc.RequestHand
 // runs nothing is still reading s.idx concurrently. Callers should call
 // this after Serve returns.
 func (s *Server) Stop() {
+	s.analyzers.close()
 	s.watch.Stop()
 	s.closePrivateIndex()
 }

@@ -119,6 +119,7 @@ func (s *Server) handleDidChange(_ context.Context, params json.RawMessage) erro
 	if _, ok := ws.nonWorkspacePackageForFile(path); ok {
 		return nil
 	}
+	s.analyzers.edited(filepath.Dir(path))
 	ws.engine.Invalidate(filepath.Dir(path))
 	return nil
 }
@@ -251,6 +252,11 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	}
 	path := p.TextDocument.URI.FsPath()
 	s.overlay.DidClose(&p)
+	// Under publishMu, so an analysis finishing now cannot publish after the
+	// clear.
+	s.analyzers.publishMu.Lock()
+	defer s.analyzers.publishMu.Unlock()
+	s.analyzers.closed(path)
 	s.clearDiagnosticsForClosedFile(path)
 	return nil
 }
@@ -396,7 +402,9 @@ func (s *Server) reindex(ctx context.Context, ws *workspace, idx *indexState, pk
 		changed = []string{pkgPath}
 	}
 	ws.depCache.invalidate(changed)
-	ws.engine.InvalidateDependency(closureDirs(ws, changed))
+	dirs := closureDirs(ws, changed)
+	s.analyzers.dependenciesChanged(dirs)
+	ws.engine.InvalidateDependency(dirs)
 	idx.resolver.Invalidate(changed)
 	return nil
 }
