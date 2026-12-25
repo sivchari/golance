@@ -25,10 +25,12 @@ import (
 const (
 	KindQuickFix           = "quickfix"
 	KindExtractConstant    = "refactor.extract.constant"
+	KindExtractConstantAll = "refactor.extract.constant-all"
 	KindExtractFunction    = "refactor.extract.function"
 	KindExtractMethod      = "refactor.extract.method"
 	KindExtractToNewFile   = "refactor.extract.toNewFile"
 	KindExtractVariable    = "refactor.extract.variable"
+	KindExtractVariableAll = "refactor.extract.variable-all"
 	KindInlineCall         = "refactor.inline.call"
 	KindInlineVariable     = "refactor.inline.variable"
 	KindAddTags            = "refactor.rewrite.addTags"
@@ -51,7 +53,7 @@ var RefactorKinds = []string{
 	KindInlineCall, KindInlineVariable,
 	KindAddTags, KindChangeQuote, KindEliminateDotImport, KindFillStruct, KindFillSwitch, KindInvertIf,
 	KindJoinLines, KindRemoveTags, KindRemoveUnusedParam, KindSplitLines,
-	KindAddTest,
+	KindAddTest, KindExtractConstantAll, KindExtractVariableAll,
 }
 
 // ErrUnsafeRefactoring reports that a refactoring cannot be applied without
@@ -194,6 +196,7 @@ var producers = []struct {
 	{[]string{KindQuickFix}, (*actionContext).quickFixes},
 	{[]string{KindExtractFunction, KindExtractMethod}, (*actionContext).extractFunction},
 	{[]string{KindExtractConstant, KindExtractVariable}, (*actionContext).extractVariable},
+	{[]string{KindExtractConstantAll, KindExtractVariableAll}, (*actionContext).extractAll},
 	{[]string{KindExtractToNewFile}, (*actionContext).extractToNewFile},
 	{[]string{KindInlineCall}, (*actionContext).inlineCall},
 	{[]string{KindInlineVariable}, (*actionContext).inlineVariable},

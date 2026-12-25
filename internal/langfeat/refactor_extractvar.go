@@ -53,11 +53,13 @@ func (c *actionContext) extractVariable() {
 	if plan.constant {
 		kind, title = KindExtractConstant, "Extract constant"
 	}
-	c.add(kind, title, func(context.Context) ([]FileChange, error) { return c.applyExtractVariable(plan) })
+	c.add(kind, title, func(context.Context) ([]FileChange, error) { return c.applyExtractVariable(&plan) })
 }
 
 type extractVarPlan struct {
-	expr     ast.Expr
+	expr ast.Expr
+	// also holds further occurrences of expr to replace.
+	also     []ast.Expr
 	constant bool
 	// before is the statement or declaration the new one precedes.
 	before   ast.Node
@@ -72,6 +74,9 @@ func (c *actionContext) planExtractVariable(path []ast.Node) (extractVarPlan, bo
 		return extractVarPlan{}, false
 	}
 	tv := c.info.Types[expr]
+	if c.usesIota(expr) {
+		return extractVarPlan{}, false
+	}
 	plan := extractVarPlan{expr: expr, constant: tv.Value != nil, results: 1}
 	if tuple, ok := tv.Type.(*types.Tuple); ok {
 		plan.results = tuple.Len()
@@ -90,6 +95,19 @@ func (c *actionContext) planExtractVariable(path []ast.Node) (extractVarPlan, bo
 		return extractVarPlan{}, false
 	}
 	return plan, true
+}
+
+// usesIota reports whether e refers to iota, whose value belongs to the line
+// it is written on.
+func (c *actionContext) usesIota(e ast.Expr) bool {
+	universe := types.Universe.Lookup("iota")
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		found = found || ok && c.info.Uses[id] == universe
+		return !found
+	})
+	return found
 }
 
 // instantiatedByUse reports whether e names a generic function whose type
@@ -360,7 +378,7 @@ func pointerReceiver(obj types.Object) bool {
 	return recv != nil && isPointer(recv.Type())
 }
 
-func (c *actionContext) applyExtractVariable(plan extractVarPlan) ([]FileChange, error) {
+func (c *actionContext) applyExtractVariable(plan *extractVarPlan) ([]FileChange, error) {
 	imports := c.imports()
 	base := "newVar"
 	if plan.constant {
@@ -398,7 +416,10 @@ func (c *actionContext) applyExtractVariable(plan extractVarPlan) ([]FileChange,
 			at = decl.Doc.Pos()
 		}
 	}
-	edits := []Edit{c.edit(at, at, decl+separator), c.edit(plan.expr.Pos(), plan.expr.End(), lhs)}
+	edits := []Edit{c.edit(at, at, decl+separator)}
+	for _, e := range append([]ast.Expr{plan.expr}, plan.also...) {
+		edits = append(edits, c.edit(e.Pos(), e.End(), lhs))
+	}
 	return c.change(append(edits, imports.edits(c.tf, c.text)...)...)
 }
 

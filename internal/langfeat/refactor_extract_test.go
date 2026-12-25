@@ -14,6 +14,19 @@ func program(src string) map[string]string {
 func TestRefactorings_ExtractVariable(t *testing.T) {
 	runActionCases(t, []actionCase{
 		{
+			name: "iota means the line it is on",
+			kind: langfeat.KindExtractConstant, absent: true,
+			files: program(`func f() {
+	const (
+		a = iota
+		b = ⟪iota * 2⟫
+	)
+	fmt.Println(a, b)
+}
+
+func main() {}`),
+		},
+		{
 			name: "a generic function needs the call to infer its types",
 			kind: langfeat.KindExtractVariable, absent: true,
 			files: one("package p\n\nfunc id[T any](v T) T { return v }\n\nfunc f() int {\n\treturn ⟪id⟫(1)\n}\n"),
