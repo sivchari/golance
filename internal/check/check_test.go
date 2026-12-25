@@ -580,6 +580,7 @@ func TestEngine_Get_FileWithoutPackageClause(t *testing.T) {
 	}{
 		{"beside another file", "basic", "extra.go", "basic"},
 		{"alone", "overlaypkg", "overlaypkg.go", ""},
+		{"in a directory the graph never loaded", "later", "new.go", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
