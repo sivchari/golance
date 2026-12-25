@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"path/filepath"
 	"slices"
@@ -242,5 +243,35 @@ func TestPublishDiagnostics_SubsetKeepsTheOtherFiles(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("%s: diagnostics per publication = %v, want %v", filepath.Base(file), got, want)
 		}
+	}
+}
+
+// An edit of a file in a large package publishes that file's diagnostics on
+// their own, then the package's.
+func TestPublishDiagnostics_EditInALargePackagePublishesTheFileFirst(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var big strings.Builder
+	big.WriteString("package app\n")
+	for i := 0; big.Len() < 128<<10; i++ {
+		fmt.Fprintf(&big, "\nfunc f%d(s string) int {\n\tn := len(s)\n\tfor range n {\n\t\tn += %d\n\t}\n\treturn n\n}\n", i, i)
+	}
+	root := writeModule(t, coldFiles("app", map[string]string{"big.go": big.String(), "small.go": "package app\n"}))
+	s, _, out := newPublishingServer(t, root)
+	small := filepath.Join(root, "app", "small.go")
+	openFromDisk(t, s, small)
+	engine := s.workspace().engine
+	if _, err := engine.Get(context.Background(), small); err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	engine.Wait()
+	before := len(out.publications(t)[small])
+
+	editDoc(t, s, small, 2, "package app\n\nfunc g() int { return missing }\n")
+	engine.Wait()
+
+	got := out.publications(t)[small][before:]
+	want := []string{"undefined: missing"}
+	if len(got) != 2 || !slices.Equal(got[0], want) || !slices.Equal(got[1], want) {
+		t.Errorf("publications of small.go = %q, want the error from the file's check and from the package's", got)
 	}
 }
