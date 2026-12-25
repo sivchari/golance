@@ -60,6 +60,7 @@ func (s *Server) installSnapshot(root string, snap *graph.Snapshot) (switched bo
 	s.dropIndexLocked()
 	// An index is about to be built for the new configuration.
 	s.indexGivenUp.Store(false)
+	s.indexBuild.begin()
 	s.setWorkspace(root, snap)
 	return true
 }
@@ -89,6 +90,7 @@ func (s *Server) buildIndex(ctx context.Context, root string) {
 	defer s.idxMu.Unlock()
 	if s.idx.Load() != nil {
 		s.warmOpen.release()
+		s.indexBuild.release()
 		return
 	}
 	if idx, ok := s.tryWarmOpen(root); ok {

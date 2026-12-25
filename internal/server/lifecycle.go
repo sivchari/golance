@@ -191,6 +191,7 @@ func (s *Server) loadInitialWorkspace(root string) bool {
 	}
 	// Begun before setWorkspace releases the requests waiting for it.
 	s.warmOpen.begin()
+	s.indexBuild.begin()
 	s.setWorkspace(root, snap)
 	return true
 }
@@ -204,6 +205,7 @@ func (s *Server) installWarmIndex(idx *indexState) {
 	s.idx.Store(idx)
 	s.indexGivenUp.Store(false)
 	s.warmOpen.release() // before the recheck, which asks for the index
+	s.indexBuild.release()
 	if ws := s.workspace(); ws != nil {
 		s.recheckOpenFilesAfterIndexReady(ws)
 	}

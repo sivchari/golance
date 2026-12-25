@@ -228,6 +228,9 @@ type Server struct {
 	depMethodSetsVal *depindex.Lazy
 	// warmOpen holds queries while an existing index is being opened.
 	warmOpen warmOpenGate
+	// indexBuild holds the answers that cannot be given without the index,
+	// from the load of the workspace until there is one or none is coming.
+	indexBuild warmOpenGate
 	// depExportCAS is the machine-global, content-addressed store
 	// internal/depexport persists checked non-root dependency export data
 	// into (see its own package doc): unlike depProviderVal, this is opened
