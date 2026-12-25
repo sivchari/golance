@@ -37,10 +37,19 @@ var variantModule = map[string]string{
 	"hide/hide.go":        "package hide\n\ntype Base struct{}\n\nfunc (Base) «hidden»M() {}\n\ntype T struct{ Base }\n\nfunc Use(t T) { t.M() }\n",
 	"hide/export_test.go": "package hide\n\nfunc (T) M() {}\n",
 	// Names that something the type checker does not see refers to.
-	"outside/outside.go":      "package outside\n\nimport _ \"unsafe\"\n\n//go:linkname now time.Now\nfunc «linked»now()\n\nfunc «asm»add(a, b int) int\n\nfunc Use() int { return add(1, 2) }\n",
-	"asmcall/asmcall.go":      "package asmcall\n\nfunc «called»called() {}\n\nfunc trampoline()\n",
-	"asmcall/asmcall_arm64.s": "TEXT ·trampoline(SB),0,$0\n\tCALL ·called(SB)\n\tRET\n",
-	"asmcall/asmcall_amd64.s": "TEXT ·trampoline(SB),0,$0\n\tCALL ·called(SB)\n\tRET\n",
+	"outside/outside.go": "package outside\n\nimport _ \"unsafe\"\n\n//go:linkname now time.Now\nfunc «linked»now()\n\nfunc «asm»add(a, b int) int\n\nfunc Use() int { return add(1, 2) }\n",
+	"asmcall/asmcall.go": "package asmcall\n\nfunc «called»called() {}\n\nfunc trampoline()\n",
+	"asmcall/layout.go": `package asmcall
+
+type «frame»frame struct{ «slot»slot, «spare»spare int }
+
+const «width»width = 8
+
+var _ = frame{slot: width}
+`,
+	// The go_asm.h names of a type, one of its fields and a constant.
+	"asmcall/asmcall_arm64.s": "#include \"go_asm.h\"\n\nTEXT ·trampoline(SB),0,$0\n\tCALL ·called(SB)\n\tMOVD $frame__size, R0\n\tMOVD $frame_slot, R0\n\tMOVD $const_width, R0\n\tRET\n",
+	"asmcall/asmcall_amd64.s": "#include \"go_asm.h\"\n\nTEXT ·trampoline(SB),0,$0\n\tCALL ·called(SB)\n\tMOVQ $frame__size, AX\n\tMOVQ $frame_slot, AX\n\tMOVQ $const_width, AX\n\tRET\n",
 	"forms/forms.go": `package forms
 
 type S struct{ n int }
@@ -131,6 +140,11 @@ func TestRename_Variants(t *testing.T) {
 		{label: "linked", newName: "clock", refused: "go:linkname"},
 		{label: "asm", newName: "sum", refused: "implemented outside Go"},
 		{label: "called", newName: "invoked", refused: "refers to it by name"},
+		{label: "frame", newName: "record", refused: "refers to it by name"},
+		{label: "slot", newName: "cell", refused: "refers to it by name"},
+		{label: "width", newName: "breadth", refused: "refers to it by name"},
+		// Assembly names nothing of this one.
+		{label: "spare", newName: "extra", want: map[string][]string{"asmcall/layout.go": {"slot, extra int"}}},
 	} {
 		t.Run(tt.label+"_"+tt.newName, func(t *testing.T) {
 			mark := marks[tt.label]

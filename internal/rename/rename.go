@@ -840,28 +840,77 @@ func exportsToC(doc *ast.CommentGroup) bool {
 	return doc != nil && slices.ContainsFunc(doc.List, func(c *ast.Comment) bool { return strings.HasPrefix(c.Text, "//export ") })
 }
 
-// checkAssembly refuses to rename a symbol an assembly file of its package
-// names.
+// checkAssembly refuses to rename what an assembly file of its package names:
+// a symbol, or a macro of the go_asm.h generated for the package.
 func (a *Analysis) checkAssembly(found *renamed) error {
-	symbol := regexp.MustCompile("·" + regexp.QuoteMeta(a.old) + `\b`)
-	dirs := make(map[string]bool)
+	names := make(map[string][]string) // by directory
 	for _, p := range found.targets {
-		dirs[filepath.Dir(p.File)] = true
+		names[filepath.Dir(p.File)] = []string{"·" + regexp.QuoteMeta(a.old)}
 	}
-	for _, dir := range slices.Sorted(maps.Keys(dirs)) {
+	for i := range found.uses {
+		r := &found.uses[i]
+		if dir := filepath.Dir(r.file); r.declares != nil {
+			names[dir] = append(names[dir], asmMacros(r.declares)...)
+		}
+	}
+	for _, dir := range slices.Sorted(maps.Keys(names)) {
 		files, err := filepath.Glob(filepath.Join(dir, "*.s"))
 		if err != nil {
 			return fmt.Errorf("rename: assembly files of %s: %w", dir, err)
 		}
+		if len(files) == 0 {
+			continue
+		}
+		pattern := regexp.MustCompile(`(?:` + strings.Join(names[dir], "|") + `)\b`)
 		for _, file := range files {
 			data, err := a.src.ReadFile(file)
 			if err != nil {
 				return fmt.Errorf("rename: read %s: %w", file, err)
 			}
-			if symbol.Match(data) {
+			if pattern.Match(data) {
 				return refusef("cannot rename %s: %s refers to it by name", a.old, filepath.Base(file))
 			}
 		}
+	}
+	return nil
+}
+
+// asmMacros returns patterns of the go_asm.h macros whose names contain obj's:
+// const_name for a constant, type_field and type__size for a struct type.
+func asmMacros(obj types.Object) []string {
+	if obj.Pkg() == nil {
+		return nil
+	}
+	name := regexp.QuoteMeta(obj.Name())
+	scope := obj.Pkg().Scope()
+	switch o := obj.(type) {
+	case *types.Const:
+		if o.Parent() == scope {
+			return []string{`\bconst_` + name}
+		}
+	case *types.TypeName:
+		if st, ok := o.Type().Underlying().(*types.Struct); ok && o.Parent() == scope {
+			out := []string{`\b` + name + `__size`}
+			for field := range st.Fields() {
+				out = append(out, `\b`+name+"_"+regexp.QuoteMeta(field.Name()))
+			}
+			return out
+		}
+	case *types.Var:
+		if !o.IsField() {
+			return nil
+		}
+		var out []string
+		for _, typeName := range scope.Names() {
+			t, ok := scope.Lookup(typeName).(*types.TypeName)
+			if !ok {
+				continue
+			}
+			if st, ok := t.Type().Underlying().(*types.Struct); ok && slices.Contains(slices.Collect(st.Fields()), o) {
+				out = append(out, `\b`+regexp.QuoteMeta(typeName)+"_"+name)
+			}
+		}
+		return out
 	}
 	return nil
 }
