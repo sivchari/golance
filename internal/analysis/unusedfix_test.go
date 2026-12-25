@@ -133,16 +133,6 @@ func TestAnalyze_UnusedDeclarationFixes(t *testing.T) {
 			fixed:   "package m\n\nvar V int\n",
 		},
 		{
-			name:    "a type with methods would leave them without one",
-			src:     "package m\n\ntype t struct{}\n\nfunc (t) String() string { return \"\" }\n",
-			flagged: `type "t"`,
-		},
-		{
-			name:    "a method receiver written through an alias",
-			src:     "package m\n\ntype T struct{}\n\ntype a = T\n\nfunc (a) String() string { return \"\" }\n",
-			flagged: `"a"`,
-		},
-		{
 			name:    "a type only referring to itself",
 			src:     "package m\n\ntype list struct{ next *list }\n\nvar V int\n",
 			flagged: `"list"`,

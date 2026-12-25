@@ -236,7 +236,8 @@ func reportUnused(pass *goanalysis.Pass, kind string, name *ast.Ident, edits []g
 }
 
 // usedOutside reports the package-level objects referred to from outside
-// their own declaration. A method receiver does not use its type.
+// their own declaration. A method receiver is such a use, so that a type with
+// methods is never reported, as with gopls.
 func usedOutside(pass *goanalysis.Pass) map[types.Object]bool {
 	used := make(map[types.Object]bool)
 	for _, f := range pass.Files {
@@ -268,14 +269,7 @@ func specObjects(info *types.Info, spec ast.Spec) map[types.Object]bool {
 }
 
 func collectUses(info *types.Info, root ast.Node, own, used map[types.Object]bool) {
-	var receiver *ast.FieldList
-	if fn, ok := root.(*ast.FuncDecl); ok {
-		receiver = fn.Recv
-	}
 	ast.Inspect(root, func(n ast.Node) bool {
-		if list, ok := n.(*ast.FieldList); ok && list == receiver {
-			return false
-		}
 		if id, ok := n.(*ast.Ident); ok {
 			if obj := info.Uses[id]; obj != nil && !own[obj] {
 				used[obj] = true
@@ -332,9 +326,8 @@ func declaredNames(spec ast.Spec) []*ast.Ident {
 // packageDecls is what deciding about a package's declarations takes.
 type packageDecls struct {
 	funcDecls
-	// used holds the objects referred to from outside their own declaration,
-	// receivers those methods are declared on.
-	used, receivers map[types.Object]bool
+	// used holds the objects referred to from outside their own declaration.
+	used map[types.Object]bool
 }
 
 // removable reports whether nothing needs the declaration of name.
@@ -362,10 +355,7 @@ func reportUnusedSpecs(pass *goanalysis.Pass, decls *packageDecls, file *ast.Fil
 			var ok bool
 			switch s := spec.(type) {
 			case *ast.TypeSpec:
-				// Its methods would be left without a receiver type.
-				if !decls.receivers[pass.TypesInfo.Defs[name]] {
-					edits, ok = deletion(pass, file, specCut(decl, s))
-				}
+				edits, ok = deletion(pass, file, specCut(decl, s))
 			case *ast.ValueSpec:
 				edits, ok = valueEdits(pass, file, decl, s, i)
 			}
@@ -415,7 +405,7 @@ func runUnusedFunc(pass *goanalysis.Pass) (any, error) {
 	if slices.ContainsFunc(pass.OtherFiles, func(f string) bool { return strings.EqualFold(filepath.Ext(f), ".s") }) {
 		return nil, nil
 	}
-	decls := &packageDecls{funcDecls: collectFuncDecls(pass), used: usedOutside(pass), receivers: receiverTypes(pass)}
+	decls := &packageDecls{funcDecls: collectFuncDecls(pass), used: usedOutside(pass)}
 	usedByOthers := usedFuncs(pass)
 
 	for _, f := range pass.Files {
