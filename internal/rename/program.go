@@ -357,8 +357,18 @@ func (p *program) checkUnit(u *unit, position map[*unit]int, index int) {
 	if !u.bodies {
 		check = typecheck.CheckDeclarations
 	}
-	u.types, u.info, u.errs = check(p.fset, u.asts, u.path, imp)
+	u.types, u.info, u.errs = check(p.fset, u.asts, u.path, imp, p.goVersion(u.pkg.dir))
 	p.record(u.types)
+}
+
+// goVersion returns the option checking the package in dir with the Go
+// version its module declares.
+func (p *program) goVersion(dir string) typecheck.Option {
+	var version string
+	if p.src.GoVersion != nil {
+		version = typecheck.LangVersion(p.src.GoVersion(dir))
+	}
+	return typecheck.WithGoVersion(version)
 }
 
 func (p *program) record(pkg *types.Package) {
@@ -415,7 +425,7 @@ func (i *unitImporter) rebased(path string) (*types.Package, error) {
 		return nil, fmt.Errorf("rename: package %s is not checked", path)
 	}
 	i.copies[path] = nil
-	pkg, _, _ := typecheck.CheckDeclarations(i.p.fset, u.asts, path, i)
+	pkg, _, _ := typecheck.CheckDeclarations(i.p.fset, u.asts, path, i, i.p.goVersion(u.pkg.dir))
 	i.p.record(pkg)
 	i.copies[path] = pkg
 	return pkg, nil
