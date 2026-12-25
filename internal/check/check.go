@@ -474,7 +474,7 @@ func (e *Engine) getUnit(ctx context.Context, key unitKey, pi pkgInfo, dir strin
 	}
 	// A recheck waiting here is itself a flight others may wait for.
 	if caller, ok := ctx.Value(callerKey{e}).(*flight); ok {
-		done, ok := e.waits.Wait(caller, fl)
+		done, ok := e.waits.Wait(caller, fl, fl.done, ctx.Done())
 		if !ok {
 			return nil, fmt.Errorf("check: %s: %w", dir, ErrImportCycle)
 		}

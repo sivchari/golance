@@ -38,7 +38,7 @@ type checkFlight struct {
 func (f *flights) do(ctx context.Context, pkgPath string, scope *closureScope, check func() (*CheckedPackage, error)) (*CheckedPackage, error) {
 	f.mu.Lock()
 	if fl := f.running[pkgPath]; fl != nil {
-		done, ok := f.waits.Wait(scope, fl.owner)
+		done, ok := f.waits.Wait(scope, fl.owner, fl.done, ctx.Done())
 		f.mu.Unlock()
 		if !ok {
 			return nil, fmt.Errorf("depcheck: %s: %w", pkgPath, errImportCycle)
