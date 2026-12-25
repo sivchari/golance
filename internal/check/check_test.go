@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -336,18 +337,14 @@ func TestEngine_Get_UnsavedNewFileWrongPackageClauseExcluded(t *testing.T) {
 	}
 }
 
-// TestEngine_Get_UnknownDirectoryStillFails covers the scope guard: a file
-// in a directory SnapshotSource has never heard of (no ad-hoc synthesis, in
-// or out of the overlay) still degrades to "not found," exactly as before
-// Phase 1.
-func TestEngine_Get_UnknownDirectoryStillFails(t *testing.T) {
-	ov := overlay.New()
-	e, root := newTestEngine(t, ov, Options{})
+// A file that is neither on disk nor open, in a directory SnapshotSource has
+// never heard of, has no package: there is nothing to check.
+func TestEngine_Get_UnknownFileStillFails(t *testing.T) {
+	e, root := newTestEngine(t, overlay.New(), Options{})
 	unknownPath := filepath.Join(root, "totally-unknown-dir", "standalone.go")
-	openOverlayOnly(ov, unknownPath, "package standalone\n\nfunc Qux() int { return 4 }\n")
 
 	if _, err := e.Get(context.Background(), unknownPath); err == nil {
-		t.Fatal("Get(file in an unknown directory) succeeded, want an error")
+		t.Fatal("Get(a file with no content in an unknown directory) succeeded, want an error")
 	}
 }
 
@@ -567,4 +564,63 @@ func testEngineSnapshot(t *testing.T, e *Engine) (*graph.Snapshot, bool) {
 		return nil, false
 	}
 	return gs.idx.Load().snap, true
+}
+
+// A file whose package clause does not parse is in no package, but its syntax
+// error is still reported, by the unit of its directory.
+func TestEngine_Get_FileWithoutPackageClause(t *testing.T) {
+	const broken = "packag x\n\nimport \"example.com/nowhere\"\n\nfunc F() {}\n"
+	tests := []struct {
+		name, dir, file string
+		pkg             string // the name of what is left of the package
+	}{
+		{"beside another file", "basic", "extra.go", "basic"},
+		{"alone", "overlaypkg", "overlaypkg.go", ""},
+		{"in a directory the graph never loaded", "later", "new.go", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ov := overlay.New()
+			e, root := newTestEngine(t, ov, Options{})
+			path := filepath.Join(root, tt.dir, tt.file)
+			openOverlayOnly(ov, path, broken)
+
+			cp, err := e.Get(context.Background(), path)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+
+			diags := Diagnostics(cp, e.reader)
+			if len(diags) != 1 || diags[0].File != path || diags[0].Source != SourceSyntax || !strings.HasPrefix(diags[0].Message, "expected 'package'") {
+				t.Errorf("diagnostics = %+v, want the clause's syntax error of %s", diags, path)
+			}
+			if files := newResult(cp, diags).Files; !slices.Contains(files, path) {
+				t.Errorf("result speaks for %v, want %s among them", files, path)
+			}
+			if got := cp.Package().Name(); got != tt.pkg {
+				t.Errorf("package name = %q, want %q", got, tt.pkg)
+			}
+		})
+	}
+}
+
+// An editor may open a new file before it creates the file's directory.
+func TestEngine_Get_NewFileInAMissingDirectory(t *testing.T) {
+	ov := overlay.New()
+	e, root := newTestEngine(t, ov, Options{})
+	path := filepath.Join(root, "later", "new.go")
+	openOverlayOnly(ov, path, "package later\n\nfunc F() int { return \"\" }\n")
+
+	cp, err := e.Get(context.Background(), path)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	diags := Diagnostics(cp, e.reader)
+	if len(diags) != 1 || diags[0].File != path || !strings.HasPrefix(diags[0].Message, "cannot use") {
+		t.Errorf("diagnostics = %+v, want the type error of %s", diags, path)
+	}
+	if got := cp.Package().Name(); got != "later" {
+		t.Errorf("package name = %q, want %q", got, "later")
+	}
 }

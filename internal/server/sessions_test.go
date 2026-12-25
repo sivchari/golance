@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -177,4 +178,26 @@ func TestAcquireIndexSlot_PrimaryNeverWaits(t *testing.T) {
 	if _, ok := primary.acquireIndexSlot(done); !ok {
 		t.Error("the primary waited behind another module")
 	}
+}
+
+// Each module's session shows the errors of its own closed files, the nested
+// module's as well as the primary's.
+func TestSession_NestedModule_ShowsClosedFiles(t *testing.T) {
+	const wrong = "\n\nvar Wrong int = \"s\"\n"
+	t.Setenv("HOME", t.TempDir())
+	files := maps.Clone(nestedModules)
+	files["closed/closed.go"] = "package closed" + wrong
+	files["test/closed/closed.go"] = "package closed" + wrong
+	root := writeModule(t, files)
+	for _, m := range []string{".", "test"} {
+		prebuildIndex(t, filepath.Join(root, m))
+	}
+	c := newSessionClient(t)
+	c.startFolders(root)
+	c.open(filepath.Join(root, "main.go"))
+	c.awaitDiagnostic(filepath.Join(root, "closed", "closed.go"), "cannot use")
+
+	c.open(filepath.Join(root, "test", "use.go"))
+
+	c.awaitDiagnostic(filepath.Join(root, "test", "closed", "closed.go"), "cannot use")
 }

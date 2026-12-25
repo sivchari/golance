@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/index"
 	"github.com/sivchari/golance/internal/server"
 	"github.com/sivchari/golance/internal/store"
 )
@@ -340,4 +341,39 @@ func TestRunIndexer_UsesLoadConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The indexer hands the server what it finds wrong with each package as it
+// goes, beside its progress.
+func TestRunIndexer_Reports(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := writeTinyModule(t)
+	if err := os.WriteFile(filepath.Join(dir, "broken.go"), []byte("package tiny\n\nvar W int = \"a\"\n"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	t.Setenv(server.EnvRoot, dir)
+	t.Setenv(server.EnvDB, filepath.Join(t.TempDir(), "index.db"))
+	t.Setenv(server.EnvCAS, filepath.Join(t.TempDir(), "cas"))
+	t.Setenv(server.EnvDepCAS, "")
+	t.Setenv(server.EnvLoadConfig, "")
+
+	var stdout, stderr bytes.Buffer
+	if code := runIndexer(&stdout, &stderr); code != 0 {
+		t.Fatalf("runIndexer() = %d: %s", code, stderr.String())
+	}
+	for line := range strings.Lines(stdout.String()) {
+		encoded, ok := strings.CutPrefix(line, "REPORT ")
+		if !ok {
+			continue
+		}
+		report, err := index.DecodeReport([]byte(encoded), dir, server.RelativeIndexPaths(dir))
+		if err != nil {
+			t.Fatalf("DecodeReport(%q): %v", encoded, err)
+		}
+		if report.PkgPath != "example.com/tiny" || len(report.Diagnostics) != 1 || !filepath.IsAbs(report.Diagnostics[0].File) {
+			t.Errorf("report = %+v, want the one error of example.com/tiny", report)
+		}
+		return
+	}
+	t.Errorf("no report in the indexer's output %q", stdout.String())
 }

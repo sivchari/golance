@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -124,6 +125,21 @@ func effectiveGoFiles(goFiles, testFiles []string) []string {
 	out = append(out, goFiles...)
 	out = append(out, testFiles...)
 	return out
+}
+
+// includedGoFiles returns pkg's non-test files without those build
+// constraints have come to exclude since the graph was loaded. All of them are
+// returned if that would leave none.
+func includedGoFiles(pkg *graph.Package, reader FileReader) []string {
+	excluded := func(path string) bool { return pkg.Excluded(path, reader, false) }
+	if !slices.ContainsFunc(pkg.GoFiles, excluded) {
+		return pkg.GoFiles
+	}
+	included := slices.DeleteFunc(slices.Clone(pkg.GoFiles), excluded)
+	if len(included) == 0 {
+		return pkg.GoFiles
+	}
+	return included
 }
 
 // isExternalTestOfRoot reports whether pkg is a workspace directory's

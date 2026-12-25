@@ -14,6 +14,7 @@ import (
 	"runtime/debug"
 	"runtime/pprof"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -305,6 +306,34 @@ func loadIndexerGraph(root string, stderr io.Writer) (snap *graph.Snapshot, from
 	return loadGraph(opts, graph.WorkspacePatterns(opts), stderr)
 }
 
+// maxReportLine bounds the report of a package the indexer writes out.
+const maxReportLine = 512 << 10
+
+// indexerOutput writes the lines the server reads while the index is built.
+// index.Build calls it concurrently, and a line must go out whole.
+type indexerOutput struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (o *indexerOutput) progress(done, total int) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, _ = fmt.Fprintf(o.w, "PROGRESS %d %d\n", done, total)
+}
+
+// report writes what is wrong with a package. The server reads lines of a
+// bounded length; a longer report it reads from the database once the build
+// ends.
+func (o *indexerOutput) report(encoded []byte) {
+	if len(encoded) > maxReportLine {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, _ = fmt.Fprintf(o.w, "REPORT %s\n", encoded)
+}
+
 // buildIndex loads the import graph, opens the on-disk database and CAS,
 // and runs index.Build, reporting progress to stdout and errors to
 // stderr. It returns runIndexer's exit code.
@@ -355,13 +384,13 @@ func buildIndex(stdout, stderr io.Writer, root, dbPath, casPath, depCASPath stri
 		defer cancel()
 	}
 
+	out := &indexerOutput{w: stdout}
 	stats, err := index.Build(ctx, snap, db, cas, &index.Options{
 		Parallelism:   envInt(server.EnvIndexJobs),
 		RelativePaths: server.RelativeIndexPaths(root),
 		DepCAS:        depCAS,
-		Progress: func(done, total int) {
-			_, _ = fmt.Fprintf(stdout, "PROGRESS %d %d\n", done, total)
-		},
+		Progress:      out.progress,
+		Recorded:      out.report,
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "golance: indexer: build: %v\n", err)
