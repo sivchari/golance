@@ -33,16 +33,22 @@ func (r *rootAwareImporter) With(pkg *types.Package) types.ImporterFrom {
 		return decoded, err == nil
 	}
 	if r.checkRoot != nil {
-		// What is checked from the editor's content must be checked again
-		// too, once per path.
+		// What is checked from the editor's content and imports pkg must be
+		// checked again too, once per path.
 		checked := make(map[string]*types.Package)
-		out.sourceRoot = func(ctx context.Context, path string) (*types.Package, bool, error) {
-			if pkg, ok := checked[path]; ok {
+		path := pkg.Path()
+		out.sourceRoot = func(ctx context.Context, dep string) (*types.Package, bool, error) {
+			// A package that does not import path stays the one pkg itself
+			// may have been checked against.
+			if !r.importsRoot(dep, path) {
+				return r.sourceRoot(ctx, dep)
+			}
+			if pkg, ok := checked[dep]; ok {
 				return pkg, true, nil
 			}
-			pkg, handled, err := r.checkRoot(ctx, path, &out)
+			pkg, handled, err := r.checkRoot(ctx, dep, &out)
 			if handled && err == nil {
-				checked[path] = pkg
+				checked[dep] = pkg
 			}
 			return pkg, handled, err
 		}
