@@ -2,6 +2,7 @@ package server
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"go.lsp.dev/protocol"
@@ -42,5 +43,22 @@ func TestPublishDiagnostics_TypeErrorFields(t *testing.T) {
 
 	if actions := codeActions(t, s, file, got.Diagnostics); len(actions) != 1 {
 		t.Errorf("got %d quick fixes, want the one for the unused import: %+v", len(actions), actions)
+	}
+}
+
+// TestPublishDiagnostics_SyntaxErrorHidesFixAnalyzers covers the analyzers
+// that repeat a type error to offer its fix: an error that is not reported,
+// because its file has a syntax error, must not come back through them.
+func TestPublishDiagnostics_SyntaxErrorHidesFixAnalyzers(t *testing.T) {
+	const src = "package m\n\nfunc F() {\n\treturn 1\n}\n\nfunc G( {\n}\n"
+	s, log, root := newAnalysisServer(t, map[string]string{"a.go": src})
+	file := filepath.Join(root, "a.go")
+	didOpenFile(t, s, file, src)
+	log.await(t, file, "with the syntax error", hasSources("syntax"))
+	waitAnalyzed(t, s)
+
+	all := log.forFile(file)
+	if got := sources(all[len(all)-1]); !slices.Equal(got, []string{"syntax"}) {
+		t.Errorf("sources after analysis = %q, want the syntax error alone: %+v", got, all[len(all)-1].Diagnostics)
 	}
 }
