@@ -313,6 +313,9 @@ func (ei *engineImporter) source(ctx context.Context, pkgPath string, sig [sha25
 		// The package's own diagnostics come from its own check.
 		Error: func(error) {},
 	}
+	if ei.goVersion != nil {
+		conf.GoVersion = typecheck.LangVersion(ei.goVersion(dir))
+	}
 	pkg, _ := conf.Check(pkgPath, fset, files, nil)
 	// A canceled check left imports unresolved, which must not be remembered.
 	if err := ctx.Err(); err != nil {

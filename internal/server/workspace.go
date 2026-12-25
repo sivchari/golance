@@ -696,7 +696,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// synchronously, only later during an actual recheck, so this
 		// two-phase ordering is safe — mirrors engine's own identical
 		// bootstrap just below.
-		ei := &engineImporter{depCache: depCache, graphSrc: graphSrc, rootExport: rootExport, unsaved: s.unsaved}
+		ei := &engineImporter{depCache: depCache, graphSrc: graphSrc, rootExport: rootExport, unsaved: s.unsaved, goVersion: s.moduleVersions.GoVersion}
 		engine = check.New(graphSrc, s.overlay, ei.importer, check.Options{OnResult: s.publishDiagnostics, GoVersion: s.moduleVersions.GoVersion})
 		// rootFallback is a SEPARATE, small Engine dedicated to resolving a
 		// root import decodeRoot could not answer (no index yet for it, an
@@ -730,7 +730,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// back into rootFallback (see check.Engine.GetPackage's own doc for
 		// why that recursion is safe) rather than into engine or into
 		// depCache's non-persistent depexport path.
-		rootFallback = check.New(graphSrc, s.overlay, ei.importer, check.Options{})
+		rootFallback = check.New(graphSrc, s.overlay, ei.importer, check.Options{GoVersion: s.moduleVersions.GoVersion})
 		ei.fallback = rootFallback
 		// Retire, not Stop, the outgoing engine: a background recheck queued
 		// or running on it (e.g. requested by a handleDidChange that
@@ -954,6 +954,7 @@ func (s *Server) revalidateGraph(opts graph.Options, patterns []string) {
 		s.logger.Printf("server: save graph cache: %v", err)
 	}
 	s.setWorkspace(opts.Dir, snap)
+	s.recheckGoVersionChanges()
 	s.revalidateIndex(s.rpc.Context(), opts.Dir)
 }
 

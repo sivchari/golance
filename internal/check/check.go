@@ -92,7 +92,7 @@ type Options struct {
 	// otherwise, as that could deadlock against it.
 	OnResult func(*Result)
 	// GoVersion, if set, returns the Go version of the module enclosing
-	// dir, which checked packages then report to analyzers.
+	// dir, such as "go1.26", which packages there are type-checked with.
 	GoVersion func(dir string) string
 }
 
@@ -251,6 +251,10 @@ type Engine struct {
 	jobs    map[unitKey]*dirState
 	flights map[unitKey]*flight
 
+	// goVersions holds the Go version each unit was last checked with, kept
+	// when its cache entry is dropped (see OutdatedGoVersions).
+	goVersions map[unitKey]string
+
 	// parsed holds each unit's latest parse, keyed by path, for reuse by the
 	// next one (see parseUnit). A map stored here is never mutated. nextBase
 	// and baseEpoch are the token base allocator (see reserveBases).
@@ -312,6 +316,7 @@ func New(snap SnapshotSource, reader overlay.FileReader, imp Importer, opts Opti
 		fc:          make(map[string]fileCacheEntry),
 		meta:        make(map[string]fileMeta),
 		parsed:      make(map[unitKey]map[string]*parsedFile),
+		goVersions:  make(map[unitKey]string),
 		nextBase:    1,
 		idle:        idle,
 		depSlots:    make(chan struct{}, max(1, runtime.NumCPU()/4)),
@@ -612,6 +617,9 @@ func (e *Engine) commitCache(key unitKey, gen uint64, cp *CheckedPackage) (st *d
 		e.evictLocked()
 	}
 	e.cache[key] = &cacheEntry{pkg: cp, lastUsed: time.Now()}
+	if cp.pkg != nil {
+		e.goVersions[key] = cp.pkg.GoVersion()
+	}
 	return st, true
 }
 

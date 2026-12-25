@@ -98,8 +98,9 @@ func (m *modules) read(path string, modified time.Time) goanalysis.Module {
 
 // parseModule reads the module a go.mod declares.
 func parseModule(path string) goanalysis.Module {
-	// A go.mod without a go line predates the line: cmd/go reads it as 1.17.
-	mod := goanalysis.Module{GoVersion: "go1.17"}
+	// A go.mod without a go line predates the line: cmd/go compiles it as 1.16
+	// (gover.DefaultGoModVersion).
+	mod := goanalysis.Module{GoVersion: "go1.16"}
 	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		return mod
