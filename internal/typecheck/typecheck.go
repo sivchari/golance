@@ -62,7 +62,10 @@ type ExportSource interface {
 // fset for every decode against it, and must discard the Cache and its
 // fset together, never independently.
 type Cache struct {
-	mu      sync.Mutex
+	// mu is one mutex for a Cache and every Cache Invalidate derives from it:
+	// they share *types.Package values, and a decode through any of them
+	// writes into the placeholders among those.
+	mu      *sync.Mutex
 	pkgs    map[string]*types.Package
 	sizes   map[string]int64 // pkgPath -> its decode's size, the same value summed into bytes below
 	failed  map[string]error // pkgPath -> ReadExport's error, see ReadExport's doc
@@ -73,6 +76,7 @@ type Cache struct {
 // NewCache returns an empty Cache.
 func NewCache() *Cache {
 	return &Cache{
+		mu:     &sync.Mutex{},
 		pkgs:   make(map[string]*types.Package),
 		sizes:  make(map[string]int64),
 		failed: make(map[string]error),
@@ -122,6 +126,7 @@ func (c *Cache) Invalidate(changed []string) *Cache {
 
 	stale := c.staleLocked(changed)
 	next := &Cache{
+		mu:     c.mu,
 		pkgs:   make(map[string]*types.Package, len(c.pkgs)),
 		sizes:  make(map[string]int64, len(c.sizes)),
 		failed: make(map[string]error, len(c.failed)),
