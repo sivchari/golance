@@ -21,6 +21,8 @@ func TestQueryWaits_LeaveTheWorkerToOtherRequests(t *testing.T) {
 		wait func(ctx context.Context, s *Server)
 	}{
 		{"the index catching up", func(ctx context.Context, s *Server) {
+			// Without an open index there is no repair to wait for.
+			s.idx.Store(&indexState{})
 			s.repairWait = time.Hour
 			s.indexLag.fallBehind()
 			s.repairedResolver(ctx)
