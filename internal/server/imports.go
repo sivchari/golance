@@ -101,6 +101,8 @@ func (r *importResolver) check(dir, pkgPath string, paths []string) map[string]c
 		case known && len(node.GoFiles) > 0:
 			if p, ok := cycleProblem(ws.snap, pkgPath, path); ok {
 				problems[path] = p
+			} else if p, ok := ruleProblem(ws.snap, pkgPath, path, node); ok {
+				problems[path] = p
 			}
 		case !lookupable(path):
 			problems[path] = missingImport(path, "")

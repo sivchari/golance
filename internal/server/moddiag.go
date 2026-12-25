@@ -55,6 +55,9 @@ type moduleState struct {
 	checked map[string][]protocol.Diagnostic
 	// reported is the files last published with diagnostics of this file's.
 	reported map[string]bool
+	// clauses is what was last said about each file's package clause, of
+	// those something was said of.
+	clauses map[string]string
 	// tidy is the last pass per module directory.
 	tidy map[string]*tidyResult
 	// upgrades and vulns are keyed by go.mod path.
@@ -152,7 +155,7 @@ func (s *Server) publishableModuleDiagnostics(file string) []protocol.Diagnostic
 			out = append(out, converted)
 		}
 	}
-	return out
+	return append(out, s.packageClauseDiagnostics(file)...)
 }
 
 func toLSPDiagnostic(text []byte, d *modfeat.Diagnostic) (protocol.Diagnostic, bool) {

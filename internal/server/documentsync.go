@@ -151,6 +151,7 @@ func (s *Server) recheckChanged(ws *workspace, path string) {
 	if declarations {
 		s.recheckImporters(ws, path)
 	}
+	s.republishPackageClauses(ws, path)
 }
 
 // recheckImporters drops the engine's checks of every package importing
@@ -328,6 +329,9 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 			ws.engine.Invalidate(dir)
 		}
 		s.recheckImporters(ws, path)
+	}
+	if ws := s.workspace(); ws != nil {
+		s.republishPackageClauses(ws, path)
 	}
 	// Under publishMu, so an analysis finishing now cannot publish after the
 	// clear.

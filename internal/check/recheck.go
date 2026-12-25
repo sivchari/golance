@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"go/ast"
+	"go/types"
 	"os"
 	"path/filepath"
 	"sort"
@@ -95,13 +96,22 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 		gen:          gen,
 		builtAt:      time.Now(),
 	}
-	if p, ok := imp.(partialImporter); ok {
-		cp.partial = p.Partial()
-	}
+	cp.partial = e.partial(imp, problems)
 
 	e.commit(key, gen, cp)
 
 	return cp, nil
+}
+
+// partial reports whether a check through imp, told of problems, was missing
+// dependencies that are still to come.
+func (e *Engine) partial(imp types.ImporterFrom, problems map[string]ImportProblem) bool {
+	if p, ok := imp.(partialImporter); ok && p.Partial() {
+		return true
+	}
+	// An import answered for the importer never reaches it, so it cannot have
+	// said that the dependencies are not all there yet.
+	return e.opts.PartialExpired != nil && !e.opts.PartialExpired() && anyUnresolved(problems)
 }
 
 // partialImporter is implemented by an importer that can leave an import

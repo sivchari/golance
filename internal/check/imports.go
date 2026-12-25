@@ -16,17 +16,23 @@ import (
 // what the go command says about an import.
 const SourceGoList = "go list"
 
-// ImportProblem tells why a unit cannot use one of its imports.
+// ImportProblem tells what is wrong with one of a unit's imports.
 type ImportProblem struct {
-	// Reason follows "could not import <path>" in the error.
+	// Reason follows "could not import <path>" in the error. An import with
+	// none, and not Pending, is resolved all the same.
 	Reason string
-	// Detail, if set, is a second error spanning the whole import spec,
-	// naming DetailSource.
-	Detail       string
-	DetailSource string
+	// Detail, if set, is an error of its own about the import spec, naming
+	// DetailSource. It spans the spec, or is empty at its start if
+	// DetailAtStart, as go list's errors with no end are.
+	Detail        string
+	DetailSource  string
+	DetailAtStart bool
 	// Pending marks an import being looked up: nothing is reported about it.
 	Pending bool
 }
+
+// unresolved reports whether the import is left without a package.
+func (p *ImportProblem) unresolved() bool { return p.Pending || p.Reason != "" }
 
 // importNote is a diagnostic about an import spec that go/types does not report.
 type importNote struct {
@@ -63,7 +69,7 @@ func (g guardImporter) Import(path string) (*types.Package, error) {
 
 // ImportFrom implements types.ImporterFrom.
 func (g guardImporter) ImportFrom(path, dir string, mode types.ImportMode) (*types.Package, error) {
-	if p, ok := g.problems[path]; ok {
+	if p, ok := g.problems[path]; ok && p.unresolved() {
 		return nil, errors.New(p.Reason)
 	}
 	pkg, err := g.base.ImportFrom(path, dir, mode)
@@ -87,11 +93,21 @@ func (g guardRebaser) With(pkg *types.Package) types.ImporterFrom {
 	return rebased
 }
 
-// usableImports returns those of paths without a problem.
+// anyUnresolved reports whether problems leaves an import without a package.
+func anyUnresolved(problems map[string]ImportProblem) bool {
+	for _, p := range problems {
+		if p.unresolved() {
+			return true
+		}
+	}
+	return false
+}
+
+// usableImports returns those of paths that are to be resolved.
 func usableImports(paths []string, problems map[string]ImportProblem) []string {
 	return slices.DeleteFunc(slices.Clone(paths), func(path string) bool {
-		_, broken := problems[path]
-		return broken
+		p, ok := problems[path]
+		return ok && p.unresolved()
 	})
 }
 
@@ -114,7 +130,11 @@ func applyImportProblems(files []*ast.File, errs []types.Error, problems map[str
 			case p.Pending:
 				looked = append(looked, spec)
 			case p.Detail != "":
-				notes = append(notes, importNote{pos: spec.Pos(), end: spec.End(), msg: p.Detail, source: p.DetailSource})
+				note := importNote{pos: spec.Pos(), end: spec.End(), msg: p.Detail, source: p.DetailSource}
+				if p.DetailAtStart {
+					note.end = note.pos
+				}
+				notes = append(notes, note)
 			}
 		}
 	}
