@@ -589,17 +589,25 @@ type UnitPointer struct {
 	ExportHash           uint64
 	ToolchainFingerprint string
 	Files                []FileStat
+	// SourceKey is BlobKey as it would be without the content of
+	// dependencies in mutable directories, which a change of leaves the
+	// package's export data usable. Zero when BlobKey covers none.
+	SourceKey uint64
 }
 
 // encodeUnitPointer serializes p as:
 //
 //	[8]BlobKey [8]ContentHash [8]ExportHash [4]tcLen [tcLen]toolchain fingerprint [4]fileCount
 //
-// then per file [4]pathLen [pathLen]path [8]size [8]modTimeNanos.
+// then per file [4]pathLen [pathLen]path [8]size [8]modTimeNanos, and, if
+// non-zero, [8]SourceKey.
 func encodeUnitPointer(p UnitPointer) []byte {
 	size := 32 + len(p.ToolchainFingerprint) // +4: fileCount, following the toolchain fingerprint bytes
 	for _, f := range p.Files {
 		size += 4 + len(f.Path) + 16
+	}
+	if p.SourceKey != 0 {
+		size += 8
 	}
 	b := make([]byte, size)
 	binary.LittleEndian.PutUint64(b[0:8], p.BlobKey)
@@ -629,6 +637,9 @@ func encodeUnitPointer(p UnitPointer) []byte {
 		}
 		binary.LittleEndian.PutUint64(b[off:], uint64(mtime))
 		off += 8
+	}
+	if p.SourceKey != 0 {
+		binary.LittleEndian.PutUint64(b[off:], p.SourceKey)
 	}
 	return b
 }
@@ -676,6 +687,9 @@ func decodeUnitPointer(b []byte) (UnitPointer, error) {
 		files = append(files, FileStat{Path: path, Size: int64(rawSize), ModTimeNanos: int64(rawMtime)})
 	}
 	p.Files = files
+	if len(b)-off >= 8 {
+		p.SourceKey = binary.LittleEndian.Uint64(b[off:])
+	}
 	return p, nil
 }
 

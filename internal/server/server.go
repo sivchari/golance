@@ -48,6 +48,9 @@ type Options struct {
 	// Offline forbids the initial graph load and the indexer subprocess
 	// from downloading modules (GOPROXY=off).
 	Offline bool
+	// SessionIdleTimeout is how long a module's session outlives its last
+	// open file. 0 uses defaultSessionIdleTimeout, negative keeps it loaded.
+	SessionIdleTimeout time.Duration
 	// WatchDebounce is how long handleDidChangeWatchedFiles waits for .go
 	// file-change notifications to go quiet before revalidating the
 	// workspace (see watchDebouncer). <= 0 uses defaultWatchDebounce.
@@ -139,6 +142,20 @@ type Server struct {
 	rpc     *rpc.Server
 	overlay *overlay.Overlay
 
+	// set is the connection's sessions (see sessions.go), nil in a Server
+	// not built by New, which is then the only one.
+	set *sessionSet
+	// key, ctx, cancel, bg and released describe a session other than the
+	// primary, whose ctx is nil.
+	key      sessionKey
+	ctx      context.Context
+	cancel   context.CancelFunc
+	bg       sync.WaitGroup
+	bgMu     sync.Mutex // guards released, and bg's Add against release
+	released bool
+	// idleTimer releases an unused session; guarded by set.mu.
+	idleTimer *time.Timer
+
 	// setWorkspaceMu serializes setWorkspace end to end: two concurrent
 	// calls (e.g. two overlapping handleDidChangeWatchedFiles-triggered
 	// revalidateGraph goroutines) must not both take the reuse branch and
@@ -150,6 +167,22 @@ type Server struct {
 	ws    atomic.Pointer[workspace]
 	idx   atomic.Pointer[indexState]
 	hints atomic.Pointer[map[langfeat.HintKind]bool] // enabled inlay hint kinds; nil until "initialize" or workspace/didChangeConfiguration sets it, meaning every kind enabled (see hintsEnabled)
+
+	// config is the client's configuration (see configuration.go).
+	config configState
+	// watchConfigReg is true if the client accepts a dynamic
+	// workspace/didChangeConfiguration registration.
+	watchConfigReg atomic.Bool
+
+	// loadMu serializes import graph loads (see reloadGraph).
+	loadMu sync.Mutex
+	// configSwitching is true while installSnapshot waits to replace the
+	// workspace with one of a different configuration.
+	configSwitching atomic.Bool
+	// buildCancelMu guards buildCancel, which cancels the running index
+	// build.
+	buildCancelMu sync.Mutex
+	buildCancel   context.CancelFunc
 
 	// codeLenses holds the enabled code lens sources; nil until
 	// "initialize" or workspace/didChangeConfiguration sets it, meaning
@@ -225,9 +258,13 @@ type Server struct {
 	// unit's publish clear the other's not-yet-republished diagnostics (see
 	// publishDiagnostics's doc).
 	diagFiles map[string]map[string]bool // check.Result.PkgPath -> files last published with diagnostics
+	// syntaxOnly is the files among them published by a partial result.
+	syntaxOnly map[string]bool
 
 	indexBuildingWarned atomic.Bool // one-time window/logMessage while the index is still building
 	indexFailedWarned   atomic.Bool // one-time window/showMessage after an indexer failure
+	// indexGivenUp is set while there is no index and none is being built.
+	indexGivenUp atomic.Bool
 
 	watch           *watchDebouncer    // coalesces workspace/didChangeWatchedFiles .go events into revalidateWorkspace passes
 	watchFP         *watchFingerprints // recognizes and suppresses a no-op watched-files event before it reaches s.watch (see watchFingerprints)
@@ -284,6 +321,13 @@ type Server struct {
 	wsReady     chan struct{}
 	wsReadyOnce sync.Once
 
+	// modules holds the diagnostics the check engine does not produce.
+	modules moduleState
+	// templates caches the workspace's template files.
+	templates templateState
+	// templateExts is the templateExtensions setting, kept on the primary.
+	templateExts atomic.Pointer[[]string]
+
 	// wsLoadErr records why the initial workspace load failed (e.g. an untidy
 	// go.mod: `go: updates to go.mod needed`) while s.workspace() is still
 	// nil, or nil when no failure is outstanding. Set by failWorkspaceLoad,
@@ -337,7 +381,9 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 		diagFiles: make(map[string]map[string]bool),
 		sessionID: newSessionID(),
 		wsReady:   make(chan struct{}),
+		config:    configState{ready: make(chan struct{})},
 	}
+	s.set = newSessionSet(s)
 	// depExportCAS is opened once, here, for this Server's entire lifetime
 	// (see its own doc): best-effort, since a failure here must not stop
 	// the server from starting — dependency navigation and checking still
@@ -363,26 +409,27 @@ func (s *Server) wire() {
 	s.rpc.Handle(protocol.MethodShutdown, rpc.Interactive, s.handleShutdown)
 
 	s.rpc.HandleNotification(protocol.MethodInitialized, s.handleInitialized)
-	s.rpc.HandleNotification(protocol.MethodTextDocumentDidOpen, s.handleDidOpen)
-	s.rpc.HandleNotification(protocol.MethodTextDocumentDidChange, s.handleDidChange)
-	s.rpc.HandleNotification(protocol.MethodTextDocumentDidSave, s.handleDidSave)
-	s.rpc.HandleNotification(protocol.MethodTextDocumentDidClose, s.handleDidClose)
-	s.rpc.HandleNotification(protocol.MethodWorkspaceDidChangeWatchedFiles, s.handleDidChangeWatchedFiles)
+	s.rpc.HandleNotification(protocol.MethodTextDocumentDidOpen, s.handleRoutedDidOpen)
+	s.rpc.HandleNotification(protocol.MethodTextDocumentDidChange, s.routedDocument((*Server).handleDidChange))
+	s.rpc.HandleNotification(protocol.MethodTextDocumentDidSave, s.routedDocument((*Server).handleDidSave))
+	s.rpc.HandleNotification(protocol.MethodTextDocumentDidClose, s.handleRoutedDidClose)
+	s.rpc.HandleNotification(protocol.MethodWorkspaceDidChangeWatchedFiles, s.handleSessionsWatchedFiles)
 	s.rpc.HandleNotification(protocol.MethodWorkspaceDidChangeConfiguration, s.handleDidChangeConfiguration)
+	s.rpc.HandleNotification(protocol.MethodWorkspaceDidChangeWorkspaceFolders, s.handleDidChangeWorkspaceFolders)
 
-	s.rpc.Handle(protocol.MethodTextDocumentHover, rpc.Interactive, s.instrument(protocol.MethodTextDocumentHover, s.handleHover))
-	s.rpc.Handle(protocol.MethodTextDocumentSignatureHelp, rpc.Interactive, s.handleSignatureHelp)
-	s.rpc.Handle(protocol.MethodTextDocumentDocumentSymbol, rpc.Interactive, s.handleDocumentSymbol)
-	s.rpc.Handle(protocol.MethodTextDocumentInlayHint, rpc.Interactive, s.handleInlayHint)
-	s.rpc.Handle(protocol.MethodTextDocumentFormatting, rpc.Interactive, s.handleFormatting)
+	s.rpc.Handle(protocol.MethodTextDocumentHover, rpc.Interactive, s.instrument(protocol.MethodTextDocumentHover, s.forDocument(protocol.MethodTextDocumentHover, (*Server).handleHover)))
+	s.rpc.Handle(protocol.MethodTextDocumentSignatureHelp, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentSignatureHelp, (*Server).handleSignatureHelp))
+	s.rpc.Handle(protocol.MethodTextDocumentDocumentSymbol, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentDocumentSymbol, (*Server).handleDocumentSymbol))
+	s.rpc.Handle(protocol.MethodTextDocumentInlayHint, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentInlayHint, (*Server).handleInlayHint))
+	s.rpc.Handle(protocol.MethodTextDocumentFormatting, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentFormatting, (*Server).handleFormatting))
 	s.registerCodeActionHandlers()
 	s.registerSemanticHandlers()
 
-	s.rpc.Handle(protocol.MethodTextDocumentDefinition, rpc.Background, s.instrument(protocol.MethodTextDocumentDefinition, s.handleDefinition))
-	s.rpc.Handle(protocol.MethodTextDocumentReferences, rpc.Background, s.instrument(protocol.MethodTextDocumentReferences, s.handleReferences))
-	s.rpc.Handle(protocol.MethodTextDocumentImplementation, rpc.Background, s.instrument(protocol.MethodTextDocumentImplementation, s.handleImplementation))
+	s.rpc.Handle(protocol.MethodTextDocumentDefinition, rpc.Background, s.instrument(protocol.MethodTextDocumentDefinition, s.forDocument(protocol.MethodTextDocumentDefinition, (*Server).handleDefinition)))
+	s.rpc.Handle(protocol.MethodTextDocumentReferences, rpc.Background, s.instrument(protocol.MethodTextDocumentReferences, s.forDocument(protocol.MethodTextDocumentReferences, (*Server).handleReferences)))
+	s.rpc.Handle(protocol.MethodTextDocumentImplementation, rpc.Background, s.instrument(protocol.MethodTextDocumentImplementation, s.forDocument(protocol.MethodTextDocumentImplementation, (*Server).handleImplementation)))
 	s.rpc.Handle(protocol.MethodWorkspaceSymbol, rpc.Background, s.handleWorkspaceSymbol)
-	s.rpc.Handle(protocol.MethodTextDocumentRename, rpc.Background, s.handleRename)
+	s.rpc.Handle(protocol.MethodTextDocumentRename, rpc.Background, s.forDocument(protocol.MethodTextDocumentRename, (*Server).handleRename))
 	s.registerNavHandlers()
 
 	// prepareCallHierarchy/outgoingCalls type-check a single package (the
@@ -390,17 +437,17 @@ func (s *Server) wire() {
 	// Interactive like those; incomingCalls instead answers from the
 	// persisted reverse reference index (like references), so it runs
 	// Background alongside it. See handlers_callhierarchy.go's doc.
-	s.rpc.Handle(protocol.MethodTextDocumentPrepareCallHierarchy, rpc.Interactive, s.handlePrepareCallHierarchy)
-	s.rpc.Handle(protocol.MethodCallHierarchyIncomingCalls, rpc.Background, s.handleIncomingCalls)
-	s.rpc.Handle(protocol.MethodCallHierarchyOutgoingCalls, rpc.Interactive, s.handleOutgoingCalls)
+	s.rpc.Handle(protocol.MethodTextDocumentPrepareCallHierarchy, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentPrepareCallHierarchy, (*Server).handlePrepareCallHierarchy))
+	s.rpc.Handle(protocol.MethodCallHierarchyIncomingCalls, rpc.Background, s.routed((*Server).handleIncomingCalls))
+	s.rpc.Handle(protocol.MethodCallHierarchyOutgoingCalls, rpc.Interactive, s.routed((*Server).handleOutgoingCalls))
 
 	// prepareTypeHierarchy type-checks a single package like
 	// prepareCallHierarchy, so it runs Interactive; supertypes/subtypes
 	// answer from the persisted facts index (like implementation), so they
 	// run Background alongside it. See handlers_typehierarchy.go's doc.
-	s.rpc.Handle(protocol.MethodTextDocumentPrepareTypeHierarchy, rpc.Interactive, s.handlePrepareTypeHierarchy)
-	s.rpc.Handle(protocol.MethodTypeHierarchySupertypes, rpc.Background, s.handleTypeHierarchySupertypes)
-	s.rpc.Handle(protocol.MethodTypeHierarchySubtypes, rpc.Background, s.handleTypeHierarchySubtypes)
+	s.rpc.Handle(protocol.MethodTextDocumentPrepareTypeHierarchy, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentPrepareTypeHierarchy, (*Server).handlePrepareTypeHierarchy))
+	s.rpc.Handle(protocol.MethodTypeHierarchySupertypes, rpc.Background, s.routed((*Server).handleTypeHierarchySupertypes))
+	s.rpc.Handle(protocol.MethodTypeHierarchySubtypes, rpc.Background, s.routed((*Server).handleTypeHierarchySubtypes))
 
 	// textDocument/codeLens type-checks a single package like
 	// prepareCallHierarchy/handleDocumentSymbol, needs no facts index, and
@@ -409,8 +456,8 @@ func (s *Server) wire() {
 	// request already gets its own goroutine (see internal/rpc.pool), so a
 	// slow `go test` invocation cannot block any other Interactive or
 	// Background request. See handlers_codelens.go's doc.
-	s.rpc.Handle(protocol.MethodTextDocumentCodeLens, rpc.Interactive, s.handleCodeLens)
-	s.rpc.Handle(protocol.MethodWorkspaceExecuteCommand, rpc.Interactive, s.handleExecuteCommand)
+	s.rpc.Handle(protocol.MethodTextDocumentCodeLens, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentCodeLens, (*Server).handleCodeLens))
+	s.rpc.Handle(protocol.MethodWorkspaceExecuteCommand, rpc.Interactive, s.routed((*Server).handleExecuteCommand))
 }
 
 // instrument wraps h so that, after it returns, a total duration at or past
@@ -458,7 +505,11 @@ func (s *Server) instrument(method string, h rpc.RequestHandler) rpc.RequestHand
 // runs nothing is still reading s.idx concurrently. Callers should call
 // this after Serve returns.
 func (s *Server) Stop() {
+	if s.set != nil {
+		s.set.shutdownAll()
+	}
 	s.watch.Stop()
+	s.stopModuleDiagnostics()
 	s.closePrivateIndex()
 }
 
@@ -490,7 +541,11 @@ func (s *Server) failWorkspaceLoad(root string, err error) {
 	if s.wsReady != nil {
 		s.wsReadyOnce.Do(func() { close(s.wsReady) })
 	}
-	s.showMessage(protocol.MessageTypeError, fmt.Sprintf("golance: failed to load workspace packages: %v; fix it (e.g. run `go mod tidy`) and save go.mod to retry", err))
+	what := "workspace packages"
+	if s.key.root != "" {
+		what = "module " + s.key.root
+	}
+	s.showMessage(protocol.MessageTypeError, fmt.Sprintf("golance: failed to load %s: %v; fix it (e.g. run `go mod tidy`) and save go.mod to retry", what, err))
 }
 
 // waitWorkspace returns the current workspace, blocking until one becomes
@@ -553,11 +608,7 @@ func (s *Server) takePendingOpens() []string {
 // for every setWorkspace call after the workspace's first ever install).
 func (s *Server) drainPendingOpens(ws *workspace) {
 	for _, path := range s.takePendingOpens() {
-		if _, ok := ws.nonWorkspacePackageForFile(path); ok {
-			continue
-		}
-		ws.engine.SetFocus(path)
-		ws.engine.Invalidate(filepath.Dir(path))
+		s.focusAndCheck(ws, path)
 	}
 }
 

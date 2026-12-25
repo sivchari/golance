@@ -30,6 +30,8 @@ type Diag struct {
 	EndCol    uint32
 	Message   string
 	Severity  Severity
+	// Syntax marks a parse error, which no dependency can cause.
+	Syntax bool
 }
 
 // Diagnostics converts cp's parse and type errors into Diags, reading
@@ -40,6 +42,7 @@ func Diagnostics(cp *CheckedPackage, reader overlay.FileReader) []Diag {
 	var out []Diag
 	for _, e := range cp.parseErrs {
 		if d, ok := diagAt(reader, e.Pos, e.Pos, e.Msg, SeverityError); ok {
+			d.Syntax = true
 			out = append(out, d)
 		}
 	}

@@ -323,14 +323,22 @@ func writeHeapProfile(stderr io.Writer, path string) {
 	}
 }
 
+// loadIndexerGraph loads root's import graph under the configuration the
+// server passed this subprocess (see server.EnvLoadConfig).
+func loadIndexerGraph(root string, stderr io.Writer) (snap *graph.Snapshot, fromCache bool, err error) {
+	opts := graph.Options{Dir: root, Offline: envBool(server.EnvOffline, false)}
+	if err := server.DecodeLoadConfig(os.Getenv(server.EnvLoadConfig), &opts); err != nil {
+		return nil, false, err
+	}
+	return loadGraph(opts, graph.WorkspacePatterns(opts), stderr)
+}
+
 // buildIndex loads the import graph, opens the on-disk database and CAS,
 // and runs index.Build, reporting progress to stdout and errors to
 // stderr. It returns runIndexer's exit code.
 func buildIndex(stdout, stderr io.Writer, root, dbPath, casPath, depCASPath string) int {
 	loadStart := time.Now()
-	patterns := []string{"./..."}
-	loadOpts := graph.Options{Dir: root, Offline: envBool(server.EnvOffline, false)}
-	snap, fromCache, err := loadGraph(loadOpts, patterns, stderr)
+	snap, fromCache, err := loadIndexerGraph(root, stderr)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "golance: indexer: load graph: %v\n", err)
 		return 1
@@ -466,7 +474,7 @@ func buildIndex(stdout, stderr io.Writer, root, dbPath, casPath, depCASPath stri
 // fromCache reports which path was taken, for the caller's own logging.
 func loadGraph(opts graph.Options, patterns []string, stderr io.Writer) (snap *graph.Snapshot, fromCache bool, err error) {
 	if !graph.Shared(opts.Dir) && !graph.Stale(opts.Dir) {
-		if cached, ok := graph.LoadCache(opts.Dir, patterns, opts.BuildFlags); ok {
+		if cached, ok := graph.LoadCacheFor(opts, patterns); ok {
 			return cached, true, nil
 		}
 	}

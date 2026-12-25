@@ -369,60 +369,10 @@ func (s *Server) setHintsEnabled(enabled map[langfeat.HintKind]bool) {
 // and in tests that never call it), matching golance's default of every
 // hint kind on unless a client's "hints" settings say otherwise.
 func (s *Server) hintsEnabled() map[langfeat.HintKind]bool {
-	if enabled := s.hints.Load(); enabled != nil {
+	if enabled := s.primary().hints.Load(); enabled != nil {
 		return *enabled
 	}
 	return langfeat.ResolveHints(nil)
-}
-
-// hintsSettings is the "hints" shape golance reads from
-// initializationOptions: the same key and kind names as gopls's own
-// "hints" setting (see langfeat.AllHintKinds), so an editor config already
-// written for gopls enables the same inlay hint kinds here unmodified.
-type hintsSettings struct {
-	Hints map[string]bool `json:"hints"`
-}
-
-// parseHintsSettings resolves raw — an initializationOptions payload, or a
-// workspace/didChangeConfiguration notification's Settings, both the same
-// hintsSettings shape — into a complete enabled-kind set via
-// langfeat.ResolveHints. Missing or malformed settings resolve to every kind
-// enabled, golance's default; this is client-controlled input, so a
-// malformed payload is treated as absent rather than as a request failure.
-func parseHintsSettings(raw protocol.LSPAny) map[langfeat.HintKind]bool {
-	if len(raw) == 0 {
-		return langfeat.ResolveHints(nil)
-	}
-	var settings hintsSettings
-	if err := protocol.Unmarshal(raw, &settings); err != nil {
-		return langfeat.ResolveHints(nil)
-	}
-	return langfeat.ResolveHints(settings.Hints)
-}
-
-// handleDidChangeConfiguration answers workspace/didChangeConfiguration:
-// re-resolves the enabled inlay hint kinds and code lens sources from
-// params.Settings, which carries the same "hints"/codeLens shape as
-// initializationOptions (hintsSettings, codeLensSettings), then pushes
-// workspace/inlayHint/refresh and workspace/codeLens/refresh (for whichever
-// the client declared support for; see refreshInlayHints/refreshCodeLens) so
-// open files' inlay hints and code lenses re-request themselves immediately
-// instead of only picking up the change on their next unrelated request
-// (e.g. on scroll or edit).
-func (s *Server) handleDidChangeConfiguration(_ context.Context, params json.RawMessage) error {
-	var p protocol.DidChangeConfigurationParams
-	if err := protocol.Unmarshal(params, &p); err != nil {
-		return err
-	}
-	s.setHintsEnabled(parseHintsSettings(p.Settings))
-	s.setCodeLensesEnabled(parseCodeLensSettings(p.Settings))
-	if s.inlayHintRefreshSupport.Load() {
-		s.rpc.Go(s.refreshInlayHints)
-	}
-	if s.codeLensRefreshSupport.Load() {
-		s.rpc.Go(s.refreshCodeLens)
-	}
-	return nil
 }
 
 // handleInlayHint resolves ws through waitWorkspace, not workspace()

@@ -16,11 +16,7 @@ package server
 // (see doc/codelenses.md's "test" entry — off because a streamed-output
 // UX is a poor fit for window/logMessage, mirrored below in execRunTests).
 // gopls's go.mod-file lens sources (tidy, vendor, upgrade_dependency,
-// run_govulncheck — all default-on) are NOT implemented here: golance has
-// no go.mod-file LSP support at all yet (no modfile parsing, no go.mod
-// position mapper, no didOpen/didChange handling beyond the generic
-// overlay tracking every URI already gets), so building that from scratch
-// is out of proportion for this change; left as a documented follow-up.
+// run_govulncheck — all default-on) are answered by handlers_modfile.go.
 //
 // Every command a lens emits is dispatched through workspace/executeCommand
 // (handleExecuteCommand), in golance's own "golance." namespace but with
@@ -40,6 +36,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -49,7 +46,9 @@ import (
 	"go.lsp.dev/uri"
 
 	"github.com/sivchari/golance/internal/check"
+	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
+	"github.com/sivchari/golance/internal/modfeat"
 	"github.com/sivchari/golance/internal/rpc"
 )
 
@@ -64,18 +63,27 @@ const (
 	codeLensGenerate      codeLensSource = "generate"
 	codeLensRegenerateCgo codeLensSource = "regenerate_cgo"
 	codeLensTest          codeLensSource = "test"
+
+	// The go.mod sources.
+	codeLensTidy              codeLensSource = "tidy"
+	codeLensUpgradeDependency codeLensSource = "upgrade_dependency"
+	codeLensVendor            codeLensSource = "vendor"
+	codeLensRunGovulncheck    codeLensSource = "run_govulncheck"
 )
 
 // defaultCodeLenses is golance's default enabled-source set: an exact copy
 // of gopls's own settings.DefaultOptions().Codelenses restricted to the
-// three sources golance implements (see this file's own top-of-file doc
-// for why go.mod's four default-on sources are absent rather than
-// defaulted to false here — they simply do not exist as a source at all).
+// sources golance implements.
 func defaultCodeLenses() map[codeLensSource]bool {
 	return map[codeLensSource]bool{
 		codeLensGenerate:      true,
 		codeLensRegenerateCgo: true,
 		codeLensTest:          false,
+
+		codeLensTidy:              true,
+		codeLensUpgradeDependency: true,
+		codeLensVendor:            true,
+		codeLensRunGovulncheck:    true,
 	}
 }
 
@@ -92,41 +100,16 @@ func (s *Server) setCodeLensesEnabled(enabled map[codeLensSource]bool) {
 // defaultCodeLenses()'s value for source — golance's default until a
 // client says otherwise, and in tests that never call setCodeLensesEnabled.
 func (s *Server) codeLensEnabled(source codeLensSource) bool {
-	if enabled := s.codeLenses.Load(); enabled != nil {
+	if enabled := s.primary().codeLenses.Load(); enabled != nil {
 		return (*enabled)[source]
 	}
 	return defaultCodeLenses()[source]
 }
 
-// codeLensSettings is the "codelenses" shape golance reads from
-// initializationOptions or workspace/didChangeConfiguration: the same key
-// and source names as gopls's own "codelenses" setting, so an editor
-// config already written for gopls enables the same lens sources here
-// unmodified.
-type codeLensSettings struct {
-	Codelenses map[codeLensSource]bool `json:"codelenses"`
-}
-
-// parseCodeLensSettings resolves raw — an initializationOptions payload, or
-// a workspace/didChangeConfiguration notification's Settings, both the same
-// codeLensSettings shape — into a complete enabled-source set: every
-// defaultCodeLenses() entry, overridden per-key by whatever raw specifies.
-// Missing or malformed settings resolve to defaultCodeLenses() unchanged;
-// this is client-controlled input, so a malformed payload is treated as
-// absent rather than as a request failure.
+// parseCodeLensSettings resolves a configuration payload into the complete
+// enabled-source set it asks for on its own.
 func parseCodeLensSettings(raw protocol.LSPAny) map[codeLensSource]bool {
-	enabled := defaultCodeLenses()
-	if len(raw) == 0 {
-		return enabled
-	}
-	var settings codeLensSettings
-	if err := protocol.Unmarshal(raw, &settings); err != nil {
-		return enabled
-	}
-	for source, on := range settings.Codelenses {
-		enabled[source] = on
-	}
-	return enabled
+	return parseSettings(raw).settings.codeLensSet()
 }
 
 // handleCodeLens answers textDocument/codeLens. See this file's top-of-file
@@ -367,9 +350,9 @@ func decodeCommandArg(args []protocol.LSPAny, v any) error {
 }
 
 // handleExecuteCommand answers workspace/executeCommand: dispatches
-// params.Command to the exec* method for one of this file's own three
-// commands, or fails the request for any other command ID (there being
-// nothing else golance's ExecuteCommandProvider advertises).
+// params.Command to the exec* method for one of this file's commands or a
+// module command (see modcommands.go), or fails the request for any other
+// command ID.
 func (s *Server) handleExecuteCommand(ctx context.Context, params json.RawMessage) (any, error) {
 	var p protocol.ExecuteCommandParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
@@ -382,9 +365,12 @@ func (s *Server) handleExecuteCommand(ctx context.Context, params json.RawMessag
 		return nil, s.execRegenerateCgo(p.Arguments)
 	case commandRunTests:
 		return nil, s.execRunTests(ctx, p.Arguments)
-	default:
-		return nil, fmt.Errorf("server: unknown command %q", p.Command)
 	}
+	action := modfeat.Action(strings.TrimPrefix(p.Command, commandPrefix))
+	if _, ok := moduleCommands[action]; ok && strings.HasPrefix(p.Command, commandPrefix) {
+		return nil, s.execModuleCommand(ctx, action, &p)
+	}
+	return nil, fmt.Errorf("server: unknown command %q", p.Command)
 }
 
 // resolveWorkspaceDir resolves u — a file:// URI naming a directory
@@ -413,10 +399,44 @@ func (s *Server) resolveWorkspaceDir(ctx context.Context, u uri.URI, isDir bool)
 	dir = filepath.Clean(dir)
 	root := filepath.Clean(ws.root)
 	rel, err := filepath.Rel(root, dir)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	outside := err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	// A go.work can use modules outside the root; their packages are part of
+	// the workspace all the same.
+	if outside && !isWorkspacePackageDir(ws, dir) {
 		return "", rpc.NewError(int32(protocol.LSPErrorCodesRequestFailed), fmt.Sprintf("golance: %s is outside the workspace root %s", dir, root))
 	}
 	return dir, nil
+}
+
+// isWorkspacePackageDir reports whether dir is a workspace package's own
+// directory.
+func isWorkspacePackageDir(ws *workspace, dir string) bool {
+	pkgPath, ok := ws.dirToPkg[dir]
+	if !ok {
+		return false
+	}
+	pkg, ok := ws.snap.Package(pkgPath)
+	return ok && pkg.Root
+}
+
+// configureGoCommand appends subcommand, the workspace's buildFlags, and args
+// to cmd (a bare "go" command), and gives it the workspace's env, so that
+// lens commands see the same files and toolchain settings the editor does.
+func (s *Server) configureGoCommand(cmd *exec.Cmd, subcommand string, args ...string) {
+	var opts graph.Options
+	if ws := s.workspace(); ws != nil {
+		opts = ws.snap.LoadOptions()
+	}
+	cmd.Args = append(cmd.Args, subcommand)
+	cmd.Args = append(cmd.Args, opts.BuildFlags...)
+	cmd.Args = append(cmd.Args, args...)
+	if len(opts.Env) > 0 {
+		env := make([]string, 0, len(opts.Env))
+		for k, v := range opts.Env {
+			env = append(env, k+"="+v)
+		}
+		cmd.Env = graph.MergeEnv(os.Environ(), env)
+	}
 }
 
 // execGenerate runs `go generate` (or, if args.Recursive, `go generate
@@ -441,7 +461,8 @@ func (s *Server) execGenerate(ctx context.Context, rawArgs []protocol.LSPAny) er
 	if args.Recursive {
 		pattern = "./..."
 	}
-	cmd := exec.CommandContext(ctx, "go", "generate", pattern)
+	cmd := exec.CommandContext(ctx, "go")
+	s.configureGoCommand(cmd, "generate", pattern)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -534,12 +555,12 @@ func runTestsTitle(numTests, numBenchmarks int) string {
 func (s *Server) runGoTests(ctx context.Context, dir string, out *bytes.Buffer, tests, benchmarks []string) int {
 	failed := 0
 	for _, name := range tests {
-		if !runOneGoTest(ctx, dir, out, "-v", "-count=1", "-run="+testNamePattern(name)) {
+		if !s.runOneGoTest(ctx, dir, out, "-v", "-count=1", "-run="+testNamePattern(name)) {
 			failed++
 		}
 	}
 	for _, name := range benchmarks {
-		if !runOneGoTest(ctx, dir, out, "-v", "-run=^$", "-bench="+testNamePattern(name)) {
+		if !s.runOneGoTest(ctx, dir, out, "-v", "-run=^$", "-bench="+testNamePattern(name)) {
 			failed++
 		}
 	}
@@ -560,14 +581,13 @@ func testNamePattern(name string) string {
 }
 
 // runOneGoTest runs `go test <extraArgs...> .` in dir, appending its
-// combined output to out, and reports whether it exited zero. Not a
-// *Server method: it needs no server state, only ctx/dir/out/extraArgs.
+// combined output to out, and reports whether it exited zero.
 //
 // exec.CommandContext is called with only the literal "go", not the
 // dynamic argv (built from extraArgs, whose own dynamic pieces are already
 // bounded by testNamePattern/goTestNameRe — see their own docs — before
 // they ever get here); the subcommand and flags are appended to cmd.Args
-// afterward instead. This produces the exact same process argv as passing
+// afterward instead (configureGoCommand). This produces the exact same process argv as passing
 // them straight to CommandContext would, but keeps the syntactic
 // CommandContext(...) call site itself argument-free beyond the binary
 // name: gosec's G204 (rules/subproc.go in securego/gosec) flags any
@@ -576,11 +596,9 @@ func testNamePattern(name string) string {
 // call — which testNamePattern always has, no matter how thoroughly its
 // own input is validated — so there is no argv shape that both stays
 // dynamic and clears the check at that call site.
-func runOneGoTest(ctx context.Context, dir string, out *bytes.Buffer, extraArgs ...string) bool {
+func (s *Server) runOneGoTest(ctx context.Context, dir string, out *bytes.Buffer, extraArgs ...string) bool {
 	cmd := exec.CommandContext(ctx, "go")
-	cmd.Args = append(cmd.Args, "test")
-	cmd.Args = append(cmd.Args, extraArgs...)
-	cmd.Args = append(cmd.Args, ".")
+	s.configureGoCommand(cmd, "test", append(extraArgs, ".")...)
 	cmd.Dir = dir
 	cmdOut, err := cmd.CombinedOutput()
 	out.WriteString(strings.Join(cmd.Args, " "))

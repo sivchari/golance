@@ -36,6 +36,10 @@ type depExportEntry struct {
 // store.unitVersion/store.schemaVersion whenever the facts extraction pass
 // or the UnitBlob/index-entry encoding it produces changes.
 //
+// Bumped to 5 when cgo files started being indexed rather than skipped:
+// factsRebuildEpoch alone would CAS-hit a cgo package's old blob, which has
+// no facts for those files.
+//
 // Bumped to 4 for addRefs' new [store.PostingEntry] output (see its doc and
 // store.unitVersion/store.schemaVersion's matching bumps): an
 // already-built package's CAS blob has no Postings section at all, so a
@@ -64,7 +68,7 @@ type depExportEntry struct {
 // records) instead bumps factsRebuildEpoch in index.go, which invalidates
 // through DefaultToolchainFingerprint's whole-database check rather than
 // per-package CAS keys — see its own doc for why that split exists.
-const factsSchemaVersion uint16 = 4
+const factsSchemaVersion uint16 = 5
 
 // computeUnitKey returns the CAS blob key for a package whose own source
 // content hashes to ownContentHash and whose direct workspace dependencies'
@@ -91,12 +95,12 @@ const factsSchemaVersion uint16 = 4
 //     previously-visited branch costs nothing beyond the key comparison
 //     itself), or a real re-type-check otherwise.
 //
-// Only direct *workspace* (root) dependencies are folded in: an external
-// module or stdlib dependency's identity is already fully determined by
-// go.mod/go.sum, a change to which triggers a fresh graph load
-// (internal/server's revalidateGraph) independent of this key — folding
-// those in as well is unaddressed scope for this redesign, unchanged from
-// the pre-redesign behavior.
+// Workspace (root) dependencies contribute their export hash. Of the others,
+// those whose import closure holds mutable content, a module replaced by a
+// local directory above all, contribute a hash of that content (see
+// localDeps). A module cache or stdlib dependency contributes nothing: its
+// content is determined by go.mod/go.sum and the toolchain, a change to which
+// triggers a fresh graph load (internal/server's revalidateGraph).
 func computeUnitKey(ownContentHash uint64, deps []depExportEntry) uint64 {
 	sorted := append([]depExportEntry(nil), deps...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].path < sorted[j].path })
@@ -160,6 +164,7 @@ type keyTable struct {
 	mu     sync.Mutex
 	m      map[string]unitKeyRecord
 	failed map[string]error
+	local  localDeps // the run's dependencies that have no unitKeyRecord
 }
 
 // newKeyTable returns a keyTable for one Build, Reindex, or Revalidate run,

@@ -9,11 +9,12 @@ import (
 	bolterrors "go.etcd.io/bbolt/errors"
 	"go.lsp.dev/protocol"
 
+	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/index"
 )
 
-// handleDidOpen tracks the document's overlay content, focuses its
-// package in the check engine (exempting it from LRU eviction), and
+// handleDidOpen tracks the document's overlay content and, for Go source,
+// focuses its package in the check engine (exempting it from LRU eviction), and
 // schedules a recheck so diagnostics are published for a freshly opened
 // file even before any edit. A file inside a graph-known NON-workspace
 // package (GOROOT/module-cache — see workspace.nonWorkspacePackageForFile)
@@ -42,6 +43,12 @@ func (s *Server) handleDidOpen(ctx context.Context, params json.RawMessage) erro
 	}
 	s.overlay.DidOpen(&p)
 	path := p.TextDocument.URI.FsPath()
+	s.scheduleModuleDiagnostics()
+	if s.kindOf(path) != kindGo {
+		// Syntax errors show at once, without a workspace.
+		s.republishDiagnostics(path)
+		return nil
+	}
 	ws := s.workspace()
 	if ws == nil {
 		s.markPendingOpen(path)
@@ -97,7 +104,7 @@ func (s *Server) selfHealFactsIfStale(ctx context.Context, ws *workspace, path s
 	if !changed {
 		return
 	}
-	s.rpc.Go(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath) })
+	s.spawn(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath) })
 }
 
 // handleDidChange applies the content change to the document's overlay and
@@ -111,11 +118,16 @@ func (s *Server) handleDidChange(_ context.Context, params json.RawMessage) erro
 	if err := s.overlay.DidChange(&p); err != nil {
 		return err
 	}
+	path := p.TextDocument.URI.FsPath()
+	s.scheduleModuleDiagnostics()
+	if s.kindOf(path) != kindGo {
+		s.republishDiagnostics(path)
+		return nil
+	}
 	ws := s.workspace()
 	if ws == nil {
 		return nil
 	}
-	path := p.TextDocument.URI.FsPath()
 	if _, ok := ws.nonWorkspacePackageForFile(path); ok {
 		return nil
 	}
@@ -138,11 +150,20 @@ func (s *Server) handleDidSave(_ context.Context, params json.RawMessage) error 
 	if err := s.overlay.DidSave(&p); err != nil {
 		return err
 	}
+	path := p.TextDocument.URI.FsPath()
+	if s.kindOf(path) != kindGo {
+		s.scheduleModuleDiagnostics()
+		s.republishDiagnostics(path)
+		return nil
+	}
+	s.modules.mu.Lock()
+	s.modules.saves++
+	s.modules.mu.Unlock()
+	s.scheduleModuleDiagnostics()
 	ws := s.workspace()
 	if ws == nil {
 		return nil
 	}
-	path := p.TextDocument.URI.FsPath()
 	// A save inside a graph-known non-workspace package (GOROOT/module-cache
 	// — see handleDidOpen's doc) needs neither an Engine recheck nor
 	// reindexing: dependency source outside the workspace is never a facts
@@ -160,6 +181,10 @@ func (s *Server) handleDidSave(_ context.Context, params json.RawMessage) error 
 	idx := s.idx.Load()
 	if idx == nil {
 		s.markDirty(pkgPath)
+		if s.indexGivenUp.Load() {
+			// No reindex is going to tell the importers.
+			s.discardDerived(ws, ws.snap.ClosureUnits(pkgPath))
+		}
 		// Re-read s.idx: openIndexAfterBuild may have installed it and
 		// already drained the dirty set in the window between our own Load
 		// above and markDirty just now, in which case this save's pkgPath
@@ -170,7 +195,7 @@ func (s *Server) handleDidSave(_ context.Context, params json.RawMessage) error 
 		// eventual drainDirty call picks pkgPath up as usual. Either way
 		// this is at most a harmless duplicate reindex, never a lost one.
 		if idx = s.idx.Load(); idx != nil {
-			s.rpc.Go(func(ctx context.Context) { s.drainDirty(ctx, ws) })
+			s.spawn(func(ctx context.Context) { s.drainDirty(ctx, ws) })
 		}
 		return nil
 	}
@@ -181,7 +206,7 @@ func (s *Server) handleDidSave(_ context.Context, params json.RawMessage) error 
 	// returns — and tracks it via Serve's own wg, so shutdown waits
 	// (briefly) for it to finish or notice cancellation, rather than
 	// abandoning it mid-write.
-	s.rpc.Go(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath) })
+	s.spawn(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath) })
 	return nil
 }
 
@@ -252,6 +277,8 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	path := p.TextDocument.URI.FsPath()
 	s.overlay.DidClose(&p)
 	s.clearDiagnosticsForClosedFile(path)
+	// Withdraws what only the module diagnostics published.
+	s.republishDiagnostics(path)
 	return nil
 }
 
@@ -267,6 +294,7 @@ func (s *Server) clearDiagnosticsForClosedFile(path string) {
 		}
 		found = true
 		delete(files, path)
+		delete(s.syntaxOnly, path)
 		if len(files) == 0 {
 			delete(s.diagFiles, pkgPath)
 		}
@@ -395,10 +423,30 @@ func (s *Server) reindex(ctx context.Context, ws *workspace, idx *indexState, pk
 	if len(changed) == 0 {
 		changed = []string{pkgPath}
 	}
-	ws.depCache.invalidate(changed)
+	affected := withImporters(ws.snap, changed)
+	ws.depCache.invalidate(affected)
+	ws.rootFallback.Forget(closureDirs(ws, affected))
 	ws.engine.InvalidateDependency(closureDirs(ws, changed))
 	idx.resolver.Invalidate(changed)
 	return nil
+}
+
+// withImporters returns paths and every package importing one of them.
+func withImporters(snap *graph.Snapshot, paths []string) []string {
+	seen := make(map[string]bool, len(paths))
+	var all []string
+	for _, path := range paths {
+		if seen[path] {
+			continue // its importers are in already
+		}
+		for _, p := range snap.ClosureUnits(path) {
+			if !seen[p] {
+				seen[p] = true
+				all = append(all, p)
+			}
+		}
+	}
+	return all
 }
 
 // closureDirs resolves each of pkgPaths (Stats.Changed, see reindex) to its

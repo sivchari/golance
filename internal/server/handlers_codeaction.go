@@ -18,7 +18,7 @@ import (
 
 // registerCodeActionHandlers registers textDocument/codeAction on s.rpc.
 func (s *Server) registerCodeActionHandlers() {
-	s.rpc.Handle(protocol.MethodTextDocumentCodeAction, rpc.Interactive, s.handleCodeAction)
+	s.rpc.Handle(protocol.MethodTextDocumentCodeAction, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentCodeAction, (*Server).handleCodeAction))
 }
 
 // handleCodeAction answers textDocument/codeAction: the
@@ -48,6 +48,8 @@ func (s *Server) handleCodeAction(_ context.Context, params json.RawMessage) (an
 	}
 	if kindRequested(p.Context.Only, protocol.CodeActionKindQuickFix) {
 		out = append(out, s.quickFixActions(path, text, p.Context.Diagnostics)...)
+		out = append(out, s.fixActions(path, text, p.Range, s.importDiagnostics(path, text))...)
+		out = append(out, s.goGetActions(path, p.Context.Diagnostics)...)
 	}
 	return out, nil
 }

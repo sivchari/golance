@@ -560,7 +560,7 @@ func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (
 	if pt := phaseTimerFrom(ctx); pt != nil {
 		ctx = xref.WithStatsSink(ctx, pt)
 	}
-	locs, err := resolver.References(ctx, path, line, col, p.Context.IncludeDeclaration)
+	locs, err := s.referenceLocations(ctx, resolver, path, line, col, p.Context.IncludeDeclaration)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
@@ -651,7 +651,7 @@ func (s *Server) handleImplementation(ctx context.Context, params json.RawMessag
 		return protocol.LocationSlice(nil), nil
 	}
 	phaseTimerFrom(ctx).enter("facts.Implementation")
-	locs, err := resolver.Implementation(ctx, path, line, col)
+	locs, err := s.implementationLocations(ctx, resolver, path, line, col)
 	if err != nil {
 		// context.Canceled/DeadlineExceeded propagates as-is: rpc's
 		// dispatchRequest already maps it to a requestCancelled response,
@@ -1027,11 +1027,10 @@ func (s *Server) handleWorkspaceSymbol(ctx context.Context, params json.RawMessa
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	resolver, ok := s.resolverOrWarn()
+	infos, ok, err := s.workspaceSymbols(ctx, p.Query)
 	if !ok {
 		return nil, s.indexUnavailableError("workspace symbol")
 	}
-	infos, err := resolver.WorkspaceSymbol(ctx, p.Query)
 	if err != nil {
 		// Unlike Definition/References/Implementation, a WorkspaceSymbol
 		// error is never an ordinary "nothing at this position" miss (it
@@ -1072,7 +1071,12 @@ func (s *Server) handleRename(ctx context.Context, params json.RawMessage) (any,
 	if !ok {
 		return nil, rpc.NewError(int32(protocol.ErrorCodesInvalidRequest), "golance: no renameable symbol at this position")
 	}
-	edits, err := resolver.Rename(ctx, path, line, col, p.NewName)
+	edits, err := s.renameEdits(ctx, resolver, path, line, col, p.NewName)
+	var refused *rpc.Error
+	if errors.As(err, &refused) {
+		s.logger.Printf("server: rename at %s:%d:%d: %v", path, line, col, err)
+		return nil, refused
+	}
 	if err != nil {
 		// Most errors here mean "no symbol at this position" or a facts-read
 		// gap — a routine outcome its sibling handlers (handleDefinition et
