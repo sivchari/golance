@@ -20,6 +20,10 @@ type UnitBlob struct {
 	Index  PackageIndexEntries
 	// Report is what the check found wrong, encoded by the caller, or nil.
 	Report []byte
+	// APIHash is the caller's hash of what Export says apart from positions,
+	// zero when that is not known. It ends the blob and only if set, so that
+	// a blob without it reads as before.
+	APIHash uint64
 }
 
 const (
@@ -82,8 +86,12 @@ func UnitFactsRange(header []byte) (offset, length int, err error) {
 //	symstrCount * { [8]idHash [4]symbolIDLen [symbolIDLen]symbolID }
 //	postingsCount * { [8]targetPkgHash [8]targetIDHash [4]pathLen [pathLen]path [4]line [4]col [4]endCol }
 //	[4]reportLen [reportLen]report
+//	[8]apiHash, if not zero
 func EncodeUnitBlob(u *UnitBlob) []byte {
 	size := 24 + 12 + len(u.Facts) + len(u.Export) + 4 + len(u.Report) // +12: methodsCount, symstrCount, postingsCount (see putIndexEntries)
+	if u.APIHash != 0 {
+		size += 8
+	}
 	for _, f := range u.Files {
 		size += 4 + len(f.Path) + 16
 	}
@@ -134,6 +142,10 @@ func EncodeUnitBlob(u *UnitBlob) []byte {
 	binary.LittleEndian.PutUint32(b[off:], u32len(len(u.Report)))
 	off += 4
 	off += copy(b[off:], u.Report)
+	if u.APIHash != 0 {
+		binary.LittleEndian.PutUint64(b[off:], u.APIHash)
+		off += 8
+	}
 	return b[:off]
 }
 
@@ -242,20 +254,25 @@ func DecodeUnitBlob(b []byte) (UnitBlob, error) {
 	if err != nil {
 		return UnitBlob{}, fmt.Errorf("store: unit blob report length: %w", err)
 	}
-	report, _, err := takeBytes(b, off, reportLen)
+	report, off, err := takeBytes(b, off, reportLen)
 	if err != nil {
 		return UnitBlob{}, fmt.Errorf("store: unit blob report: %w", err)
 	}
 	if len(report) == 0 {
 		report = nil
 	}
+	var apiHash uint64
+	if off+8 <= len(b) {
+		apiHash = binary.LittleEndian.Uint64(b[off:])
+	}
 
 	return UnitBlob{
-		Facts:  facts,
-		Export: export,
-		Files:  files,
-		Index:  PackageIndexEntries{Names: names, Methods: methods, SymStrs: symStrs, Postings: postings},
-		Report: report,
+		Facts:   facts,
+		Export:  export,
+		Files:   files,
+		Index:   PackageIndexEntries{Names: names, Methods: methods, SymStrs: symStrs, Postings: postings},
+		Report:  report,
+		APIHash: apiHash,
 	}, nil
 }
 

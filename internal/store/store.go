@@ -595,11 +595,14 @@ type FileStat struct {
 //     core, see plan-feat-v0.1.md).
 //   - ContentHash, the package's own source content hash BlobKey was last
 //     derived from.
-//   - ExportHash, a hash of the package's current export data bytes —
+//   - ExportHash, a hash of what the package's current export data says apart
+//     from the positions in it (of the data itself where that is not known) —
 //     folded into a *dependent's* BlobKey computation (not this package's
-//     own), so a body-only edit (ContentHash changes, ExportHash does not)
-//     never forces a dependent to recheck, while an API-changing edit
-//     (ExportHash changes) always does.
+//     own), so a body-only edit, even one that moves declarations, never
+//     forces a dependent to recheck, while an API-changing edit (ExportHash
+//     changes) always does. A dependent's export data may therefore hold
+//     positions its dependency has since left.
+//     [NoExportHash] says there is no export data.
 //   - ToolchainFingerprint, the Go toolchain BlobKey was last computed
 //     under, invalidating any of the above on an upgrade.
 //   - Files, a per-file stat snapshot letting a revalidation pass skip

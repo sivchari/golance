@@ -134,8 +134,8 @@ func computeUnitKey(ownContentHash uint64, deps []depExportEntry) uint64 {
 	return h.Sum64()
 }
 
-// hashExport returns a deterministic hash of export data bytes, for
-// [store.UnitPointer].ExportHash.
+// hashExport returns a deterministic hash of export data bytes (see
+// exportHashOf for what [store.UnitPointer].ExportHash is made of).
 func hashExport(export []byte) uint64 {
 	h := fnv.New64a()
 	_, _ = h.Write(export)

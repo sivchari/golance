@@ -295,7 +295,7 @@ func casHitOutcome(pkgHash uint64, path string, combined, ownHash uint64, blob [
 		return nil, err
 	}
 	exp.Put(path, u.Export)
-	eh := hashExport(u.Export)
+	eh := exportHashOf(u.Export, u.APIHash)
 	keys.set(path, unitKeyRecord{blobKey: combined, exportHash: eh})
 	pointer := store.UnitPointer{BlobKey: combined, ContentHash: ownHash, ExportHash: eh, ToolchainFingerprint: opts.ToolchainFingerprint, Files: u.Files}
 	report, err := renameReport(u.Report, path)
@@ -339,11 +339,11 @@ func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, snap *gr
 	if err != nil {
 		return nil, err
 	}
-	if err := cas.Put(combined, store.EncodeUnitBlob(&store.UnitBlob{Facts: result.Facts, Export: result.Export, Files: files, Index: result.Index, Report: report})); err != nil {
+	if err := cas.Put(combined, store.EncodeUnitBlob(&store.UnitBlob{Facts: result.Facts, Export: result.Export, APIHash: result.APIHash, Files: files, Index: result.Index, Report: report})); err != nil {
 		return nil, err
 	}
 	exp.Put(path, result.Export)
-	eh := hashExport(result.Export)
+	eh := exportHashOf(result.Export, result.APIHash)
 	keys.set(path, unitKeyRecord{blobKey: combined, exportHash: eh})
 	pointer := store.UnitPointer{BlobKey: combined, ContentHash: ownHash, ExportHash: eh, ToolchainFingerprint: opts.ToolchainFingerprint, Files: files}
 	return &unitOutcome{pkgHash: pkgHash, entry: &store.UnitEntry{PkgHash: pkgHash, Pointer: pointer, Index: result.Index, Report: report}, incomplete: result.Incomplete, firstError: result.FirstError}, nil
@@ -431,7 +431,9 @@ func directDepImports(snap *graph.Snapshot, pkg *graph.Package) []string {
 type checkResult struct {
 	Facts  []byte
 	Export []byte
-	Index  store.PackageIndexEntries
+	// APIHash is the positionFreeHash of Export.
+	APIHash uint64
+	Index   store.PackageIndexEntries
 	// Incomplete reports whether either type-check pass below (the
 	// export-producing one, or the facts one when testFiles is non-empty)
 	// reported at least one go/types error -- see checkOnePackage's own
@@ -463,6 +465,9 @@ type checkResult struct {
 // empty this is exactly the single type-check checkOnePackage has always
 // done; the extra pass only runs for packages that actually declare
 // in-package test files.
+//
+// APIHash, which importers are keyed on, leaves positions out of account
+// (see positionFreeHash).
 //
 // Export data is always derived from goFiles alone, deliberately never from
 // the test-inclusive pass: a downstream importer never sees a package's
@@ -589,7 +594,7 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 		r.Unresolved = unresolved
 		return r
 	}
-	return checkResult{Facts: factsBlob, Export: exportBlob, Index: idx, Incomplete: incomplete, FirstError: firstError, report: report, files: factsFiles, told: told}, nil
+	return checkResult{Facts: factsBlob, Export: exportBlob, APIHash: positionFreeHash(tpkg, exportBlob), Index: idx, Incomplete: incomplete, FirstError: firstError, report: report, files: factsFiles, told: told}, nil
 }
 
 // checkFiles type-checks files as pkgPath, as the external test package of
