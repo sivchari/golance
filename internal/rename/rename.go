@@ -142,6 +142,9 @@ type Analysis struct {
 	// member reports whether a method or field name changes, which method
 	// sets, and so interfaces, depend on.
 	member bool
+	// quietly is set for a quiet rename, fresh if no dependent spells its
+	// new name, and certain once nothing is left for Verify to check.
+	quietly, fresh, certain bool
 	// roots are the packages declaring what the seeds name.
 	roots []string
 	// elsewhere, if set, is what the packages not type-checked say of the
@@ -288,6 +291,9 @@ func (a *Analysis) selectScope(ctx context.Context, seeds []Position, seedPackag
 			a.paths[root] = true
 		}
 		maps.Copy(a.paths, seedPackages)
+	case found.member && found.method && a.quiet(a.roots):
+		a.quietly = true
+		a.readQuietly()
 	case found.member:
 		a.checkDependents()
 	case found.shared && !found.testOnly:
@@ -306,6 +312,7 @@ func (a *Analysis) selectScope(ctx context.Context, seeds []Position, seedPackag
 // type-checked.
 func (a *Analysis) checkDependents() {
 	a.elsewhere = nil
+	a.quietly, a.fresh = false, false
 	a.sel = selection{all: true, names: []string{a.old, a.next}}
 	a.paths = maps.Clone(a.seedPackages)
 	for _, root := range a.roots {
@@ -355,7 +362,7 @@ func (a *Analysis) scopeOf(prog *program, seeds []Position) (scope, error) {
 	if len(refs) == 0 {
 		return scope{}, ErrNoIdentifier
 	}
-	out := scope{local: true, testOnly: true}
+	out := scope{local: true, testOnly: true, method: true}
 	for i := range refs {
 		found, err := a.classify(x, &refs[i])
 		if err != nil {
@@ -370,6 +377,7 @@ func (a *Analysis) scopeOf(prog *program, seeds []Position) (scope, error) {
 		out.member = out.member || found.member
 		out.local = out.local && found.local
 		out.testOnly = out.testOnly && found.testOnly
+		out.method = out.method && found.method
 	}
 	return out, nil
 }
@@ -382,6 +390,8 @@ type scope struct {
 	// package can name it, though the package's own path may declare
 	// another of the same name.
 	testOnly bool
+	// method reports whether the object is a method of a concrete type.
+	method bool
 }
 
 func (a *Analysis) classify(x *index, r *ref) (scope, error) {
@@ -422,6 +432,8 @@ func (a *Analysis) classifyDeclared(x *index, obj types.Object) (scope, error) {
 	case *types.Func:
 		if o.Signature().Recv() != nil {
 			s.member = true
+			_, abstract := interfaceMethod(o)
+			s.method = !abstract
 			return s, nil
 		}
 		if err := checkFunc(o, a.old, a.next); err != nil {
@@ -547,6 +559,7 @@ func (a *Analysis) widen(ctx context.Context, seeds []Position) error {
 		if !a.sel.all {
 			a.sel = selection{all: true, names: a.sel.names}
 		}
+		a.quietly, a.fresh = false, false
 	}
 }
 
@@ -603,7 +616,8 @@ func (a *Analysis) targets(x *index, seeds []Position) (targets, error) {
 	if len(refs) == 0 {
 		return targets{}, ErrNoIdentifier
 	}
-	l, err := x.links(a.old, a.member)
+	// A quiet rename has no requirement to follow.
+	l, err := x.links(a.old, a.member && !a.quietly)
 	if err != nil {
 		return targets{}, err
 	}
@@ -824,6 +838,7 @@ func (a *Analysis) collect(keys map[objectKey]bool) error {
 		}
 	}
 	a.addElsewhere(found)
+	a.certain = a.fresh && a.unclashed(found)
 	for file, offsets := range found.edits {
 		for _, offset := range slices.Sorted(maps.Keys(offsets)) {
 			a.Edits[file] = append(a.Edits[file], Edit{Start: offset, End: offset + len(a.old), NewText: a.next})
