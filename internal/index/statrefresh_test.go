@@ -33,15 +33,21 @@ func builtModule(t *testing.T) (dir string, snap *graph.Snapshot, db *store.DB) 
 // nothing else.
 func touchGoFiles(t *testing.T, dir string) {
 	t.Helper()
-	then := time.Now().Add(-time.Hour)
+	var files []string
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
-			return err
+		if err == nil && !d.IsDir() && strings.HasSuffix(path, ".go") {
+			files = append(files, path)
 		}
-		return os.Chtimes(path, then, then)
+		return err
 	})
 	if err != nil {
-		t.Fatalf("touch: %v", err)
+		t.Fatalf("WalkDir: %v", err)
+	}
+	then := time.Now().Add(-time.Hour)
+	for _, path := range files {
+		if err := os.Chtimes(path, then, then); err != nil {
+			t.Fatalf("touch: %v", err)
+		}
 	}
 }
 
