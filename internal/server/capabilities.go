@@ -38,10 +38,8 @@ func (s *Server) capabilities() protocol.ServerCapabilities {
 		SelectionRangeProvider:          protocol.Boolean(true),
 		InlayHintProvider:               protocol.Boolean(true),
 		CodeActionProvider: &protocol.CodeActionOptions{
-			CodeActionKinds: []protocol.CodeActionKind{
-				protocol.CodeActionKindQuickFix,
-				protocol.CodeActionKindSourceOrganizeImports,
-			},
+			CodeActionKinds: codeActionKinds(),
+			ResolveProvider: new(true),
 		},
 		SemanticTokensProvider: &protocol.SemanticTokensOptions{
 			Legend: protocol.SemanticTokensLegend{
@@ -63,7 +61,7 @@ func (s *Server) capabilities() protocol.ServerCapabilities {
 		// handlers_codelens.go).
 		CodeLensProvider: &protocol.CodeLensOptions{},
 		ExecuteCommandProvider: protocol.ExecuteCommandOptions{
-			Commands: []string{commandGenerate, commandRegenerateCgo, commandRunTests},
+			Commands: []string{commandGenerate, commandRegenerateCgo, commandRunTests, commandBrowseDoc, commandBrowseAssembly},
 		},
 	}
 }

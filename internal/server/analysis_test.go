@@ -459,3 +459,19 @@ func TestAnalysis_StaticcheckSetting(t *testing.T) {
 	s.SetStaticcheck(&on)
 	log.await(t, file, "with every check's findings", hasSources("S1024", "ST1000"))
 }
+
+func TestAnalysis_QuickFixDeletesAnUnusedDeclaration(t *testing.T) {
+	const src = "package m\n\nimport \"strings\"\n\nfunc unused() string { return strings.ToUpper(\"x\") }\n"
+	s, log, root := newAnalysisServer(t, map[string]string{"a.go": src})
+	file := filepath.Join(root, "a.go")
+	didOpenFile(t, s, file, src)
+	got := log.await(t, file, "with the unused function", hasSources("unusedfunc"))
+
+	actions := codeActions(t, s, file, got.Diagnostics)
+	if len(actions) != 1 || actions[0].Title != `Delete function "unused"` {
+		t.Fatalf("actions = %+v, want the deletion", actions)
+	}
+	if got := applyTextEdits(t, []byte(src), actions[0].Edit.Changes[uri.File(file)]); got != "package m\n" {
+		t.Errorf("result = %q, want the import gone with the function", got)
+	}
+}
