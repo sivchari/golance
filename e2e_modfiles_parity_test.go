@@ -204,15 +204,44 @@ func parityPair(t *testing.T, files, open map[string]string) (golance, gopls *pa
 	return startParity(t, g, golanceRoot, files, open), startParity(t, p, goplsRoot, files, open)
 }
 
+// withoutClauseRepeat returns the go mod tidy lines of main.go without those on
+// its package clause that repeat the message of a line elsewhere.
+//
+// gopls v0.23.0 publishes a missing require there as well as on the import;
+// v0.24.0 publishes only the one on the import.
+func withoutClauseRepeat(lines []string) []string {
+	const clause = "0:0-0:22"
+	split := func(line string) (at, message string) {
+		_, rest, _ := strings.Cut(line, "go mod tidy ")
+		at, message, _ = strings.Cut(rest, " ")
+		return at, message
+	}
+	var out []string
+	for _, line := range lines {
+		at, message := split(line)
+		repeated := at == clause && slices.ContainsFunc(lines, func(other string) bool {
+			otherAt, otherMessage := split(other)
+			return otherAt != clause && otherMessage == message
+		})
+		if !repeated {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
 func TestE2EGoplsParity_GoMod(t *testing.T) {
 	golance, gopls := parityPair(t, parityModuleFiles, map[string]string{"go.mod": "go.mod", "main.go": "go"})
 
 	compareParity(t, "go.mod diagnostics",
 		golance.diagnostics(t, "go.mod", "is not used", "go mod tidy"),
 		gopls.diagnostics(t, "go.mod", "is not used", "go mod tidy"))
-	compareParity(t, "main.go tidy diagnostics",
-		golance.diagnostics(t, "main.go", "is not in your go.mod", "go mod tidy"),
-		gopls.diagnostics(t, "main.go", "is not in your go.mod", "go mod tidy"))
+	own := golance.diagnostics(t, "main.go", "is not in your go.mod", "go mod tidy")
+	if want := []string{"1 go mod tidy 2:7-2:24 example.com/dep is not in your go.mod file"}; !slices.Equal(own, want) {
+		t.Errorf("main.go tidy diagnostics: golance = %q, want %q", own, want)
+	}
+	compareParity(t, "main.go tidy diagnostics", own,
+		withoutClauseRepeat(gopls.diagnostics(t, "main.go", "is not in your go.mod", "go mod tidy")))
 
 	lens := func(i parityItem) string { return fmt.Sprintf("%d %s", i.Range.Start.Line, i.Command.Title) }
 	compareParity(t, "code lenses",
