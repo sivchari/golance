@@ -96,7 +96,7 @@ func (s *Server) actionSite(ctx context.Context, ws *workspace, path string) (ac
 func (s *Server) refactorings(ctx context.Context, site *actionSite, q *langfeat.ActionQuery) []langfeat.Refactoring {
 	q.Package, q.File, q.Context = site.cp, site.path, ctx
 	q.Workspace = &actionWorkspace{s: s, ws: site.ws}
-	out, err := langfeat.Refactorings(q)
+	out, err := s.planRefactorings(q)
 	if err != nil {
 		s.logger.Printf("server: code actions for %s: %v", site.path, err)
 	}
@@ -110,12 +110,21 @@ func (s *Server) importsNeedOrganizing(ctx context.Context, path string) bool {
 	return !ok || langfeat.ImportsNeedOrganizing(site.cp, path)
 }
 
+// needsPlanning reports whether a request can be offered anything computed
+// from the type-checked package. Quick fixes answer diagnostics, so
+// organizing imports on save or a cursor move over correct code must not
+// check the package.
+func needsPlanning(wants func(string) bool, diagnostics int) bool {
+	return slices.ContainsFunc(langfeat.RefactorKinds, func(kind string) bool {
+		return wants(kind) && (kind != langfeat.KindQuickFix || diagnostics > 0)
+	})
+}
+
 // refactorActions returns the actions of the kinds only allows that are
 // computed from the type-checked package.
 func (s *Server) refactorActions(ctx context.Context, p *protocol.CodeActionParams, only []protocol.CodeActionKind) []protocol.CodeAction {
 	wants := func(kind string) bool { return kindRequested(only, protocol.CodeActionKind(kind)) }
-	// A request for, say, organizing imports on save need not type-check.
-	if !slices.ContainsFunc(langfeat.RefactorKinds, wants) {
+	if !needsPlanning(wants, len(p.Context.Diagnostics)) {
 		return nil
 	}
 	automatic := p.Context.TriggerKind == protocol.CodeActionTriggerKindAutomatic
@@ -304,7 +313,11 @@ func (w *actionWorkspace) Contains(pkgPath string) bool {
 
 // Package implements langfeat.Workspace.
 func (w *actionWorkspace) Package(ctx context.Context, pkgPath string) (*check.CheckedPackage, error) {
-	return w.ws.engine.GetPackage(ctx, pkgPath)
+	return w.s.loadPackage(ctx, w.ws, pkgPath)
+}
+
+func enginePackage(ctx context.Context, ws *workspace, pkgPath string) (*check.CheckedPackage, error) {
+	return ws.engine.GetPackage(ctx, pkgPath)
 }
 
 // Referrers implements langfeat.Workspace. It searches the importers of the
