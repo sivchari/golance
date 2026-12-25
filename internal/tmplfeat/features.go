@@ -176,7 +176,7 @@ type Item struct {
 }
 
 var (
-	keywords = []string{"if", "with", "else", "block", "range", "template", "end}}", "end"} //nolint:goconst // a keyword list reads best as literals
+	keywords = strings.Fields("if with else block range template end}} end")
 	builtins = []string{
 		"and", "call", "html", "index", "slice", "js", "len", "not", "or", "urlquery",
 		"printf", "println", "print", "eq", "ne", "le", "lt", "ge", "gt",
