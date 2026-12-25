@@ -17,7 +17,7 @@ import (
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
 	"github.com/sivchari/golance/internal/langfeat"
-	"golang.org/x/tools/go/types/objectpath"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // pkgGoDev is where a doc link points when the name it spells has no
@@ -253,18 +253,32 @@ func (d *docScope) linked(path string) *types.Package {
 	return d.imported(path)
 }
 
+// imported returns the package at path, decoded in full, or nil.
 func (d *docScope) imported(path string) *types.Package {
-	if d.pkg != nil {
-		for _, imp := range d.pkg.Imports() {
-			if imp.Path() == path {
-				return imp
-			}
-		}
+	if pkg := d.decoded(path); pkg != nil {
+		return pkg
 	}
 	if d.load == nil {
 		return nil
 	}
 	return d.load(path)
+}
+
+// decoded returns the package at path among those d.pkg lists, unless it has
+// only been referred to so far and so lacks declarations.
+func (d *docScope) decoded(path string) *types.Package {
+	if d.pkg == nil {
+		return nil
+	}
+	var found *types.Package
+	typecheck.ReadScopes(func() {
+		for _, imp := range d.pkg.Imports() {
+			if imp.Path() == path && imp.Complete() {
+				found = imp
+			}
+		}
+	})
+	return found
 }
 
 // fileImport returns the declaring file's import of path, if it has one.
@@ -416,7 +430,7 @@ func (s *Server) declarationPosition(ctx context.Context, cp *check.CheckedPacka
 		return token.Position{}, false
 	}
 	pkgPath := obj.Pkg().Path()
-	objPath, pathErr := objectpath.For(depcheck.OriginObject(obj))
+	objPath, pathErr := typecheck.ObjectPath(depcheck.OriginObject(obj))
 	if pkg, ok := ws.snap.Packages[pkgPath]; ok && pkg.Root {
 		resolver, ok := s.resolverOrWarn(ctx)
 		if !ok || resolver == nil || pathErr != nil {
