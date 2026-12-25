@@ -157,6 +157,11 @@ func reindexOne(ctx context.Context, gens *cacheGenerations, exp *casExportSourc
 	outcome, skipped, typeChecked, err := processUnitRecovered(ctx, cg.fset, cg.imp, exp, snap, db, cas, keys, opts, path, reader, trustStat)
 	if err != nil {
 		stats.Errors++
+		// What was recorded may no longer hold. A write that fails here fails
+		// again where the next package is persisted.
+		if ctx.Err() == nil && gt.tryCommit(store.Hash(path), gen) {
+			_ = db.DeleteReport(store.Hash(path))
+		}
 		return false, fmt.Errorf("index: reindex: %s: %w", path, err)
 	}
 	if skipped {

@@ -35,9 +35,10 @@ var (
 	bucketSymStr             = []byte("symstr")          // symbolIDHash original SymbolID string -> nil (see symStrKey)
 	bucketRefPostings        = []byte("refposting")      // (targetPkgHash, targetIDHash, srcPkgHash) -> []PostingLocation (see PostingsFor)
 	bucketRefPostingManifest = []byte("refpostmanifest") // srcPkgHash -> [](targetPkgHash, targetIDHash), for exact incremental delete (see applyPostings)
+	bucketReport             = []byte("report")          // pkgPathHash -> UnitEntry.Report, only for packages that have one
 )
 
-var allBuckets = [][]byte{bucketUnit, bucketMeta, bucketName, bucketMethod, bucketSymStr, bucketRefPostings, bucketRefPostingManifest}
+var allBuckets = [][]byte{bucketUnit, bucketMeta, bucketName, bucketMethod, bucketSymStr, bucketRefPostings, bucketRefPostingManifest, bucketReport}
 
 // buildFingerprintKey is a reserved bucketMeta key for the whole
 // database's build fingerprint (see PutBuildFingerprint).
@@ -56,6 +57,9 @@ var buildFingerprintKey = []byte("\x00golance:fingerprint")
 // the same build that wrote this database — see casDir's doc in
 // internal/server). A decode-error check alone cannot catch that; this
 // version marker can.
+//
+// Bumped to 5 for the report bucket: a database written before it records
+// nothing wrong with any package until each is checked again.
 //
 // Bumped to 4 for one key per entry in the name/method/symstr buckets (see
 // nameKey): each bucket used to hold one list value per name or hash, and a
@@ -80,7 +84,7 @@ var buildFingerprintKey = []byte("\x00golance:fingerprint")
 // internal/index's factsSchemaVersion for the matching CAS-side key bump
 // (this field alone does not force a rebuild of the [CAS] blobs a discarded
 // database's fresh Open would otherwise point right back at).
-const schemaVersion uint16 = 4
+const schemaVersion uint16 = 5
 
 // schemaVersionKey is a reserved bucketMeta key recording the schemaVersion
 // the database's buckets were last (re)written under.
@@ -693,6 +697,38 @@ func decodeUnitPointer(b []byte) (UnitPointer, error) {
 	return p, nil
 }
 
+func putReport(tx *bbolt.Tx, pkgHash uint64, report []byte) error {
+	b := tx.Bucket(bucketReport)
+	if len(report) == 0 {
+		return b.Delete(hashKey(pkgHash))
+	}
+	return b.Put(hashKey(pkgHash), report)
+}
+
+// Reports returns every recorded UnitEntry.Report.
+func (db *DB) Reports() ([][]byte, error) {
+	var out [][]byte
+	err := db.bolt.View(func(tx *bbolt.Tx) error {
+		b := tx.Bucket(bucketReport)
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(_, v []byte) error {
+			out = append(out, bytes.Clone(v))
+			return nil
+		})
+	})
+	return out, err
+}
+
+// DeleteReport removes what is recorded as wrong with a package, for one that
+// could not be checked again.
+func (db *DB) DeleteReport(pkgHash uint64) error {
+	return db.bolt.Update(func(tx *bbolt.Tx) error {
+		return putReport(tx, pkgHash, nil)
+	})
+}
+
 // GetUnit returns the stored UnitPointer for pkgHash. It returns
 // ErrNotFound if no entry exists. ctx is checked before the read starts, so
 // a caller (e.g. internal/xref, mid a cancelable query) does not pay for a
@@ -724,6 +760,9 @@ type UnitEntry struct {
 	PkgHash uint64
 	Pointer UnitPointer
 	Index   PackageIndexEntries
+	// Report replaces what was recorded as wrong with the package; nil
+	// records nothing.
+	Report []byte
 }
 
 // PutUnit atomically stores e's pointer and index entries in a single
@@ -744,6 +783,9 @@ func (db *DB) PutUnitsBatch(entries []UnitEntry) error {
 				return err
 			}
 			if err := applyIndexEntries(tx, e.PkgHash, &e.Index); err != nil {
+				return err
+			}
+			if err := putReport(tx, e.PkgHash, e.Report); err != nil {
 				return err
 			}
 		}
