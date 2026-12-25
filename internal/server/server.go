@@ -18,6 +18,7 @@ import (
 	"go.lsp.dev/protocol"
 
 	golance "github.com/sivchari/golance"
+	"github.com/sivchari/golance/internal/analysis"
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
 	"github.com/sivchari/golance/internal/depexport"
@@ -73,7 +74,7 @@ type workspace struct {
 	engine   *check.Engine
 	// rootFallback is a second, small check.Engine dedicated to resolving a
 	// root-package import engineImporter's decodeRoot tier could not answer
-	// (no facts-index data yet, an open/dirty file, or a stale blob) — never
+	// (no facts-index data yet, or a stale blob) — never
 	// engine itself, whose own cache exists to serve this session's actually
 	// open files. See setWorkspace's own construction of it for why sharing
 	// engine's cache with root-import resolution risked growing it to
@@ -138,6 +139,9 @@ type Server struct {
 	logger  *log.Logger
 	rpc     *rpc.Server
 	overlay *overlay.Overlay
+	// unsaved tracks the open files whose declarations the facts index does
+	// not hold, see unsavedAPI.
+	unsaved *unsavedAPI
 
 	// setWorkspaceMu serializes setWorkspace end to end: two concurrent
 	// calls (e.g. two overlapping handleDidChangeWatchedFiles-triggered
@@ -216,6 +220,15 @@ type Server struct {
 	// always either fully registered-and-completed before that Close, or
 	// never registered (and so never attempted) at all.
 	reindexWG sync.WaitGroup
+
+	// analyzers runs go/analysis analyzers over checked packages.
+	analyzers *analyzerScheduler
+
+	// newerGo warns when the workspace's Go outruns this binary's.
+	newerGo *goVersionNotice
+
+	// moduleVersions tells checked packages their module's Go version.
+	moduleVersions analysis.ModuleVersions
 
 	diagMu sync.Mutex
 	// diagFiles is keyed by check.Result.PkgPath, not directory: a directory
@@ -338,6 +351,7 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 		sessionID: newSessionID(),
 		wsReady:   make(chan struct{}),
 	}
+	s.unsaved = newUnsavedAPI(s.overlay)
 	// depExportCAS is opened once, here, for this Server's entire lifetime
 	// (see its own doc): best-effort, since a failure here must not stop
 	// the server from starting — dependency navigation and checking still
@@ -351,6 +365,8 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 	s.watch = newWatchDebouncer(opts.WatchDebounce, s.revalidateWorkspace)
 	s.watchFP = newWatchFingerprints()
 	s.wire()
+	s.analyzers = newAnalyzerScheduler(s)
+	s.newerGo = newGoVersionNotice()
 	return s
 }
 
@@ -458,6 +474,7 @@ func (s *Server) instrument(method string, h rpc.RequestHandler) rpc.RequestHand
 // runs nothing is still reading s.idx concurrently. Callers should call
 // this after Serve returns.
 func (s *Server) Stop() {
+	s.analyzers.close()
 	s.watch.Stop()
 	s.closePrivateIndex()
 }

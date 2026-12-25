@@ -60,6 +60,8 @@ func newTestLogger(t *testing.T) *log.Logger {
 func stopWorkspaceEngineOnCleanup(t *testing.T, s *Server) {
 	t.Helper()
 	t.Cleanup(func() {
+		// First: a running analysis resolves packages through the engine.
+		s.analyzers.close()
 		if ws := s.workspace(); ws != nil {
 			ws.engine.Stop()
 			ws.engine.Wait()

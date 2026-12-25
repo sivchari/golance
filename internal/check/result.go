@@ -5,6 +5,7 @@ import (
 	"go/scanner"
 	"go/token"
 	"go/types"
+	"slices"
 	"time"
 )
 
@@ -30,6 +31,7 @@ type CheckedPackage struct {
 	texts map[string][]byte
 
 	contentHash string
+	gen         uint64 // the unit's generation this check read its content at, see nextGen
 	builtAt     time.Time
 }
 
@@ -54,6 +56,22 @@ func (cp *CheckedPackage) Package() *types.Package { return cp.pkg }
 // Info returns the *types.Info populated by the check (Defs, Uses,
 // Selections, Types, Scopes, Instances, Implicits).
 func (cp *CheckedPackage) Info() *types.Info { return cp.info }
+
+// TypeErrors returns the errors go/types reported in files without a syntax
+// error, those Diagnostics reports, in its order. The caller must not modify
+// them.
+func (cp *CheckedPackage) TypeErrors() []types.Error {
+	if len(cp.parseErrs) == 0 {
+		return cp.typeErrs
+	}
+	unparsed := make(map[string]bool, len(cp.parseErrs))
+	for _, e := range cp.parseErrs {
+		unparsed[e.Pos.Filename] = true
+	}
+	return slices.DeleteFunc(slices.Clone(cp.typeErrs), func(e types.Error) bool {
+		return unparsed[cp.fset.Position(e.Pos).Filename]
+	})
+}
 
 // FromSource builds a CheckedPackage from an already source-type-checked,
 // non-workspace package (internal/depcheck.Provider's real-source pipeline)

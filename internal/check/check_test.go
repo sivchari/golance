@@ -97,14 +97,13 @@ func TestEngine_Get_SyntaxErrorPartialAST(t *testing.T) {
 	}
 }
 
-// TestEngine_Get_UnusedImportIsSoftWarning pins Diagnostics' soft-error
-// downgrade (diagnostics.go) for go/types' "imported and not used" error: it
-// must surface as a Diag with SeverityWarning, not SeverityError, whenever
-// the import itself resolves successfully. The unused import lives in an
+// TestEngine_Get_UnusedImportIsError pins the severity of go/types' "imported
+// and not used" error, which it calls soft: it is an error, as the compiler
+// and gopls have it. The unused import lives in an
 // overlay-only file (rather than a committed testdata fixture) because a
 // local gofmt/goimports-on-write hook otherwise strips it before the test
 // ever runs.
-func TestEngine_Get_UnusedImportIsSoftWarning(t *testing.T) {
+func TestEngine_Get_UnusedImportIsError(t *testing.T) {
 	ov := overlay.New()
 	e, root := newTestEngine(t, ov, Options{})
 	path := filepath.Join(root, "unusedimport", "extra.go")
@@ -125,8 +124,8 @@ func TestEngine_Get_UnusedImportIsSoftWarning(t *testing.T) {
 	if found == nil {
 		t.Fatalf("no \"imported and not used\" diagnostic among %+v", diags)
 	}
-	if found.Severity != SeverityWarning {
-		t.Errorf("severity = %v, want SeverityWarning", found.Severity)
+	if found.Severity != SeverityError {
+		t.Errorf("severity = %v, want SeverityError", found.Severity)
 	}
 }
 
@@ -521,7 +520,6 @@ func TestEngine_Invalidate_InvalidatesBothVariants(t *testing.T) {
 		seen := make(map[string]bool)
 
 		e, root := newTestEngine(t, overlay.New(), Options{
-			DebounceDelay: 20 * time.Millisecond,
 			OnResult: func(r *Result) {
 				mu.Lock()
 				seen[r.PkgPath] = true

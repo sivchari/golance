@@ -1,0 +1,345 @@
+package check
+
+import (
+	"context"
+	"go/types"
+)
+
+// Invalidate rechecks dir's unit(s), starting at once. An edit arriving while
+// a unit's recheck runs supersedes it: the running one is canceled, and one
+// trailing recheck of the newest content follows however many edits arrived
+// meanwhile, so at most one background recheck per unit runs at a time. A
+// recheck of content a request (Get) is already checking joins that check.
+// This never cancels a check a request is waiting on; see Get's doc.
+//
+// dir's base unit is always scheduled. Its external test unit (see
+// GraphSource.PackageForFile) is scheduled too, but only if Engine has
+// resolved one for dir before (via Get or SetFocus) — a directory's external
+// test unit is the exception, not the rule, so probing for one in every
+// directory on every edit would cost every directory that never will have
+// one. A brand-new external test file still resolves promptly: it goes
+// through didOpen/Get, which records it before any Invalidate needs to know.
+func (e *Engine) Invalidate(dir string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	keys := []unitKey{{dir: dir, variant: variantBase}}
+	if extKey := (unitKey{dir: dir, variant: variantExternalTest}); e.unitKnownLocked(extKey) {
+		keys = append(keys, extKey)
+	}
+	for _, key := range keys {
+		e.scheduleLocked(key, true)
+	}
+}
+
+// InvalidateDependency drops the cached CheckedPackage for each of dirs (both
+// variants, see unitKey) that Engine already knows about (see
+// unitKnownLocked), and schedules a recheck of those. Unlike Invalidate's,
+// these rechecks wait until no edited unit's recheck is outstanding, so
+// their work never delays the diagnostics of the file being typed in.
+//
+// A dir Engine has never resolved — never Get's or SetFocus'd, i.e. never
+// opened — is left alone: it has nothing cached that a stale dependency could
+// have left stale. This exists for Server.reindex's reverse-dependency
+// closure of a saved package, which can span an arbitrary number of packages
+// the user never opened, none of which should be checked on every save of a
+// widely imported one.
+func (e *Engine) InvalidateDependency(dirs []string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, dir := range dirs {
+		for _, v := range [...]variant{variantBase, variantExternalTest} {
+			key := unitKey{dir: dir, variant: v}
+			if !e.unitKnownLocked(key) {
+				continue
+			}
+			delete(e.cache, key)
+			e.scheduleLocked(key, false)
+		}
+	}
+}
+
+// Forget drops the cached CheckedPackage for each of dirs (both variants)
+// without rechecking it, for a change to a dependency of packages nothing is
+// showing: the next request checks them again.
+func (e *Engine) Forget(dirs []string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, dir := range dirs {
+		for _, v := range [...]variant{variantBase, variantExternalTest} {
+			key := unitKey{dir: dir, variant: v}
+			if !e.unitKnownLocked(key) {
+				continue
+			}
+			delete(e.cache, key)
+			st := e.jobStateLocked(key)
+			st.depSeq++
+			st.depInvalGen = st.gen
+		}
+	}
+}
+
+// unitKnownLocked reports whether Engine has ever resolved or cached key.
+// Callers must hold e.mu.
+func (e *Engine) unitKnownLocked(key unitKey) bool {
+	if _, ok := e.dirs[key]; ok {
+		return true
+	}
+	_, ok := e.cache[key]
+	return ok
+}
+
+// scheduleLocked requests a background recheck of key: edited says that
+// key's own files changed, as opposed to something it depends on. Callers
+// must hold e.mu.
+func (e *Engine) scheduleLocked(key unitKey, edited bool) {
+	if e.ctx.Err() != nil || e.retired.Load() {
+		return
+	}
+	st := e.jobStateLocked(key)
+	st.invalGen = st.gen
+	st.pending = true
+	if edited {
+		e.markEditedLocked(st)
+	} else {
+		st.depSeq++
+		st.depInvalGen = st.gen
+	}
+	if st.cancel != nil {
+		st.cancel()
+	}
+	if !st.running {
+		st.running = true
+		e.pendingWG.Add(1)
+		go e.runBackground(key)
+	}
+}
+
+// markEditedLocked records that st owes the result of an edit. Callers must
+// hold e.mu.
+func (e *Engine) markEditedLocked(st *dirState) {
+	if st.edited {
+		return
+	}
+	if e.edited == 0 {
+		e.idle = make(chan struct{})
+	}
+	st.edited = true
+	e.edited++
+}
+
+// settleEditedLocked records that st no longer owes the result of an edit,
+// releasing the dependency rechecks once no unit does. Callers must hold
+// e.mu.
+func (e *Engine) settleEditedLocked(st *dirState) {
+	if !st.edited {
+		return
+	}
+	st.edited = false
+	e.edited--
+	if e.edited == 0 {
+		close(e.idle)
+	}
+}
+
+// runBackground is key's background worker: it rechecks key until no request
+// for one is pending, then exits. At most one runs per unit (dirState.running).
+func (e *Engine) runBackground(key unitKey) {
+	defer e.pendingWG.Done()
+	var own *flight // the flight this worker last waited on, while it may still run
+	for {
+		e.mu.Lock()
+		st := e.jobStateLocked(key)
+		if !st.pending || e.ctx.Err() != nil || e.retired.Load() {
+			st.running = false
+			e.settleEditedLocked(st)
+			if own != nil && !own.requested {
+				own.cancelLocked()
+			}
+			e.mu.Unlock()
+			return
+		}
+		st.pending = false
+		edited := st.edited
+		ctx, finish := e.startJobLocked(context.Background(), key)
+		e.mu.Unlock()
+
+		e.attempt(ctx, key, edited, &own)
+		finish()
+	}
+}
+
+// attempt runs one background recheck of key, retrying once if it fails for a
+// reason other than ctx being canceled: nothing waits on a background recheck
+// to notice a failure, so without this a momentary read error (a read racing
+// a git checkout or an editor's atomic save) would leave the client's
+// diagnostics frozen. A second failure is left to the next independent
+// trigger rather than retried in a loop.
+func (e *Engine) attempt(ctx context.Context, key unitKey, edited bool, own **flight) {
+	if !edited {
+		release, ok := e.awaitEdited(ctx)
+		if !ok {
+			return
+		}
+		defer release()
+	}
+	if err := e.recheck(ctx, key, own); err != nil && ctx.Err() == nil {
+		_ = e.recheck(ctx, key, own)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if st := e.jobStateLocked(key); !st.pending {
+		e.settleEditedLocked(st)
+	}
+}
+
+// awaitEdited blocks until no edited unit's recheck is outstanding and one of
+// the dependency recheck slots is free. ok is false if ctx is canceled first;
+// otherwise the caller must call release.
+func (e *Engine) awaitEdited(ctx context.Context) (release func(), ok bool) {
+	release = func() { <-e.depSlots }
+	for {
+		e.mu.Lock()
+		idle := e.idle
+		e.mu.Unlock()
+		select {
+		case <-idle:
+		case <-ctx.Done():
+			return nil, false
+		}
+		select {
+		case e.depSlots <- struct{}{}:
+		case <-ctx.Done():
+			return nil, false
+		}
+		e.mu.Lock()
+		busy := e.edited > 0
+		e.mu.Unlock()
+		if !busy {
+			return release, true
+		}
+		release()
+	}
+}
+
+// recheck brings key's published result up to its current content, joining or
+// starting a flight and waiting for it or for ctx.
+func (e *Engine) recheck(ctx context.Context, key unitKey, own **flight) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	pi, err := e.unitInfo(key)
+	if err != nil {
+		return err
+	}
+	src, err := e.readUnit(pi, key.dir)
+	if err != nil {
+		return err
+	}
+	e.supersede(key, src.hash, *own)
+	// Canceled while reading or while waiting out the superseded flight:
+	// src.hash may no longer be the current content's.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	fl := e.backgroundFlight(key, src.hash)
+	if fl == nil {
+		return nil
+	}
+	*own = fl
+	select {
+	case <-fl.done:
+	case <-ctx.Done():
+		// Left in *own: whether it is canceled depends on the content the
+		// next attempt finds.
+		return ctx.Err()
+	}
+	*own = nil
+	if fl.err != nil {
+		return fl.err
+	}
+	e.rerunIfUnpublished(key, fl.cp.gen)
+	return nil
+}
+
+// supersede cancels own, the worker's previous flight, and waits for it to
+// return, if it no longer answers a recheck of key at hash and no request is
+// waiting on it. Waiting keeps one background check per unit running.
+func (e *Engine) supersede(key unitKey, hash string, own *flight) {
+	if own == nil {
+		return
+	}
+	e.mu.Lock()
+	if own.requested || (own.hash == hash && own.depSeq == e.jobStateLocked(key).depSeq) {
+		e.mu.Unlock()
+		return
+	}
+	own.cancelLocked()
+	e.mu.Unlock()
+	<-own.done
+}
+
+// backgroundFlight returns the flight a background recheck of key at hash
+// should wait on, or nil if a check started since the latest invalidation has
+// already completed for hash.
+func (e *Engine) backgroundFlight(key unitKey, hash string) *flight {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	st := e.jobStateLocked(key)
+	if fl := e.joinableLocked(key, hash); fl != nil {
+		return fl
+	}
+	if entry, ok := e.cache[key]; ok && entry.pkg.contentHash == hash && entry.pkg.gen > st.invalGen {
+		return nil
+	}
+	return e.startFlightLocked(key, hash)
+}
+
+// rerunIfUnpublished requests another recheck of key if the one at gen, begun
+// before the latest invalidation, published nothing: it found the content
+// superseded while the edit that superseded it was since undone.
+func (e *Engine) rerunIfUnpublished(key unitKey, gen uint64) {
+	if e.opts.OnResult == nil {
+		return
+	}
+	e.mu.Lock()
+	st := e.jobStateLocked(key)
+	e.mu.Unlock()
+
+	st.pubMu.Lock()
+	published := st.pubGen >= gen
+	st.pubMu.Unlock()
+	if published {
+		return
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if gen <= st.invalGen {
+		st.pending = true
+	}
+}
+
+// cancelImporter stops a canceled recheck from resolving further imports,
+// which is where most of a check's time can go: go/types itself cannot be
+// interrupted, but finishes quickly once its remaining imports fail.
+type cancelImporter struct {
+	ctx  context.Context
+	base types.ImporterFrom
+}
+
+// Import implements types.Importer.
+func (c cancelImporter) Import(path string) (*types.Package, error) {
+	return c.ImportFrom(path, "", 0)
+}
+
+// ImportFrom implements types.ImporterFrom.
+func (c cancelImporter) ImportFrom(path, dir string, mode types.ImportMode) (*types.Package, error) {
+	if err := c.ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.base.ImportFrom(path, dir, mode)
+}

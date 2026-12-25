@@ -667,10 +667,10 @@ func (r *Resolver) logDecodeFailureOnce(pkgPath string, err error) {
 // Server.reindex, this method's production caller, passes only the hops
 // index.Reindex actually reprocessed ([index.Stats.Changed]) — not an
 // exhaustive reverse-dependency closure. typecheck.Cache.Invalidate covers
-// the rest itself: it also drops any complete cache entry that still
-// embeds one of pkgPaths (e.g. via an embedded interface or struct field)
-// and every incomplete placeholder, so a caller here need not enumerate
-// dependents the way an in-place per-path delete would have required.
+// the rest itself: it also drops every cache entry that refers to one of
+// pkgPaths, directly or through another dropped entry, so a caller here need
+// not enumerate dependents the way an in-place per-path delete would have
+// required.
 //
 // r.units needs no equivalent treatment here: it is keyed by BlobKey, the
 // CAS content address a reindex necessarily changes (see unitCache's doc),

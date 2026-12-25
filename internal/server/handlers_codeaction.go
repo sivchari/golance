@@ -48,6 +48,7 @@ func (s *Server) handleCodeAction(_ context.Context, params json.RawMessage) (an
 	}
 	if kindRequested(p.Context.Only, protocol.CodeActionKindQuickFix) {
 		out = append(out, s.quickFixActions(path, text, p.Context.Diagnostics)...)
+		out = append(out, s.analyzers.actions(path, text, p.Context.Diagnostics)...)
 	}
 	return out, nil
 }

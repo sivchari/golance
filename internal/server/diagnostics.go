@@ -26,6 +26,10 @@ const refreshSemanticTokensTimeout = 5 * time.Second
 // refreshInlayHintsTimeout's reasoning.
 const refreshCodeLensTimeout = 5 * time.Second
 
+// errorCodeURL precedes a type error's code to give the address of its
+// documentation, the one gopls links to.
+const errorCodeURL = "https://pkg.go.dev/golang.org/x/tools/internal/typesinternal#"
+
 // publishDiagnostics is registered as check.Options.OnResult: it converts a
 // recheck's diagnostics into textDocument/publishDiagnostics notifications,
 // one per file. Every open file res is authoritative for — res.Files, the
@@ -45,6 +49,14 @@ const refreshCodeLensTimeout = 5 * time.Second
 // one checked.
 func (s *Server) publishDiagnostics(res *check.Result) {
 	byFile, gated := groupDiagsByFile(res.Diags, s.idx.Load() != nil)
+
+	// Type errors go out at once, together with whatever analyzers already
+	// found for this exact content.
+	s.analyzers.publishMu.Lock()
+	defer s.analyzers.publishMu.Unlock()
+	for file, found := range s.analyzers.checked(res, byFile, gated) {
+		byFile[file] = mergeFindings(byFile[file], found)
+	}
 
 	owned := make(map[string]bool, len(res.Files))
 	for _, f := range res.Files {
@@ -105,17 +117,42 @@ func groupDiagsByFile(diags []check.Diag, indexReady bool) (byFile map[string][]
 			gated[d.File] = true
 			continue
 		}
-		byFile[d.File] = append(byFile[d.File], protocol.Diagnostic{
-			Range: protocol.Range{
-				Start: protocol.Position{Line: d.StartLine, Character: d.StartCol},
-				End:   protocol.Position{Line: d.EndLine, Character: d.EndCol},
-			},
-			Severity: diagnosticSeverity(d.Severity),
-			Source:   protocol.NewOptional("golance"),
-			Message:  protocol.String(d.Message),
-		})
+		byFile[d.File] = append(byFile[d.File], protocolDiagnostic(&d))
 	}
 	return byFile, gated
+}
+
+// protocolDiagnostic converts a parse or type error to its LSP form.
+func protocolDiagnostic(d *check.Diag) protocol.Diagnostic {
+	out := protocol.Diagnostic{
+		Range: protocol.Range{
+			Start: protocol.Position{Line: d.StartLine, Character: d.StartCol},
+			End:   protocol.Position{Line: d.EndLine, Character: d.EndCol},
+		},
+		Severity: diagnosticSeverity(d.Severity),
+		Source:   protocol.NewOptional(d.Source),
+		Message:  protocol.String(d.Message),
+	}
+	if d.Code != "" {
+		out.Code = protocol.String(d.Code)
+		out.CodeDescription = protocol.CodeDescription{Href: uri.URI(errorCodeURL + d.Code)}
+	}
+	if d.Unnecessary {
+		out.Tags = protocol.NewDiagnosticTags(protocol.DiagnosticTagUnnecessary)
+	}
+	for _, r := range d.Related {
+		out.RelatedInformation = append(out.RelatedInformation, protocol.DiagnosticRelatedInformation{
+			Location: protocol.Location{
+				URI: uri.File(r.File),
+				Range: protocol.Range{
+					Start: protocol.Position{Line: r.StartLine, Character: r.StartCol},
+					End:   protocol.Position{Line: r.EndLine, Character: r.EndCol},
+				},
+			},
+			Message: r.Message,
+		})
+	}
+	return out
 }
 
 // updateDiagFiles reconciles s.diagFiles[pkgPath] (the set of files pkgPath
