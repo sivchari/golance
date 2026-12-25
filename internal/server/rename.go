@@ -300,6 +300,7 @@ func (s *Server) renameSource(ctx context.Context, ws *workspace, owned map[stri
 		OpenFiles: s.overlay.OpenFiles(),
 		Importer:  ws.imports(ctx),
 		Cache:     &s.renames,
+		GoVersion: s.moduleVersions.GoVersion,
 	}
 	if owned != nil {
 		src.Owned = func(path string) bool {

@@ -250,7 +250,7 @@ var taggedModule = map[string]string{
 	"lib/lib.go":        "package lib\n\n// Always exists.\nfunc Always() {}\n",
 	"lib/tagged.go":     "//go:build e2e\n\npackage lib\n\n// E2EOnly needs the e2e tag.\nfunc E2EOnly() int { return 1 }\n",
 	"app/app.go":        "package app\n",
-	"app/app_tagged.go": "//go:build e2e\n\npackage app\n\nimport \"example.com/tagged/lib\"\n\n// Use calls E2EOnly.\nfunc Use() int { return lib.E2EOnly() }\n",
+	"app/app_tagged.go": "//go:build e2e\n\npackage app\n\nimport \"example.com/tagged/lib\"\n\n// Use calls E2EOnly.\nfunc Use() int { lib.Always(); return lib.E2EOnly() }\n",
 }
 
 // prebuildIndex builds root's facts index for buildFlags where the server
@@ -354,8 +354,10 @@ func TestSession_ConfigurationChangeSwitchesWorkspace(t *testing.T) {
 	c := newSessionClient(t)
 	c.setSection(`{"buildFlags":["-tags=e2e"]}`)
 	c.start(root, `{"workspace":{"configuration":true}}`, `null`)
-	declared := filepath.Join(root, "lib", "tagged.go")
-	tagged := func() bool { return slices.Contains(c.referenceFiles(declared, 5, 5), "app_tagged.go") }
+	// Both configurations build lib.go: a query in an excluded file is answered
+	// from source, and so says nothing about which facts are served.
+	declared := filepath.Join(root, "lib", "lib.go")
+	tagged := func() bool { return slices.Contains(c.referenceFiles(declared, 3, 5), "app_tagged.go") }
 	eventually(t, "the tagged workspace", tagged)
 
 	c.setSection(`{}`)
