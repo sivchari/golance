@@ -26,6 +26,9 @@ const refreshSemanticTokensTimeout = 5 * time.Second
 // refreshInlayHintsTimeout's reasoning.
 const refreshCodeLensTimeout = 5 * time.Second
 
+// diagnosticSource names golance as the origin of a parse or type error.
+const diagnosticSource = "golance"
+
 // publishDiagnostics is registered as check.Options.OnResult: it converts a
 // recheck's diagnostics into textDocument/publishDiagnostics notifications,
 // one per file. Every open file res is authoritative for — res.Files, the
@@ -45,6 +48,14 @@ const refreshCodeLensTimeout = 5 * time.Second
 // one checked.
 func (s *Server) publishDiagnostics(res *check.Result) {
 	byFile, gated := groupDiagsByFile(res.Diags, s.idx.Load() != nil)
+
+	// Type errors go out at once, together with whatever analyzers already
+	// found for this exact content.
+	s.analyzers.publishMu.Lock()
+	defer s.analyzers.publishMu.Unlock()
+	for file, found := range s.analyzers.checked(res, byFile, gated) {
+		byFile[file] = mergeFindings(byFile[file], found)
+	}
 
 	owned := make(map[string]bool, len(res.Files))
 	for _, f := range res.Files {
@@ -111,7 +122,7 @@ func groupDiagsByFile(diags []check.Diag, indexReady bool) (byFile map[string][]
 				End:   protocol.Position{Line: d.EndLine, Character: d.EndCol},
 			},
 			Severity: diagnosticSeverity(d.Severity),
-			Source:   protocol.NewOptional("golance"),
+			Source:   protocol.NewOptional(diagnosticSource),
 			Message:  protocol.String(d.Message),
 		})
 	}

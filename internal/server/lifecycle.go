@@ -70,6 +70,7 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 	s.inlayHintRefreshSupport.Store(clientSupportsInlayHintRefresh(&p))
 	s.semanticTokensRefreshSupport.Store(clientSupportsSemanticTokensRefresh(&p))
 	s.codeLensRefreshSupport.Store(clientSupportsCodeLensRefresh(&p))
+	s.actionClient.Store(codeActionClientFrom(&p))
 	root, err := rootFromInitializeParams(&p, params)
 	if err != nil {
 		return nil, err
@@ -164,7 +165,7 @@ func (s *Server) loadWorkspaceAsync(ctx context.Context, root string) {
 	s.setWorkspace(root, snap)
 
 	if idx, ok := s.tryWarmOpen(root); ok {
-		s.idx.Store(idx)
+		s.installWarmIndex(idx)
 	} else {
 		s.buildIndex(ctx, root)
 	}
@@ -175,6 +176,18 @@ func (s *Server) loadWorkspaceAsync(ctx context.Context, root string) {
 	// unlucky worst case (many other index databases in the cache directory,
 	// each paying otherDBOpenTimeout) cannot delay anything after this point.
 	s.rpc.Go(func(context.Context) { s.runStartupCASGC(root) })
+}
+
+// installWarmIndex installs an index opened from disk and rechecks every
+// open file: the workspace accepts requests before the index is open, and a
+// package checked in that window had the cold-build gate (see
+// depCacheHolder.importer) leave its uncached imports unresolved, a result
+// the engine would otherwise keep serving until the file changed.
+func (s *Server) installWarmIndex(idx *indexState) {
+	s.idx.Store(idx)
+	if ws := s.workspace(); ws != nil {
+		s.recheckOpenFilesAfterIndexReady(ws)
+	}
 }
 
 // handleShutdown acknowledges the "shutdown" request. internal/rpc already
