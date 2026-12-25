@@ -63,7 +63,7 @@ func TestObjectPath_WhileItsPackageIsDecoded(t *testing.T) {
 				return err
 			},
 			path: func(obj types.Object) (objectpath.Path, error) {
-				return typecheck.EncodeObjectPath(new(objectpath.Encoder), obj)
+				return new(typecheck.PathEncoder).For(obj)
 			},
 		},
 	}

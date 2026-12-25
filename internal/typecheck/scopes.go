@@ -24,9 +24,28 @@ func ObjectPath(obj types.Object) (objectpath.Path, error) {
 	return objectpath.For(obj)
 }
 
-// EncodeObjectPath is enc.For, safe to call while packages are being decoded.
-func EncodeObjectPath(enc *objectpath.Encoder, obj types.Object) (objectpath.Path, error) {
+// PathEncoder is an [objectpath.Encoder] safe to use while packages are being
+// decoded. The zero value is ready to use, by one goroutine at a time.
+type PathEncoder struct {
+	enc objectpath.Encoder
+	// complete holds the packages seen decoded in full, which nothing writes
+	// into any more, so that their objects need no lock.
+	complete map[*types.Package]bool
+}
+
+// For is [objectpath.Encoder.For].
+func (e *PathEncoder) For(obj types.Object) (objectpath.Path, error) {
+	pkg := obj.Pkg()
+	if pkg == nil || e.complete[pkg] {
+		return e.enc.For(obj)
+	}
 	scopes.Lock()
 	defer scopes.Unlock()
-	return enc.For(obj)
+	if pkg.Complete() {
+		if e.complete == nil {
+			e.complete = make(map[*types.Package]bool)
+		}
+		e.complete[pkg] = true
+	}
+	return e.enc.For(obj)
 }
