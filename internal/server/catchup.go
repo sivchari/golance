@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sivchari/golance/internal/rpc"
 	"github.com/sivchari/golance/internal/store"
 	"github.com/sivchari/golance/internal/xref"
 )
@@ -80,11 +81,13 @@ func (s *Server) repairedResolver(ctx context.Context) (*xref.Resolver, bool) {
 	}
 	limit := time.NewTimer(s.repairWait)
 	defer limit.Stop()
-	select {
-	case <-behind:
-	case <-limit.C:
-	case <-ctx.Done():
-	}
+	rpc.Await(ctx, func() {
+		select {
+		case <-behind:
+		case <-limit.C:
+		case <-ctx.Done():
+		}
+	})
 	// The repair may have replaced it.
 	return s.resolverOrWarn(ctx)
 }
@@ -106,10 +109,14 @@ func (s *Server) onceRecorded(ctx context.Context, query func() ([]xref.Location
 		if behind == nil {
 			return locs, err
 		}
-		select {
-		case <-behind:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		rpc.Await(ctx, func() {
+			select {
+			case <-behind:
+			case <-ctx.Done():
+			}
+		})
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 	}
 }

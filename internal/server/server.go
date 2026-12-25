@@ -634,17 +634,21 @@ func (s *Server) failWorkspaceLoad(root string, err error) {
 // whatever the client's own ctx allows (its request timeout, or an
 // explicit $/cancelRequest), rather than an immediate empty result for the
 // window's whole duration — mirroring how gopls itself generally waits for
-// its own snapshot to become ready rather than answering empty.
+// its own snapshot to become ready rather than answering empty. A request
+// waiting here occupies no worker.
 func (s *Server) waitWorkspace(ctx context.Context) *workspace {
-	if ws := s.workspace(); ws != nil {
+	ws := s.workspace()
+	if ws != nil {
 		return ws
 	}
-	select {
-	case <-s.wsReady:
-		return s.workspace()
-	case <-ctx.Done():
-		return nil
-	}
+	rpc.Await(ctx, func() {
+		select {
+		case <-s.wsReady:
+			ws = s.workspace()
+		case <-ctx.Done():
+		}
+	})
+	return ws
 }
 
 // markPendingOpen records path as seen by handleDidOpen while s.workspace()
