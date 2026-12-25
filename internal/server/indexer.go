@@ -1069,7 +1069,7 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 // user touches it. ws.engine.InvalidateDependency is the existing
 // mechanism for exactly this shape of staleness (a dependency changing
 // out from under an already-cached package — see its own doc): it drops
-// each dir's stale cache entry and arms the same debounce-triggered
+// each dir's stale cache entry and schedules the same background
 // recheck+publish path every ordinary edit already goes through, scoped
 // to dirs the engine already knows about, which every currently open file
 // already is.

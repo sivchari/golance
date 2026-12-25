@@ -39,6 +39,9 @@ type Diag struct {
 // positions. A position that cannot be resolved (e.g. its file is no longer
 // readable) is dropped rather than reported with a wrong location.
 func Diagnostics(cp *CheckedPackage, reader overlay.FileReader) []Diag {
+	// The content cp was checked against is the only one its positions are
+	// valid for; an edit may already have replaced it in reader.
+	reader = checkedReader{cp: cp, fallback: reader}
 	var out []Diag
 	for _, e := range cp.parseErrs {
 		if d, ok := diagAt(reader, e.Pos, e.Pos, e.Msg, SeverityError); ok {
@@ -61,6 +64,22 @@ func Diagnostics(cp *CheckedPackage, reader overlay.FileReader) []Diag {
 		}
 	}
 	return out
+}
+
+// checkedReader reads the content cp was checked against, falling back to
+// another reader for a file a position names that cp did not check (a
+// //line directive's target).
+type checkedReader struct {
+	cp       *CheckedPackage
+	fallback overlay.FileReader
+}
+
+// ReadFile implements overlay.FileReader.
+func (r checkedReader) ReadFile(path string) ([]byte, error) {
+	if text, ok := r.cp.FileText(path); ok {
+		return text, nil
+	}
+	return r.fallback.ReadFile(path)
 }
 
 // diagAt builds a Diag spanning [start, end). When start and end are equal —

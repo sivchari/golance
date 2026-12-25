@@ -254,18 +254,19 @@ func (d *depCacheHolder) decodeExport(pkgPath string, data []byte) (*types.Packa
 	return typecheck.ReadExport(data, fset, pkgPath, cache)
 }
 
-// invalidate replaces d.cache with typecheck.Cache.InvalidateClosed(pkgPaths)'s
-// result and drops pkgPaths from d.provider's and d.exportProvider's own LRUs
-// (see depcheck.Provider.Delete's doc for why a workspace package can be
-// cached there too — either Provider's recursive import resolution can reach
-// one), so the next recheck that imports any of them re-decodes fresh export
-// data instead of reusing a now-possibly-stale *types.Package. pkgPaths must
-// hold, with each changed package, every package importing it (see
-// withImporters). d.fset is left as is: the result stays paired with it, and
-// every surviving entry's positions already live there.
+// invalidate replaces d.cache with typecheck.Cache.Invalidate(pkgPaths)'s
+// result (see its own doc: this also drops every entry that refers to one of
+// pkgPaths, directly or through another dropped entry) and drops pkgPaths
+// from d.provider's and d.exportProvider's own LRUs (see
+// depcheck.Provider.Delete's doc for why a workspace package can be cached
+// there too — either Provider's recursive import resolution can reach one),
+// so the next recheck that imports any of them re-decodes fresh export data
+// instead of reusing a now-possibly-stale *types.Package. d.fset is left as
+// is: the result stays paired with it, and every surviving entry's positions
+// already live there.
 func (d *depCacheHolder) invalidate(pkgPaths []string) {
 	d.mu.Lock()
-	d.cache = d.cache.InvalidateClosed(pkgPaths)
+	d.cache = d.cache.Invalidate(pkgPaths)
 	d.mu.Unlock()
 	d.provider.Delete(pkgPaths...)
 	d.exportProvider.Delete(pkgPaths...)
@@ -285,6 +286,7 @@ func (d *depCacheHolder) invalidate(pkgPaths []string) {
 // no-op if no workspace is installed (Stop raced this, or this session
 // never got past its initial graph load).
 func (s *Server) discardStaleDepCache() {
+	s.unsaved.reset()
 	if ws := s.workspace(); ws != nil {
 		ws.depCache.reset()
 	}
@@ -724,7 +726,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// synchronously, only later during an actual recheck, so this
 		// two-phase ordering is safe — mirrors engine's own identical
 		// bootstrap just below.
-		ei := &engineImporter{depCache: depCache, graphSrc: graphSrc, rootExport: rootExport}
+		ei := &engineImporter{depCache: depCache, graphSrc: graphSrc, rootExport: rootExport, unsaved: s.unsaved}
 		engine = check.New(graphSrc, s.overlay, ei.importer, check.Options{OnResult: s.publishDiagnostics, PartialExpired: s.gateLifted})
 		// rootFallback is a SEPARATE, small Engine dedicated to resolving a
 		// root import decodeRoot could not answer (no index yet for it, an
@@ -760,14 +762,12 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// depCache's non-persistent depexport path.
 		rootFallback = check.New(graphSrc, s.overlay, ei.importer, check.Options{PartialExpired: s.gateLifted})
 		ei.fallback = rootFallback
-		// Retire, not Stop, the outgoing engine: a debounce timer already
-		// scheduled on it (e.g. by a handleDidChange that captured the old
-		// workspace microseconds before this swap), or a background
-		// recheck still running against the now-discarded import graph,
-		// could otherwise still fire afterward and publish diagnostics via
-		// Options.OnResult computed against stale state — Retire's timer
-		// cancellation and OnResult suppression (see its own doc) prevent
-		// exactly that. Unlike Stop, Retire does not cancel the engine's
+		// Retire, not Stop, the outgoing engine: a background recheck queued
+		// or running on it (e.g. requested by a handleDidChange that
+		// captured the old workspace microseconds before this swap) could
+		// otherwise still publish diagnostics computed against the
+		// now-discarded import graph — Retire's cancellation and OnResult
+		// suppression (see its own doc) prevent exactly that. Unlike Stop, Retire does not cancel the engine's
 		// own lifecycle ctx, so a request-driven Get flight already in
 		// progress against the old engine (e.g. a hover the user
 		// triggered microseconds before this reload) keeps running to

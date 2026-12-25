@@ -76,7 +76,7 @@ type workspace struct {
 	engine   *check.Engine
 	// rootFallback is a second, small check.Engine dedicated to resolving a
 	// root-package import engineImporter's decodeRoot tier could not answer
-	// (no facts-index data yet, an open/dirty file, or a stale blob) — never
+	// (no facts-index data yet, or a stale blob) — never
 	// engine itself, whose own cache exists to serve this session's actually
 	// open files. See setWorkspace's own construction of it for why sharing
 	// engine's cache with root-import resolution risked growing it to
@@ -141,6 +141,9 @@ type Server struct {
 	logger  *log.Logger
 	rpc     *rpc.Server
 	overlay *overlay.Overlay
+	// unsaved tracks the open files whose declarations the facts index does
+	// not hold, see unsavedAPI.
+	unsaved *unsavedAPI
 
 	// set is the connection's sessions (see sessions.go), nil in a Server
 	// not built by New, which is then the only one.
@@ -377,6 +380,7 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 		config:    configState{ready: make(chan struct{})},
 	}
 	s.set = newSessionSet(s)
+	s.unsaved = newUnsavedAPI(s.overlay)
 	// depExportCAS is opened once, here, for this Server's entire lifetime
 	// (see its own doc): best-effort, since a failure here must not stop
 	// the server from starting — dependency navigation and checking still

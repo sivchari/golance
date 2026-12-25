@@ -20,7 +20,7 @@ func (m mapImporter) Import(path string) (*types.Package, error) {
 	return importer.Default().Import(path)
 }
 
-func signature(t *testing.T, pkg *types.Package, name string) *types.Signature {
+func funcSignature(t *testing.T, pkg *types.Package, name string) *types.Signature {
 	t.Helper()
 	sig, ok := pkg.Scope().Lookup(name).Type().(*types.Signature)
 	if !ok {
@@ -31,7 +31,7 @@ func signature(t *testing.T, pkg *types.Package, name string) *types.Signature {
 
 // l is only ever decoded as the incomplete placeholder b and c refer to, and
 // both must keep referring to the same one after b is invalidated.
-func TestCache_InvalidateClosed_KeepsTheIdentityOfSharedPlaceholders(t *testing.T) {
+func TestCache_Invalidate_KeepsTheIdentityOfSharedPlaceholders(t *testing.T) {
 	fset := token.NewFileSet()
 	source := mapImporter{}
 	blobs := map[string][]byte{}
@@ -65,7 +65,7 @@ func TestCache_InvalidateClosed_KeepsTheIdentityOfSharedPlaceholders(t *testing.
 	cache := typecheck.NewCache()
 	c := load(cache, "c")
 	b := load(cache, "b")
-	next := cache.InvalidateClosed([]string{"b"})
+	next := cache.Invalidate([]string{"b"})
 
 	if load(next, "c") != c {
 		t.Error("c, which does not import b, was not kept")
@@ -74,8 +74,8 @@ func TestCache_InvalidateClosed_KeepsTheIdentityOfSharedPlaceholders(t *testing.
 	if again == b {
 		t.Error("b was kept")
 	}
-	result := signature(t, c, "New").Results().At(0).Type()
-	param := signature(t, again, "Take").Params().At(0).Type()
+	result := funcSignature(t, c, "New").Results().At(0).Type()
+	param := funcSignature(t, again, "Take").Params().At(0).Type()
 	if !types.Identical(result, param) {
 		t.Errorf("c's %s and b's %s are no longer one type", result, param)
 	}
