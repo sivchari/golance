@@ -101,7 +101,9 @@ func ReadExport(data []byte, fset *token.FileSet, pkgPath string, cache *Cache) 
 	if err, ok := cache.failed[pkgPath]; ok {
 		return nil, err
 	}
+	scopes.RLock()
 	pkg, err := gcexportdata.Read(bytes.NewReader(data), fset, cache.pkgs, pkgPath)
+	scopes.RUnlock()
 	if err != nil {
 		wrapped := fmt.Errorf("typecheck: decode export data for %s: %w", pkgPath, err)
 		cache.failed[pkgPath] = wrapped

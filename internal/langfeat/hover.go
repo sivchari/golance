@@ -6,8 +6,8 @@ import (
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
+	"github.com/sivchari/golance/internal/typecheck"
 	"golang.org/x/tools/go/ast/astutil"
-	"golang.org/x/tools/go/types/objectpath"
 )
 
 // HoverInfo is the result of a Hover query: a symbol's type signature, its
@@ -59,7 +59,7 @@ func Hover(cp *check.CheckedPackage, file string, offset int) (*HoverInfo, error
 		// instantiated generic type (e.g. connect.Request[T].Msg) to its
 		// origin declaration -- see its doc for why objectpath.For cannot
 		// encode a path for the synthetic, as-instantiated object directly.
-		if objPath, err := objectpath.For(depcheck.OriginObject(obj)); err == nil {
+		if objPath, err := typecheck.ObjectPath(depcheck.OriginObject(obj)); err == nil {
 			info.PkgPath, info.ObjPath = obj.Pkg().Path(), string(objPath)
 		}
 	}

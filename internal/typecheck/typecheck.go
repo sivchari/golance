@@ -317,7 +317,9 @@ func (imp *Importer) resolve(path string) (*types.Package, error) {
 func (imp *Importer) decode(data []byte, path string, size int64) (*types.Package, error) {
 	imp.cache.mu.Lock()
 	defer imp.cache.mu.Unlock()
+	scopes.RLock()
 	pkg, err := gcexportdata.Read(bytes.NewReader(data), imp.fset, imp.cache.pkgs, path)
+	scopes.RUnlock()
 	if err != nil {
 		return nil, fmt.Errorf("typecheck: decode export data for %s: %w", path, err)
 	}

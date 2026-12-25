@@ -37,6 +37,7 @@ import (
 	"golang.org/x/tools/go/types/objectpath"
 
 	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // MetadataSource resolves a package's on-disk metadata: its directory, its
@@ -1387,7 +1388,7 @@ func docAt(files []*ast.File, fset *token.FileSet, pos token.Pos) string {
 // cp.Types(). See Decl's doc for the two strategies tried.
 func resolveObject(cp *CheckedPackage, obj types.Object) (types.Object, error) {
 	obj = OriginObject(obj)
-	if path, err := objectpath.For(obj); err == nil {
+	if path, err := typecheck.ObjectPath(obj); err == nil {
 		if target, err := objectpath.Object(cp.pkg, path); err == nil {
 			return target, nil
 		}
