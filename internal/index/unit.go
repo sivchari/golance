@@ -84,6 +84,9 @@ func processUnit(ctx context.Context, fset *token.FileSet, imp *typecheck.Import
 	pkgHash := store.Hash(path)
 	root := snap.Dir()
 
+	src := newSources(reader)
+	reader = src.read
+
 	// testFiles are pkg's in-package _test.go files (see
 	// testFilesInPackage's doc); effectiveFiles is the full set every
 	// stat/content-hash comparison and, ultimately, checkOnePackage's facts
@@ -118,7 +121,7 @@ func processUnit(ctx context.Context, fset *token.FileSet, imp *typecheck.Import
 	defer func() { setSourceKey(outcome, sourceKey) }()
 
 	if trusted && combined == old.BlobKey && cas.Has(old.BlobKey) {
-		return unchangedOutcome(pkgHash, path, old, effectiveFiles, opts, root, statOK, trustStat, keys), true, false, nil
+		return unchangedOutcome(pkgHash, path, old, effectiveFiles, src, opts, root, statOK, trustStat, keys), true, false, nil
 	}
 
 	// The combined key differs from what was last recorded, there is no
@@ -138,16 +141,53 @@ func processUnit(ctx context.Context, fset *token.FileSet, imp *typecheck.Import
 		if err != nil {
 			return nil, false, false, err
 		}
+		// The blob's own stats are of whichever checkout stored it.
+		outcome.entry.Pointer.Files = hitFiles(src, effectiveFiles, old, opts, root, statOK, trustStat)
 		return outcome, false, false, nil
 	}
 
 	// Miss: nobody has ever built this exact combination. Actually
 	// parse/type-check it.
-	outcome, err = checkAndStoreOutcome(fset, imp, cas, exp, keys, pkgHash, path, pkg, testFiles, effectiveFiles, subjectLoader(fset, snap, pkg, reader), combined, ownHash, opts, reader, root, trustStat)
+	if statOK {
+		// Only now is the content read: what is recorded has to describe
+		// the bytes checked.
+		ownHash, combined, sourceKey, err = readKeys(snap, keys, pkg, effectiveFiles, opts, reader, root)
+	}
+	if err != nil {
+		return nil, false, false, err
+	}
+	outcome, err = checkAndStoreOutcome(fset, imp, cas, exp, keys, pkgHash, path, pkg, testFiles, effectiveFiles, subjectLoader(fset, snap, pkg, reader), combined, ownHash, opts, src, root, trustStat)
 	if err != nil {
 		return nil, false, false, err
 	}
 	return outcome, false, true, nil
+}
+
+// hitFiles returns the stats to record for a unit found in the CAS, nil if
+// there are none that would prove anything.
+func hitFiles(src *sources, files []string, old store.UnitPointer, opts *Options, root string, statOK, trustStat bool) []store.FileStat {
+	if statOK {
+		return old.Files
+	}
+	if !trustStat {
+		return nil
+	}
+	stats, err := src.stats(files, root, opts.RelativePaths)
+	if err != nil {
+		return nil
+	}
+	return stats
+}
+
+// readKeys returns pkg's content hash and unit keys over files as reader has
+// them.
+func readKeys(snap *graph.Snapshot, keys *keyTable, pkg *graph.Package, files []string, opts *Options, reader FileReader, root string) (ownHash, key, sourceKey uint64, err error) {
+	ownHash, err = contentHash(files, opts.BuildFlagsFingerprint, reader, root, opts.RelativePaths)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	key, sourceKey, err = unitKeys(snap, keys, pkg, ownHash, opts, root)
+	return ownHash, key, sourceKey, err
 }
 
 // unitKeys returns pkg's unit key and, if the key covers dependencies in
@@ -190,7 +230,7 @@ func resolveOwnHash(goFiles []string, opts *Options, reader FileReader, root str
 // refreshed stat snapshot, and the package is always skipped either way.
 // effectiveFiles is the unit's full effective file set (see
 // effectiveGoFiles).
-func unchangedOutcome(pkgHash uint64, path string, old store.UnitPointer, effectiveFiles []string, opts *Options, root string, statOK, trustStat bool, keys *keyTable) *unitOutcome {
+func unchangedOutcome(pkgHash uint64, path string, old store.UnitPointer, effectiveFiles []string, src *sources, opts *Options, root string, statOK, trustStat bool, keys *keyTable) *unitOutcome {
 	keys.set(path, unitKeyRecord{blobKey: old.BlobKey, exportHash: old.ExportHash})
 	if statOK {
 		return nil
@@ -209,7 +249,7 @@ func unchangedOutcome(pkgHash uint64, path string, old store.UnitPointer, effect
 	}
 	// The content-hash fallback confirmed nothing changed; refresh the
 	// stat snapshot so a later run can skip by stat alone again.
-	files, sErr := statFiles(effectiveFiles, root, opts.RelativePaths)
+	files, sErr := src.stats(effectiveFiles, root, opts.RelativePaths)
 	if sErr != nil {
 		return nil
 	}
@@ -240,7 +280,8 @@ func casHitOutcome(pkgHash uint64, path string, combined, ownHash uint64, blob [
 // checkAndStoreOutcome type-checks pkg (plus testFiles, pkg's in-package
 // _test.go files — see checkOnePackage's doc), writes the result to cas
 // under combined, and folds it into the outcome processUnit returns.
-func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, cas *store.CAS, exp *casExportSource, keys *keyTable, pkgHash uint64, path string, pkg *graph.Package, testFiles, ownFiles []string, subject func() (typecheck.Subject, bool), combined, ownHash uint64, opts *Options, reader FileReader, root string, trustStat bool) (*unitOutcome, error) {
+func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, cas *store.CAS, exp *casExportSource, keys *keyTable, pkgHash uint64, path string, pkg *graph.Package, testFiles, ownFiles []string, subject func() (typecheck.Subject, bool), combined, ownHash uint64, opts *Options, src *sources, root string, trustStat bool) (*unitOutcome, error) {
+	reader := src.read
 	// A directory holding only in-package test files is checked, exported
 	// included, as those files: nothing but its own external test package can
 	// import it, and that one sees exactly them.
@@ -259,7 +300,7 @@ func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, cas *sto
 	// content.
 	var files []store.FileStat
 	if trustStat {
-		if f, sErr := statFiles(ownFiles, root, opts.RelativePaths); sErr == nil {
+		if f, sErr := src.stats(ownFiles, root, opts.RelativePaths); sErr == nil {
 			files = f
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"sort"
 	"sync"
+	"time"
 
 	"golang.org/x/sync/semaphore"
 
@@ -275,7 +276,7 @@ func packageChanged(ctx context.Context, db *store.DB, cas *store.CAS, keys *key
 		// differs from what is recorded and is read again.
 		if keys.refresh != nil {
 			if files, err := statFiles(effectiveFiles, root, relative); err == nil {
-				found = files
+				found = proven(files, time.Now())
 			}
 		}
 		h, err := contentHash(effectiveFiles, buildFlagsFP, hashReader, root, relative)
