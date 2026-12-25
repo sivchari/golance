@@ -22,6 +22,7 @@ import (
 
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/index"
+	"github.com/sivchari/golance/internal/proctree"
 	"github.com/sivchari/golance/internal/store"
 	"github.com/sivchari/golance/internal/xref"
 )
@@ -33,6 +34,10 @@ const (
 	// EnvIndexer, set to "1", tells cmd/golance to run as a one-shot
 	// indexer (internal/index.Build) instead of starting the LSP server.
 	EnvIndexer = "GOLANCE_INDEXER"
+
+	// EnvParentPipe, set to "1", tells the indexer that its stdin is a pipe
+	// the server holds open: its end means the server is gone.
+	EnvParentPipe = "GOLANCE_PARENT_PIPE"
 	// EnvRoot is the workspace root the indexer subprocess builds a facts
 	// index for.
 	EnvRoot = "GOLANCE_ROOT"
@@ -811,8 +816,17 @@ func (s *Server) compareIndex(ctx context.Context) (pkgs []string, wholeDBStale 
 // executable-name position (its own rule carves out parameters/receivers
 // used there).
 func spawnIndexer(ctx context.Context, exe string) *exec.Cmd {
-	return exec.CommandContext(ctx, exe)
+	cmd := exec.CommandContext(ctx, exe)
+	// The default kills the indexer alone and leaves its go commands running.
+	cmd.Cancel = func() error { return proctree.KillTree(cmd.Process.Pid) }
+	// A process the kill missed must not keep Wait on the pipes it inherited.
+	cmd.WaitDelay = indexerWaitDelay
+	return cmd
 }
+
+// indexerWaitDelay bounds how long Wait reads the indexer's pipes once it has
+// ended.
+const indexerWaitDelay = time.Second
 
 // indexerCommand is spawnIndexer, replaced by tests that need a build to hang
 // or fail.
@@ -900,6 +914,7 @@ func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild
 	cmd := indexerCommand(ctx, exe)
 	cmd.Env = append(os.Environ(),
 		EnvIndexer+"=1",
+		EnvParentPipe+"=1",
 		EnvRoot+"="+root,
 		EnvDB+"="+dbPath,
 		EnvCAS+"="+cas,
@@ -920,31 +935,28 @@ func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild
 		return false
 	}
 
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
+	// Never written: it ends when Wait closes it or when this process does.
+	if _, err := cmd.StdinPipe(); err != nil {
 		s.warnIndexUnavailable(fmt.Sprintf("start indexer: %v", err))
 		return false
 	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := cmd.Start(); err != nil {
-		s.warnIndexUnavailable(fmt.Sprintf("start indexer: %v", err))
-		return false
-	}
-
-	done := make(chan struct{})
 	var statsErrors int
 	var began bool
 	var summary string
 	reports := s.startBuildReports()
-	go func() {
-		defer close(done)
+	wait, err := startRelayed(cmd, func(stdout io.Reader) {
 		statsErrors, began, summary = s.relayIndexOutput(stdout, reports.add)
-	}()
+	})
+	if err != nil {
+		reports.end()
+		s.warnIndexUnavailable(fmt.Sprintf("start indexer: %v", err))
+		return false
+	}
 
-	waitErr := cmd.Wait()
-	<-done
+	waitErr := wait()
 	reports.end()
 	if ctx.Err() != nil {
 		// Canceled by a configuration switch or shutdown: there is no result
@@ -965,6 +977,36 @@ func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild
 	}
 	s.notifyIndexProgressEnd(began, summary)
 	return locked
+}
+
+// startRelayed starts cmd with relay reading its standard output. wait waits
+// for cmd to end and for relay to have read all of it.
+//
+// Wait does the copying: a pipe from StdoutPipe must be read to its end before
+// Wait, which a process left holding it would put off for good.
+func startRelayed(cmd *exec.Cmd, relay func(io.Reader)) (wait func() error, err error) {
+	r, w := io.Pipe()
+	cmd.Stdout = w
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		relay(r)
+		// relay gives up on an over-long line, while cmd goes on writing.
+		_, _ = io.Copy(io.Discard, r)
+	}()
+	return func() error {
+		err := cmd.Wait()
+		_ = w.Close()
+		<-done
+		// cmd succeeded, leaving a process of its own holding the pipes.
+		if errors.Is(err, exec.ErrWaitDelay) {
+			return nil
+		}
+		return err
+	}, nil
 }
 
 // addLoadConfig gives the indexer subprocess the configuration the current
