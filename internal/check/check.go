@@ -16,7 +16,9 @@ import (
 	"context"
 	"fmt"
 	"go/types"
+	"log"
 	"runtime"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -98,6 +100,9 @@ type Options struct {
 	// GoVersion, if set, returns the Go version of the module enclosing
 	// dir, such as "go1.26", which packages there are type-checked with.
 	GoVersion func(dir string) string
+	// Logf receives what a background recheck has no caller to tell: that a
+	// check panicked, and where. Defaults to log.Printf.
+	Logf func(format string, args ...any)
 }
 
 // pkgInfo is what Engine remembers about a unit once it has resolved the
@@ -307,6 +312,9 @@ type Engine struct {
 func New(snap SnapshotSource, reader overlay.FileReader, imp Importer, opts Options) *Engine {
 	if opts.MaxLRU <= 0 {
 		opts.MaxLRU = defaultMaxLRU
+	}
+	if opts.Logf == nil {
+		opts.Logf = log.Printf
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	idle := make(chan struct{})
@@ -519,6 +527,8 @@ func (e *Engine) runFlight(key unitKey, fl *flight) {
 	defer func() {
 		if r := recover(); r != nil {
 			fl.cp, fl.err = nil, fmt.Errorf("check: panic during recheck of %s: %v", key.dir, r)
+			// A background recheck has no caller to report it to.
+			e.opts.Logf("%v\n%s", fl.err, debug.Stack())
 		}
 		e.mu.Lock()
 		if cur, ok := e.flights[key]; ok && cur == fl {

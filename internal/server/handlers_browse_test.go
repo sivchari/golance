@@ -6,9 +6,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"go.lsp.dev/protocol"
+
+	"github.com/sivchari/golance/internal/graph"
 )
 
 func TestHandleCodeAction_BrowseNeedsShowDocument(t *testing.T) {
@@ -72,6 +75,36 @@ func TestHandleExecuteCommand_BrowseRefusesFilesOutsideTheWorkspace(t *testing.T
 	for _, run := range []func(context.Context, []protocol.LSPAny) error{s.execBrowseDoc, s.execBrowseAssembly} {
 		if err := run(t.Context(), args); err == nil {
 			t.Error("a file outside the workspace was accepted")
+		}
+	}
+}
+
+// The listing is of what the editor's build settings compile: its build
+// flags and its env, GOARCH included.
+func TestCompileListing_FollowsBuildSettings(t *testing.T) {
+	root := t.TempDir()
+	writeModuleFile(t, root, "go.mod", "module example.com/listing\n\ngo 1.26\n")
+	writeModuleFile(t, root, "p/doc.go", "package p\n")
+	writeModuleFile(t, root, "p/tagged.go", "//go:build listed\n\npackage p\n\nfunc Tagged(n int) int { return n + 1 }\n")
+	s := newTestServerAtRoot(t, root)
+	t.Cleanup(func() { _ = s.browse.close() })
+	snap, err := graph.Load(graph.Options{Dir: root, BuildFlags: []string{"-tags=listed"}, Env: map[string]string{"GOOS": "linux", "GOARCH": "riscv64"}}, "./...")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	s.setWorkspace(root, snap)
+
+	if got := s.goarch(); got != "riscv64" {
+		t.Errorf("goarch() = %q, want riscv64", got)
+	}
+	listing, err := s.compileListing(t.Context(), filepath.Join(root, "p"))
+	if err != nil {
+		t.Fatalf("compileListing: %v", err)
+	}
+	// Only riscv64 assembly moves a doubleword with MOV and ADDI.
+	for _, want := range []string{"example.com/listing/p.Tagged STEXT", "ADDI"} {
+		if !strings.Contains(string(listing), want) {
+			t.Errorf("listing lacks %q:\n%s", want, listing)
 		}
 	}
 }

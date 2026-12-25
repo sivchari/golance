@@ -10,8 +10,8 @@ import (
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
+	"github.com/sivchari/golance/internal/typecheck"
 	"golang.org/x/tools/go/ast/astutil"
-	"golang.org/x/tools/go/types/objectpath"
 )
 
 // HoverInfo is the result of a Hover query: the parts a hover is written
@@ -263,7 +263,7 @@ func (h *hoverer) object(id *ast.Ident, path []ast.Node, obj types.Object) *Hove
 		// OriginObject normalizes a field or method reached through an
 		// instantiated generic type to its declaration, which alone has an
 		// objectpath.
-		if objPath, err := objectpath.For(depcheck.OriginObject(obj)); err == nil {
+		if objPath, err := typecheck.ObjectPath(depcheck.OriginObject(obj)); err == nil {
 			info.PkgPath, info.ObjPath = obj.Pkg().Path(), string(objPath)
 			info.Declared = declared
 		}

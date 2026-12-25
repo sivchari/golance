@@ -3,7 +3,9 @@ package check
 import (
 	"context"
 	"fmt"
+	"go/types"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -454,5 +456,47 @@ func TestEngine_Stop_SuppressesPublishFromAFlightPastItsLastCheck(t *testing.T) 
 	mu.Unlock()
 	if got != 0 {
 		t.Fatalf("OnResult called %d times for a result committed after Stop, want 0", got)
+	}
+}
+
+// TestEngine_Invalidate_PanickingRecheckIsLoggedAndSurvived verifies that a
+// panic in a background recheck reaches the log, with its stack, rather than
+// taking the process down, and leaves the engine usable.
+func TestEngine_Invalidate_PanickingRecheckIsLoggedAndSurvived(t *testing.T) {
+	var broken atomic.Bool
+	logged := make(chan string, 1)
+	e, root := newTestEngineWithImporterHook(t, overlay.New(), Options{
+		Logf: func(format string, args ...any) { logged <- fmt.Sprintf(format, args...) },
+	}, func(imp Importer) Importer {
+		return func(ctx context.Context) types.ImporterFrom {
+			if broken.Load() {
+				panic("broken importer")
+			}
+			return imp(ctx)
+		}
+	})
+	file := filepath.Join(root, "debounce", "debounce.go")
+	if _, err := e.Get(context.Background(), file); err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	broken.Store(true)
+	e.Invalidate(filepath.Dir(file))
+
+	select {
+	case msg := <-logged:
+		for _, want := range []string{"broken importer", filepath.Dir(file), "runRecheck"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("log = %q, want it to contain %q", msg, want)
+			}
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("the panic was not logged")
+	}
+
+	broken.Store(false)
+	e.Wait()
+	if _, err := e.Get(context.Background(), file); err != nil {
+		t.Fatalf("Get after the panic: %v", err)
 	}
 }

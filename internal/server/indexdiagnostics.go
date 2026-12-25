@@ -45,13 +45,21 @@ type indexDiagnostics struct {
 	verified atomic.Bool
 }
 
+// hasOpenGoFile reports whether a Go file in dir is open. An open go.mod or
+// template beside them does not make their package an open one.
+func (s *Server) hasOpenGoFile(dir string) bool {
+	return slices.ContainsFunc(s.overlay.OpenFilesInDir(dir), func(path string) bool {
+		return s.kindOf(path) == kindGo
+	})
+}
+
 // claimCheckedLocked records that the check of an open package in dir speaks
 // for files, and returns those of them to publish as clean: the ones shown
 // errors from the index that the check did not find. s.indexDiags.mu must be
 // held.
 func (s *Server) claimCheckedLocked(dir string, files []string, byFile map[string]bool) []string {
 	d := &s.indexDiags
-	if len(s.overlay.OpenFilesInDir(dir)) == 0 {
+	if !s.hasOpenGoFile(dir) {
 		return nil
 	}
 	if d.checked == nil {
@@ -97,7 +105,7 @@ func (s *Server) releaseDiagnostics(path string) {
 	d.mu.Lock()
 	dir := filepath.Dir(path)
 	released := []string{path}
-	if len(s.overlay.OpenFilesInDir(dir)) == 0 {
+	if !s.hasOpenGoFile(dir) {
 		for f, checkedDir := range d.checked {
 			if checkedDir == dir && f != path {
 				released = append(released, f)

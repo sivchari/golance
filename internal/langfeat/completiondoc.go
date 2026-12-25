@@ -9,8 +9,8 @@ import (
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
 	"github.com/sivchari/golance/internal/overlay"
+	"github.com/sivchari/golance/internal/typecheck"
 	"golang.org/x/tools/go/ast/astutil"
-	"golang.org/x/tools/go/types/objectpath"
 )
 
 // CompletionDocKey identifies a completionItem/resolve request's originating
@@ -84,7 +84,7 @@ func ResolveCompletionDoc(cp *check.CheckedPackage, reader overlay.FileReader, k
 	// instantiated generic type to its origin declaration -- see its doc for
 	// why objectpath.For cannot encode a path for the synthetic,
 	// as-instantiated object directly.
-	objPath, err := objectpath.For(depcheck.OriginObject(obj))
+	objPath, err := typecheck.ObjectPath(depcheck.OriginObject(obj))
 	if err == nil {
 		return &CompletionDocInfo{PkgPath: obj.Pkg().Path(), ObjPath: string(objPath)}, nil
 	}

@@ -51,6 +51,10 @@ type configState struct {
 
 	ignoredMu   sync.Mutex
 	ignoredSeen string // the unsupported keys last logged
+
+	// analyses and staticcheck are the analyzer settings last applied.
+	analyses    map[string]bool
+	staticcheck *bool
 }
 
 func (c *configState) markReady() {
@@ -121,6 +125,11 @@ func (s *Server) applySettingsLocked() (loadChanged bool) {
 	effective := s.config.init.overlay(s.config.client)
 	s.setHintsEnabled(effective.hintSet())
 	s.setCodeLensesEnabled(effective.codeLensSet())
+	s.templateExts.Store(effective.templateExtensions)
+	features := effective.editorFeatures()
+	s.setHoverOptions(hoverOptions{kind: features.hoverKind, linkTarget: features.linkTarget, linksInHover: features.linksInHover})
+	s.setCompletionPreferences(features.usePlaceholders, features.postfix)
+	s.applyAnalyzerSettingsLocked(features)
 	next := effective.loadOptions()
 	previous := s.config.load.Swap(&next)
 	var previousKey string
@@ -128,6 +137,20 @@ func (s *Server) applySettingsLocked() (loadChanged bool) {
 		previousKey = previous.ConfigKey()
 	}
 	return previousKey != next.ConfigKey()
+}
+
+// applyAnalyzerSettingsLocked hands the analyzer settings on when they have
+// changed, which runs the analyzers again. s.config.mu must be held.
+func (s *Server) applyAnalyzerSettingsLocked(effective featureSettings) {
+	if !maps.Equal(effective.analyses, s.config.analyses) {
+		s.config.analyses = effective.analyses
+		s.SetAnalyses(effective.analyses)
+	}
+	was, is := s.config.staticcheck, effective.staticcheck
+	if (was == nil) != (is == nil) || (was != nil && *was != *is) {
+		s.config.staticcheck = is
+		s.SetStaticcheck(is)
+	}
 }
 
 // nextTicket orders one write to the client configuration layer.

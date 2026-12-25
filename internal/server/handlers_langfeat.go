@@ -144,27 +144,44 @@ func (s *Server) handleHover(ctx context.Context, params json.RawMessage) (any, 
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
+	var hover *protocol.Hover
+	err := s.untilKnown(ctx, func() (unknown bool) {
+		hover, unknown = s.hover(ctx, &p)
+		return unknown
+	})
+	if err != nil || hover == nil {
+		return nil, err
+	}
+	return hover, nil
+}
+
+// hover answers p from what is known now, nil for nothing to show; unknown
+// reports that the answer lacks what only the index can tell.
+func (s *Server) hover(ctx context.Context, p *protocol.HoverParams) (hover *protocol.Hover, unknown bool) {
 	cf := s.identifierAt(ctx, p.TextDocument.URI, p.Position)
 	if !cf.ok {
-		return nil, nil
+		return nil, false
 	}
 	find := s.declarationFinder(ctx)
 	info, err := langfeat.Hover(cf.cp, cf.path, cf.offset, langfeat.WithDeclarations(find))
 	if err != nil {
 		s.logger.Printf("server: hover %s: %v", cf.path, err)
-		return nil, nil
+		return nil, false
 	}
 	if info == nil {
-		return nil, nil
+		return nil, cf.cp.Partial() && langfeat.OnIdentifier(cf.cp, cf.path, cf.offset)
+	}
+	if cf.cp.Partial() && info.Unknown() {
+		return nil, true
 	}
 	rng, ok := offsetRangeToLSP(cf.text, info.Range.StartOffset, info.Range.EndOffset)
 	if !ok {
-		return nil, nil
+		return nil, false
 	}
 	style := s.hoverStyle()
 	value := s.hoverContent(ctx, cf.cp, info, find, style)
 	if value == "" {
-		return nil, nil
+		return nil, false
 	}
 	kind := protocol.MarkupKindMarkdown
 	if style.plaintext {
@@ -173,7 +190,7 @@ func (s *Server) handleHover(ctx context.Context, params json.RawMessage) (any, 
 	return &protocol.Hover{
 		Contents: &protocol.MarkupContent{Kind: kind, Value: value},
 		Range:    &rng,
-	}, nil
+	}, false
 }
 
 // hoverContent gathers what info does not carry and writes the hover.
@@ -259,17 +276,13 @@ func (s *Server) handleSignatureHelp(ctx context.Context, params json.RawMessage
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
-	if !cf.ok {
-		return nil, nil
-	}
-	info, err := langfeat.SignatureHelp(cf.cp, cf.path, cf.offset, langfeat.WithDeclarations(s.declarationFinder(ctx)))
-	if err != nil {
-		s.logger.Printf("server: signature help %s: %v", cf.path, err)
-		return nil, nil
-	}
-	if info == nil {
-		return nil, nil
+	var info *langfeat.SigInfo
+	err := s.untilKnown(ctx, func() (unknown bool) {
+		info, unknown = s.signature(ctx, &p)
+		return unknown
+	})
+	if err != nil || info == nil {
+		return nil, err
 	}
 	sigParams := make([]protocol.ParameterInformation, len(info.Params))
 	for i, ps := range info.Params {
@@ -297,6 +310,27 @@ func (s *Server) handleSignatureHelp(ctx context.Context, params json.RawMessage
 		}},
 		ActiveParameter: protocol.NewNullable(uint32(activeParam)),
 	}, nil
+}
+
+// signature answers p from what is known now, nil for no call to help with;
+// unknown reports that the answer lacks what only the index can tell.
+func (s *Server) signature(ctx context.Context, p *protocol.SignatureHelpParams) (info *langfeat.SigInfo, unknown bool) {
+	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
+	if !cf.ok {
+		return nil, false
+	}
+	info, err := langfeat.SignatureHelp(cf.cp, cf.path, cf.offset, langfeat.WithDeclarations(s.declarationFinder(ctx)))
+	if err != nil {
+		s.logger.Printf("server: signature help %s: %v", cf.path, err)
+		return nil, false
+	}
+	if info == nil {
+		return nil, cf.cp.Partial() && langfeat.CalleeUnknown(cf.cp, cf.path, cf.offset)
+	}
+	if cf.cp.Partial() && (langfeat.MentionsUnknownType(info.Label) || langfeat.MentionsUnknownType(info.Params...)) {
+		return nil, true
+	}
+	return info, false
 }
 
 // signatureDocumentation writes doc, the callee's doc comment, the way the

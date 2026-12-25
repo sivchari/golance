@@ -393,7 +393,7 @@ func (c *actionContext) checkControl(sel *selection, n ast.Node, stack []ast.Nod
 			return unsafef("a deferred call would run when the new function returns")
 		}
 	case *ast.CallExpr:
-		if id, ok := n.Fun.(*ast.Ident); ok && id.Name == "recover" && c.info.Types[id].IsBuiltin() {
+		if id, ok := n.Fun.(*ast.Ident); ok && id.Name == builtinRecover && c.info.Types[id].IsBuiltin() {
 			return unsafef("recover depends on the calling function")
 		}
 	case *ast.BranchStmt:
@@ -1058,7 +1058,7 @@ func (c *actionContext) extractedBody(plan *extractPlan, imports *importSet, fla
 		for _, v := range plan.outs {
 			values = append(values, v.Name())
 		}
-		values = append(values, "false")
+		values = append(values, identFalse)
 	case !plan.terminates:
 		for _, v := range plan.outs {
 			values = append(values, v.Name())

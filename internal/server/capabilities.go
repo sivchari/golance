@@ -61,7 +61,7 @@ func (s *Server) capabilities() protocol.ServerCapabilities {
 		// handlers_codelens.go).
 		CodeLensProvider: &protocol.CodeLensOptions{},
 		ExecuteCommandProvider: protocol.ExecuteCommandOptions{
-			Commands: []string{commandGenerate, commandRegenerateCgo, commandRunTests, commandBrowseDoc, commandBrowseAssembly},
+			Commands: append([]string{commandGenerate, commandRegenerateCgo, commandRunTests, commandBrowseDoc, commandBrowseAssembly}, moduleCommandNames()...),
 		},
 		Workspace: &protocol.WorkspaceOptions{
 			WorkspaceFolders: &protocol.WorkspaceFoldersServerCapabilities{

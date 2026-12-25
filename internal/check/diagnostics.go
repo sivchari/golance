@@ -37,8 +37,8 @@ type Diag struct {
 	EndCol    uint32
 	Message   string
 	Severity  Severity
-	// Source is SourceSyntax for a parse error and SourceCompiler for a type
-	// error.
+	// Source is SourceSyntax for a parse error, which no dependency can
+	// cause, and SourceCompiler for a type error.
 	Source string
 	// Code names a type error's go/types error code, such as
 	// "UndeclaredName", and is "" if there is none.

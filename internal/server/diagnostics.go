@@ -51,7 +51,7 @@ func (s *Server) publishDiagnostics(res *check.Result) {
 	switch {
 	// A package nothing is open in is the index's to speak for, once it can:
 	// what were sent from here the index would never withdraw.
-	case s.indexDiags.verified.Load() && len(s.overlay.OpenFilesInDir(res.Dir)) == 0:
+	case s.indexDiags.verified.Load() && !s.hasOpenGoFile(res.Dir):
 	case res.Partial:
 		s.publishPartial(res)
 	default:
@@ -313,11 +313,8 @@ func (s *Server) refreshCodeLens(ctx context.Context) {
 	}
 }
 
-func (s *Server) notifyDiagnostics(file string, diags []protocol.Diagnostic) {
-	// A file's diagnostics come from the session it is open in only.
-	if s.ownedElsewhere(file) {
-		return
-	}
+// sendDiagnostics publishes diags as the whole list of file.
+func (s *Server) sendDiagnostics(file string, diags []protocol.Diagnostic) {
 	params := &protocol.PublishDiagnosticsParams{
 		URI:         uri.File(file),
 		Diagnostics: diags,

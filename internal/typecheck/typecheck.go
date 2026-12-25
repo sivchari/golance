@@ -413,7 +413,9 @@ func (imp *Importer) decode(data []byte, path string, size int64) (*types.Packag
 	if pkg, ok := imp.cache.pkgs[path]; ok && pkg.Complete() {
 		return pkg, nil
 	}
+	scopes.RLock()
 	pkg, err := gcexportdata.Read(bytes.NewReader(data), imp.fset, imp.cache.pkgs, path)
+	scopes.RUnlock()
 	if err != nil {
 		return nil, fmt.Errorf("typecheck: decode export data for %s: %w", path, err)
 	}

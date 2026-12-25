@@ -346,3 +346,26 @@ func TestIndexDiagnostics_ExternalTestPackage(t *testing.T) {
 	w.s.revalidateIndex(context.Background(), w.root)
 	w.waitShown(t, "lib/external_test.go", "undefined: lib.New")
 }
+
+// An open go.mod beside a package's files does not make the package an open
+// one: with its last Go file closed, the index speaks for them again.
+func TestIndexDiagnostics_OnlyGoModOpenBeside(t *testing.T) {
+	w := newIndexedWorkspace(t, map[string]string{
+		"a.go": "package ws\n",
+		"b.go": "package ws\n\nvar Wrong int = \"s\"\n",
+	})
+	w.paths[goModName] = filepath.Join(w.root, goModName)
+	w.s.revalidateIndex(context.Background(), w.root)
+	w.waitShown(t, "b.go", "cannot use")
+	openFromDisk(t, w.s, w.paths["a.go"])
+	openFile(t, w.s, w.paths[goModName])
+	w.waitShown(t, "a.go", "")
+
+	w.close(t, "a.go")
+
+	w.s.indexDiags.mu.Lock()
+	defer w.s.indexDiags.mu.Unlock()
+	if _, claimed := w.s.indexDiags.checked[w.paths["b.go"]]; claimed {
+		t.Error("b.go is still left to the check of a package no Go file is open in")
+	}
+}

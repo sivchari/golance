@@ -55,6 +55,7 @@ type Subject struct {
 // importer could name (the export_test.go idiom), the subject is checked from
 // source, into fset, and the package checked again against it. subject is
 // only called then, and its second result is false if it cannot be loaded.
+// opts configure every one of these checks.
 func CheckExternalTest(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom, subject func() (Subject, bool), opts ...Option) (*types.Package, *types.Info, []types.Error) {
 	pkg, info, errs := CheckPackage(fset, files, pkgPath, imp, opts...)
 	if len(errs) == 0 {

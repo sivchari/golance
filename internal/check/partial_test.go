@@ -54,7 +54,8 @@ func TestDiagnostics_MarksSyntaxErrors(t *testing.T) {
 	ov := overlay.New()
 	e, root := newTestEngine(t, ov, Options{})
 	file := filepath.Join(root, "basic", "basic.go")
-	// In two files: one with a syntax error reports no type errors.
+	// A file with a syntax error reports no type errors, so the type error
+	// sits in a second file.
 	openOverlayOnly(ov, file, "package basic\n\nfunc broken() { y := }\n")
 	openOverlayOnly(ov, filepath.Join(root, "basic", "typed.go"), "package basic\n\nvar _ int = \"x\"\n")
 

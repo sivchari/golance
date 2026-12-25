@@ -152,6 +152,7 @@ func (s *Server) shutdown() {
 	s.released = true
 	s.bgMu.Unlock()
 	s.cancel()
+	s.stopModuleDiagnostics()
 	s.watch.Stop()
 	s.cancelIndexBuild()
 	s.bg.Wait()
@@ -181,6 +182,14 @@ func (s *Server) clearDiagnostics() {
 		for path := range files {
 			s.notifyDiagnostics(path, nil)
 		}
+	}
+	s.modules.mu.Lock()
+	clear(s.modules.tidy)
+	clear(s.modules.upgrades)
+	clear(s.modules.vulns)
+	s.modules.mu.Unlock()
+	for _, path := range s.reportedFiles() {
+		s.republishDiagnostics(path)
 	}
 }
 
@@ -272,7 +281,7 @@ func (set *sessionSet) open(path string) *Server {
 // toolchain or module cache, and neither means the primary.
 func (s *Server) ownerOf(path string) (key sessionKey, needed bool, dependency string) {
 	dir := filepath.Dir(path)
-	key, ok := moduleKey(dir, s.goworkSetting())
+	key, ok := documentKey(path, s.goworkSetting())
 	if !ok {
 		return sessionKey{}, false, ""
 	}

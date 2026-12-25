@@ -3,6 +3,7 @@ package check
 import (
 	"context"
 	"go/types"
+	"runtime/debug"
 
 	"github.com/sivchari/golance/internal/typecheck"
 )
@@ -30,6 +31,12 @@ func (e *Engine) Invalidate(dir string) {
 	}
 	keys = append(keys, e.excludedKeysLocked(dir)...)
 	for _, key := range keys {
+		// An external test also sees its base package, test files included,
+		// which its content hash does not cover: neither the cache nor a
+		// check already running may answer for it.
+		if key.variant == variantExternalTest {
+			e.forgetLocked(key)
+		}
 		e.scheduleLocked(key, true)
 	}
 }
@@ -62,19 +69,16 @@ func (e *Engine) InvalidateDependency(dirs []string) {
 
 // Forget drops the cached CheckedPackage for each of dirs (every variant)
 // without rechecking it, for a change to a dependency of packages nothing is
-// showing: the next request checks them again.
+// showing: the next request checks them again. What a check of one of them
+// already running produces is not cached either.
 func (e *Engine) Forget(dirs []string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, dir := range dirs {
 		for _, key := range e.unitKeysLocked(dir) {
-			if !e.unitKnownLocked(key) {
-				continue
+			if e.unitKnownLocked(key) {
+				e.forgetLocked(key)
 			}
-			delete(e.cache, key)
-			st := e.jobStateLocked(key)
-			st.depSeq++
-			st.depInvalGen = st.gen
 		}
 	}
 }
@@ -96,6 +100,28 @@ func (e *Engine) excludedKeysLocked(dir string) []unitKey {
 		}
 	}
 	return keys
+}
+
+// ForgetAll is Forget for every package Engine knows about.
+func (e *Engine) ForgetAll() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for key := range e.dirs {
+		e.forgetLocked(key)
+	}
+	for key := range e.cache {
+		e.forgetLocked(key)
+	}
+}
+
+// forgetLocked is Forget for one unit. Callers must hold e.mu.
+func (e *Engine) forgetLocked(key unitKey) {
+	delete(e.cache, key)
+	st := e.jobStateLocked(key)
+	st.depSeq++
+	st.depInvalGen = st.gen
+	// Rejects the commit of every check started so far.
+	st.doneGen = st.gen + 1
 }
 
 // unitKnownLocked reports whether Engine has ever resolved or cached key.
@@ -195,6 +221,12 @@ func (e *Engine) runBackground(key unitKey) {
 // diagnostics frozen. A second failure is left to the next independent
 // trigger rather than retried in a loop.
 func (e *Engine) attempt(ctx context.Context, key unitKey, edited bool, own **flight) {
+	// As in runFlight, for what panics on the way to a flight.
+	defer func() {
+		if r := recover(); r != nil {
+			e.opts.Logf("check: panic during recheck of %s: %v\n%s", key.dir, r, debug.Stack())
+		}
+	}()
 	if !edited {
 		release, ok := e.awaitEdited(ctx)
 		if !ok {

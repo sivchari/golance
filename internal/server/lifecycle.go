@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"go.lsp.dev/protocol"
@@ -191,6 +192,7 @@ func (s *Server) loadInitialWorkspace(root string) bool {
 	}
 	// Begun before setWorkspace releases the requests waiting for it.
 	s.warmOpen.begin()
+	s.indexBuild.begin()
 	s.setWorkspace(root, snap)
 	return true
 }
@@ -204,6 +206,7 @@ func (s *Server) installWarmIndex(idx *indexState) {
 	s.idx.Store(idx)
 	s.indexGivenUp.Store(false)
 	s.warmOpen.release() // before the recheck, which asks for the index
+	s.indexBuild.release()
 	if ws := s.workspace(); ws != nil {
 		s.recheckOpenFilesAfterIndexReady(ws)
 	}
@@ -354,6 +357,9 @@ func (s *Server) registerWatchedFiles(ctx context.Context) {
 	defer cancel()
 
 	globs := []string{"**/*.go", "**/go.mod", "**/go.sum", "**/go.work", "**/go.work.sum"}
+	for _, ext := range s.templateExtensions() {
+		globs = append(globs, "**/*."+strings.TrimPrefix(ext, "."))
+	}
 	watchers := make([]protocol.FileSystemWatcher, len(globs))
 	for i, glob := range globs {
 		watchers[i] = protocol.FileSystemWatcher{
