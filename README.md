@@ -122,6 +122,10 @@ go run ./internal/bench/goplsbench -compare bin/bench-gopls.json
 - `-check` compares p50, p95, timeouts, errors, memory and answers, not the
   maximum latency. `goplsbench -h` lists the tolerances. Answers that differ
   from gopls count against golance even where gopls is the one that is wrong.
+- `BENCH_FLAGS='-repeat 10'` additionally sends each kind of request by itself,
+  that many times over every position, once the server has settled, and reports
+  CPU time and heap allocation per request. `-only` limits the kinds, and
+  `-dump` writes their results to a directory, to compare two builds.
 
 ### Linting
 
