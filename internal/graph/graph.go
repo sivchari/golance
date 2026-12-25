@@ -24,10 +24,12 @@
 package graph
 
 import (
+	"cmp"
 	"fmt"
 	"go/build"
 	"hash/fnv"
 	"maps"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -303,6 +305,9 @@ func buildFlagsFingerprint(buildFlags, env []string) string {
 		_, _ = h.Write([]byte(envLookup(env, key)))
 		_, _ = h.Write([]byte{0})
 	}
+	// What was saved for such a target while everything was sized as on amd64
+	// must not be taken for its own.
+	_, _ = h.Write([]byte(sizesMarker(cmp.Or(envLookup(env, "GOARCH"), runtime.GOARCH))))
 	return fmt.Sprintf("%016x", h.Sum64())
 }
 

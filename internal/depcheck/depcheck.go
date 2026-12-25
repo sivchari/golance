@@ -298,6 +298,9 @@ type Options struct {
 	// FullBodyCap is the full-body LRU's entry capacity (see
 	// PackageWithBodies). Defaults to FullBodyDefaultCap when <= 0.
 	FullBodyCap int
+	// Arch is the GOARCH packages are sized for, "" for go/types' own
+	// assumption of amd64.
+	Arch string
 }
 
 // Provider resolves non-workspace packages on demand, type-checking each
@@ -329,6 +332,7 @@ type Provider struct {
 	meta         MetadataSource
 	capacity     int
 	fullCapacity int
+	arch         string // see Options.Arch
 
 	fset *token.FileSet
 
@@ -371,7 +375,7 @@ func NewProvider(meta MetadataSource, opts Options) *Provider {
 		fullCapacity = FullBodyDefaultCap
 	}
 	return &Provider{
-		meta: meta, capacity: capacity, fullCapacity: fullCapacity,
+		meta: meta, capacity: capacity, fullCapacity: fullCapacity, arch: opts.Arch,
 		fset: token.NewFileSet(), lru: newLRUCache(capacity), fullLRU: newLRUCache(fullCapacity),
 		waiters: make(map[string]int32), fullWaiters: make(map[string]int32),
 	}
@@ -823,6 +827,7 @@ func (p *Provider) check(ctx context.Context, pkgPath string, withBodies bool, s
 			}
 		},
 	}
+	typecheck.WithArch(p.arch)(&conf)
 	var pkg *types.Package
 	typecheck.RetryTornImports(func() {
 		hadErr, firstErr = false, ""
