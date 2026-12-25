@@ -56,6 +56,10 @@ func (cp *CheckedPackage) Package() *types.Package { return cp.pkg }
 // Selections, Types, Scopes, Instances, Implicits).
 func (cp *CheckedPackage) Info() *types.Info { return cp.info }
 
+// TypeErrors returns the errors go/types reported, in its order. The caller
+// must not modify them.
+func (cp *CheckedPackage) TypeErrors() []types.Error { return cp.typeErrs }
+
 // FromSource builds a CheckedPackage from an already source-type-checked,
 // non-workspace package (internal/depcheck.Provider's real-source pipeline)
 // rather than running Engine's own recheck: the unification point for a
