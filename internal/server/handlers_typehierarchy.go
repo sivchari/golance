@@ -116,7 +116,7 @@ func (s *Server) handleTypeHierarchySubtypes(ctx context.Context, params json.Ra
 // why no further de-duplication is needed here, unlike gopls's own
 // CompactFunc pass.
 func (s *Server) relatedTypeHierarchy(ctx context.Context, item *protocol.TypeHierarchyItem, feature string, query func(*xref.Resolver, context.Context, string, int, int) ([]xref.TypeHierarchyItemInfo, error)) (any, error) {
-	resolver, ok := s.resolverOrWarn(ctx)
+	resolver, ok := s.repairedResolver(ctx)
 	if !ok {
 		return nil, s.indexUnavailableError(ctx, "type hierarchy "+feature)
 	}

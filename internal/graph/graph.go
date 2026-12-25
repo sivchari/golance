@@ -24,10 +24,12 @@
 package graph
 
 import (
+	"cmp"
 	"fmt"
 	"go/build"
 	"hash/fnv"
 	"maps"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -149,6 +151,9 @@ type Snapshot struct {
 	// buildFlagsFingerprint and BuildFlagsFingerprint).
 	buildFlagsFP string
 
+	// toolchain is what the load used (see Toolchain).
+	toolchain Toolchain
+
 	// loadOpts holds the user-controlled configuration this Snapshot was
 	// loaded under (see LoadOptions).
 	loadOpts Options
@@ -203,6 +208,9 @@ func Load(opts Options, patterns ...string) (*Snapshot, error) {
 		// builds a package specially "for" a test unless asked to.
 		Tests: true,
 	}
+	// Asked alongside the load, which takes far longer.
+	found := make(chan Toolchain, 1)
+	go func(dir string, env []string) { found <- findToolchain(dir, env) }(cfg.Dir, cfg.Env)
 	roots, err := packages.Load(cfg, patterns...)
 	usedTempModFile := false
 	if err != nil {
@@ -242,6 +250,7 @@ func Load(opts Options, patterns ...string) (*Snapshot, error) {
 	snap.setBuildConfig(newBuildConfig(opts.BuildFlags, cfg.Env, started))
 	// opts.BuildFlags, not the temp-file flags the fallback added: those carry
 	// a per-call temp path and would change the fingerprint on every Load.
+	snap.toolchain = <-found
 	snap.buildFlagsFP = opts.fingerprint(cfg.Env)
 	snap.UsedTempModFile = usedTempModFile
 	return snap, nil
@@ -296,6 +305,9 @@ func buildFlagsFingerprint(buildFlags, env []string) string {
 		_, _ = h.Write([]byte(envLookup(env, key)))
 		_, _ = h.Write([]byte{0})
 	}
+	// What was saved for such a target while everything was sized as on amd64
+	// must not be taken for its own.
+	_, _ = h.Write([]byte(sizesMarker(cmp.Or(envLookup(env, "GOARCH"), runtime.GOARCH))))
 	return fmt.Sprintf("%016x", h.Sum64())
 }
 
@@ -735,6 +747,16 @@ func (s *Snapshot) BuildFlagsFingerprint() string { return s.buildFlagsFP }
 // Importers returns the packages directly importing pkgPath, from their
 // production or in-package test files, sorted. The caller must not modify it.
 func (s *Snapshot) Importers(pkgPath string) []string { return s.revDeps[pkgPath] }
+
+// WithToolchain qualifies fp with the toolchain s was loaded with.
+func (s *Snapshot) WithToolchain(fp string) string { return fp + s.toolchain.fingerprintSuffix() }
+
+// BuildFingerprint returns what everything derived from s is keyed by:
+// BuildFlagsFingerprint qualified with the toolchain.
+func (s *Snapshot) BuildFingerprint() string { return s.WithToolchain(s.buildFlagsFP) }
+
+// Toolchain returns the toolchain s was loaded with.
+func (s *Snapshot) Toolchain() Toolchain { return s.toolchain }
 
 // ClosureUnits returns pkgPath plus the import path of every package in the
 // graph that (transitively) imports pkgPath — the set of packages whose

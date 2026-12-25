@@ -193,6 +193,9 @@ func (s *Server) loadInitialWorkspace(root string) bool {
 	// Begun before setWorkspace releases the requests waiting for it.
 	s.warmOpen.begin()
 	s.indexBuild.begin()
+	// The index on disk may be behind what snap lists, until revalidateIndex
+	// has repaired it.
+	s.indexLag.fallBehind()
 	s.setWorkspace(root, snap)
 	s.imports.prime(s.workspace())
 	return true

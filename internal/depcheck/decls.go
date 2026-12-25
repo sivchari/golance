@@ -49,6 +49,7 @@ func (p *Provider) CheckDecls(ctx context.Context, pkgPath string, fset *token.F
 			}
 		},
 	}
+	typecheck.WithArch(p.arch)(&conf)
 	typecheck.RetryTornImports(func() {
 		firstErr = ""
 		pkg, _ = conf.Check(pkgPath, fset, files, nil)

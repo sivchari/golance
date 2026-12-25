@@ -38,7 +38,7 @@ func TestBuild_PersistsEveryDependencyReachableFromRootsAndTests(t *testing.T) {
 
 	meta := depcheck.NewGraphMetadataSource(snap)
 	reader := depexport.NewCache(depCAS, meta, depcheck.NewProvider(meta, depcheck.Options{}),
-		depexport.Options{BuildFlagsFingerprint: snap.BuildFlagsFingerprint()})
+		depexport.Options{BuildFlagsFingerprint: snap.BuildFingerprint()})
 
 	seen := map[string]bool{"unsafe": true}
 	queue := []string{"strings", "testing", "net/url"}

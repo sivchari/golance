@@ -397,6 +397,7 @@ func (ei *engineImporter) checkSource(ctx context.Context, pkgPath string, imp t
 	if ei.goVersion != nil {
 		conf.GoVersion = typecheck.LangVersion(ei.goVersion(dir))
 	}
+	typecheck.WithArch(ei.graphSrc.Snapshot().BuildContext().GOARCH)(&conf)
 	pkg, _ := conf.Check(pkgPath, fset, asts, nil)
 	// A canceled check left imports unresolved, which must not be remembered.
 	if err := ctx.Err(); err != nil {
