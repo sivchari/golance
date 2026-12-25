@@ -38,7 +38,7 @@ func (e *Engine) GetRanked(ctx context.Context, filePath string) (*CheckedPackag
 
 // unchangedBeside reports whether src holds the files prev was checked
 // against, all but path with the same content.
-func unchangedBeside(prev *CheckedPackage, src unitSource, path string) bool {
+func unchangedBeside(prev *CheckedPackage, src *unitSource, path string) bool {
 	files := slices.Concat(src.files, src.clauseless)
 	if len(prev.texts) != len(files) {
 		return false

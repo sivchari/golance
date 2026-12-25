@@ -124,7 +124,7 @@ func (e *Engine) checkWhole(ctx context.Context, key unitKey, pi pkgInfo, keepPa
 // unitPackage returns key's unit as src holds it, parsed and not yet
 // type-checked. The files whose package clause does not parse are in no
 // package: only their syntax errors are reported.
-func (e *Engine) unitPackage(key unitKey, src unitSource, keepParsed bool) *CheckedPackage {
+func (e *Engine) unitPackage(key unitKey, src *unitSource, keepParsed bool) *CheckedPackage {
 	fset, files, texts, parseErrs := e.parseUnit(key, src.files, keepParsed)
 	clauseless := make([]string, 0, len(src.clauseless))
 	for _, f := range src.clauseless {

@@ -94,7 +94,7 @@ func (e *Engine) completeCheck(key unitKey) *CheckedPackage {
 }
 
 // contentOf returns the content src holds of path.
-func contentOf(src unitSource, path string) ([]byte, bool) {
+func contentOf(src *unitSource, path string) ([]byte, bool) {
 	i := slices.IndexFunc(src.files, func(f sourceFile) bool { return f.path == path })
 	if i < 0 {
 		return nil, false
@@ -112,7 +112,7 @@ type bodyChange struct {
 // bodyChanges returns the changes from what cp was checked against to src, by
 // file. ok is false unless both have the same files, each as it was or
 // changed inside one function body.
-func (cp *CheckedPackage) bodyChanges(src unitSource) (map[string]bodyChange, bool) {
+func (cp *CheckedPackage) bodyChanges(src *unitSource) (map[string]bodyChange, bool) {
 	files := slices.Concat(src.files, src.clauseless)
 	if len(files) != len(cp.texts) {
 		return nil, false

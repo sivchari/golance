@@ -40,13 +40,13 @@ type unitSource struct {
 // readUnit reads pi's files in dir (see resolveFiles) and hashes their
 // content together with their paths, so both edits and additions/removals
 // change the hash, as does the module declaring another Go version.
-func (e *Engine) readUnit(pi pkgInfo, dir string) (unitSource, error) {
+func (e *Engine) readUnit(pi pkgInfo, dir string) (*unitSource, error) {
 	r := e.newUnitReader()
 	paths, clauseless, err := e.resolveFiles(pi, dir, r)
 	if err != nil {
-		return unitSource{}, err
+		return nil, err
 	}
-	src := unitSource{goVersion: e.goVersion(dir)}
+	src := &unitSource{goVersion: e.goVersion(dir)}
 	h := sha256.New()
 	h.Write([]byte(src.goVersion))
 	h.Write([]byte{0})
@@ -66,10 +66,10 @@ func (e *Engine) readUnit(pi pkgInfo, dir string) (unitSource, error) {
 		return files, nil
 	}
 	if src.files, err = read(paths); err != nil {
-		return unitSource{}, err
+		return nil, err
 	}
 	if src.clauseless, err = read(clauseless); err != nil {
-		return unitSource{}, err
+		return nil, err
 	}
 	src.hash = hex.EncodeToString(h.Sum(nil))
 	return src, nil

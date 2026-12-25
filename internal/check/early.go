@@ -30,7 +30,7 @@ const (
 //
 // It publishes nothing if the unit was not checked before, is small, or has
 // too many edited files, and nothing that a newer edit or check has overtaken.
-func (e *Engine) publishEdited(ctx context.Context, key unitKey, pi pkgInfo, src unitSource) {
+func (e *Engine) publishEdited(ctx context.Context, key unitKey, pi pkgInfo, src *unitSource) {
 	if e.opts.OnResult == nil || e.retired.Load() || key.variant != variantBase {
 		return
 	}
@@ -109,7 +109,7 @@ func (e *Engine) subsetResult(pkgPath, dir string, cp *CheckedPackage, edited []
 // that differ from what prev was checked against, and those in early, whose
 // published diagnostics no longer describe prev. It returns nil if publishing
 // them ahead is not worth a check of its own.
-func (e *Engine) editedFiles(prev *CheckedPackage, src unitSource, early []string) []string {
+func (e *Engine) editedFiles(prev *CheckedPackage, src *unitSource, early []string) []string {
 	oc, ok := e.reader.(openChecker)
 	if !ok {
 		return nil

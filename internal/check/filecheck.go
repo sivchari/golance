@@ -36,7 +36,7 @@ type fileFlight struct {
 // joinFileCheck returns the check of src with the bodies of keep, starting it
 // if there is none, and counts the caller as waiting for it until it calls
 // leaveFileCheck.
-func (e *Engine) joinFileCheck(key unitKey, pi pkgInfo, src unitSource, keep []string) *fileFlight {
+func (e *Engine) joinFileCheck(key unitKey, pi pkgInfo, src *unitSource, keep []string) *fileFlight {
 	names := strings.Join(keep, "\x00")
 
 	e.mu.Lock()
@@ -83,7 +83,7 @@ func (e *Engine) dropFileCheckLocked(key unitKey, fl *fileFlight) {
 	}
 }
 
-func (e *Engine) runFileCheck(key unitKey, pi pkgInfo, src unitSource, keep []string, fl *fileFlight) {
+func (e *Engine) runFileCheck(key unitKey, pi pkgInfo, src *unitSource, keep []string, fl *fileFlight) {
 	defer e.pendingWG.Done()
 	defer func() {
 		if r := recover(); r != nil {
@@ -100,7 +100,7 @@ func (e *Engine) runFileCheck(key unitKey, pi pkgInfo, src unitSource, keep []st
 // checkFiles type-checks src with the function bodies of the files in keep
 // only. The package it returns holds every file as parsed, with type
 // information for the bodies of keep alone.
-func (e *Engine) checkFiles(ctx context.Context, key unitKey, pi pkgInfo, src unitSource, keep []string) (*CheckedPackage, error) {
+func (e *Engine) checkFiles(ctx context.Context, key unitKey, pi pkgInfo, src *unitSource, keep []string) (*CheckedPackage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -141,7 +141,7 @@ func (e *Engine) Checks() (units, files int64) {
 type request struct {
 	key unitKey
 	pi  pkgInfo
-	src unitSource
+	src *unitSource
 	// kind is what CountAnswer counts the request as.
 	kind string
 }
@@ -250,7 +250,7 @@ func (e *Engine) firstCheck(ctx context.Context, req *request, filePath string, 
 
 // worthFileCheck reports whether src holds enough beside filePath for a check
 // of that file alone to be worth running.
-func (e *Engine) worthFileCheck(src unitSource, filePath string) bool {
+func (e *Engine) worthFileCheck(src *unitSource, filePath string) bool {
 	rest, found := 0, false
 	for _, f := range src.files {
 		if f.path == filePath {
