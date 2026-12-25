@@ -901,11 +901,6 @@ func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild
 		return false
 	}
 
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		s.warnIndexUnavailable(fmt.Sprintf("start indexer: %v", err))
-		return false
-	}
 	// Never written: it ends when Wait closes it or when this process does.
 	if _, err := cmd.StdinPipe(); err != nil {
 		s.warnIndexUnavailable(fmt.Sprintf("start indexer: %v", err))
@@ -914,26 +909,18 @@ func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := cmd.Start(); err != nil {
+	var statsErrors int
+	var began bool
+	var summary string
+	wait, err := startRelayed(cmd, func(stdout io.Reader) {
+		statsErrors, began, summary = s.relayIndexProgress(stdout)
+	})
+	if err != nil {
 		s.warnIndexUnavailable(fmt.Sprintf("start indexer: %v", err))
 		return false
 	}
 
-	done := make(chan struct{})
-	var statsErrors int
-	var began bool
-	var summary string
-	go func() {
-		defer close(done)
-		statsErrors, began, summary = s.relayIndexProgress(stdout)
-	}()
-
-	waitErr := cmd.Wait()
-	<-done
-	// The indexer succeeded but left a process of its own holding the pipes.
-	if errors.Is(waitErr, exec.ErrWaitDelay) {
-		waitErr = nil
-	}
+	waitErr := wait()
 	if ctx.Err() != nil {
 		// Canceled by a configuration switch or shutdown: there is no result
 		// to install and no failure to report.
@@ -953,6 +940,36 @@ func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild
 	}
 	s.notifyIndexProgressEnd(began, summary)
 	return locked
+}
+
+// startRelayed starts cmd with relay reading its standard output. wait waits
+// for cmd to end and for relay to have read all of it.
+//
+// Wait does the copying: a pipe from StdoutPipe must be read to its end before
+// Wait, which a process left holding it would put off for good.
+func startRelayed(cmd *exec.Cmd, relay func(io.Reader)) (wait func() error, err error) {
+	r, w := io.Pipe()
+	cmd.Stdout = w
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		relay(r)
+		// relay gives up on an over-long line, while cmd goes on writing.
+		_, _ = io.Copy(io.Discard, r)
+	}()
+	return func() error {
+		err := cmd.Wait()
+		_ = w.Close()
+		<-done
+		// cmd succeeded, leaving a process of its own holding the pipes.
+		if errors.Is(err, exec.ErrWaitDelay) {
+			return nil
+		}
+		return err
+	}, nil
 }
 
 // addLoadConfig gives the indexer subprocess the configuration the current
