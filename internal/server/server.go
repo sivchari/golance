@@ -26,6 +26,7 @@ import (
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/overlay"
+	"github.com/sivchari/golance/internal/rename"
 	"github.com/sivchari/golance/internal/rpc"
 	"github.com/sivchari/golance/internal/store"
 	"github.com/sivchari/golance/internal/xref"
@@ -85,7 +86,10 @@ type workspace struct {
 	// workspace scale. Reused or rebuilt in lockstep with engine across a
 	// setWorkspace call — see setWorkspace's reuse branch.
 	rootFallback *check.Engine
-	depCache     *depCacheHolder
+	// imports returns the importer engine resolves a check's imports with,
+	// which a rename resolves the packages it does not check with too.
+	imports  check.Importer
+	depCache *depCacheHolder
 	// depProvider resolves non-workspace (standard library, module
 	// dependency, test-only) packages by type-checking their own real
 	// source on demand (internal/depcheck), for navigation consumers that
@@ -139,6 +143,9 @@ type indexState struct {
 // server. Construct with New, which registers every handler on rpcServer;
 // call rpcServer.Serve to run it.
 type Server struct {
+	// renames carries a prepareRename's work over to the rename following it.
+	renames rename.Cache
+
 	opts    Options
 	logger  *log.Logger
 	rpc     *rpc.Server
@@ -231,6 +238,10 @@ type Server struct {
 	// indexBuild holds the answers that cannot be given without the index,
 	// from the load of the workspace until there is one or none is coming.
 	indexBuild warmOpenGate
+	// indexLag holds the cross-reference queries while the index is behind
+	// the workspace, repairWait at most unless they fail for it.
+	indexLag   indexLag
+	repairWait time.Duration
 	// depExportCAS is the machine-global, content-addressed store
 	// internal/depexport persists checked non-root dependency export data
 	// into (see its own package doc): unlike depProviderVal, this is opened
@@ -276,6 +287,9 @@ type Server struct {
 	// moduleVersions tells checked packages their module's Go version.
 	moduleVersions analysis.ModuleVersions
 
+	// imports explains failed imports and looks up new ones.
+	imports *importResolver
+
 	diagMu sync.Mutex
 	// diagFiles is keyed by check.Result.PkgPath, not directory: a directory
 	// can hold two independent units (its base package and, separately, its
@@ -286,6 +300,10 @@ type Server struct {
 	diagFiles map[string]map[string]bool // check.Result.PkgPath -> files last published with diagnostics
 	// syntaxOnly is the files among them published by a partial result.
 	syntaxOnly map[string]bool
+	// indexDiags publishes for the files diagFiles does not cover.
+	indexDiags indexDiagnostics
+	// closedRecheck checks for indexDiags what unsaved edits affect.
+	closedRecheck closedRecheck
 
 	indexBuildingWarned atomic.Bool // one-time window/logMessage while the index is still building
 	indexFailedWarned   atomic.Bool // one-time window/showMessage after an indexer failure
@@ -420,6 +438,7 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 		config:    configState{ready: make(chan struct{})},
 
 		calleeWait: defaultCalleeWait,
+		repairWait: repairWaitLimit,
 
 		planRefactorings: langfeat.Refactorings,
 		loadPackage:      enginePackage,
@@ -441,6 +460,7 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 	s.wire()
 	s.analyzers = newAnalyzerScheduler(s)
 	s.newerGo = newGoVersionNotice()
+	s.imports = newImportResolver(s)
 	return s
 }
 
@@ -565,6 +585,7 @@ func (s *Server) closeDocumentsAndAnalyzers() {
 		s.logger.Printf("server: remove the document directory: %v", err)
 	}
 	s.analyzers.close()
+	s.imports.close()
 }
 
 // workspace returns the current workspace bundle, or nil before the
@@ -613,17 +634,21 @@ func (s *Server) failWorkspaceLoad(root string, err error) {
 // whatever the client's own ctx allows (its request timeout, or an
 // explicit $/cancelRequest), rather than an immediate empty result for the
 // window's whole duration — mirroring how gopls itself generally waits for
-// its own snapshot to become ready rather than answering empty.
+// its own snapshot to become ready rather than answering empty. A request
+// waiting here occupies no worker.
 func (s *Server) waitWorkspace(ctx context.Context) *workspace {
-	if ws := s.workspace(); ws != nil {
+	ws := s.workspace()
+	if ws != nil {
 		return ws
 	}
-	select {
-	case <-s.wsReady:
-		return s.workspace()
-	case <-ctx.Done():
-		return nil
-	}
+	rpc.Await(ctx, func() {
+		select {
+		case <-s.wsReady:
+			ws = s.workspace()
+		case <-ctx.Done():
+		}
+	})
+	return ws
 }
 
 // markPendingOpen records path as seen by handleDidOpen while s.workspace()

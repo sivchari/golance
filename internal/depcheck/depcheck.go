@@ -37,6 +37,7 @@ import (
 	"golang.org/x/tools/go/types/objectpath"
 
 	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // MetadataSource resolves a package's on-disk metadata: its directory, its
@@ -297,6 +298,9 @@ type Options struct {
 	// FullBodyCap is the full-body LRU's entry capacity (see
 	// PackageWithBodies). Defaults to FullBodyDefaultCap when <= 0.
 	FullBodyCap int
+	// Arch is the GOARCH packages are sized for, "" for go/types' own
+	// assumption of amd64.
+	Arch string
 }
 
 // Provider resolves non-workspace packages on demand, type-checking each
@@ -328,10 +332,13 @@ type Provider struct {
 	meta         MetadataSource
 	capacity     int
 	fullCapacity int
+	arch         string // see Options.Arch
 
 	fset *token.FileSet
 
-	sf     singleflight.Group
+	// decls runs the declarations-only checks, which wait for each other
+	// along import edges. Nothing checking a package waits on fullSF.
+	decls  flights
 	fullSF singleflight.Group
 
 	mu          sync.Mutex
@@ -368,7 +375,7 @@ func NewProvider(meta MetadataSource, opts Options) *Provider {
 		fullCapacity = FullBodyDefaultCap
 	}
 	return &Provider{
-		meta: meta, capacity: capacity, fullCapacity: fullCapacity,
+		meta: meta, capacity: capacity, fullCapacity: fullCapacity, arch: opts.Arch,
 		fset: token.NewFileSet(), lru: newLRUCache(capacity), fullLRU: newLRUCache(fullCapacity),
 		waiters: make(map[string]int32), fullWaiters: make(map[string]int32),
 	}
@@ -465,7 +472,7 @@ func (p *Provider) packageScoped(ctx context.Context, pkgPath string, scope *clo
 	}
 
 	p.enterWait(pkgPath)
-	v, err, _ := p.sf.Do(pkgPath, func() (any, error) {
+	cp, err := p.decls.do(ctx, pkgPath, scope, func() (*CheckedPackage, error) {
 		if cp, ok := p.getFull(pkgPath); ok {
 			return cp, nil
 		}
@@ -482,11 +489,6 @@ func (p *Provider) packageScoped(ctx context.Context, pkgPath string, scope *clo
 	if err != nil {
 		p.exitWait(pkgPath)
 		return nil, err
-	}
-	cp, ok := v.(*CheckedPackage)
-	if !ok {
-		p.exitWait(pkgPath)
-		return nil, fmt.Errorf("depcheck: singleflight for %s returned %T, want *CheckedPackage", pkgPath, v)
 	}
 	p.exitWaitAndPin(pkgPath, cp, scope)
 	return cp, nil
@@ -671,12 +673,12 @@ func (p *Provider) tryPin(pkgPath string, scope *closureScope) (*CheckedPackage,
 
 // enterWait registers the calling goroutine as a pending waiter for
 // pkgPath's declarations-only singleflight check — called before entering
-// p.sf.Do, by every caller (the eventual leader and every follower
+// p.decls.do, by every caller (the eventual leader and every follower
 // singleflight collapses onto it alike), so put (see its own doc) knows to
 // give the entry it is about to insert a birth pin. Every enterWait call
 // must be matched by exactly one later exitWait (on failure) or
 // exitWaitAndPin (on success) call, from the same goroutine, after its own
-// p.sf.Do call returns.
+// p.decls.do call returns.
 func (p *Provider) enterWait(pkgPath string) {
 	p.mu.Lock()
 	p.waiters[pkgPath]++
@@ -802,15 +804,7 @@ func (p *Provider) check(ctx context.Context, pkgPath string, withBodies bool, s
 		return nil, err
 	}
 
-	info := &types.Info{
-		Defs:       make(map[*ast.Ident]types.Object),
-		Uses:       make(map[*ast.Ident]types.Object),
-		Selections: make(map[*ast.SelectorExpr]*types.Selection),
-		Types:      make(map[ast.Expr]types.TypeAndValue),
-		Scopes:     make(map[ast.Node]*types.Scope),
-		Instances:  make(map[*ast.Ident]types.Instance),
-		Implicits:  make(map[ast.Node]types.Object),
-	}
+	var info *types.Info
 	imp := &ctxImporter{p: p, ctx: ctx, scope: scope}
 	var hadErr bool
 	var firstErr string
@@ -833,7 +827,21 @@ func (p *Provider) check(ctx context.Context, pkgPath string, withBodies bool, s
 			}
 		},
 	}
-	pkg, _ := conf.Check(pkgPath, p.fset, files, info)
+	typecheck.WithArch(p.arch)(&conf)
+	var pkg *types.Package
+	typecheck.RetryTornImports(func() {
+		hadErr, firstErr = false, ""
+		info = &types.Info{
+			Defs:       make(map[*ast.Ident]types.Object),
+			Uses:       make(map[*ast.Ident]types.Object),
+			Selections: make(map[*ast.SelectorExpr]*types.Selection),
+			Types:      make(map[ast.Expr]types.TypeAndValue),
+			Scopes:     make(map[ast.Node]*types.Scope),
+			Instances:  make(map[*ast.Ident]types.Instance),
+			Implicits:  make(map[ast.Node]types.Object),
+		}
+		pkg, _ = conf.Check(pkgPath, p.fset, files, info)
+	})
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -1386,7 +1394,7 @@ func docAt(files []*ast.File, fset *token.FileSet, pos token.Pos) string {
 // cp.Types(). See Decl's doc for the two strategies tried.
 func resolveObject(cp *CheckedPackage, obj types.Object) (types.Object, error) {
 	obj = OriginObject(obj)
-	if path, err := objectpath.For(obj); err == nil {
+	if path, err := typecheck.ObjectPath(obj); err == nil {
 		if target, err := objectpath.Object(cp.pkg, path); err == nil {
 			return target, nil
 		}

@@ -58,7 +58,7 @@ func TestImportFrom_ImportersSharingACacheDecodeAPathOnce(t *testing.T) {
 
 // The walk reads the Imports of placeholders, which a decode running beside it
 // writes. The race detector is what fails this test.
-func TestImporter_DuplicateImportPath_BesideADecode(t *testing.T) {
+func TestDuplicateImportPath_BesideADecode(t *testing.T) {
 	const leaf, user = "example.com/leaf", "example.com/user"
 	fset := token.NewFileSet()
 	leafPkg := types.NewPackage(leaf, "leaf")
@@ -94,7 +94,7 @@ func TestImporter_DuplicateImportPath_BesideADecode(t *testing.T) {
 			}
 		})
 		wg.Go(func() {
-			if dup := imp.DuplicateImportPath(decoded); dup != "" {
+			if dup := typecheck.DuplicateImportPath(decoded); dup != "" {
 				t.Errorf("DuplicateImportPath = %q, want none", dup)
 			}
 		})

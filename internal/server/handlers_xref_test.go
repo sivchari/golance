@@ -161,6 +161,19 @@ func TestIndexUnavailable_ReturnsDistinctErrorNotEmptyResult(t *testing.T) {
 		}
 	})
 
+	t.Run("prepareRename", func(t *testing.T) {
+		result, err := s.handlePrepareRename(context.Background(), mustMarshal(t, &protocol.PrepareRenameParams{
+			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
+				Position:     pos,
+			},
+		}))
+		checkIndexUnavailableError(t, "prepareRename", err)
+		if result != nil {
+			t.Errorf("prepareRename: result = %#v, want nil", result)
+		}
+	})
+
 	t.Run("definition_keeps_fallback", func(t *testing.T) {
 		result, err := s.handleDefinition(context.Background(), mustMarshal(t, &protocol.DefinitionParams{
 			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
@@ -217,7 +230,7 @@ func TestReferences_TransitionsFromIndexUnavailableToResults(t *testing.T) {
 		t.Fatalf("store.OpenCAS: %v", err)
 	}
 	relative := RelativeIndexPaths(snap.Dir())
-	if _, err := index.Build(context.Background(), snap, db, cas, &index.Options{RelativePaths: relative}); err != nil {
+	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
 		t.Fatalf("index.Build: %v", err)
 	}
 	s.idx.Store(&indexState{db: db, cas: cas, resolver: xref.New(db, cas, snap, relative)})
@@ -258,7 +271,7 @@ func TestWorkspaceSymbol_TransitionsFromIndexUnavailableToResults(t *testing.T) 
 		t.Fatalf("store.OpenCAS: %v", err)
 	}
 	relative := RelativeIndexPaths(snap.Dir())
-	if _, err := index.Build(context.Background(), snap, db, cas, &index.Options{RelativePaths: relative}); err != nil {
+	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
 		t.Fatalf("index.Build: %v", err)
 	}
 	s.idx.Store(&indexState{db: db, cas: cas, resolver: xref.New(db, cas, snap, relative)})
@@ -299,48 +312,55 @@ func TestIndexUnavailableError_DistinguishesFailedFromBuilding(t *testing.T) {
 	}
 }
 
-// TestHandleRename_DegradesGracefullyOnResolverError checks that
-// handleRename, given a position in a file resolver.Rename cannot resolve
-// (here: a file outside any package the facts index knows about, the same
-// "not part of any known package" condition resolveAt reports for a
-// genuinely unresolvable rename target), degrades like its sibling handlers
-// (Definition/References/Implementation/WorkspaceSymbol) instead of
-// wrapping resolver.Rename's raw internal error text into an
-// rpc.NewError InvalidRequest response.
-func TestHandleRename_DegradesGracefullyOnResolverError(t *testing.T) {
+// TestHandleRename_UnsavedFile checks that a rename reaches a file that only
+// the editor has, which the facts index knows nothing about, and answers
+// null, not an error, where there is nothing to rename.
+func TestHandleRename_UnsavedFile(t *testing.T) {
 	s, _, root := newTestServer(t)
 	path := filepath.Join(root, "greet", "unsaved.go")
-	openDoc(t, s, path, "package greet\n\nfunc Orphan() {}\n")
+	const content = "package greet\n\nfunc Orphan() {}\n"
+	openDoc(t, s, path, content)
 
-	result, err := s.handleRename(context.Background(), mustMarshal(t, &protocol.RenameParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(path)},
-			Position:     protocol.Position{Line: 2, Character: 5},
-		},
-		NewName: "Renamed",
-	}))
-	if err != nil {
-		t.Fatalf("handleRename(unresolvable target) error = %v, want nil (a null result, not a wire error)", err)
-	}
-	if result != nil {
-		t.Fatalf("handleRename(unresolvable target) result = %#v, want nil", result)
+	for _, tt := range []struct {
+		name string
+		pos  protocol.Position
+		want string
+	}{
+		{"declaration", protocol.Position{Line: 2, Character: 5}, "package greet\n\nfunc Renamed() {}\n"},
+		{"blank line", protocol.Position{Line: 1, Character: 0}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := s.handleRename(context.Background(), mustMarshal(t, &protocol.RenameParams{
+				TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+					TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(path)},
+					Position:     tt.pos,
+				},
+				NewName: "Renamed",
+			}))
+			if err != nil {
+				t.Fatalf("handleRename error = %v, want nil", err)
+			}
+			if tt.want == "" {
+				if result != nil {
+					t.Fatalf("handleRename result = %#v, want nil", result)
+				}
+				return
+			}
+			edit, ok := result.(*protocol.WorkspaceEdit)
+			if !ok {
+				t.Fatalf("handleRename result type = %T, want *protocol.WorkspaceEdit", result)
+			}
+			if got := applyTextEdits(t, []byte(content), edit.Changes[uri.File(path)]); got != tt.want {
+				t.Errorf("handleRename applied =\n%s\nwant\n%s", got, tt.want)
+			}
+		})
 	}
 }
 
-// TestHandleRename_RefusesLoudlyOnDirtyBuffer is a regression test for the
-// investigation's rename-corruption finding: correctResultRange's
-// dirty-buffer correction (see dirty.go) only shifts line numbers via a
-// naive top-down line diff and is blind to column-level edits on the same
-// line. Here the buffer edit inserts characters before the second "Hello"
-// occurrence on its own line, changing that occurrence's column without
-// changing the file's line count at all — dirtyLineMap reports that line
-// as needing no shift (ok=true, unchanged), so the stale on-disk column
-// would silently be applied to the edited line's now-different content
-// instead of being recognized as wrong. handleRename must refuse the whole
-// rename with a clear error in this situation, never return a
-// WorkspaceEdit that could land at the wrong column or silently omit the
-// occurrence.
-func TestHandleRename_RefusesLoudlyOnDirtyBuffer(t *testing.T) {
+// TestHandleRename_RenamesDirtyBuffer asserts that a rename is computed
+// from a file's unsaved content: an edit there moved an occurrence off the
+// column it has on disk.
+func TestHandleRename_RenamesDirtyBuffer(t *testing.T) {
 	s, _, root := newTestServer(t)
 	path := filepath.Join(root, "greet", "greet.go")
 
@@ -348,49 +368,39 @@ func TestHandleRename_RefusesLoudlyOnDirtyBuffer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
-	openDoc(t, s, path, string(saved)) // matches disk: not dirty yet
+	openDoc(t, s, path, string(saved))
 
 	const from = `g := Hello("world")`
-	const to = `x := 1; g := Hello("world")`
+	const to = `var x int; _ = x; g := Hello("world")`
 	dirty := strings.Replace(string(saved), from, to, 1)
 	if dirty == string(saved) {
 		t.Fatalf("test fixture: %q not found in %s", from, path)
 	}
 	changeDoc(t, s, path, 2, dirty)
 
-	// Rename at Hello's declaration, on a line the edit above never
-	// touched, so xrefPosition/correctQueryLine still resolves the right
-	// symbol — the danger here is entirely in applying the resulting
-	// edits, not in finding the rename target.
-	pos := identPosition(t, path, 1) // 1st "Hello" occurrence: the declaration
-
 	result, err := s.handleRename(context.Background(), mustMarshal(t, &protocol.RenameParams{
 		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
 			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(path)},
-			Position:     pos,
+			Position:     identPosition(t, path, 1), // Hello's declaration
 		},
 		NewName: "Greet",
 	}))
-	if result != nil {
-		t.Fatalf("handleRename(dirty buffer) result = %#v, want nil: never a WorkspaceEdit that could be silently wrong or partial", result)
+	if err != nil {
+		t.Fatalf("handleRename(dirty buffer) error = %v, want nil", err)
 	}
-	if err == nil {
-		t.Fatal("handleRename(dirty buffer) error = nil, want a loud error refusing the rename")
+	edit, ok := result.(*protocol.WorkspaceEdit)
+	if !ok {
+		t.Fatalf("handleRename(dirty buffer) result type = %T, want *protocol.WorkspaceEdit", result)
 	}
-	var rpcErr *rpc.Error
-	if !errors.As(err, &rpcErr) {
-		t.Fatalf("handleRename(dirty buffer) error type = %T, want *rpc.Error", err)
-	}
-	if !strings.Contains(rpcErr.Message, "unsaved edits") {
-		t.Errorf("handleRename(dirty buffer) error message = %q, want it to mention unsaved edits", rpcErr.Message)
+	got := applyTextEdits(t, []byte(dirty), edit.Changes[uri.File(path)])
+	want := strings.NewReplacer("// Hello ", "// Greet ", "func Hello(", "func Greet(", `g := Hello(`, `g := Greet(`).Replace(dirty)
+	if got != want {
+		t.Errorf("handleRename(dirty buffer) applied to the buffer =\n%s\nwant\n%s", got, want)
 	}
 }
 
-// TestHandleRename_AppliesEditsAcrossCleanBuffer checks that the dirty-file
-// refusal added for TestHandleRename_RefusesLoudlyOnDirtyBuffer does not
-// also block the ordinary case: a rename against a file with no unsaved
-// changes (matching what the facts index was built from) still succeeds
-// and edits every occurrence.
+// TestHandleRename_AppliesEditsAcrossCleanBuffer checks the ordinary case: a
+// rename against a file with no unsaved changes edits every occurrence.
 func TestHandleRename_AppliesEditsAcrossCleanBuffer(t *testing.T) {
 	s, _, root := newTestServer(t)
 	path := filepath.Join(root, "greet", "greet.go")

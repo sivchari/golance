@@ -3,7 +3,9 @@ package check
 import (
 	"context"
 	"fmt"
+	"go/types"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,33 +15,31 @@ import (
 	"github.com/sivchari/golance/internal/overlay"
 )
 
-// TestEngine_Invalidate_Debounces covers (d): a burst of Invalidate calls
-// for the same directory collapses into a single published recheck.
+// TestEngine_Invalidate_Debounces covers (d): Invalidate calls for a
+// directory arriving while it is being checked collapse into that check.
 func TestEngine_Invalidate_Debounces(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var mu sync.Mutex
-		var count int
-
-		e, root := newTestEngine(t, overlay.New(), Options{
-			OnResult: func(*Result) {
-				mu.Lock()
-				count++
-				mu.Unlock()
-			},
-		})
+		var gates gatedChecks
+		release := gates.hold(1)
+		var out published
+		e, root := newTestEngineWithImporterHook(t, overlay.New(), Options{OnResult: out.record}, gates.hook)
+		defer release()
 		dir := filepath.Join(root, "debounce")
 
-		for range 5 {
+		e.Invalidate(dir)
+		synctest.Wait() // the check is held from here on
+		for range 4 {
 			e.Invalidate(dir)
 		}
+		synctest.Wait()
+		release()
+		synctest.Wait()
 
-		time.Sleep(300 * time.Millisecond)
-
-		mu.Lock()
-		got := count
-		mu.Unlock()
-		if got != 1 {
-			t.Errorf("OnResult called %d times, want 1", got)
+		if got := out.all(); len(got) != 1 {
+			t.Errorf("published %q, want one result", summaries(got))
+		}
+		if got := gates.started(); got != 1 {
+			t.Errorf("%d checks ran, want 1", got)
 		}
 	})
 }
@@ -454,5 +454,47 @@ func TestEngine_Stop_SuppressesPublishFromAFlightPastItsLastCheck(t *testing.T) 
 	mu.Unlock()
 	if got != 0 {
 		t.Fatalf("OnResult called %d times for a result committed after Stop, want 0", got)
+	}
+}
+
+// TestEngine_Invalidate_PanickingRecheckIsLoggedAndSurvived verifies that a
+// panic in a background recheck reaches the log, with its stack, rather than
+// taking the process down, and leaves the engine usable.
+func TestEngine_Invalidate_PanickingRecheckIsLoggedAndSurvived(t *testing.T) {
+	var broken atomic.Bool
+	logged := make(chan string, 1)
+	e, root := newTestEngineWithImporterHook(t, overlay.New(), Options{
+		Logf: func(format string, args ...any) { logged <- fmt.Sprintf(format, args...) },
+	}, func(imp Importer) Importer {
+		return func(ctx context.Context) types.ImporterFrom {
+			if broken.Load() {
+				panic("broken importer")
+			}
+			return imp(ctx)
+		}
+	})
+	file := filepath.Join(root, "debounce", "debounce.go")
+	if _, err := e.Get(context.Background(), file); err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	broken.Store(true)
+	e.Invalidate(filepath.Dir(file))
+
+	select {
+	case msg := <-logged:
+		for _, want := range []string{"broken importer", filepath.Dir(file), "runRecheck"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("log = %q, want it to contain %q", msg, want)
+			}
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("the panic was not logged")
+	}
+
+	broken.Store(false)
+	e.Wait()
+	if _, err := e.Get(context.Background(), file); err != nil {
+		t.Fatalf("Get after the panic: %v", err)
 	}
 }

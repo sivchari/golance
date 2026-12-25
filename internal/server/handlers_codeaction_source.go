@@ -55,7 +55,7 @@ func (s *Server) fixAllAction(ctx context.Context, site *actionSite) (protocol.C
 	}
 	// The published findings lag behind typing; these describe the content
 	// just checked.
-	findings, err := driver.Analyze(ctx, s.analyzers.packageOf(site.cp), enabled)
+	findings, err := s.analyzers.fixed.findings(ctx, driver, func() *analysis.Package { return s.analyzers.packageOf(site.cp) }, site.cp, enabled)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.logger.Printf("server: fix all in %s: %v", site.path, err)

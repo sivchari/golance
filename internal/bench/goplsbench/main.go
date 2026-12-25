@@ -136,6 +136,13 @@ func parseFlags(args []string, stderr io.Writer) (*options, []string, error) {
 	settings := fs.String("settings", `{"semanticTokens":true}`, "server settings as JSON, sent to every server")
 	fs.StringVar(&o.run.work, "work", "", "directory for server homes and logs, kept afterwards (default: a temporary one)")
 	fs.BoolVar(&o.keep, "keep", false, "keep the temporary work directory")
+	fs.IntVar(&o.run.rounds, "repeat", 0, "after the scenario, send each kind of request this often, one kind at a time")
+	fs.Func("only", "regexp of the kinds -repeat sends", func(v string) error {
+		re, err := regexp.Compile(v)
+		o.run.only = re
+		return err
+	})
+	fs.StringVar(&o.run.dump, "dump", "", "write the results of the -repeat requests to this directory")
 	fs.StringVar(&o.out, "out", "", "write the results as JSON to this file")
 	fs.BoolVar(&o.compare, "compare", false, "report on the results files given as arguments instead of measuring")
 	fs.BoolVar(&o.check, "check", false, "exit 1 if the candidate is worse than the baseline on any metric")

@@ -137,6 +137,17 @@ func TestRefactorings_StructTags(t *testing.T) {
 			want:  map[string]string{"p/p.go": "package p\n\ntype T struct {\n\tA int\n\tB int\n}\n"},
 		},
 		{
+			name: "add to a struct with only unexported fields",
+			kind: langfeat.KindAddTags, title: "Add struct tags",
+			files:    one("package p\n\nfunc f() {\n\ttests := []struct‸ {\n\t\tname    string\n\t\twantErr bool\n\t}{}\n\t_ = tests\n}\n"),
+			contains: map[string][]string{"p/p.go": {"`json:\"name\"`", "`json:\"want_err\"`"}},
+		},
+		{
+			name: "nothing to add to fully tagged fields",
+			kind: langfeat.KindAddTags, absent: true,
+			files: one("package p\n\ntype T struct‸ {\n\tA int `json:\"a\"`\n}\n"),
+		},
+		{
 			name:     "selected field only",
 			kind:     langfeat.KindAddTags,
 			files:    one("package p\n\ntype T struct {\n\tA int\n\t‸B int\n}\n"),

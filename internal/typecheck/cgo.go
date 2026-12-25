@@ -33,6 +33,21 @@ var cgoFollowUps = []string{
 	"has no field or method ",
 }
 
+// quotedText matches a quoted string in a message: a constant's value or an
+// import path.
+var quotedText = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+
+// OfUntyped reports whether message, of a type error, is about an operand
+// without a type, or with a type made of one, which go/types holds to follow
+// from another error and reports only as the first of a package. C is such a
+// cause with no error of its own, as cgo is not run, so the code may well
+// compile. Every other cause has its own error.
+func OfUntyped(message string) bool {
+	msg := quotedText.ReplaceAllString(message, `""`)
+	// The words go/types itself looks for, past the start of the message.
+	return strings.Index(msg, "invalid type") > 0 || strings.Index(msg, "invalid operand") > 0
+}
+
 // typeInMessage matches the text go/types prints where it names a type. For
 // an operand of a type with no underlying type it prints "of invalid type
 // type T", hence the optional second word.
@@ -66,14 +81,19 @@ func isCgoFollowUpShape(e types.Error) bool {
 // opaque type in type position. It looks up only the types e names, so its
 // cost does not grow with the declarations of pkg's dependencies.
 func namesOpaqueType(pkg *types.Package, e types.Error) bool {
-	for _, m := range typeInMessage.FindAllStringSubmatch(e.Msg, -1) {
-		// The printed type may be composite (*T, []T, map[T]U, func(T)).
-		parts := strings.FieldsFunc(m[1], func(r rune) bool { return strings.ContainsRune("*[](){},;:", r) })
-		if slices.ContainsFunc(parts, func(name string) bool { return isOpaque(lookupType(pkg, e.Pos, name)) }) {
-			return true
+	var found bool
+	// The packages looked into include ones only referred to so far.
+	ReadScopes(func() {
+		for _, m := range typeInMessage.FindAllStringSubmatch(e.Msg, -1) {
+			// The printed type may be composite (*T, []T, map[T]U, func(T)).
+			parts := strings.FieldsFunc(m[1], func(r rune) bool { return strings.ContainsRune("*[](){},;:", r) })
+			if slices.ContainsFunc(parts, func(name string) bool { return isOpaque(lookupType(pkg, e.Pos, name)) }) {
+				found = true
+				return
+			}
 		}
-	}
-	return false
+	})
+	return found
 }
 
 // lookupType returns the type that go/types prints as name in an error about

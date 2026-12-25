@@ -3,6 +3,7 @@ package check
 import (
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // excludedPkgPathMarker separates a base package path from the file in a
@@ -32,26 +33,20 @@ func excludedVariant(pkgPath string) (basePkgPath, file string, ok bool) {
 // constraintSource is an optional capability of a SnapshotSource that knows
 // the build configuration the packages were loaded under.
 type constraintSource interface {
-	// FileExcluded reports whether build constraints exclude path from its
-	// directory's package. edited says read may differ from what is on disk.
-	FileExcluded(path string, read func(string) ([]byte, error), edited bool) bool
+	// FileExcludedAt reports whether build constraints exclude path from its
+	// directory's package. modTime is path's on disk, or zero if read may
+	// differ from what is there.
+	FileExcludedAt(path string, modTime time.Time, read func(string) ([]byte, error)) bool
 	// BuiltWith returns a predicate admitting the files built together with
 	// the excluded file at path, under a configuration that admits path. ok
 	// is false if no configuration does.
 	BuiltWith(path string, read func(string) ([]byte, error)) (admit func(string) bool, ok bool)
 }
 
-// isEdited reports whether path's content may differ from what is on disk.
-func (e *Engine) isEdited(path string) bool {
-	oc, ok := e.reader.(openChecker)
-	return ok && oc.IsOpen(path)
-}
-
 // fileExcluded reports whether build constraints keep path out of its
 // directory's package.
 func (e *Engine) fileExcluded(path string) bool {
-	src, ok := e.snap.(constraintSource)
-	return ok && src.FileExcluded(path, e.readFile, e.isEdited(path))
+	return e.newUnitReader().excluded(path)
 }
 
 // excludedUnitFiles returns the files to check for the excluded file at

@@ -41,12 +41,12 @@ func (s *Server) reloadForConfig(ctx context.Context) {
 }
 
 // installSnapshot makes snap the current workspace. If it was loaded under a
-// different configuration than the current one, the facts index, which
-// describes that other configuration, is closed first and switched reports
+// different configuration or Go toolchain than the current one, the facts
+// index, which describes that other one, is closed first and switched reports
 // true: the caller must then open or build the new one (buildIndex).
 func (s *Server) installSnapshot(root string, snap *graph.Snapshot) (switched bool) {
 	old := s.workspace()
-	if old == nil || old.snap.ConfigKey() == snap.ConfigKey() {
+	if old == nil || old.snap.ConfigKey() == snap.ConfigKey() && old.snap.Toolchain().ID() == snap.Toolchain().ID() {
 		s.setWorkspace(root, snap)
 		return false
 	}
@@ -73,6 +73,8 @@ func (s *Server) dropIndexLocked() {
 		return
 	}
 	s.idx.Store(nil)
+	s.indexDiags.verified.Store(false)
+	s.dropUnsavedReports()
 	// Wait for every detached reindex already registered against idx
 	// (documentsync.go's beginReindex/reindexIfStillCurrent) to finish its
 	// own write before closing the database out from under it. Nothing can
@@ -161,4 +163,5 @@ func (s *Server) focusAndCheck(ws *workspace, path string) {
 	}
 	ws.engine.SetFocus(path)
 	ws.engine.Invalidate(filepath.Dir(path))
+	s.republishPackageClauses(ws, path)
 }

@@ -124,6 +124,23 @@ func TestRefactorings_ExtractVariable(t *testing.T) {
 func TestRefactorings_ExtractFunction(t *testing.T) {
 	runActionCases(t, []actionCase{
 		{
+			name: "a selection running past the end of a function literal", run: true,
+			kind: langfeat.KindExtractFunction, title: "Extract function",
+			files:    program("func main() {\n\tfor i := range 2 {\n\t\tg := func() {\n\t\t\t⟪fmt.Println(i)\n\t\t\tfmt.Println(i + 1)\n\t\t}⟫\n\t\tg()\n\t}\n}\n"),
+			contains: map[string][]string{"p/p.go": {"g := func() {\n\t\t\tnewFunction(i)\n\t\t}", "func newFunction(i int) {"}},
+		},
+		{
+			name: "a selection running past the end of a call taking the literal", run: true,
+			kind: langfeat.KindExtractFunction, title: "Extract function",
+			files:    program("func run(f func()) { f() }\n\nfunc main() {\n\tfor i := range 2 {\n\t\trun(func() {\n\t\t\t⟪fmt.Println(i)\n\t\t}) // done\n\t}⟫\n}\n"),
+			contains: map[string][]string{"p/p.go": {"run(func() {\n\t\t\tnewFunction(i)\n\t\t}) // done", "func newFunction(i int) {"}},
+		},
+		{
+			name: "a selection running into the statement after its block",
+			kind: langfeat.KindExtractFunction, absent: true,
+			files: one("package p\n\nfunc f(n int) int {\n\tif n > 0 {\n\t\t⟪return n\n\t}\n\treturn 0⟫\n}\n"),
+		},
+		{
 			name: "returns spanning lines are rewritten", run: true,
 			kind: langfeat.KindExtractFunction, title: "Extract function",
 			files: program("type T struct{ a, b int }\n\nfunc f(n int) (T, error) {\n\t⟪if n > 0 {\n\t\treturn T{\n\t\t\ta: n,\n\t\t\tb: n,\n\t\t}, nil\n\t}⟫\n\treturn T{}, nil\n}\n\nfunc main() {\n\tfmt.Println(f(1))\n\tfmt.Println(f(0))\n}\n"),

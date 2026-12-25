@@ -113,7 +113,7 @@ func Get() int { return 1 }
 		return nil, fmt.Errorf("not found: %s", path)
 	}
 
-	result, err := checkOnePackage(fset, imp, pkgPath, []string{"consumer.go"}, nil, readFile, "", false)
+	result, err := checkOnePackage(fset, imp, pkgPath, []string{"consumer.go"}, nil, readFile, "", false, "")
 	if err != nil {
 		t.Fatalf("checkOnePackage returned an error (want a graceful Incomplete degradation instead): %v", err)
 	}
@@ -159,7 +159,7 @@ var _ = consumer.Get
 		return nil, fmt.Errorf("not found: %s", path)
 	}
 
-	result, err := checkOnePackage(fset, imp, "example.com/exportsafety/dependent", []string{"dependent.go"}, nil, readFile, "", false)
+	result, err := checkOnePackage(fset, imp, "example.com/exportsafety/dependent", []string{"dependent.go"}, nil, readFile, "", false, "")
 	if err != nil {
 		t.Fatalf("checkOnePackage returned an error (want a graceful Incomplete degradation instead): %v", err)
 	}
@@ -196,7 +196,7 @@ func TestWriteAndValidateExport_PoisonBlobWithheld(t *testing.T) {
 	pkg.Scope().Insert(types.NewFunc(token.NoPos, pkg, "Broken", nil))
 	pkg.MarkComplete()
 
-	blob, err := writeAndValidateExport(pkg, fset, typecheck.DuplicateImportPath)
+	blob, err := writeAndValidateExport(pkg, fset)
 	if err != nil {
 		t.Logf("writeAndValidateExport correctly withheld the poison blob: %v", err)
 		return
@@ -230,7 +230,7 @@ func TestWriteAndValidateExport_DuplicateImportPathWithheld(t *testing.T) {
 	pkg.MarkComplete()
 
 	fset := token.NewFileSet()
-	blob, err := writeAndValidateExport(pkg, fset, typecheck.DuplicateImportPath)
+	blob, err := writeAndValidateExport(pkg, fset)
 	if err == nil {
 		t.Fatalf("writeAndValidateExport produced %d bytes with no error: a split dependency on %q should have been withheld", len(blob), sharedPath)
 	}

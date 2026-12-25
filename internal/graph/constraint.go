@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -37,6 +38,11 @@ func newBuildConfig(buildFlags, env []string, loadedAt time.Time) *buildConfig {
 		ctx.CgoEnabled = false
 	case "1":
 		ctx.CgoEnabled = true
+	default:
+		// The go command's rule: a cross build has no cgo unless asked for.
+		if ctx.GOOS != runtime.GOOS || ctx.GOARCH != runtime.GOARCH {
+			ctx.CgoEnabled = false
+		}
 	}
 	flags := append(strings.Fields(envLookup(env, "GOFLAGS")), buildFlags...)
 	ctx.BuildTags = tagsFromFlags(flags)
@@ -86,18 +92,28 @@ func match(ctx *build.Context, path string, read func(string) ([]byte, error)) b
 // edited says read may differ from what is on disk, path's constraints are
 // evaluated against the snapshot's GOOS, GOARCH and tags.
 func (p *Package) Excluded(path string, read func(string) ([]byte, error), edited bool) bool {
+	var modTime time.Time
+	if !edited && p.build != nil {
+		if info, err := os.Stat(path); err == nil {
+			modTime = info.ModTime()
+		}
+	}
+	return p.ExcludedAt(path, modTime, read)
+}
+
+// ExcludedAt is Excluded for a caller that has already looked path up:
+// modTime is path's on disk, or zero if read may differ from what is there.
+func (p *Package) ExcludedAt(path string, modTime time.Time, read func(string) ([]byte, error)) bool {
 	cfg := p.build
 	if cfg == nil {
 		return !match(&build.Default, path, read)
 	}
-	if !edited {
-		if info, err := os.Stat(path); err == nil && !info.ModTime().After(cfg.loadedAt) {
-			switch {
-			case slices.Contains(p.IgnoredFiles, path):
-				return true
-			case slices.Contains(p.GoFiles, path), slices.Contains(p.TestGoFiles, path):
-				return false
-			}
+	if !modTime.IsZero() && !modTime.After(cfg.loadedAt) {
+		switch {
+		case slices.Contains(p.IgnoredFiles, path):
+			return true
+		case slices.Contains(p.GoFiles, path), slices.Contains(p.TestGoFiles, path):
+			return false
 		}
 	}
 	return !match(&cfg.ctx, path, read)

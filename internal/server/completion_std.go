@@ -17,7 +17,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"weak"
 
+	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
 )
 
@@ -35,20 +37,64 @@ const (
 // type-checked, so that offering a package the workspace does not import
 // costs no more memory than the names.
 type stdLibrary struct {
-	mu       sync.Mutex
-	index    *stdIndex
-	packages map[string]*stdPackage // by import path
+	mu    sync.Mutex
+	index *stdIndex // the reading this session completes from
 }
 
-// stdIndex lists the importable packages of one GOROOT.
+// stdIndexes holds the readings of the standard library that the sessions of
+// one Go environment share. A reading no session refers to any more is
+// garbage collected.
+type stdIndexes struct {
+	mu    sync.Mutex
+	byKey map[stdKey]weak.Pointer[stdIndex]
+}
+
+// of returns the reading for key, making it with create if no session holds
+// one. created reports that it did.
+func (x *stdIndexes) of(key *stdKey, create func() *stdIndex) (index *stdIndex, created bool) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if held := x.byKey[*key].Value(); held != nil {
+		return held, false
+	}
+	if x.byKey == nil {
+		x.byKey = map[stdKey]weak.Pointer[stdIndex]{}
+	}
+	maps.DeleteFunc(x.byKey, func(_ stdKey, p weak.Pointer[stdIndex]) bool { return p.Value() == nil })
+	index = create()
+	x.byKey[*key] = weak.Make(index)
+	return index, true
+}
+
+// stdKey is what a reading of the standard library depends on: the GOROOT,
+// and the build context that selects files under it.
+type stdKey struct {
+	// runtimeDir is the directory of "runtime" in the import graph, which
+	// tells GOROOT. For a graph without it, the go command is asked instead,
+	// in root and under env.
+	runtimeDir, root, env string
+
+	// toolchain tells apart what an upgrade put in the same GOROOT.
+	toolchain string
+
+	goos, goarch, tags string
+	cgo                bool
+}
+
+// stdIndex lists the importable packages of one GOROOT under one build
+// context.
 type stdIndex struct {
-	runtimeDir string        // of the import graph the index was made for, if it has one
-	done       chan struct{} // closed once the fields below are set
+	key   stdKey
+	build build.Context
+	done  chan struct{} // closed once the fields below are set
 
 	src    string
 	paths  []string
 	byName map[string][]string
 	has    map[string]bool
+
+	mu       sync.Mutex
+	packages map[string]*stdPackage // by import path, as they are asked for
 }
 
 // stdPackage is what one package of the standard library exports.
@@ -95,36 +141,68 @@ func awaitStd(ctx context.Context, done <-chan struct{}, started bool, deadline 
 // stdIndexOf returns the index of ws's standard library, beginning to make
 // it if needed. ok is false if it is not ready by deadline.
 func (s *Server) stdIndexOf(ctx context.Context, ws *workspace, deadline time.Time) (*stdIndex, bool) {
-	var runtimeDir string
-	// Most programs depend on "runtime", which tells where GOROOT is
-	// without asking the go command.
-	if pkg, ok := ws.snap.Packages["runtime"]; ok {
-		runtimeDir = pkg.Dir
-	}
+	index, started := s.stdReading(ws)
+	return index, awaitStd(ctx, index.done, started, deadline)
+}
+
+// stdReading returns the reading of ws's standard library that s completes
+// from, shared with every session of the same Go environment. started
+// reports that this call began it.
+func (s *Server) stdReading(ws *workspace) (index *stdIndex, started bool) {
+	key, buildContext, env := stdSettings(ws)
 
 	lib := &s.completions.std
 	lib.mu.Lock()
-	index := lib.index
-	started := index == nil || index.runtimeDir != runtimeDir
+	defer lib.mu.Unlock()
+	if lib.index != nil && lib.index.key == key {
+		return lib.index, false
+	}
+	// The primary outlives every other session, so that a reading others
+	// share does not end with the one that began it.
+	primary := s.primary()
+	index, started = primary.completions.shared.of(&key, func() *stdIndex {
+		return &stdIndex{key: key, build: buildContext, done: make(chan struct{}), packages: map[string]*stdPackage{}}
+	})
+	lib.index = index
 	if started {
-		index = &stdIndex{runtimeDir: runtimeDir, done: make(chan struct{})}
-		lib.index, lib.packages = index, map[string]*stdPackage{}
-		root := ws.root
-		s.spawn(func(ctx context.Context) {
+		primary.spawn(func(ctx context.Context) {
 			defer close(index.done)
-			src := filepath.Dir(runtimeDir)
-			if runtimeDir == "" {
+			src := filepath.Dir(key.runtimeDir)
+			if key.runtimeDir == "" {
 				var err error
-				if src, err = gorootSrc(ctx, root); err != nil {
-					s.logger.Printf("server: locating the standard library: %v", err)
+				if src, err = gorootSrc(ctx, key.root, env); err != nil {
+					primary.logger.Printf("server: locating the standard library: %v", err)
 					return
 				}
 			}
 			index.fill(src)
 		})
 	}
-	lib.mu.Unlock()
-	return index, awaitStd(ctx, index.done, started, deadline)
+	return index, started
+}
+
+// stdSettings returns what the standard library of ws is read by: the key
+// telling readings apart, the build context selecting files, and the
+// environment the go command runs with.
+func stdSettings(ws *workspace) (key stdKey, buildContext build.Context, env []string) {
+	buildContext = ws.snap.BuildContext()
+	key = stdKey{
+		goos: buildContext.GOOS, goarch: buildContext.GOARCH, cgo: buildContext.CgoEnabled,
+		tags:      strings.Join(buildContext.BuildTags, ","),
+		toolchain: ws.snap.Toolchain().ID(),
+	}
+	for name, value := range ws.snap.LoadOptions().Env {
+		env = append(env, name+"="+value)
+	}
+	slices.Sort(env)
+	// Most programs depend on "runtime", which tells where GOROOT is
+	// without asking the go command.
+	if pkg, ok := ws.snap.Packages["runtime"]; ok {
+		key.runtimeDir = pkg.Dir
+	} else {
+		key.root, key.env = ws.root, strings.Join(env, "\x00")
+	}
+	return key, buildContext, env
 }
 
 // warmStdIndex begins listing the standard library, so that completion does
@@ -135,11 +213,12 @@ func (s *Server) warmStdIndex(ctx context.Context) {
 	}
 }
 
-// gorootSrc asks the go command, run in dir, where the standard library's
-// sources are.
-func gorootSrc(ctx context.Context, dir string) (string, error) {
+// gorootSrc asks the go command, run in dir with env added to the process's
+// own environment, where the standard library's sources are.
+func gorootSrc(ctx context.Context, dir string, env []string) (string, error) {
 	cmd := exec.CommandContext(ctx, "go", "env", "GOROOT")
 	cmd.Dir = dir
+	cmd.Env = graph.MergeEnv(os.Environ(), env)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err
@@ -149,7 +228,7 @@ func gorootSrc(ctx context.Context, dir string) (string, error) {
 
 func (x *stdIndex) fill(src string) {
 	x.src = src
-	x.paths = packagesUnder(src)
+	x.paths = packagesUnder(&x.build, src)
 	x.byName = map[string][]string{}
 	x.has = make(map[string]bool, len(x.paths))
 	for _, p := range x.paths {
@@ -170,9 +249,9 @@ func stdPackageName(importPath string) string {
 }
 
 // packagesUnder returns the importable package paths of the source tree at
-// root, a GOROOT's "src". An unreadable directory only leaves its packages
-// out.
-func packagesUnder(root string) []string {
+// root, a GOROOT's "src", as buildContext builds it. An unreadable directory
+// only leaves its packages out.
+func packagesUnder(buildContext *build.Context, root string) []string {
 	found := map[string]bool{}
 	_ = filepath.WalkDir(root, func(file string, d fs.DirEntry, err error) error {
 		switch {
@@ -184,7 +263,7 @@ func packagesUnder(root string) []string {
 			}
 		default:
 			rel, err := filepath.Rel(root, filepath.Dir(file))
-			if err == nil && rel != "." && rel != "builtin" && !found[filepath.ToSlash(rel)] && buildsHere(filepath.Dir(file), d.Name()) {
+			if err == nil && rel != "." && rel != "builtin" && !found[filepath.ToSlash(rel)] && buildsHere(buildContext, filepath.Dir(file), d.Name()) {
 				found[filepath.ToSlash(rel)] = true
 			}
 		}
@@ -194,12 +273,12 @@ func packagesUnder(root string) []string {
 }
 
 // buildsHere reports whether dir's file of this name is part of its package
-// on this platform.
-func buildsHere(dir, name string) bool {
+// under buildContext.
+func buildsHere(buildContext *build.Context, dir, name string) bool {
 	if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 		return false
 	}
-	match, err := build.Default.MatchFile(dir, name)
+	match, err := buildContext.MatchFile(dir, name)
 	return err == nil && match
 }
 
@@ -217,19 +296,18 @@ func unimportableDir(name string) bool {
 // beginning to read it if needed. ok is false if it is not read by
 // deadline.
 func (s *Server) stdPackageOf(ctx context.Context, index *stdIndex, importPath string, deadline time.Time) (*stdPackage, bool) {
-	lib := &s.completions.std
-	lib.mu.Lock()
-	pkg, known := lib.packages[importPath]
+	index.mu.Lock()
+	pkg, known := index.packages[importPath]
 	if !known {
 		pkg = &stdPackage{done: make(chan struct{})}
-		lib.packages[importPath] = pkg
+		index.packages[importPath] = pkg
 		dir := filepath.Join(index.src, filepath.FromSlash(importPath))
-		s.spawn(func(context.Context) {
+		s.primary().spawn(func(context.Context) {
 			defer close(pkg.done)
-			pkg.read(dir)
+			pkg.read(&index.build, dir)
 		})
 	}
-	lib.mu.Unlock()
+	index.mu.Unlock()
 	return pkg, awaitStd(ctx, pkg.done, !known, deadline)
 }
 
@@ -238,8 +316,14 @@ func (s *Server) stdPackageOf(ctx context.Context, index *stdIndex, importPath s
 func (s *Server) stdDoc(importPath, label string) string {
 	lib := &s.completions.std
 	lib.mu.Lock()
-	pkg, ok := lib.packages[importPath]
+	index := lib.index
 	lib.mu.Unlock()
+	if index == nil {
+		return ""
+	}
+	index.mu.Lock()
+	pkg, ok := index.packages[importPath]
+	index.mu.Unlock()
 	if !ok {
 		return ""
 	}
@@ -252,8 +336,9 @@ func (s *Server) stdDoc(importPath, label string) string {
 }
 
 // read collects the exported package-level declarations of the package in
-// dir. A file that cannot be read or parsed contributes what it can.
-func (p *stdPackage) read(dir string) {
+// dir that buildContext builds. A file that cannot be read or parsed
+// contributes what it can.
+func (p *stdPackage) read(buildContext *build.Context, dir string) {
 	p.docs = map[string]string{}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -261,7 +346,7 @@ func (p *stdPackage) read(dir string) {
 	}
 	fset := token.NewFileSet()
 	for _, entry := range entries {
-		if entry.IsDir() || !buildsHere(dir, entry.Name()) {
+		if entry.IsDir() || !buildsHere(buildContext, dir, entry.Name()) {
 			continue
 		}
 		f, _ := parser.ParseFile(fset, filepath.Join(dir, entry.Name()), nil, parser.ParseComments|parser.SkipObjectResolution)

@@ -198,6 +198,13 @@ func (span *symbolSpan) counterparts(ctx context.Context) ([]sessionCounterparts
 // referenceLocations is xref.Resolver.References over every session that has
 // the symbol.
 func (s *Server) referenceLocations(ctx context.Context, resolver *xref.Resolver, path string, line, col int, includeDecl bool) ([]xref.Location, error) {
+	return s.onceRecorded(ctx, func() ([]xref.Location, error) {
+		return s.recordedReferences(ctx, resolver, path, line, col, includeDecl)
+	})
+}
+
+// recordedReferences is referenceLocations over what the index records now.
+func (s *Server) recordedReferences(ctx context.Context, resolver *xref.Resolver, path string, line, col int, includeDecl bool) ([]xref.Location, error) {
 	locs, err := resolver.References(ctx, path, line, col, includeDecl)
 	if err != nil {
 		return nil, err
@@ -226,6 +233,14 @@ func (s *Server) referenceLocations(ctx context.Context, resolver *xref.Resolver
 // implementationLocations is xref.Resolver.Implementation over every session
 // that has the symbol.
 func (s *Server) implementationLocations(ctx context.Context, resolver *xref.Resolver, path string, line, col int) ([]xref.Location, error) {
+	return s.onceRecorded(ctx, func() ([]xref.Location, error) {
+		return s.recordedImplementations(ctx, resolver, path, line, col)
+	})
+}
+
+// recordedImplementations is implementationLocations over what the index
+// records now.
+func (s *Server) recordedImplementations(ctx context.Context, resolver *xref.Resolver, path string, line, col int) ([]xref.Location, error) {
 	span, ok, err := s.spanOf(ctx, resolver, path, line, col)
 	if err != nil {
 		return nil, err
@@ -264,91 +279,6 @@ func (s *Server) implementationLocations(ctx context.Context, resolver *xref.Res
 		}
 	}
 	return sortedLocations(locs), nil
-}
-
-// renameEdits is xref.Resolver.Rename over every session that has the
-// symbol. It refuses rather than leave a loaded module's uses behind.
-func (s *Server) renameEdits(ctx context.Context, resolver *xref.Resolver, path string, line, col int, newName string) (map[string][]xref.Edit, error) {
-	if s.set == nil || s.set.single() {
-		return resolver.Rename(ctx, path, line, col, newName)
-	}
-	if err := s.set.completeForRename(); err != nil {
-		return nil, err
-	}
-	span, ok, err := s.spanOf(ctx, resolver, path, line, col)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return resolver.Rename(ctx, path, line, col, newName)
-	}
-	if span.declaring == nil {
-		if ws := s.workspace(); ws != nil && ws.depsInMutableDirs()[span.sym.PkgPath] {
-			return nil, refusal("golance: cannot rename: the module declaring " + span.sym.PkgPath + " is not loaded; open one of its files and retry")
-		}
-		return resolver.Rename(ctx, path, line, col, newName)
-	}
-	decl := span.decl
-	edits, err := span.declaring.resolver().Rename(ctx, decl.File, int(decl.Line), int(decl.Col), newName)
-	if err != nil {
-		return nil, err
-	}
-
-	uses, err := span.renamedUses(ctx)
-	if err != nil {
-		return nil, err
-	}
-	addEdits(edits, uses, newName)
-	return edits, nil
-}
-
-// renamedUses returns the uses a rename of span's symbol rewrites in any
-// session: the symbol's and, for a type, those of the fields embedding it
-// declares.
-func (span *symbolSpan) renamedUses(ctx context.Context) ([]xref.Location, error) {
-	targets := []xref.Symbol{span.sym}
-	if span.sym.Kind == index.KindType || span.sym.Kind == index.KindInterface {
-		for _, s := range span.sessions {
-			resolver := s.resolver()
-			uses, err := resolver.Uses(ctx, targets[:1])
-			if err != nil {
-				return nil, err
-			}
-			fields, err := resolver.EmbeddedFields(ctx, uses)
-			if err != nil {
-				return nil, err
-			}
-			targets = append(targets, fields...)
-		}
-	}
-	var uses []xref.Location
-	for _, s := range span.sessions {
-		found, err := s.resolver().Uses(ctx, targets)
-		if err != nil {
-			return nil, err
-		}
-		uses = append(uses, found...)
-	}
-	return sortedLocations(uses), nil
-}
-
-// addEdits adds a rename to newName at each of uses that edits has none for.
-func addEdits(edits map[string][]xref.Edit, uses []xref.Location, newName string) {
-	type position struct {
-		file      string
-		line, col uint32
-	}
-	have := make(map[position]bool)
-	for file, fes := range edits {
-		for _, e := range fes {
-			have[position{file, e.Line, e.Col}] = true
-		}
-	}
-	for _, u := range uses {
-		if !have[position{u.File, u.Line, u.Col}] {
-			edits[u.File] = append(edits[u.File], xref.Edit{Line: u.Line, Col: u.Col, EndCol: u.EndCol, NewText: newName})
-		}
-	}
 }
 
 // completeForRename reports why some loaded module's uses cannot be told

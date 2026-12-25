@@ -681,6 +681,18 @@ func (c *completer) weighUsage() {
 	}
 }
 
+// canRank reports whether the check tells how often the package refers to each
+// candidate's object.
+func (c *completer) canRank() bool {
+	return !slices.ContainsFunc(c.candidates, func(cand candidate) bool {
+		if cand.obj == nil {
+			return false
+		}
+		_, ok := c.cp.UsesElsewhere(cand.obj)
+		return !ok
+	})
+}
+
 // countUses returns how often the package refers to each candidate's object.
 func (c *completer) countUses() map[types.Object]int {
 	uses := make(map[types.Object]int, len(c.candidates))
@@ -696,6 +708,10 @@ func (c *completer) countUses() map[types.Object]int {
 		if n, ok := uses[obj]; ok {
 			uses[obj] = n + 1
 		}
+	}
+	for obj, n := range uses {
+		elsewhere, _ := c.cp.UsesElsewhere(obj)
+		uses[obj] = n + elsewhere
 	}
 	return uses
 }

@@ -172,6 +172,7 @@ func (s *Server) shutdown() {
 
 // clearDiagnostics withdraws every diagnostic s has published.
 func (s *Server) clearDiagnostics() {
+	s.clearIndexDiagnostics()
 	s.diagMu.Lock()
 	published := s.diagFiles
 	s.diagFiles = make(map[string]map[string]bool)
@@ -324,6 +325,7 @@ func (set *sessionSet) sessionLocked(key sessionKey) *Server {
 		depExportCAS: p.depExportCAS,
 
 		calleeWait:       p.calleeWait,
+		repairWait:       p.repairWait,
 		planRefactorings: p.planRefactorings,
 		loadPackage:      p.loadPackage,
 
@@ -332,6 +334,7 @@ func (set *sessionSet) sessionLocked(key sessionKey) *Server {
 	}
 	s.unsaved = newUnsavedAPI(s.overlay)
 	s.analyzers = newAnalyzerScheduler(s)
+	s.imports = newImportResolver(s)
 	// The limit on concurrent analyses is the server's, not each module's.
 	s.analyzers.slots, s.analyzers.quiet = p.analyzers.slots, p.analyzers.quiet
 	s.ctx, s.cancel = context.WithCancel(p.rpc.Context())

@@ -1,5 +1,5 @@
 // Package xref answers cross-reference queries (definition, references,
-// implementation, workspace/symbol, rename) directly from the on-disk facts
+// implementation, workspace/symbol) directly from the on-disk facts
 // index (internal/store) plus the import graph (internal/graph), without any
 // LSP protocol dependency.
 //
@@ -9,8 +9,8 @@
 // number, in bytes, starting at 1"), not UTF-16 code units. Converting
 // to/from an editor's own coordinate system is the caller's responsibility.
 //
-// References and Rename resolve their target's own declaration from its
-// defining package's facts blob, then answer via a single
+// References resolves its target's own declaration from its defining
+// package's facts blob, then answers via a single
 // [internal/store.DB.PostingsFor] prefix scan over the persisted reverse
 // reference index (internal/store's bucketRefPostings, populated during
 // facts extraction alongside the facts blob itself — see

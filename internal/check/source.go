@@ -29,33 +29,47 @@ type sourceFile struct {
 // unitSource is what a check of a unit reads: the content of every file, the
 // Go version it is checked with, and the hash that identifies the two.
 type unitSource struct {
-	files     []sourceFile
-	goVersion string
-	hash      string
+	files []sourceFile
+	// clauseless are the files of the directory whose package clause does not
+	// parse: in no package, but the unit's to report the syntax errors of.
+	clauseless []sourceFile
+	goVersion  string
+	hash       string
 }
 
 // readUnit reads pi's files in dir (see resolveFiles) and hashes their
 // content together with their paths, so both edits and additions/removals
 // change the hash, as does the module declaring another Go version.
-func (e *Engine) readUnit(pi pkgInfo, dir string) (unitSource, error) {
-	paths, err := e.resolveFiles(pi, dir)
+func (e *Engine) readUnit(pi pkgInfo, dir string) (*unitSource, error) {
+	r := e.newUnitReader()
+	paths, clauseless, err := e.resolveFiles(pi, dir, r)
 	if err != nil {
-		return unitSource{}, err
+		return nil, err
 	}
-	src := unitSource{files: make([]sourceFile, 0, len(paths)), goVersion: e.goVersion(dir)}
+	src := &unitSource{goVersion: e.goVersion(dir)}
 	h := sha256.New()
 	h.Write([]byte(src.goVersion))
 	h.Write([]byte{0})
-	for _, path := range paths {
-		data, err := e.readFile(path)
-		if err != nil {
-			return unitSource{}, fmt.Errorf("check: read %s: %w", path, err)
+	read := func(paths []string) ([]sourceFile, error) {
+		files := make([]sourceFile, 0, len(paths))
+		for _, path := range paths {
+			data, err := r.read(path)
+			if err != nil {
+				return nil, fmt.Errorf("check: read %s: %w", path, err)
+			}
+			sum := e.contentSum(path, data)
+			files = append(files, sourceFile{path: path, data: data, sum: sum})
+			h.Write([]byte(path))
+			h.Write([]byte{0})
+			h.Write(sum[:])
 		}
-		sum := e.contentSum(path, data)
-		src.files = append(src.files, sourceFile{path: path, data: data, sum: sum})
-		h.Write([]byte(path))
-		h.Write([]byte{0})
-		h.Write(sum[:])
+		return files, nil
+	}
+	if src.files, err = read(paths); err != nil {
+		return nil, err
+	}
+	if src.clauseless, err = read(clauseless); err != nil {
+		return nil, err
 	}
 	src.hash = hex.EncodeToString(h.Sum(nil))
 	return src, nil
@@ -115,6 +129,11 @@ func (e *Engine) packageClauseName(path string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
+	return e.clauseNameOf(path, data)
+}
+
+// clauseNameOf returns the name in the package clause of data, path's content.
+func (e *Engine) clauseNameOf(path string, data []byte) (string, bool) {
 	e.fcMu.Lock()
 	defer e.fcMu.Unlock()
 	m := e.metaFor(path, data)
@@ -139,7 +158,7 @@ type parsedFile struct {
 	epoch uint64
 }
 
-// parseUnit returns the ASTs of src's files and a FileSet resolving them,
+// parseUnit returns the ASTs of sources and a FileSet resolving them,
 // parsing only the files whose content differs from key's previous parse,
 // with every parse error sorted by position.
 //
@@ -149,7 +168,7 @@ type parsedFile struct {
 // parsed at different times therefore do not have positions in file order,
 // which go/types only observes in which member of a declaration cycle
 // spanning files it reports the cycle at.
-func (e *Engine) parseUnit(key unitKey, src unitSource) (*token.FileSet, []*ast.File, map[string][]byte, scanner.ErrorList) {
+func (e *Engine) parseUnit(key unitKey, sources []sourceFile, keep bool) (*token.FileSet, []*ast.File, map[string][]byte, scanner.ErrorList) {
 	e.mu.Lock()
 	prev, epoch := e.parsed[key], e.baseEpoch
 	e.mu.Unlock()
@@ -157,9 +176,9 @@ func (e *Engine) parseUnit(key unitKey, src unitSource) (*token.FileSet, []*ast.
 	var next map[string]*parsedFile
 	var base int
 	for {
-		next = make(map[string]*parsedFile, len(src.files))
+		next = make(map[string]*parsedFile, len(sources))
 		need := 0
-		for _, f := range src.files {
+		for _, f := range sources {
 			if p, ok := prev[f.path]; ok && p.epoch == epoch && bytes.Equal(p.src, f.data) {
 				next[f.path] = p
 				continue
@@ -174,10 +193,10 @@ func (e *Engine) parseUnit(key unitKey, src unitSource) (*token.FileSet, []*ast.
 	}
 
 	var errs scanner.ErrorList
-	files := make([]*ast.File, 0, len(src.files))
-	toks := make([]*token.File, 0, len(src.files))
-	texts := make(map[string][]byte, len(src.files))
-	for _, f := range src.files {
+	files := make([]*ast.File, 0, len(sources))
+	toks := make([]*token.File, 0, len(sources))
+	texts := make(map[string][]byte, len(sources))
+	for _, f := range sources {
 		p, ok := next[f.path]
 		if !ok {
 			p = parseAt(base, f.path, f.data)
@@ -194,9 +213,11 @@ func (e *Engine) parseUnit(key unitKey, src unitSource) (*token.FileSet, []*ast.
 	}
 	errs.Sort()
 
-	e.mu.Lock()
-	e.parsed[key] = next
-	e.mu.Unlock()
+	if keep {
+		e.mu.Lock()
+		e.parsed[key] = next
+		e.mu.Unlock()
+	}
 
 	fset := token.NewFileSet()
 	fset.AddExistingFiles(toks...)
@@ -219,13 +240,18 @@ func (e *Engine) reserveBases(n int) (base int, epoch uint64) {
 	return base, e.baseEpoch
 }
 
-// parseAt parses data as path at token base base+1, with parser.AllErrors so
+// parseMode is how the files of a unit are parsed: with parser.AllErrors, so
 // that a syntax error still yields a partial AST.
+const parseMode = parser.ParseComments | parser.AllErrors | parser.SkipObjectResolution
+
+// parseAt parses data as path at token base base+1. The errors are those of
+// data as it is; a file with an unfinished selector is otherwise read
+// repaired (see ParseRepaired).
 func parseAt(base int, path string, data []byte) *parsedFile {
 	fset := token.NewFileSet()
 	// An empty placeholder moves fset's next base to the reserved one.
 	fset.AddFile("", base, 0)
-	f, err := parser.ParseFile(fset, path, data, parser.ParseComments|parser.AllErrors|parser.SkipObjectResolution)
+	f, err := ParseRepaired(fset, path, data, parseMode)
 	p := &parsedFile{src: data, file: f, tok: fset.File(token.Pos(base + 1))}
 	if err != nil {
 		if list, ok := errors.AsType[scanner.ErrorList](err); ok {

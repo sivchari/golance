@@ -98,6 +98,8 @@ type analyzerScheduler struct {
 	// driver is built for driverDeps' dependency set.
 	driver     *analysis.Driver
 	driverDeps *depcheck.Provider
+
+	fixed fixAllMemo
 }
 
 func newAnalyzerScheduler(s *Server) *analyzerScheduler {
@@ -396,7 +398,9 @@ func (a *analyzerScheduler) packageOf(cp *check.CheckedPackage) *analysis.Packag
 		Types:      cp.Package(),
 		Info:       cp.Info(),
 		TypeErrors: cp.TypeErrors(),
-		Broken:     len(check.Diagnostics(cp, a.s.overlay)) > 0,
+		// A type error left out of the diagnostics still leaves its code
+		// unfit for most analyzers.
+		Broken: len(cp.TypeErrors()) > 0 || len(check.Diagnostics(cp, a.s.overlay)) > 0,
 		ReadFile: func(file string) ([]byte, error) {
 			if text, ok := cp.FileText(file); ok {
 				return text, nil
@@ -750,7 +754,8 @@ func (a *analyzerScheduler) driverFor(ws *workspace) (*analysis.Driver, error) {
 		analysis.WithDependencySource(a.s.overlay.ReadFile),
 		analysis.WithLogger(slog.New(slog.NewTextHandler(a.s.logger.Writer(), nil))),
 		analysis.WithImmutableDirs(immutableDirs()...),
-		analysis.WithBuildContext(ws.snap.BuildFlagsFingerprint()),
+		analysis.WithBuildContext(ws.snap.BuildFingerprint()),
+		analysis.WithArch(ws.snap.BuildContext().GOARCH),
 	}
 	// Facts share the machine-wide export data store, which is aged out as a
 	// whole; a nil *store.CAS must not become a non-nil interface.

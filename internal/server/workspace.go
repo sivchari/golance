@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"os"
@@ -379,7 +380,7 @@ func depsKey(snap *graph.Snapshot) string {
 
 	h := sha256.New()
 	// The same files type-check differently under another configuration.
-	_, _ = h.Write([]byte(snap.BuildFlagsFingerprint()))
+	_, _ = h.Write([]byte(snap.BuildFingerprint()))
 	_, _ = h.Write([]byte{'\n'})
 	for _, path := range paths {
 		pkg := snap.Packages[path]
@@ -456,11 +457,11 @@ func depsKey(snap *graph.Snapshot) string {
 // nothing in correctness. Rebuilding it — correctly, from scratch —
 // whenever depsKey differs is what keeps that safe.
 func (s *Server) ensureDepProvider(snap *graph.Snapshot) (navProvider, exportProvider *depcheck.Provider, exports *depexport.Cache) {
-	// The build flags fingerprint is part of every export data key, and must
+	// The build fingerprint is part of every export data key, and must
 	// be the one the indexer used (index.Build derives it from its own
 	// snapshot the same way) for its blobs to be found here. depsKey already
 	// covers it, so a configuration change also rebuilds the providers.
-	buildFP := snap.BuildFlagsFingerprint()
+	buildFP := snap.BuildFingerprint()
 	key := depsKey(snap)
 
 	s.depProviderMu.Lock()
@@ -486,8 +487,8 @@ func (s *Server) ensureDepProvider(snap *graph.Snapshot) (navProvider, exportPro
 		// than depProviderVal's own non-root-only worst case would just cost
 		// memory without fixing a real thrashing case in practice.
 		providerCap := depcheck.RecommendedCap(nonRootPackageCount(snap), s.resolvedIndexJobs())
-		s.depProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap})
-		s.depExportProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap})
+		s.depProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap, Arch: snap.BuildContext().GOARCH})
+		s.depExportProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap, Arch: snap.BuildContext().GOARCH})
 		env := snap.LoadOptions().Env
 		s.depExportsVal = depexport.NewCache(s.depExportCAS, s.depProviderSrc, s.depExportProviderVal, depexport.Options{
 			BuildFlagsFingerprint: buildFP,
@@ -587,7 +588,7 @@ func isExternalTestOfRoot(snap *graph.Snapshot, pkg *graph.Package) bool {
 // in the same reload, e.g. a package's only importer deleted alongside
 // it) — either alone can miss an importer the other still knows about.
 // Mirrors index.Reindex's own reverse-closure invalidation
-// (internal/index/reindex.go's orderedReverseClosure), driven here off a
+// (internal/index/reindex.go's Affected), driven here off a
 // GoFiles diff across two snapshots rather than off one caller-supplied
 // changed package.
 //
@@ -733,6 +734,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		depCache     *depCacheHolder
 		engine       *check.Engine
 		rootFallback *check.Engine
+		imports      check.Importer
 	)
 	if reuse {
 		graphSrc = old.graphSrc
@@ -741,6 +743,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		depCache.invalidate(changedExportSet(old.snap, snap))
 		engine = old.engine
 		rootFallback = old.rootFallback
+		imports = old.imports
 	} else {
 		graphSrc = check.NewGraphSource(snap, s.overlay)
 		depCache = newDepCacheHolder(depExports, depProvider, depExportProvider, func() bool {
@@ -770,11 +773,16 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// two-phase ordering is safe — mirrors engine's own identical
 		// bootstrap just below.
 		ei := &engineImporter{depCache: depCache, graphSrc: graphSrc, rootExport: rootExport, unsaved: s.unsaved, goVersion: s.moduleVersions.GoVersion}
+		imports = ei.importer
 		engine = check.New(graphSrc, s.overlay, ei.importer, check.Options{
 			OnResult:       s.publishDiagnostics,
 			PartialExpired: s.gateLifted,
 			GoVersion:      s.moduleVersions.GoVersion,
+			Arch:           snap.BuildContext().GOARCH,
+			Logf:           s.logger.Printf,
+			Imports:        s.importHooks(),
 		})
+		engine.SetTrace(s.debugLog())
 		// rootFallback is a SEPARATE, small Engine dedicated to resolving a
 		// root import decodeRoot could not answer (no index yet for it, an
 		// open/dirty file, or a stale blob) — deliberately never engine
@@ -791,7 +799,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// unbounded-memory regression this split undoes.
 		//
 		// rootFallback is left at check.Engine's own small, editor-session
-		// default (MaxLRU 6, same as engine's own unset default) rather than
+		// default (Limits.Closed 6, as engine's own) rather than
 		// scaled to workspace size: decodeRoot already serves the common
 		// case (any root package the facts index has current data for,
 		// which is most of the workspace once warm), so rootFallback only
@@ -807,7 +815,13 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// back into rootFallback (see check.Engine.GetPackage's own doc for
 		// why that recursion is safe) rather than into engine or into
 		// depCache's non-persistent depexport path.
-		rootFallback = check.New(graphSrc, s.overlay, ei.importer, check.Options{PartialExpired: s.gateLifted, GoVersion: s.moduleVersions.GoVersion})
+		rootFallback = check.New(graphSrc, s.overlay, ei.importer, check.Options{
+			PartialExpired: s.gateLifted,
+			GoVersion:      s.moduleVersions.GoVersion,
+			Arch:           snap.BuildContext().GOARCH,
+			Logf:           s.logger.Printf,
+			Imports:        s.importHooks(),
+		})
 		ei.fallback = rootFallback
 		// What rootFallback checked holds types of the cache it was checked
 		// against, which a replaced one no longer agrees with.
@@ -835,42 +849,13 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	}
 	replaced := old != nil && !reuse
 
-	fileToPkg := make(map[string]string)
-	dirToPkg := make(map[string]string, len(snap.Packages))
-	for pkgPath, pkg := range snap.Packages {
-		if pkg.ForTest == "" {
-			for _, f := range pkg.GoFiles {
-				fileToPkg[f] = pkgPath
-			}
-			dirToPkg[pkg.Dir] = pkgPath
-			continue
-		}
-		// A ForTest-tagged entry (most commonly a directory's external
-		// "_test" package) never gets a dirToPkg entry: it can share pkg.Dir
-		// with the ordinary package it tests under a different PkgPath — see
-		// internal/check.GraphSource's identical exclusion — so indexing it
-		// here too would risk misrouting a brand-new unsaved file in that
-		// directory to an unimportable PkgPath. It DOES get fileToPkg
-		// entries for its own already-known files when it is genuinely a
-		// workspace directory's own external test package (isExternalTestOfRoot,
-		// mirroring internal/index's identical predicate): those exact file
-		// paths can never collide with the base package's own GoFiles, so
-		// there is nothing to misroute, and without this a didOpen/didSave
-		// on such a file would resolve to the base package's pkgPath
-		// instead of its own — see nonWorkspacePackageForFile, which this
-		// pairs with to keep such a file routed through ws.engine rather
-		// than ws.depProvider.
-		if isExternalTestOfRoot(snap, pkg) {
-			for _, f := range pkg.GoFiles {
-				fileToPkg[f] = pkgPath
-			}
-		}
-	}
+	fileToPkg, dirToPkg := indexFiles(snap)
 	pkgNameIndex := buildPkgNameIndex(snap)
 
 	newWS := &workspace{
 		root: root, snap: snap, graphSrc: graphSrc, engine: engine, rootFallback: rootFallback, fileToPkg: fileToPkg, dirToPkg: dirToPkg,
 		depCache: depCache, depProvider: depProvider, pkgNameIndex: pkgNameIndex,
+		imports: imports,
 	}
 	s.ws.Store(newWS)
 	// Any failure failWorkspaceLoad recorded is now moot: requests stop
@@ -939,6 +924,42 @@ func (s *Server) refreshIndexResolver(root string, snap *graph.Snapshot, cur *in
 	}
 	fresh := &indexState{db: cur.db, cas: cur.cas, resolver: s.newResolver(cur.db, cur.cas, snap, RelativeIndexPaths(root))}
 	s.idx.CompareAndSwap(cur, fresh)
+}
+
+// indexFiles maps snap's files and package directories to import paths.
+func indexFiles(snap *graph.Snapshot) (fileToPkg, dirToPkg map[string]string) {
+	fileToPkg = make(map[string]string)
+	dirToPkg = make(map[string]string, len(snap.Packages))
+	for pkgPath, pkg := range snap.Packages {
+		if pkg.ForTest == "" {
+			for _, f := range pkg.GoFiles {
+				fileToPkg[f] = pkgPath
+			}
+			dirToPkg[pkg.Dir] = pkgPath
+			continue
+		}
+		// A ForTest-tagged entry (most commonly a directory's external
+		// "_test" package) never gets a dirToPkg entry: it can share pkg.Dir
+		// with the ordinary package it tests under a different PkgPath — see
+		// internal/check.GraphSource's identical exclusion — so indexing it
+		// here too would risk misrouting a brand-new unsaved file in that
+		// directory to an unimportable PkgPath. It DOES get fileToPkg
+		// entries for its own already-known files when it is genuinely a
+		// workspace directory's own external test package (isExternalTestOfRoot,
+		// mirroring internal/index's identical predicate): those exact file
+		// paths can never collide with the base package's own GoFiles, so
+		// there is nothing to misroute, and without this a didOpen/didSave
+		// on such a file would resolve to the base package's pkgPath
+		// instead of its own — see nonWorkspacePackageForFile, which this
+		// pairs with to keep such a file routed through ws.engine rather
+		// than ws.depProvider.
+		if isExternalTestOfRoot(snap, pkg) {
+			for _, f := range pkg.GoFiles {
+				fileToPkg[f] = pkgPath
+			}
+		}
+	}
+	return fileToPkg, dirToPkg
 }
 
 // buildPkgNameIndex indexes every package in snap by its declared name, for
@@ -1037,12 +1058,16 @@ func (s *Server) revalidateGraph(opts graph.Options, patterns []string) {
 	if !ok {
 		return
 	}
+	s.recheckGoVersionChanges()
 	if switched {
 		s.buildIndex(s.context(), opts.Dir)
 		s.refreshOnWorkspaceReady()
 	}
 	s.recheckGoVersionChanges()
 	s.revalidateIndex(s.context(), opts.Dir)
+	// What follows from the graph alone may have changed with no unit of the
+	// index changing.
+	s.publishUnderIndex()
 }
 
 // reloadGraph loads opts.Dir's import graph under the current configuration
@@ -1067,7 +1092,16 @@ func (s *Server) reloadGraph(opts graph.Options, patterns []string) (switched, o
 		if err := graph.SaveCache(opts.Dir, loadPatterns, loadOpts.BuildFlags, snap); err != nil {
 			s.logger.Printf("server: save graph cache: %v", err)
 		}
-		return s.installSnapshot(opts.Dir, snap), true
+		if ws := s.workspace(); ws != nil {
+			snap = snap.Keep(ws.snap)
+		}
+		// Before the install, which lists what the index may not have yet;
+		// revalidateIndex, run next by the caller, ends the lag.
+		s.indexLag.fallBehind()
+		switched = s.installSnapshot(opts.Dir, snap)
+		s.imports.stale()
+		s.imports.prime(s.workspace())
+		return switched, true
 	}
 }
 
@@ -1133,6 +1167,7 @@ func (s *Server) watchedFilesChanged(changes []protocol.FileEvent) {
 		s.retryFailedWorkspaceLoad(changes)
 		return
 	}
+	s.imports.stale()
 	for _, ch := range changes {
 		if isModuleFile(ch.URI.FsPath()) {
 			// s.rpc.Go, not a raw goroutine: tracks this reload the same way
@@ -1244,9 +1279,21 @@ func isModuleFile(path string) bool {
 func needsGraphReload(ws *workspace, knownDirs map[string]bool, ch protocol.FileEvent) bool {
 	path := ch.URI.FsPath()
 	if _, known := ws.fileToPkg[path]; known {
-		return ch.Type == protocol.FileChangeTypeDeleted
+		return ch.Type == protocol.FileChangeTypeDeleted || packageRenamed(ws, path)
 	}
 	return knownDirs[filepath.Dir(path)]
+}
+
+// packageRenamed reports whether the file at path, which the graph knows, now
+// names another package on disk than the graph has it in. The import rules and
+// the go command's complaints about the directory follow from the graph.
+func packageRenamed(ws *workspace, path string) bool {
+	pkg, ok := ws.snap.Package(ws.fileToPkg[path])
+	if !ok || pkg.Name == "" {
+		return false
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.PackageClauseOnly)
+	return err == nil && f.Name.Name != pkg.Name
 }
 
 // packageDirs returns the set of directories snap already has a package

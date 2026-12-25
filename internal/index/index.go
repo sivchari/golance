@@ -69,6 +69,16 @@ type Options struct {
 	// total.
 	Progress func(done, total int)
 
+	// Checked, if non-nil, is called by Reindex and ReindexPackages after
+	// each package they process, once what they found of it is recorded.
+	Checked func(pkgPath string, err error)
+
+	// Recorded, if non-nil, is called by Build with what it records as wrong
+	// with a package, as [DecodeReport] reads it, before any package
+	// importing that one is processed. Packages with nothing to record are
+	// left out. Calls may be concurrent.
+	Recorded func(report []byte)
+
 	// DecodeCacheBudget bounds, in bytes, how much decoded export data a
 	// single generation of the shared typecheck.Cache may hold (see
 	// cacheGenerations) before Build/Reindex rotates to a fresh (fset,
@@ -215,7 +225,8 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 	// opts, and &o is threaded through the call chain in place of a second
 	// Options parameter copy at each hop (gocritic hugeParam).
 	o := opts.withDefaults()
-	o.BuildFlagsFingerprint = resolveBuildFlagsFingerprint(snap, o.BuildFlagsFingerprint)
+	o.BuildFlagsFingerprint = snap.WithToolchain(resolveBuildFlagsFingerprint(snap, o.BuildFlagsFingerprint))
+	o.ToolchainFingerprint = withToolchain(o.ToolchainFingerprint, snap)
 	start := time.Now()
 
 	keys := newKeyTable(ctx, db)
@@ -236,7 +247,7 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 	// real, measured thrashing regression a batch run like this one still
 	// risks at DefaultCap's much smaller, navigation-sized capacity.
 	depMeta := depcheck.NewGraphMetadataSource(snap)
-	depProvider := depcheck.NewProvider(depMeta, depcheck.Options{Cap: depcheck.RecommendedCap(nonRootCount(snap), o.Parallelism)})
+	depProvider := depcheck.NewProvider(depMeta, depcheck.Options{Cap: depcheck.RecommendedCap(nonRootCount(snap), o.Parallelism), Arch: snap.BuildContext().GOARCH})
 	// MemoizeForRun: depProvider's own LRU (sized above) can evict a widely-
 	// shared dependency between two separate top-level ExportData calls this
 	// one Build call makes for it — see depexport.Cache's own doc for the
@@ -375,7 +386,24 @@ func runBuildJob(ctx context.Context, sem *semaphore.Weighted, gens *cacheGenera
 	gen := gens.acquire()
 	outcome, skipped, typeChecked, err := processUnitRecovered(ctx, gen.fset, gen.imp, exp, snap, db, cas, keys, opts, path, readFileDisk, true)
 	sem.Release(1)
+	if err == nil && opts.Recorded != nil {
+		if report := recorded(db, path, outcome); report != nil {
+			opts.Recorded(report)
+		}
+	}
 	return results.record(path, outcome, skipped, typeChecked, err)
+}
+
+// recorded returns the report db holds, or is about to, of path after a check
+// that had outcome.
+func recorded(db *store.DB, path string, outcome *unitOutcome) []byte {
+	if outcome != nil && outcome.entry != nil {
+		return outcome.entry.Report
+	}
+	// Left unchanged, the package keeps what was recorded before. A read
+	// that fails leaves it to be read with the rest.
+	report, _ := db.Report(store.Hash(path))
+	return report
 }
 
 // processUnitRecovered wraps processUnit with a panic recovery so that one

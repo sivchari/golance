@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 
+	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/rpc"
 )
@@ -118,18 +120,22 @@ func (s *Server) browseActions(site *actionSite, p *protocol.CodeActionParams, o
 	}
 	if kindRequested(only, kindSourceAssembly) {
 		if target, ok := langfeat.AssemblyTargetAt(site.cp, site.path, offset); ok {
-			add(kindSourceAssembly, fmt.Sprintf("Browse %s assembly for %s", goarch(), target.Name), commandBrowseAssembly)
+			add(kindSourceAssembly, fmt.Sprintf("Browse %s assembly for %s", s.goarch(), target.Name), commandBrowseAssembly)
 		}
 	}
 	return out
 }
 
-// goarch returns the architecture the go command builds for here.
-func goarch() string {
-	if arch := os.Getenv("GOARCH"); arch != "" {
-		return arch
+// goarch returns the architecture the workspace's go commands build for: the
+// one its "env" setting names, else the process's.
+func (s *Server) goarch() string {
+	arch := os.Getenv("GOARCH")
+	if ws := s.workspace(); ws != nil {
+		if set, ok := ws.snap.LoadOptions().Env["GOARCH"]; ok {
+			arch = set
+		}
 	}
-	return runtime.GOARCH
+	return cmp.Or(arch, runtime.GOARCH)
 }
 
 // browseSite resolves a browse command's argument to the checked file and the
@@ -233,7 +239,7 @@ func (s *Server) execBrowseAssembly(ctx context.Context, raw []protocol.LSPAny) 
 	if len(listing) == 0 {
 		return browseError("the compiler emitted no code for %s; the build may leave this file out", target.Name)
 	}
-	header := fmt.Sprintf("// %s assembly for %s in %s\n\n", goarch(), target.Name, site.cp.PkgPath())
+	header := fmt.Sprintf("// %s assembly for %s in %s\n\n", s.goarch(), target.Name, site.cp.PkgPath())
 	path, err := s.browse.write(append([]byte(header), listing...), ".s", "asm", site.cp.PkgPath(), target.Name)
 	if err != nil {
 		return err
@@ -264,14 +270,19 @@ func (s *Server) compileListing(ctx context.Context, dir string) ([]byte, error)
 	// Only the literal "go" is passed to CommandContext; the arguments are
 	// golance's own paths.
 	cmd := exec.CommandContext(ctx, "go")
-	cmd.Args = append(cmd.Args, "build", "-gcflags=-S", "-o", os.DevNull)
+	args := []string{"-gcflags=-S", "-o", os.DevNull}
 	if overlay != "" {
-		cmd.Args = append(cmd.Args, "-overlay="+overlay)
+		args = append(args, "-overlay="+overlay)
 	}
-	cmd.Args = append(cmd.Args, ".")
+	s.configureGoCommand(cmd, "build", append(args, ".")...)
 	cmd.Dir = dir
-	if s.opts.Offline {
-		cmd.Env = append(os.Environ(), "GOPROXY=off", "PWD="+dir)
+	if s.opts.Offline || cmd.Env != nil {
+		// The go command resolves symlinked directories through PWD.
+		overrides := []string{"PWD=" + dir}
+		if s.opts.Offline {
+			overrides = append(overrides, "GOPROXY=off")
+		}
+		cmd.Env = graph.MergeEnv(cmd.Environ(), overrides)
 	}
 	output, err := cmd.CombinedOutput()
 	if err != nil {

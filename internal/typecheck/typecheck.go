@@ -285,15 +285,6 @@ func (imp *Importer) Import(path string) (*types.Package, error) {
 	return imp.ImportFrom(path, "", 0)
 }
 
-// DuplicateImportPath is the function DuplicateImportPath for a package
-// checked against imp, safe while imp's cache is being decoded into: a decode
-// writes the Imports of the placeholders the walk goes through.
-func (imp *Importer) DuplicateImportPath(tpkg *types.Package) string {
-	imp.cache.mu.Lock()
-	defer imp.cache.mu.Unlock()
-	return DuplicateImportPath(tpkg)
-}
-
 // unsafePkgPath is the predeclared "unsafe" pseudo-package. go/types has no
 // built-in handling for it (see go/types.Checker.importPackage: it calls
 // Config.Importer.ImportFrom("unsafe", ...) exactly like any other import
@@ -422,7 +413,9 @@ func (imp *Importer) decode(data []byte, path string, size int64) (*types.Packag
 	if pkg, ok := imp.cache.pkgs[path]; ok && pkg.Complete() {
 		return pkg, nil
 	}
+	scopes.RLock()
 	pkg, err := gcexportdata.Read(bytes.NewReader(data), imp.fset, imp.cache.pkgs, path)
+	scopes.RUnlock()
 	if err != nil {
 		return nil, fmt.Errorf("typecheck: decode export data for %s: %w", path, err)
 	}
@@ -440,20 +433,41 @@ func (imp *Importer) decode(data []byte, path string, size int64) (*types.Packag
 // can follow from that are not returned (see dropCgoFollowUps). opts adjust
 // the configuration, which by default allows every language feature this
 // binary knows.
-func CheckPackage(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom, opts ...Option) (*types.Package, *types.Info, []types.Error) {
-	var errs []types.Error
-	conf := types.Config{
-		Importer:    imp,
-		FakeImportC: true,
-		Error: func(err error) {
-			var terr types.Error
-			if errors.As(err, &terr) {
-				errs = append(errs, terr)
-			}
-		},
-	}
+func CheckPackage(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom, opts ...Option) (pkg *types.Package, info *types.Info, errs []types.Error) {
+	RetryTornImports(func() {
+		pkg, info, errs = checkPackage(newConfig(imp, opts), fset, files, pkgPath)
+	})
+	return pkg, info, errs
+}
+
+// CheckDeclarations is CheckPackage for a package needed only by its
+// importers: function bodies are not checked, so neither are their errors.
+func CheckDeclarations(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom, opts ...Option) (pkg *types.Package, info *types.Info, errs []types.Error) {
+	RetryTornImports(func() {
+		conf := newConfig(imp, opts)
+		conf.IgnoreFuncBodies = true
+		pkg, info, errs = checkPackage(conf, fset, files, pkgPath)
+	})
+	return pkg, info, errs
+}
+
+// newConfig returns the configuration CheckPackage checks with.
+func newConfig(imp types.ImporterFrom, opts []Option) *types.Config {
+	conf := &types.Config{Importer: imp, FakeImportC: true}
 	for _, opt := range opts {
-		opt(&conf)
+		opt(conf)
+	}
+	return conf
+}
+
+// checkPackage is one attempt of CheckPackage, under conf.
+func checkPackage(conf *types.Config, fset *token.FileSet, files []*ast.File, pkgPath string) (*types.Package, *types.Info, []types.Error) {
+	var errs []types.Error
+	conf.Error = func(err error) {
+		var terr types.Error
+		if errors.As(err, &terr) {
+			errs = append(errs, terr)
+		}
 	}
 	info := &types.Info{
 		Defs:       make(map[*ast.Ident]types.Object),

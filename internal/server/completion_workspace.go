@@ -20,6 +20,7 @@ import (
 // keeps between requests.
 type completionCache struct {
 	std     stdLibrary
+	shared  stdIndexes    // of every session; used on the primary only
 	stdWait time.Duration // if not 0, overrides how long requests wait for std
 
 	mu sync.Mutex
