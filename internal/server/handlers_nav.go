@@ -208,8 +208,8 @@ func (s *Server) handleDeclaration(ctx context.Context, params json.RawMessage) 
 	return s.handleDefinition(ctx, params)
 }
 
-// handleDocumentHighlight answers textDocument/documentHighlight: every
-// occurrence, within the same file, of the symbol at the cursor.
+// handleDocumentHighlight answers textDocument/documentHighlight with what
+// langfeat.DocumentHighlight relates to the cursor within the same file.
 func (s *Server) handleDocumentHighlight(ctx context.Context, params json.RawMessage) (any, error) {
 	var p protocol.DocumentHighlightParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
@@ -236,8 +236,11 @@ func (s *Server) handleDocumentHighlight(ctx context.Context, params json.RawMes
 }
 
 func documentHighlightKind(k langfeat.HighlightKind) protocol.DocumentHighlightKind {
-	if k == langfeat.HighlightWrite {
+	switch k {
+	case langfeat.HighlightWrite:
 		return protocol.DocumentHighlightKindWrite
+	case langfeat.HighlightText:
+		return protocol.DocumentHighlightKindText
 	}
 	return protocol.DocumentHighlightKindRead
 }
@@ -527,8 +530,14 @@ func (s *Server) handleCompletionWithData(ctx context.Context, params json.RawMe
 	if err != nil {
 		return result, err
 	}
-	items, ok := result.(protocol.CompletionItemSlice)
-	if !ok || len(items) == 0 {
+	var items []protocol.CompletionItem
+	switch r := result.(type) {
+	case protocol.CompletionItemSlice:
+		items = r
+	case *protocol.CompletionList:
+		items = r.Items
+	}
+	if len(items) == 0 {
 		return result, nil
 	}
 	var p protocol.CompletionParams
@@ -548,7 +557,7 @@ func (s *Server) handleCompletionWithData(ctx context.Context, params json.RawMe
 		}
 		items[i].Data = protocol.LSPAny(b)
 	}
-	return items, nil
+	return result, nil
 }
 
 // handleCompletionResolve answers completionItem/resolve: fills in
@@ -649,6 +658,10 @@ func (s *Server) unimportedCompletionDoc(ctx context.Context, ws *workspace, own
 	// precedent (handlers_completion_unimported.go): several packages
 	// sharing selector's declared name, with only one actually usable here,
 	// is the ordinary case and stays silent.
+	// A package the import graph lacks was offered from its source.
+	if doc := s.unimportedStdDoc(ctx, ws, selector, label); doc != "" {
+		return doc
+	}
 	if len(errs) > 0 {
 		s.logger.Printf("server: unimported completion doc for %s.%s: %d candidate package(s) failed to parse: %s",
 			selector, label, len(errs), strings.Join(errs, "; "))

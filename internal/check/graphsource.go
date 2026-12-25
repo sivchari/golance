@@ -130,7 +130,7 @@ func buildGraphIndex(snap *graph.Snapshot) *graphIndex {
 func (g *GraphSource) PackageForFile(path string) (pkgPath, dir string, goFiles []string, ok bool) {
 	idx := g.idx.Load()
 	if pp, pkg, ok := g.excludedPackageForFile(idx, path); ok {
-		return excludedPkgPath(pp, path), pkg.Dir, pkg.GoFiles, true
+		return ExcludedPkgPath(pp, path), pkg.Dir, pkg.GoFiles, true
 	}
 	if pp, hit := idx.fileToPkg[path]; hit {
 		pkg, pkgOK := idx.snap.Package(pp)

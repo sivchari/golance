@@ -62,6 +62,7 @@ type progressNotification struct {
 // reply this minimal client has no other reason to send.
 type serverRequest struct {
 	method     string
+	params     json.RawMessage
 	receivedAt time.Time
 }
 
@@ -405,18 +406,22 @@ func (c *lspClient) dispatchProgress(m *message) {
 	c.progress <- progressNotification{token: string(token), kind: kv.Kind, message: msg}
 }
 
-// dispatchServerRequest records m's arrival time and answers it with a null
-// result, so a server-initiated request this minimal client has no
+// dispatchServerRequest records m and answers it with the configuration for
+// workspace/configuration, success for window/showDocument and a null result
+// otherwise, so a server-initiated request this minimal client has no
 // domain-specific handling for (e.g. workspace/inlayHint/refresh) never
 // blocks the server's own s.rpc.Request waiting on a reply.
 func (c *lspClient) dispatchServerRequest(m *message) {
 	select {
-	case c.requests <- serverRequest{method: m.Method, receivedAt: time.Now()}:
+	case c.requests <- serverRequest{method: m.Method, params: m.Params, receivedAt: time.Now()}:
 	default:
 	}
 	result := json.RawMessage("null")
-	if m.Method == protocol.MethodWorkspaceConfiguration {
+	switch m.Method {
+	case protocol.MethodWorkspaceConfiguration:
 		result = c.configurationResult()
+	case protocol.MethodWindowShowDocument:
+		result = json.RawMessage(`{"success":true}`)
 	}
 	raw, err := json.Marshal(message{JSONRPC: jsonrpcVersion, ID: m.ID, Result: result})
 	if err != nil {

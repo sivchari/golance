@@ -12,12 +12,14 @@ import (
 // an import path.
 const excludedPkgPathMarker = " [excluded:"
 
-// excludedPkgPath returns the synthesized pkgPath of file's own unit.
-func excludedPkgPath(basePkgPath, file string) string {
+// ExcludedPkgPath returns the path of the unit of its own that file, which
+// build constraints keep out of the package at basePkgPath, is checked as.
+// Engine.GetPackage takes it.
+func ExcludedPkgPath(basePkgPath, file string) string {
 	return basePkgPath + excludedPkgPathMarker + file + "]"
 }
 
-// excludedVariant reports whether pkgPath was synthesized by excludedPkgPath,
+// excludedVariant reports whether pkgPath was synthesized by ExcludedPkgPath,
 // and if so returns its parts.
 func excludedVariant(pkgPath string) (basePkgPath, file string, ok bool) {
 	basePkgPath, file, ok = strings.Cut(pkgPath, excludedPkgPathMarker)
@@ -96,7 +98,7 @@ func (e *Engine) excludedImportPath(basePkgPath, file string) string {
 // them. Only syntax errors are kept, since the unit's dependencies were loaded
 // for a different configuration and type errors would not be trustworthy.
 func restrictToFile(r *Result, cp *CheckedPackage, diags []Diag) {
-	r.PkgPath = excludedPkgPath(cp.pkgPath, cp.excludedFile)
+	r.PkgPath = ExcludedPkgPath(cp.pkgPath, cp.excludedFile)
 	r.Files = []string{cp.excludedFile}
 	r.Diags = nil
 	syntax := make(map[string]bool, len(cp.parseErrs))

@@ -125,6 +125,7 @@ func (s *Server) handleDidChange(_ context.Context, params json.RawMessage) erro
 	if _, ok := ws.nonWorkspacePackageForFile(path); ok {
 		return nil
 	}
+	s.analyzers.edited(filepath.Dir(path))
 	s.recheckChanged(ws, path)
 	return nil
 }
@@ -165,6 +166,7 @@ func (s *Server) recheckImporters(ws *workspace, path string) {
 		}
 	}
 	ws.engine.Forget(closed)
+	s.analyzers.dependenciesChanged(open)
 	ws.engine.InvalidateDependency(open)
 }
 
@@ -313,6 +315,11 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 		}
 		s.recheckImporters(ws, path)
 	}
+	// Under publishMu, so an analysis finishing now cannot publish after the
+	// release.
+	s.analyzers.publishMu.Lock()
+	defer s.analyzers.publishMu.Unlock()
+	s.analyzers.closed(path)
 	s.releaseDiagnostics(path)
 	return nil
 }
@@ -492,7 +499,9 @@ func (s *Server) reindex(ctx context.Context, ws *workspace, idx *indexState, pk
 			s.unsaved.reindexed(path)
 		}
 	}
-	ws.engine.InvalidateDependency(closureDirs(ws, changed))
+	dirs := closureDirs(ws, changed)
+	s.analyzers.dependenciesChanged(dirs)
+	ws.engine.InvalidateDependency(dirs)
 	idx.resolver.Invalidate(changed)
 	return nil
 }

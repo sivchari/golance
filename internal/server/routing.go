@@ -31,6 +31,7 @@ func documentPath(params json.RawMessage) string {
 		Item         document `json:"item"`
 		Data         struct {
 			File string
+			URI  uri.URI `json:"uri"`
 		} `json:"data"`
 		Arguments []struct {
 			URI uri.URI `json:"uri"`
@@ -46,6 +47,8 @@ func documentPath(params json.RawMessage) string {
 		return pathOfURI(p.Item.URI)
 	case p.Data.File != "":
 		return p.Data.File
+	case p.Data.URI != "":
+		return pathOfURI(p.Data.URI)
 	}
 	for _, a := range p.Arguments {
 		if path := pathOfURI(a.URI); path != "" {

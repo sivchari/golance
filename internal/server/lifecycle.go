@@ -69,10 +69,12 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 	s.applyInitializationOptions(p.InitializationOptions)
 	s.config.pull.Store(clientSupportsConfiguration(&p))
 	s.watchConfigReg.Store(clientSupportsConfigurationRegistration(&p))
+	s.setCompletionClient(&p)
 	s.watchDynamicReg.Store(clientSupportsWatchedFilesRegistration(&p))
 	s.inlayHintRefreshSupport.Store(clientSupportsInlayHintRefresh(&p))
 	s.semanticTokensRefreshSupport.Store(clientSupportsSemanticTokensRefresh(&p))
 	s.codeLensRefreshSupport.Store(clientSupportsCodeLensRefresh(&p))
+	s.actionClient.Store(codeActionClientFrom(&p))
 	root, err := rootFromInitializeParams(&p, params)
 	if err != nil {
 		return nil, err
@@ -149,6 +151,7 @@ func (s *Server) loadWorkspaceAsync(ctx context.Context, root string) {
 	if !s.loadInitialWorkspace(root) {
 		return
 	}
+	s.warmStdIndex(ctx)
 	s.buildIndex(ctx, root)
 	s.revalidateIndex(ctx, root)
 

@@ -155,6 +155,8 @@ func (s *Server) shutdown() {
 	s.watch.Stop()
 	s.cancelIndexBuild()
 	s.bg.Wait()
+	// An analysis reads the workspace's engine, so it ends before it.
+	s.closeDocumentsAndAnalyzers()
 	if ws := s.workspace(); ws != nil {
 		ws.engine.Stop()
 		ws.engine.Wait()
@@ -312,8 +314,18 @@ func (set *sessionSet) sessionLocked(key sessionKey) *Server {
 		wsReady:   make(chan struct{}),
 
 		depExportCAS: p.depExportCAS,
+
+		calleeWait:       p.calleeWait,
+		planRefactorings: p.planRefactorings,
+		loadPackage:      p.loadPackage,
+
+		// Shared, so that the user is warned once.
+		newerGo: p.newerGo,
 	}
 	s.unsaved = newUnsavedAPI(s.overlay)
+	s.analyzers = newAnalyzerScheduler(s)
+	// The limit on concurrent analyses is the server's, not each module's.
+	s.analyzers.slots, s.analyzers.quiet = p.analyzers.slots, p.analyzers.quiet
 	s.ctx, s.cancel = context.WithCancel(p.rpc.Context())
 	s.watch = newWatchDebouncer(p.opts.WatchDebounce, s.revalidateWorkspace)
 	s.watchFP = newWatchFingerprints()
@@ -413,6 +425,8 @@ func (set *sessionSet) release(s *Server) {
 	defer set.releasing.Done()
 
 	set.primary.logger.Printf("golance: releasing module %s", s.key.root)
+	// Closed first: an analysis finishing later would publish again.
+	s.analyzers.close()
 	s.clearDiagnostics()
 	s.shutdown()
 }

@@ -344,9 +344,9 @@ func decodeCommandArg(args []protocol.LSPAny, v any) error {
 }
 
 // handleExecuteCommand answers workspace/executeCommand: dispatches
-// params.Command to the exec* method for one of this file's own three
-// commands, or fails the request for any other command ID (there being
-// nothing else golance's ExecuteCommandProvider advertises).
+// params.Command to the exec* method of one of the commands golance's
+// ExecuteCommandProvider advertises, or fails the request for any other
+// command ID.
 func (s *Server) handleExecuteCommand(ctx context.Context, params json.RawMessage) (any, error) {
 	var p protocol.ExecuteCommandParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
@@ -359,6 +359,10 @@ func (s *Server) handleExecuteCommand(ctx context.Context, params json.RawMessag
 		return nil, s.execRegenerateCgo(p.Arguments)
 	case commandRunTests:
 		return nil, s.execRunTests(ctx, p.Arguments)
+	case commandBrowseDoc:
+		return nil, s.execBrowseDoc(ctx, p.Arguments)
+	case commandBrowseAssembly:
+		return nil, s.execBrowseAssembly(ctx, p.Arguments)
 	default:
 		return nil, fmt.Errorf("server: unknown command %q", p.Command)
 	}
