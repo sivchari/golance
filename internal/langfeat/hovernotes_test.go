@@ -86,6 +86,26 @@ func TestHover_Notes(t *testing.T) {
 	}
 }
 
+func TestHover_SizesFollowTheArch(t *testing.T) {
+	reader := overlay.New()
+	cp, path := newCheckedPackageOverlay(t, reader, "hover", "notes.go", hoverNotesSource)
+	text := []byte(hoverNotesSource)
+	for _, tt := range []struct{ goarch, wantNote string }{
+		{"386", "size=4, class=8"}, // allocated as 8
+		{"amd64", "size=8"},
+	} {
+		t.Run(tt.goarch, func(t *testing.T) {
+			info, err := langfeat.Hover(cp, path, mustIndex(t, text, "type Looped")+len("type "), langfeat.WithArch(tt.goarch))
+			if err != nil || info == nil {
+				t.Fatalf("Hover = %v, %v", info, err)
+			}
+			if info.Note != tt.wantNote {
+				t.Errorf("Note = %q, want %q", info.Note, tt.wantNote)
+			}
+		})
+	}
+}
+
 func TestSignatureHelp_Where(t *testing.T) {
 	reader := overlay.New()
 	cp, path := newCheckedPackageOverlay(t, reader, "hover", "notes.go", hoverNotesSource)

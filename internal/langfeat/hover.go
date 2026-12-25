@@ -71,6 +71,17 @@ func WithDeclarations(find func(obj types.Object) (Declaration, bool)) HoverOpti
 	return func(h *hoverer) { h.find = find }
 }
 
+// WithArch sizes types as on goarch rather than on the architecture this
+// binary was built for. An architecture go/types does not know changes
+// nothing.
+func WithArch(goarch string) HoverOption {
+	return func(h *hoverer) {
+		if sizes := types.SizesFor("gc", goarch); sizes != nil {
+			h.sizes = sizes
+		}
+	}
+}
+
 // hoverer answers one query against a file of a checked package.
 type hoverer struct {
 	cp    *check.CheckedPackage
