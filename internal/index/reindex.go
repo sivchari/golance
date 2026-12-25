@@ -50,7 +50,8 @@ func ReindexPackages(ctx context.Context, snap *graph.Snapshot, db *store.DB, ca
 	// identical comment for why (gocritic hugeParam: &o is threaded through
 	// the call chain in place of a second Options parameter copy per hop).
 	o := opts.withDefaults()
-	o.BuildFlagsFingerprint = resolveBuildFlagsFingerprint(snap, o.BuildFlagsFingerprint)
+	o.BuildFlagsFingerprint = snap.WithToolchain(resolveBuildFlagsFingerprint(snap, o.BuildFlagsFingerprint))
+	o.ToolchainFingerprint = withToolchain(o.ToolchainFingerprint, snap)
 	start := time.Now()
 
 	// gen orders this call's writes against every other concurrent Reindex
@@ -73,7 +74,7 @@ func ReindexPackages(ctx context.Context, snap *graph.Snapshot, db *store.DB, ca
 	// otherwise leave open across this one call's own separate top-level
 	// resolutions (see depexport.Cache's own doc).
 	depMeta := depcheck.NewGraphMetadataSource(snap)
-	depProvider := depcheck.NewProvider(depMeta, depcheck.Options{Cap: depcheck.RecommendedCap(nonRootCount(snap), o.Parallelism)})
+	depProvider := depcheck.NewProvider(depMeta, depcheck.Options{Cap: depcheck.RecommendedCap(nonRootCount(snap), o.Parallelism), Arch: snap.BuildContext().GOARCH})
 	depExp := depexport.NewCache(o.DepCAS, depMeta, depProvider, depexport.Options{BuildFlagsFingerprint: o.BuildFlagsFingerprint, MemoizeForRun: true})
 	// gens rotates the shared (fset, typecheck.Cache) pair by decoded bytes
 	// exactly like Build's own does (see cacheGenerations' doc); acquired

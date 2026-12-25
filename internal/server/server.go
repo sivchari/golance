@@ -238,6 +238,10 @@ type Server struct {
 	// indexBuild holds the answers that cannot be given without the index,
 	// from the load of the workspace until there is one or none is coming.
 	indexBuild warmOpenGate
+	// indexLag holds the cross-reference queries while the index is behind
+	// the workspace, repairWait at most unless they fail for it.
+	indexLag   indexLag
+	repairWait time.Duration
 	// depExportCAS is the machine-global, content-addressed store
 	// internal/depexport persists checked non-root dependency export data
 	// into (see its own package doc): unlike depProviderVal, this is opened
@@ -434,6 +438,7 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 		config:    configState{ready: make(chan struct{})},
 
 		calleeWait: defaultCalleeWait,
+		repairWait: repairWaitLimit,
 
 		planRefactorings: langfeat.Refactorings,
 		loadPackage:      enginePackage,

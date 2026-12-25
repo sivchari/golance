@@ -380,7 +380,7 @@ func depsKey(snap *graph.Snapshot) string {
 
 	h := sha256.New()
 	// The same files type-check differently under another configuration.
-	_, _ = h.Write([]byte(snap.BuildFlagsFingerprint()))
+	_, _ = h.Write([]byte(snap.BuildFingerprint()))
 	_, _ = h.Write([]byte{'\n'})
 	for _, path := range paths {
 		pkg := snap.Packages[path]
@@ -457,11 +457,11 @@ func depsKey(snap *graph.Snapshot) string {
 // nothing in correctness. Rebuilding it — correctly, from scratch —
 // whenever depsKey differs is what keeps that safe.
 func (s *Server) ensureDepProvider(snap *graph.Snapshot) (navProvider, exportProvider *depcheck.Provider, exports *depexport.Cache) {
-	// The build flags fingerprint is part of every export data key, and must
+	// The build fingerprint is part of every export data key, and must
 	// be the one the indexer used (index.Build derives it from its own
 	// snapshot the same way) for its blobs to be found here. depsKey already
 	// covers it, so a configuration change also rebuilds the providers.
-	buildFP := snap.BuildFlagsFingerprint()
+	buildFP := snap.BuildFingerprint()
 	key := depsKey(snap)
 
 	s.depProviderMu.Lock()
@@ -487,8 +487,8 @@ func (s *Server) ensureDepProvider(snap *graph.Snapshot) (navProvider, exportPro
 		// than depProviderVal's own non-root-only worst case would just cost
 		// memory without fixing a real thrashing case in practice.
 		providerCap := depcheck.RecommendedCap(nonRootPackageCount(snap), s.resolvedIndexJobs())
-		s.depProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap})
-		s.depExportProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap})
+		s.depProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap, Arch: snap.BuildContext().GOARCH})
+		s.depExportProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap, Arch: snap.BuildContext().GOARCH})
 		env := snap.LoadOptions().Env
 		s.depExportsVal = depexport.NewCache(s.depExportCAS, s.depProviderSrc, s.depExportProviderVal, depexport.Options{
 			BuildFlagsFingerprint: buildFP,
@@ -778,6 +778,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 			OnResult:       s.publishDiagnostics,
 			PartialExpired: s.gateLifted,
 			GoVersion:      s.moduleVersions.GoVersion,
+			Arch:           snap.BuildContext().GOARCH,
 			Logf:           s.logger.Printf,
 			CheckImports:   s.imports.check,
 			ImportRules:    s.importRules,
@@ -818,6 +819,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		rootFallback = check.New(graphSrc, s.overlay, ei.importer, check.Options{
 			PartialExpired: s.gateLifted,
 			GoVersion:      s.moduleVersions.GoVersion,
+			Arch:           snap.BuildContext().GOARCH,
 			Logf:           s.logger.Printf,
 			CheckImports:   s.imports.check,
 			ImportRules:    s.importRules,
@@ -1096,6 +1098,9 @@ func (s *Server) reloadGraph(opts graph.Options, patterns []string) (switched, o
 		if ws := s.workspace(); ws != nil {
 			snap = snap.Keep(ws.snap)
 		}
+		// Before the install, which lists what the index may not have yet;
+		// revalidateIndex, run next by the caller, ends the lag.
+		s.indexLag.fallBehind()
 		switched = s.installSnapshot(opts.Dir, snap)
 		s.imports.stale()
 		s.imports.prime(s.workspace())

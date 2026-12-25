@@ -750,7 +750,7 @@ func (a *analyzerScheduler) driverFor(ws *workspace) (*analysis.Driver, error) {
 		analysis.WithDependencySource(a.s.overlay.ReadFile),
 		analysis.WithLogger(slog.New(slog.NewTextHandler(a.s.logger.Writer(), nil))),
 		analysis.WithImmutableDirs(immutableDirs()...),
-		analysis.WithBuildContext(ws.snap.BuildFlagsFingerprint()),
+		analysis.WithBuildContext(ws.snap.BuildFingerprint()),
 		analysis.WithArch(ws.snap.BuildContext().GOARCH),
 	}
 	// Facts share the machine-wide export data store, which is aged out as a
