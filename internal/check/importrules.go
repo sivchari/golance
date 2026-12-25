@@ -109,5 +109,5 @@ func Guard(imp types.ImporterFrom, problems map[string]ImportProblem) types.Impo
 // rule refuses: unlike any other unresolved one it leaves no doubt about the
 // other errors of the check, which knows what it left out.
 func refusedByRule(msg string) bool {
-	return strings.HasPrefix(msg, "could not import ") && strings.Contains(msg, "("+invalidInternal+" ")
+	return strings.HasPrefix(msg, couldNotImport) && strings.Contains(msg, "("+invalidInternal+" ")
 }

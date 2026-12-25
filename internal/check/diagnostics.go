@@ -45,11 +45,12 @@ type Diag struct {
 	Code string
 	// Unnecessary marks code that can be deleted, which editors fade out.
 	Unnecessary bool
+	// Rule marks a finding about an import that follows from the import graph,
+	// not from what an import resolved to. It is beside Unnecessary so that a
+	// Diag stays small enough to range over by value.
+	Rule bool `json:",omitempty"`
 	// Related lists the other locations a type error is about.
 	Related []Related
-	// Rule marks a finding about an import that follows from the import graph,
-	// not from what an import resolved to.
-	Rule bool `json:",omitempty"`
 }
 
 // Related is another location a diagnostic is about.

@@ -30,7 +30,7 @@ type Source struct {
 // refuses is not such.
 func UnresolvedImport(errs []types.Error) bool {
 	return slices.ContainsFunc(errs, func(e types.Error) bool {
-		return strings.HasPrefix(e.Msg, "could not import ") && !refusedByRule(e.Msg)
+		return strings.HasPrefix(e.Msg, couldNotImport) && !refusedByRule(e.Msg)
 	})
 }
 

@@ -8,9 +8,9 @@ import (
 )
 
 const (
-	ruleSecret  = "example.com/ws/lib/internal/secret"
-	ruleRefused = "use of internal package " + ruleSecret + " not allowed"
-	ruleInvalid = "could not import " + ruleSecret
+	ruleInner   = "example.com/ws/lib/internal/inner"
+	ruleRefused = "use of internal package " + ruleInner + " not allowed"
+	ruleInvalid = "could not import " + ruleInner
 	ruleProgram = "is a program, not an importable package"
 	ruleMixed   = "found packages alpha (a.go) and beta (b.go)"
 	ruleClause  = "package beta; expected package alpha"
@@ -20,13 +20,13 @@ const (
 // unrelated type error beside one of them.
 func ruleWorkspaceFiles() map[string]string {
 	return map[string]string{
-		"lib/internal/secret/s.go": "package secret\n\nconst Name = \"s\"\n",
-		"own/a.go":                 "package own\n\nimport \"" + ruleSecret + "\"\n\nvar _ int = secret.Name\n",
-		"own/b.go":                 "package own\n\nvar B int = \"b\"\n",
-		"prog/main.go":             "package main\n\nfunc main() {}\n",
-		"useprog/a.go":             "package useprog\n\nimport _ \"example.com/ws/prog\"\n",
-		"mixed/a.go":               "package alpha\n\nconst A = 1\n",
-		"mixed/b.go":               "package beta\n\nconst B = 1\n",
+		"lib/internal/inner/s.go": "package inner\n\nconst Name = \"s\"\n",
+		"own/a.go":                "package own\n\nimport \"" + ruleInner + "\"\n\nvar _ int = inner.Name\n",
+		"own/b.go":                "package own\n\nvar B int = \"b\"\n",
+		"prog/main.go":            "package main\n\nfunc main() {}\n",
+		"useprog/a.go":            "package useprog\n\nimport _ \"example.com/ws/prog\"\n",
+		"mixed/a.go":              "package alpha\n\nconst A = 1\n",
+		"mixed/b.go":              "package beta\n\nconst B = 1\n",
 	}
 }
 
@@ -104,8 +104,8 @@ func TestClosedImportRules_UnsavedDependency(t *testing.T) {
 	w.s.revalidateIndex(context.Background(), w.root)
 	w.waitExactly(t, "own/a.go", ruleRefused, ruleInvalid)
 
-	openFromDisk(t, w.s, w.paths["lib/internal/secret/s.go"])
-	w.edit(t, "lib/internal/secret/s.go", 2, "package secret\n\nconst Name = \"t\"\n\nconst Other = 2\n")
+	openFromDisk(t, w.s, w.paths["lib/internal/inner/s.go"])
+	w.edit(t, "lib/internal/inner/s.go", 2, "package inner\n\nconst Name = \"t\"\n\nconst Other = 2\n")
 	waitFor(t, "the closed importers to be checked", w.s.closedRecheck.idle)
 	w.s.bg.Wait()
 
