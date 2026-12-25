@@ -91,6 +91,21 @@ func RevalidateStale(ctx context.Context, snap *graph.Snapshot, db *store.DB, to
 // newly-added package) does report true, via the same path packageChanged
 // already takes for that case.
 func PackageChanged(ctx context.Context, snap *graph.Snapshot, db *store.DB, path, toolchainFP, buildFlagsFP string, relative bool) (bool, error) {
+	return singlePackageChanged(ctx, snap, db, path, toolchainFP, buildFlagsFP, relative, false)
+}
+
+// PackageExportChanged is PackageChanged for a caller about to reuse path's
+// recorded export data: a change in a dependency's mutable directory does not
+// count. Export data only refers to such a dependency's declarations, and
+// whoever decodes it supplies their current form by loading that dependency
+// first.
+func PackageExportChanged(ctx context.Context, snap *graph.Snapshot, db *store.DB, path, toolchainFP, buildFlagsFP string, relative bool) (bool, error) {
+	return singlePackageChanged(ctx, snap, db, path, toolchainFP, buildFlagsFP, relative, true)
+}
+
+// singlePackageChanged is PackageChanged and PackageExportChanged (exportOnly).
+func singlePackageChanged(ctx context.Context, snap *graph.Snapshot, db *store.DB, path, toolchainFP, buildFlagsFP string, relative, exportOnly bool) (bool, error) {
+	toolchainFP = withToolchain(toolchainFP, snap)
 	fp, err := db.BuildFingerprint()
 	notFound := errors.Is(err, store.ErrNotFound)
 	if err != nil && !notFound {
@@ -111,7 +126,8 @@ func PackageChanged(ctx context.Context, snap *graph.Snapshot, db *store.DB, pat
 	}
 
 	keys := newKeyTable(ctx, db)
-	return packageChanged(ctx, db, cas, keys, snap, pkg, path, toolchainFP, resolveBuildFlagsFingerprint(snap, buildFlagsFP), snap.Dir(), relative)
+	buildFlagsFP = snap.WithToolchain(resolveBuildFlagsFingerprint(snap, buildFlagsFP))
+	return packageChanged(ctx, db, cas, keys, snap, pkg, path, toolchainFP, buildFlagsFP, snap.Dir(), relative, exportOnly)
 }
 
 // blobCAS opens the *store.CAS db's own [store.UnitPointer.BlobKey] values
@@ -147,6 +163,7 @@ func blobCAS(db *store.DB) (*store.CAS, error) {
 // (see packageChanged), short-circuiting only on the cheap whole-database
 // build-fingerprint check both public entry points document.
 func revalidateImpl(ctx context.Context, snap *graph.Snapshot, db *store.DB, toolchainFP, buildFlagsFP string, relative bool) (stale []string, wholeDBStale bool, err error) {
+	toolchainFP, buildFlagsFP = withToolchain(toolchainFP, snap), snap.WithToolchain(buildFlagsFP)
 	// Cheap whole-database short-circuit: if db was never fully built under
 	// the running toolchain at all (see index.Build's PutBuildFingerprint),
 	// every package needs rechecking, so there is no point fanning out a
@@ -182,7 +199,7 @@ func revalidateImpl(ctx context.Context, snap *graph.Snapshot, db *store.DB, too
 	var firstErr firstErrRecorder
 	var wg sync.WaitGroup
 	for path, pkg := range snap.Packages {
-		if !schedulableRoot(snap, pkg) || len(pkg.GoFiles) == 0 {
+		if !schedulableRoot(snap, pkg) || (len(pkg.GoFiles) == 0 && len(testFilesInPackage(pkg, readFileDisk)) == 0) {
 			continue
 		}
 		wg.Add(1)
@@ -194,7 +211,7 @@ func revalidateImpl(ctx context.Context, snap *graph.Snapshot, db *store.DB, too
 			}
 			defer sem.Release(1)
 
-			pkgChanged, err := packageChanged(ctx, db, cas, keys, snap, pkg, path, toolchainFP, buildFlagsFP, root, relative)
+			pkgChanged, err := packageChanged(ctx, db, cas, keys, snap, pkg, path, toolchainFP, buildFlagsFP, root, relative, false)
 			if err != nil {
 				firstErr.record(err)
 				return
@@ -224,7 +241,7 @@ func revalidateImpl(ctx context.Context, snap *graph.Snapshot, db *store.DB, too
 // swept by a [store.CAS.GC] pass whose mark set could not read this
 // database in time). cas may be nil (see [blobCAS]'s doc for when and why),
 // in which case that last check is skipped rather than erroring.
-func packageChanged(ctx context.Context, db *store.DB, cas *store.CAS, keys *keyTable, snap *graph.Snapshot, pkg *graph.Package, path, toolchainFP, buildFlagsFP, root string, relative bool) (bool, error) {
+func packageChanged(ctx context.Context, db *store.DB, cas *store.CAS, keys *keyTable, snap *graph.Snapshot, pkg *graph.Package, path, toolchainFP, buildFlagsFP, root string, relative, exportOnly bool) (bool, error) {
 	old, err := db.GetUnit(ctx, store.Hash(path))
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -245,7 +262,7 @@ func packageChanged(ctx context.Context, db *store.DB, cas *store.CAS, keys *key
 	// actually did. Always disk-based (readFileDisk): unlike Reindex,
 	// Revalidate never runs against an editor overlay.
 	testFiles := testFilesInPackage(pkg, readFileDisk)
-	effectiveFiles := effectiveGoFiles(pkg.GoFiles, testFiles)
+	effectiveFiles := keyFiles(snap, pkg, testFiles, readFileDisk)
 
 	var ownHash uint64
 	if len(old.Files) > 0 && filesStatMatch(effectiveFiles, old.Files, root, relative) {
@@ -266,8 +283,18 @@ func packageChanged(ctx context.Context, db *store.DB, cas *store.CAS, keys *key
 		}
 		deps = append(deps, depExportEntry{path: imp, exportHash: rec.exportHash})
 	}
+	deps = append(deps, keys.versionEntry(pkg))
 
-	if computeUnitKey(ownHash, deps) != old.BlobKey {
+	recorded := old.BlobKey
+	if exportOnly {
+		if old.SourceKey != 0 {
+			recorded = old.SourceKey
+		}
+	} else {
+		deps = append(deps, keys.local.entries(snap, pkg, buildFlagsFP, root, relative)...)
+	}
+
+	if computeUnitKey(ownHash, deps) != recorded {
 		return true, nil
 	}
 	return cas != nil && !cas.Has(old.BlobKey), nil

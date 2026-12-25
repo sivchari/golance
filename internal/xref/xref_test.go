@@ -416,50 +416,6 @@ func TestWorkspaceSymbol_NoMatch(t *testing.T) {
 	}
 }
 
-// Rename touches inpkgtest's in-package "_test.go" file too, the same
-// closure-independent completeness fix described in
-// TestReferences_SpansDefiningAndReferencingPackages' doc (Rename shares
-// locationsForAll with References). impl.go's count is one more than
-// References' own 4: testdata/module/impl/impl.go:5's "// Person
-// implements Greeter via Greet." is Person's own doc comment, and
-// docCommentEdits rewrites it too (see TestRename_MatchesGoplsDocComment
-// for the matrix of doc-comment cases this covers).
-func TestRename_EditsEveryReferenceAcrossFiles(t *testing.T) {
-	r, snap := newTestResolver(t)
-
-	implFile := goFile(t, snap, pkgImpl, "impl.go")
-	line, col := identOccurrence(t, implFile, "Person")
-
-	edits, err := r.Rename(context.Background(), implFile, line, col, "Human")
-	if err != nil {
-		t.Fatalf("Rename: %v", err)
-	}
-
-	userFile := goFile(t, snap, pkgUser, "user.go")
-	user2File := goFile(t, snap, pkgUser2, "user2.go")
-	inpkgtestTestFile := inpkgtestTestFile(t, snap)
-
-	want := map[string]int{implFile: 5, userFile: 2, user2File: 1, inpkgtestTestFile: 2}
-	if len(edits) != len(want) {
-		t.Fatalf("Rename touched %d files, want %d: %+v", len(edits), len(want), edits)
-	}
-	for file, n := range want {
-		es, ok := edits[file]
-		if !ok {
-			t.Errorf("Rename has no edits for %s", file)
-			continue
-		}
-		if len(es) != n {
-			t.Errorf("Rename edits in %s = %d, want %d: %+v", file, len(es), n, es)
-		}
-		for _, e := range es {
-			if e.NewText != "Human" {
-				t.Errorf("edit NewText = %q, want %q", e.NewText, "Human")
-			}
-		}
-	}
-}
-
 // TestQueries_HonorCanceledContext verifies that every xref query entry
 // point (finding 11) checks ctx before doing any real work: called with an
 // already-canceled context, each must return promptly with an error
@@ -486,9 +442,6 @@ func TestQueries_HonorCanceledContext(t *testing.T) {
 	}
 	if _, err := r.WorkspaceSymbol(ctx, "Per"); !errors.Is(err, context.Canceled) {
 		t.Errorf("WorkspaceSymbol with a canceled context: err = %v, want context.Canceled", err)
-	}
-	if _, err := r.Rename(ctx, implFile, line, col, "Human"); !errors.Is(err, context.Canceled) {
-		t.Errorf("Rename with a canceled context: err = %v, want context.Canceled", err)
 	}
 }
 

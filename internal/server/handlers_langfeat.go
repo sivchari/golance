@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"go/types"
 	"math"
+	"strings"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -142,29 +144,83 @@ func (s *Server) handleHover(ctx context.Context, params json.RawMessage) (any, 
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
-	if !cf.ok {
-		return nil, nil
+	var hover *protocol.Hover
+	err := s.untilKnown(ctx, func() (unknown bool) {
+		hover, unknown = s.hover(ctx, &p)
+		return unknown
+	})
+	if err != nil || hover == nil {
+		return nil, err
 	}
-	info, err := langfeat.Hover(cf.cp, cf.path, cf.offset)
+	return hover, nil
+}
+
+// hover answers p from what is known now, nil for nothing to show; unknown
+// reports that the answer lacks what only the index can tell.
+func (s *Server) hover(ctx context.Context, p *protocol.HoverParams) (hover *protocol.Hover, unknown bool) {
+	cf := s.identifierAt(ctx, p.TextDocument.URI, p.Position)
+	if !cf.ok {
+		return nil, false
+	}
+	find := s.declarationFinder(ctx)
+	opts := []langfeat.HoverOption{langfeat.WithDeclarations(find)}
+	if ws := s.workspace(); ws != nil {
+		opts = append(opts, langfeat.WithArch(ws.snap.BuildContext().GOARCH))
+	}
+	info, err := langfeat.Hover(cf.cp, cf.path, cf.offset, opts...)
 	if err != nil {
 		s.logger.Printf("server: hover %s: %v", cf.path, err)
-		return nil, nil
+		return nil, false
 	}
 	if info == nil {
-		return nil, nil
+		return nil, cf.cp.Partial() && langfeat.OnIdentifier(cf.cp, cf.path, cf.offset)
+	}
+	if cf.cp.Partial() && info.Unknown() {
+		return nil, true
 	}
 	rng, ok := offsetRangeToLSP(cf.text, info.Range.StartOffset, info.Range.EndOffset)
 	if !ok {
-		return nil, nil
+		return nil, false
 	}
-	if info.Doc == "" && info.PkgPath != "" {
-		info.Doc = s.crossPackageDoc(ctx, info.PkgPath, info.ObjPath)
+	style := s.hoverStyle()
+	value := s.hoverContent(ctx, cf.cp, info, find, style)
+	if value == "" {
+		return nil, false
+	}
+	kind := protocol.MarkupKindMarkdown
+	if style.plaintext {
+		kind = protocol.MarkupKindPlainText
 	}
 	return &protocol.Hover{
-		Contents: &protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: hoverMarkdown(info)},
+		Contents: &protocol.MarkupContent{Kind: kind, Value: value},
 		Range:    &rng,
-	}, nil
+	}, false
+}
+
+// hoverContent gathers what info does not carry and writes the hover.
+func (s *Server) hoverContent(ctx context.Context, cp *check.CheckedPackage, info *langfeat.HoverInfo, find func(types.Object) (langfeat.Declaration, bool), style hoverStyle) string {
+	text := hoverText{info: info, since: sinceLine(info.Link), link: s.linkURL(info.Link, style)}
+	switch obj := info.Object.(type) {
+	case *types.PkgName:
+		// gopls documents nothing about unsafe under its name.
+		if obj.Imported() != types.Unsafe {
+			info.Doc, _, _ = s.packageDoc(obj.Imported().Path())
+		}
+	case nil:
+		if info.PackageClause {
+			text.module = s.moduleLines(cp)
+		}
+	default:
+		// An object whose source cannot be read may still have its doc
+		// comment on record.
+		if info.PkgPath != "" && !info.Declared {
+			info.Doc = s.crossPackageDoc(ctx, info.PkgPath, info.ObjPath)
+		}
+	}
+	if info.Doc != "" {
+		text.scope = s.docScopeOf(ctx, cp, info, find, style)
+	}
+	return text.write(style)
 }
 
 // crossPackageDoc resolves the doc comment for the object identified by
@@ -183,7 +239,7 @@ func (s *Server) crossPackageDoc(ctx context.Context, pkgPath, objPath string) s
 		return ""
 	}
 	if pkg, ok := ws.snap.Packages[pkgPath]; ok && pkg.Root {
-		if resolver, ok := s.resolverOrWarn(); ok {
+		if resolver, ok := s.resolverOrWarn(ctx); ok {
 			if doc, ok := resolver.SymbolDoc(ctx, pkgPath, objPath); ok {
 				return doc
 			}
@@ -196,42 +252,6 @@ func (s *Server) crossPackageDoc(ctx context.Context, pkgPath, objPath string) s
 		return ""
 	}
 	return doc
-}
-
-func hoverMarkdown(info *langfeat.HoverInfo) string {
-	md := "```go\n" + info.Signature + "\n```"
-	if info.Doc != "" {
-		md += "\n\n" + info.Doc
-	}
-	return md
-}
-
-func (s *Server) handleCompletion(ctx context.Context, params json.RawMessage) (any, error) {
-	var p protocol.CompletionParams
-	if err := protocol.Unmarshal(params, &p); err != nil {
-		return nil, err
-	}
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
-	if !cf.ok {
-		return protocol.CompletionItemSlice(nil), nil
-	}
-	items, err := langfeat.Completion(cf.cp, cf.text, cf.path, cf.offset)
-	if err != nil {
-		s.logger.Printf("server: completion %s: %v", cf.path, err)
-		return protocol.CompletionItemSlice(nil), nil
-	}
-	items = s.appendUnimportedCompletions(cf, items)
-	out := make(protocol.CompletionItemSlice, len(items))
-	for i, it := range items {
-		out[i] = protocol.CompletionItem{
-			Label:               it.Label,
-			Kind:                completionItemKind(it.Kind),
-			Detail:              protocol.NewOptional(it.Detail),
-			SortText:            protocol.NewOptional(it.SortText),
-			AdditionalTextEdits: additionalTextEdits(cf.text, it.AdditionalTextEdits),
-		}
-	}
-	return out, nil
 }
 
 // additionalTextEdits converts edits (in langfeat's byte-offset coordinate
@@ -260,17 +280,13 @@ func (s *Server) handleSignatureHelp(ctx context.Context, params json.RawMessage
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
-	if !cf.ok {
-		return nil, nil
-	}
-	info, err := langfeat.SignatureHelp(cf.cp, cf.path, cf.offset)
-	if err != nil {
-		s.logger.Printf("server: signature help %s: %v", cf.path, err)
-		return nil, nil
-	}
-	if info == nil {
-		return nil, nil
+	var info *langfeat.SigInfo
+	err := s.untilKnown(ctx, func() (unknown bool) {
+		info, unknown = s.signature(ctx, &p)
+		return unknown
+	})
+	if err != nil || info == nil {
+		return nil, err
 	}
 	sigParams := make([]protocol.ParameterInformation, len(info.Params))
 	for i, ps := range info.Params {
@@ -292,11 +308,53 @@ func (s *Server) handleSignatureHelp(ctx context.Context, params json.RawMessage
 	return &protocol.SignatureHelp{
 		Signatures: []protocol.SignatureInformation{{
 			Label:           info.Label,
+			Documentation:   s.signatureDocumentation(info.Doc),
 			Parameters:      sigParams,
 			ActiveParameter: protocol.NewNullable(uint32(activeParam)),
 		}},
 		ActiveParameter: protocol.NewNullable(uint32(activeParam)),
 	}, nil
+}
+
+// signature answers p from what is known now, nil for no call to help with;
+// unknown reports that the answer lacks what only the index can tell.
+func (s *Server) signature(ctx context.Context, p *protocol.SignatureHelpParams) (info *langfeat.SigInfo, unknown bool) {
+	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
+	if !cf.ok {
+		return nil, false
+	}
+	info, err := langfeat.SignatureHelp(cf.cp, cf.path, cf.offset, langfeat.WithDeclarations(s.declarationFinder(ctx)))
+	if err != nil {
+		s.logger.Printf("server: signature help %s: %v", cf.path, err)
+		return nil, false
+	}
+	if info == nil {
+		return nil, cf.cp.Partial() && langfeat.CalleeUnknown(cf.cp, cf.path, cf.offset)
+	}
+	if cf.cp.Partial() && (langfeat.MentionsUnknownType(info.Label) || langfeat.MentionsUnknownType(info.Params...)) {
+		return nil, true
+	}
+	return info, false
+}
+
+// signatureDocumentation writes doc, the callee's doc comment, the way the
+// client asked for hovers.
+func (s *Server) signatureDocumentation(doc string) *protocol.MarkupContent {
+	style := s.hoverStyle()
+	if style.plaintext {
+		return &protocol.MarkupContent{Kind: protocol.MarkupKindPlainText, Value: doc}
+	}
+	return &protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: strings.TrimSuffix(commentMarkdown(doc, style), "\n")}
+}
+
+// completionDocumentation writes doc, a candidate's doc comment, the way the
+// client asked for hovers: as a plain string unless it asked for markdown.
+func (s *Server) completionDocumentation(doc string) protocol.InlayHintTooltip {
+	style := s.hoverStyle()
+	if !style.markdown {
+		return protocol.String(doc)
+	}
+	return &protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: commentMarkdown(doc, style)}
 }
 
 // handleDocumentSymbol resolves ws through waitWorkspace, not workspace()
@@ -369,60 +427,10 @@ func (s *Server) setHintsEnabled(enabled map[langfeat.HintKind]bool) {
 // and in tests that never call it), matching golance's default of every
 // hint kind on unless a client's "hints" settings say otherwise.
 func (s *Server) hintsEnabled() map[langfeat.HintKind]bool {
-	if enabled := s.hints.Load(); enabled != nil {
+	if enabled := s.primary().hints.Load(); enabled != nil {
 		return *enabled
 	}
 	return langfeat.ResolveHints(nil)
-}
-
-// hintsSettings is the "hints" shape golance reads from
-// initializationOptions: the same key and kind names as gopls's own
-// "hints" setting (see langfeat.AllHintKinds), so an editor config already
-// written for gopls enables the same inlay hint kinds here unmodified.
-type hintsSettings struct {
-	Hints map[string]bool `json:"hints"`
-}
-
-// parseHintsSettings resolves raw — an initializationOptions payload, or a
-// workspace/didChangeConfiguration notification's Settings, both the same
-// hintsSettings shape — into a complete enabled-kind set via
-// langfeat.ResolveHints. Missing or malformed settings resolve to every kind
-// enabled, golance's default; this is client-controlled input, so a
-// malformed payload is treated as absent rather than as a request failure.
-func parseHintsSettings(raw protocol.LSPAny) map[langfeat.HintKind]bool {
-	if len(raw) == 0 {
-		return langfeat.ResolveHints(nil)
-	}
-	var settings hintsSettings
-	if err := protocol.Unmarshal(raw, &settings); err != nil {
-		return langfeat.ResolveHints(nil)
-	}
-	return langfeat.ResolveHints(settings.Hints)
-}
-
-// handleDidChangeConfiguration answers workspace/didChangeConfiguration:
-// re-resolves the enabled inlay hint kinds and code lens sources from
-// params.Settings, which carries the same "hints"/codeLens shape as
-// initializationOptions (hintsSettings, codeLensSettings), then pushes
-// workspace/inlayHint/refresh and workspace/codeLens/refresh (for whichever
-// the client declared support for; see refreshInlayHints/refreshCodeLens) so
-// open files' inlay hints and code lenses re-request themselves immediately
-// instead of only picking up the change on their next unrelated request
-// (e.g. on scroll or edit).
-func (s *Server) handleDidChangeConfiguration(_ context.Context, params json.RawMessage) error {
-	var p protocol.DidChangeConfigurationParams
-	if err := protocol.Unmarshal(params, &p); err != nil {
-		return err
-	}
-	s.setHintsEnabled(parseHintsSettings(p.Settings))
-	s.setCodeLensesEnabled(parseCodeLensSettings(p.Settings))
-	if s.inlayHintRefreshSupport.Load() {
-		s.rpc.Go(s.refreshInlayHints)
-	}
-	if s.codeLensRefreshSupport.Load() {
-		s.rpc.Go(s.refreshCodeLens)
-	}
-	return nil
 }
 
 // handleInlayHint resolves ws through waitWorkspace, not workspace()

@@ -3,7 +3,9 @@ package check
 import (
 	"context"
 	"fmt"
+	"go/types"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,14 +16,13 @@ import (
 )
 
 // TestEngine_Invalidate_Debounces covers (d): a burst of Invalidate calls
-// for the same directory collapses into a single recheck.
+// for the same directory collapses into a single published recheck.
 func TestEngine_Invalidate_Debounces(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var mu sync.Mutex
 		var count int
 
 		e, root := newTestEngine(t, overlay.New(), Options{
-			DebounceDelay: 20 * time.Millisecond,
 			OnResult: func(*Result) {
 				mu.Lock()
 				count++
@@ -70,8 +71,8 @@ func (g *gatingReader) ReadFile(path string) ([]byte, error) {
 }
 
 // TestEngine_Invalidate_CancelsInFlightRecheck covers (e): a recheck still
-// running when a later debounce fires is canceled before the next one
-// starts, so only the superseding recheck's result is published.
+// running when a later Invalidate arrives is canceled, and only the
+// superseding recheck's result is published.
 func TestEngine_Invalidate_CancelsInFlightRecheck(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		gr := &gatingReader{
@@ -84,7 +85,6 @@ func TestEngine_Invalidate_CancelsInFlightRecheck(t *testing.T) {
 		var last *Result
 
 		e, root := newTestEngine(t, gr, Options{
-			DebounceDelay: 20 * time.Millisecond,
 			OnResult: func(r *Result) {
 				mu.Lock()
 				count++
@@ -101,10 +101,10 @@ func TestEngine_Invalidate_CancelsInFlightRecheck(t *testing.T) {
 			t.Fatal("first recheck never started")
 		}
 
-		// The first job is now blocked mid-flight. A second Invalidate should
-		// cancel it once its own debounce elapses.
+		// The first recheck is now blocked mid-read. A second Invalidate
+		// supersedes it; the trailing recheck starts once it returns.
 		e.Invalidate(dir)
-		time.Sleep(150 * time.Millisecond) // let the second debounce fire and job2 finish
+		time.Sleep(150 * time.Millisecond)
 
 		close(gr.release) // unblock job1; it should notice cancellation and bail
 		time.Sleep(150 * time.Millisecond)
@@ -155,7 +155,6 @@ func TestEngine_FireRecheck_RetriesTransientReadFailure(t *testing.T) {
 		var count int
 
 		e, root := newTestEngine(t, reader, Options{
-			DebounceDelay: 20 * time.Millisecond,
 			OnResult: func(*Result) {
 				mu.Lock()
 				count++
@@ -192,7 +191,6 @@ func TestEngine_Stop_CancelsInFlightBackgroundRecheck(t *testing.T) {
 		var count int
 
 		e, root := newTestEngine(t, gr, Options{
-			DebounceDelay: 20 * time.Millisecond,
 			OnResult: func(*Result) {
 				mu.Lock()
 				count++
@@ -230,7 +228,7 @@ func TestEngine_Stop_CancelsInFlightBackgroundRecheck(t *testing.T) {
 // debounce delay never actually elapses before cleanup runs Stop).
 func TestEngine_Wait_ReturnsPromptlyAfterStopCancelsPendingTimer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		e, root := newTestEngine(t, overlay.New(), Options{DebounceDelay: 200 * time.Millisecond})
+		e, root := newTestEngine(t, overlay.New(), Options{})
 		dir := filepath.Join(root, "debounce")
 
 		e.Invalidate(dir)
@@ -263,7 +261,7 @@ func TestEngine_Wait_BlocksUntilInFlightRecheckActuallyFinishes(t *testing.T) {
 			started:    make(chan struct{}),
 			release:    make(chan struct{}),
 		}
-		e, root := newTestEngine(t, gr, Options{DebounceDelay: 20 * time.Millisecond})
+		e, root := newTestEngine(t, gr, Options{})
 		dir := filepath.Join(root, "debounce")
 
 		e.Invalidate(dir)
@@ -296,35 +294,46 @@ func TestEngine_Wait_BlocksUntilInFlightRecheckActuallyFinishes(t *testing.T) {
 	})
 }
 
-// TestEngine_Stop_CancelsPendingDebounceTimer covers the other half of
-// Finding 5's fix: a debounce timer that has not fired yet must never fire
+// TestEngine_Stop_CancelsQueuedRecheck covers the other half of Finding 5's
+// fix: a recheck that is scheduled but has not started checking — here a
+// dependency recheck waiting for an edited unit's to finish — must never run
 // after Stop.
-func TestEngine_Stop_CancelsPendingDebounceTimer(t *testing.T) {
+func TestEngine_Stop_CancelsQueuedRecheck(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var mu sync.Mutex
-		var count int
-
-		e, root := newTestEngine(t, overlay.New(), Options{
-			DebounceDelay: 20 * time.Millisecond,
-			OnResult: func(*Result) {
-				mu.Lock()
-				count++
-				mu.Unlock()
-			},
-		})
-		dir := filepath.Join(root, "debounce")
-
-		e.Invalidate(dir)
-		e.Stop()
-		time.Sleep(150 * time.Millisecond) // long enough for the debounce delay to have elapsed, if it were still armed
-
-		mu.Lock()
-		got := count
-		mu.Unlock()
-		if got != 0 {
-			t.Fatalf("OnResult called %d times after Stop, want 0 (the pending debounce timer must never fire)", got)
-		}
+		checkQueuedRecheckNeverRuns(t, (*Engine).Stop)
 	})
+}
+
+// checkQueuedRecheckNeverRuns queues a dependency recheck behind a held
+// recheck of an edited unit, calls shutdown, and asserts that neither
+// publishes and the queued one never starts.
+func checkQueuedRecheckNeverRuns(t *testing.T, shutdown func(*Engine)) {
+	t.Helper()
+	var gates gatedChecks
+	var out published
+	e, root := newTestEngineWithImporterHook(t, overlay.New(), Options{OnResult: out.record}, gates.hook)
+	dependent := filepath.Join(root, "overlaypkg", "overlaypkg.go")
+	if _, err := e.Get(context.Background(), dependent); err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	warm := len(out.all())
+
+	release := gates.hold(2)
+	defer release()
+	e.Invalidate(filepath.Join(root, "debounce"))
+	e.InvalidateDependency([]string{filepath.Dir(dependent)})
+	synctest.Wait()
+
+	shutdown(e)
+	release()
+	synctest.Wait()
+
+	if got := out.all()[warm:]; len(got) != 0 {
+		t.Errorf("published %q after shutdown, want nothing", summaries(got))
+	}
+	if got := gates.started(); got != 2 {
+		t.Errorf("%d checks started, want 2 (the warm-up and the held one; never the queued one)", got)
+	}
 }
 
 // TestEngine_Invalidate_AfterStopNeverPublishes is a regression test for a
@@ -344,7 +353,6 @@ func TestEngine_Invalidate_AfterStopNeverPublishes(t *testing.T) {
 		var count int
 
 		e, root := newTestEngine(t, overlay.New(), Options{
-			DebounceDelay: 20 * time.Millisecond,
 			OnResult: func(*Result) {
 				mu.Lock()
 				count++
@@ -448,5 +456,47 @@ func TestEngine_Stop_SuppressesPublishFromAFlightPastItsLastCheck(t *testing.T) 
 	mu.Unlock()
 	if got != 0 {
 		t.Fatalf("OnResult called %d times for a result committed after Stop, want 0", got)
+	}
+}
+
+// TestEngine_Invalidate_PanickingRecheckIsLoggedAndSurvived verifies that a
+// panic in a background recheck reaches the log, with its stack, rather than
+// taking the process down, and leaves the engine usable.
+func TestEngine_Invalidate_PanickingRecheckIsLoggedAndSurvived(t *testing.T) {
+	var broken atomic.Bool
+	logged := make(chan string, 1)
+	e, root := newTestEngineWithImporterHook(t, overlay.New(), Options{
+		Logf: func(format string, args ...any) { logged <- fmt.Sprintf(format, args...) },
+	}, func(imp Importer) Importer {
+		return func(ctx context.Context) types.ImporterFrom {
+			if broken.Load() {
+				panic("broken importer")
+			}
+			return imp(ctx)
+		}
+	})
+	file := filepath.Join(root, "debounce", "debounce.go")
+	if _, err := e.Get(context.Background(), file); err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	broken.Store(true)
+	e.Invalidate(filepath.Dir(file))
+
+	select {
+	case msg := <-logged:
+		for _, want := range []string{"broken importer", filepath.Dir(file), "runRecheck"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("log = %q, want it to contain %q", msg, want)
+			}
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("the panic was not logged")
+	}
+
+	broken.Store(false)
+	e.Wait()
+	if _, err := e.Get(context.Background(), file); err != nil {
+		t.Fatalf("Get after the panic: %v", err)
 	}
 }
