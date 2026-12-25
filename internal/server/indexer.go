@@ -22,6 +22,7 @@ import (
 
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/index"
+	"github.com/sivchari/golance/internal/proctree"
 	"github.com/sivchari/golance/internal/store"
 	"github.com/sivchari/golance/internal/xref"
 )
@@ -33,6 +34,10 @@ const (
 	// EnvIndexer, set to "1", tells cmd/golance to run as a one-shot
 	// indexer (internal/index.Build) instead of starting the LSP server.
 	EnvIndexer = "GOLANCE_INDEXER"
+
+	// EnvParentPipe, set to "1", tells the indexer that its stdin is a pipe
+	// the server holds open: its end means the server is gone.
+	EnvParentPipe = "GOLANCE_PARENT_PIPE"
 	// EnvRoot is the workspace root the indexer subprocess builds a facts
 	// index for.
 	EnvRoot = "GOLANCE_ROOT"
@@ -778,8 +783,17 @@ func (s *Server) staleIndexPackages(ctx context.Context) (pkgs []string, wholeDB
 // executable-name position (its own rule carves out parameters/receivers
 // used there).
 func spawnIndexer(ctx context.Context, exe string) *exec.Cmd {
-	return exec.CommandContext(ctx, exe)
+	cmd := exec.CommandContext(ctx, exe)
+	// The default kills the indexer alone and leaves its go commands running.
+	cmd.Cancel = func() error { return proctree.KillTree(cmd.Process.Pid) }
+	// A process the kill missed must not keep Wait on the pipes it inherited.
+	cmd.WaitDelay = indexerWaitDelay
+	return cmd
 }
+
+// indexerWaitDelay bounds how long Wait reads the indexer's pipes once it has
+// ended.
+const indexerWaitDelay = time.Second
 
 // indexerCommand is spawnIndexer, replaced by tests that need a build to hang
 // or fail.
@@ -866,6 +880,7 @@ func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild
 	cmd := indexerCommand(ctx, exe)
 	cmd.Env = append(os.Environ(),
 		EnvIndexer+"=1",
+		EnvParentPipe+"=1",
 		EnvRoot+"="+root,
 		EnvDB+"="+dbPath,
 		EnvCAS+"="+cas,
@@ -891,6 +906,11 @@ func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild
 		s.warnIndexUnavailable(fmt.Sprintf("start indexer: %v", err))
 		return false
 	}
+	// Never written: it ends when Wait closes it or when this process does.
+	if _, err := cmd.StdinPipe(); err != nil {
+		s.warnIndexUnavailable(fmt.Sprintf("start indexer: %v", err))
+		return false
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
@@ -910,6 +930,10 @@ func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild
 
 	waitErr := cmd.Wait()
 	<-done
+	// The indexer succeeded but left a process of its own holding the pipes.
+	if errors.Is(waitErr, exec.ErrWaitDelay) {
+		waitErr = nil
+	}
 	if ctx.Err() != nil {
 		// Canceled by a configuration switch or shutdown: there is no result
 		// to install and no failure to report.
