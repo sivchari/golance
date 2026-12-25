@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -190,7 +192,7 @@ func (s *Server) publishIndexDiagnostics() {
 		}
 		return
 	}
-	s.publishFromIndexLocked(closedFileDiagnostics(ws.snap, withUnsaved(reports, d.unsaved)), d.pendingFilesLocked(ws.snap))
+	s.publishFromIndexLocked(closedFileDiagnostics(ws.snap, withUnsaved(reports, d.unsaved), s.overlay.ReadFile), d.pendingFilesLocked(ws.snap))
 }
 
 // publishFromIndexLocked sends what differs between want and what was last
@@ -249,15 +251,15 @@ func (s *Server) clearIndexDiagnostics() {
 // closedFileDiagnostics returns, by file, what of reports holds for the files
 // as snap has them. Type errors are left out wherever golance cannot vouch for
 // what they were checked against: nothing is better than a false error in a
-// file nobody is looking at.
-func closedFileDiagnostics(snap *graph.Snapshot, reports []index.Report) map[string][]check.Diag {
+// file nobody is looking at. read tells what the files of an import hold now.
+func closedFileDiagnostics(snap *graph.Snapshot, reports []index.Report, read func(string) ([]byte, error)) map[string][]check.Diag {
 	unresolved := make(map[string]bool)
 	for i := range reports {
 		if reports[i].Unresolved {
 			unresolved[reports[i].PkgPath] = true
 		}
 	}
-	doubt := doubtfulImports{snap: snap, unresolved: unresolved, seen: make(map[string]bool)}
+	doubt := doubtfulImports{snap: snap, unresolved: unresolved, seen: make(map[string]bool), read: read, unprovided: make(map[string]bool)}
 
 	out := make(map[string][]check.Diag)
 	for i := range reports {
@@ -269,7 +271,8 @@ func closedFileDiagnostics(snap *graph.Snapshot, reports []index.Report) map[str
 		trusted, testsTrusted := doubt.trust(r, pkg)
 		current := currentFiles{pkg: pkg, seen: make(map[string]bool)}
 		for _, diag := range r.Diagnostics {
-			if diag.Source != check.SourceSyntax && (!trusted || !testsTrusted && strings.HasSuffix(diag.File, "_test.go")) {
+			vouched := trusted && (testsTrusted || !strings.HasSuffix(diag.File, "_test.go"))
+			if diag.Source != check.SourceSyntax && !vouched && !doubt.noProvider(&diag) {
 				continue
 			}
 			if current.has(diag.File) {
@@ -299,6 +302,33 @@ type doubtfulImports struct {
 	snap       *graph.Snapshot
 	unresolved map[string]bool
 	seen       map[string]bool // package path -> whether it or a dependency is unresolved
+	read       func(string) ([]byte, error)
+	unprovided map[string]bool // import path -> whether no file of it has a package clause
+}
+
+// noProvider reports whether diag says that an import of a workspace package
+// failed for want of a package clause, and the files bear that out: then it
+// holds whatever else did not resolve.
+func (d *doubtfulImports) noProvider(diag *check.Diag) bool {
+	path, ok := check.NoProviderImport(diag.Message)
+	if !ok {
+		return false
+	}
+	if none, ok := d.unprovided[path]; ok {
+		return none
+	}
+	pkg, ok := d.snap.Packages[path]
+	none := ok && pkg.Root && len(pkg.GoFiles) > 0 && !slices.ContainsFunc(pkg.GoFiles, func(file string) bool {
+		src, err := d.read(file)
+		if err != nil {
+			// Unread, it may well have one.
+			return true
+		}
+		_, err = parser.ParseFile(token.NewFileSet(), file, src, parser.PackageClauseOnly)
+		return err == nil
+	})
+	d.unprovided[path] = none
+	return none
 }
 
 // trust reports whether the type errors r holds for pkg can be published, and

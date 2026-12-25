@@ -186,7 +186,7 @@ func TestHandleDidChange_BodyEditLeavesDependentsAlone(t *testing.T) {
 // recovers from it, as gopls does.
 func TestHandleDidChange_DependentsSeeWhatBrokenContentDeclares(t *testing.T) {
 	const after = "\n// U is edited by the tests.\ntype U struct{ X int }\n"
-	const lost, gone = "undefined: s.U", "could not import example.com/savemod/s "
+	const lost, gone = "undefined: s.U", `could not import example.com/savemod/s (no required module provides package "example.com/savemod/s")`
 	tests := []struct {
 		name, content, want string // want is what the dependent reports first, if anything
 	}{

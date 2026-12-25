@@ -394,3 +394,36 @@ func TestIndexDiagnostics_DanglingSelectorKeepsDependentsClean(t *testing.T) {
 		})
 	}
 }
+
+// Importers of a workspace package no file of which has a package clause say
+// so, as gopls does, and nothing else: what they use of it cannot be told
+// right from wrong.
+func TestIndexDiagnostics_ImportWithoutPackageClause(t *testing.T) {
+	const (
+		one  = "package one\n\nfunc D() int { return 1 }\n"
+		use  = "package use\n\nimport \"example.com/ws/one\"\n\nvar V = one.D()\n\nvar Wrong int = \"s\"\n"
+		want = `could not import example.com/ws/one (no required module provides package "example.com/ws/one")`
+	)
+	tests := []struct{ name, broken string }{
+		{"misspelt keyword", "packag one\n\nfunc D() int { return 1 }\n"},
+		{"no clause", "func D() int { return 1 }\n"},
+		{"empty file", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newIndexedWorkspace(t, map[string]string{"one/one.go": one, "use/use.go": use})
+			w.s.revalidateIndex(context.Background(), w.root)
+			w.waitShown(t, "use/use.go", "cannot use")
+
+			w.changedOnDisk(t, "one/one.go", tt.broken)
+
+			w.waitShown(t, "use/use.go", want)
+			if messages, _ := w.last(t, "use/use.go"); len(messages) != 1 {
+				t.Errorf("use/use.go shows %q, want the import only", messages)
+			}
+
+			w.changedOnDisk(t, "one/one.go", one)
+			w.waitShown(t, "use/use.go", "cannot use")
+		})
+	}
+}

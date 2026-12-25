@@ -135,7 +135,7 @@ func typeDiag(reader overlay.FileReader, fset *token.FileSet, err types.Error) (
 		// diagAt extends what is still empty over the token there, which a
 		// delimiter is not.
 	}
-	d, ok := diagAt(reader, start, end, err.Msg, SeverityError)
+	d, ok := diagAt(reader, start, end, importMessage(err.Msg), SeverityError)
 	if !ok {
 		return Diag{}, false
 	}

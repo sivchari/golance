@@ -8,6 +8,7 @@ package check
 
 import (
 	"bytes"
+	"fmt"
 	"go/token"
 	"go/types"
 	"reflect"
@@ -74,4 +75,42 @@ func delimiterEnd(text []byte, offset int) int {
 		return offset + n
 	}
 	return offset
+}
+
+const (
+	couldNotImport = "could not import "
+	// unnamed is what go/types says of a package none of whose files has a
+	// package clause.
+	unnamed = ` (invalid package name: "")`
+)
+
+// NoProviderReason returns why path cannot be imported when no file of it has
+// a package clause, as gopls words it.
+func NoProviderReason(path string) string {
+	return fmt.Sprintf("no required module provides package %q", path)
+}
+
+// NoProviderImport returns the path message, a type error's, says cannot be
+// imported for [NoProviderReason].
+func NoProviderImport(message string) (path string, ok bool) {
+	rest, ok := strings.CutPrefix(message, couldNotImport)
+	if !ok {
+		return "", false
+	}
+	path, _, ok = strings.Cut(rest, " (")
+	return path, ok && message == couldNotImport+path+" ("+NoProviderReason(path)+")"
+}
+
+// importMessage returns msg, a go/types message, as gopls words it where the
+// two differ.
+func importMessage(msg string) string {
+	rest, ok := strings.CutPrefix(msg, couldNotImport)
+	if !ok {
+		return msg
+	}
+	path, ok := strings.CutSuffix(rest, unnamed)
+	if !ok {
+		return msg
+	}
+	return couldNotImport + path + " (" + NoProviderReason(path) + ")"
 }
