@@ -196,7 +196,7 @@ func TestWriteAndValidateExport_PoisonBlobWithheld(t *testing.T) {
 	pkg.Scope().Insert(types.NewFunc(token.NoPos, pkg, "Broken", nil))
 	pkg.MarkComplete()
 
-	blob, err := writeAndValidateExport(pkg, fset)
+	blob, err := writeAndValidateExport(pkg, fset, typecheck.DuplicateImportPath)
 	if err != nil {
 		t.Logf("writeAndValidateExport correctly withheld the poison blob: %v", err)
 		return
@@ -230,7 +230,7 @@ func TestWriteAndValidateExport_DuplicateImportPathWithheld(t *testing.T) {
 	pkg.MarkComplete()
 
 	fset := token.NewFileSet()
-	blob, err := writeAndValidateExport(pkg, fset)
+	blob, err := writeAndValidateExport(pkg, fset, typecheck.DuplicateImportPath)
 	if err == nil {
 		t.Fatalf("writeAndValidateExport produced %d bytes with no error: a split dependency on %q should have been withheld", len(blob), sharedPath)
 	}
