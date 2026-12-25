@@ -35,7 +35,7 @@ func fakeBuild(t *testing.T, root string, succeed bool) (release func()) {
 		defer mu.Unlock()
 		lines.WriteString(reportLinePrefix + string(report) + "\n")
 	}}
-	if _, err := index.Build(context.Background(), snap, db, cas, opts); err != nil {
+	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, opts)); err != nil {
 		t.Fatalf("index.Build: %v", err)
 	}
 	if err := db.Close(); err != nil {
