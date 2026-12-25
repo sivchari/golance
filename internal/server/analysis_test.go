@@ -26,12 +26,13 @@ import (
 // publishWait bounds how long a test waits for a notification.
 const publishWait = 60 * time.Second
 
-// publishLog collects the textDocument/publishDiagnostics notifications a
-// server writes.
+// publishLog collects the textDocument/publishDiagnostics and
+// window/showMessage notifications a server writes.
 type publishLog struct {
 	mu      sync.Mutex
 	pending bytes.Buffer
 	all     []protocol.PublishDiagnosticsParams
+	shown   []string
 	changed chan struct{}
 }
 
@@ -66,7 +67,18 @@ func (l *publishLog) next() bool {
 	var msg struct {
 		Method string `json:"method"`
 	}
-	if err := protocol.Unmarshal(body, &msg); err != nil || msg.Method != protocol.MethodTextDocumentPublishDiagnostics {
+	if err := protocol.Unmarshal(body, &msg); err != nil {
+		return true
+	}
+	if msg.Method == protocol.MethodWindowShowMessage {
+		var shown struct {
+			Params protocol.ShowMessageParams `json:"params"`
+		}
+		if err := protocol.Unmarshal(body, &shown); err == nil {
+			l.shown = append(l.shown, shown.Params.Message)
+		}
+	}
+	if msg.Method != protocol.MethodTextDocumentPublishDiagnostics {
 		return true
 	}
 	var full struct {
@@ -76,6 +88,13 @@ func (l *publishLog) next() bool {
 		l.all = append(l.all, full.Params)
 	}
 	return true
+}
+
+// messages returns every message shown so far.
+func (l *publishLog) messages() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.shown)
 }
 
 // forFile returns every publish for file so far.
@@ -438,4 +457,21 @@ func TestAnalysis_QuickFixDeletesAnUnusedDeclaration(t *testing.T) {
 	if got := applyTextEdits(t, []byte(src), actions[0].Edit.Changes[uri.File(file)]); got != "package m\n" {
 		t.Errorf("result = %q, want the import gone with the function", got)
 	}
+}
+
+// S1024 is reported only for a module whose Go version has time.Until, which
+// the checked package has to say.
+func TestAnalysis_StaticcheckSetting(t *testing.T) {
+	const src = "package m\n\nimport \"time\"\n\nfunc F(t time.Time) time.Duration {\n\treturn t.Sub(time.Now())\n}\n"
+	s, log, root := newAnalysisServer(t, map[string]string{"a.go": src})
+	file := filepath.Join(root, "a.go")
+	didOpenFile(t, s, file, src)
+	log.await(t, file, "with the S1024 finding", hasSources("S1024"))
+
+	off, on := false, true
+	s.SetStaticcheck(&off)
+	log.await(t, file, "without findings", func(p protocol.PublishDiagnosticsParams) bool { return len(p.Diagnostics) == 0 })
+
+	s.SetStaticcheck(&on)
+	log.await(t, file, "with every check's findings", hasSources("S1024", "ST1000"))
 }

@@ -95,6 +95,9 @@ type Options struct {
 	// package (see CheckedPackage.Partial) was missing can be had by now, so
 	// that it is checked again instead of being served from the cache.
 	PartialExpired func() bool
+	// GoVersion, if set, returns the Go version of the module enclosing
+	// dir, which checked packages then report to analyzers.
+	GoVersion func(dir string) string
 }
 
 // pkgInfo is what Engine remembers about a unit once it has resolved the

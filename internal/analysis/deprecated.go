@@ -119,9 +119,6 @@ func runDeprecated(pass *goanalysis.Pass) (any, error) {
 	}
 
 	for _, file := range pass.Files {
-		if ast.IsGenerated(file) {
-			continue
-		}
 		for _, spec := range file.Imports {
 			pkgName := pass.TypesInfo.PkgNameOf(spec)
 			if pkgName == nil || pkgName.Imported().Path() == own {

@@ -78,6 +78,8 @@ type analyzerScheduler struct {
 	// slots bounds the packages analyzed at once.
 	slots    chan struct{}
 	settings atomic.Pointer[map[string]bool]
+	// staticcheck is the "staticcheck" setting, nil when unset.
+	staticcheck atomic.Pointer[bool]
 
 	// publishMu orders publishes: without it a finished analysis could
 	// overwrite what a newer type-check published.
@@ -114,13 +116,30 @@ func newAnalyzerScheduler(s *Server) *analyzerScheduler {
 func (s *Server) SetAnalyses(settings map[string]bool) {
 	copied := maps.Clone(settings)
 	s.primary().analyzers.settings.Store(&copied)
+	s.rearmAnalyzers()
+}
+
+// SetStaticcheck applies the "staticcheck" setting: true runs every
+// staticcheck check, false none and nil the default subset. The "analyses"
+// setting wins over it for the checks it names. It applies to every module.
+func (s *Server) SetStaticcheck(enabled *bool) {
+	if enabled != nil {
+		value := *enabled
+		enabled = &value
+	}
+	s.primary().analyzers.staticcheck.Store(enabled)
+	s.rearmAnalyzers()
+}
+
+// rearmAnalyzers runs the analyzers of every module again.
+func (s *Server) rearmAnalyzers() {
 	for _, session := range s.sessions() {
-		session.analyzers.rerun()
+		session.analyzers.rearm()
 	}
 }
 
-// rerun analyzes every checked package again.
-func (a *analyzerScheduler) rerun() {
+// rearm runs the analyzers again over every analyzed package.
+func (a *analyzerScheduler) rearm() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for pkgPath, u := range a.units {
@@ -132,10 +151,12 @@ func (a *analyzerScheduler) rerun() {
 }
 
 func (a *analyzerScheduler) enabled() []*analysis.Analyzer {
-	if settings := a.s.primary().analyzers.settings.Load(); settings != nil {
-		return analysis.Enabled(*settings)
+	configured := a.s.primary().analyzers
+	var byName map[string]bool
+	if settings := configured.settings.Load(); settings != nil {
+		byName = *settings
 	}
-	return analysis.Enabled(nil)
+	return analysis.EnabledWithStaticcheck(byName, configured.staticcheck.Load())
 }
 
 // hashSources identifies the content of a package's files, "" if one cannot
@@ -520,6 +541,8 @@ func protocolFinding(f *analysis.Diagnostic) protocol.Diagnostic {
 
 func findingSeverity(s analysis.Severity) protocol.DiagnosticSeverity {
 	switch s {
+	case analysis.SeverityError:
+		return protocol.DiagnosticSeverityError
 	case analysis.SeverityInformation:
 		return protocol.DiagnosticSeverityInformation
 	case analysis.SeverityHint:
@@ -711,7 +734,8 @@ func (e indexedExports) ExportData(pkgPath string) ([]byte, bool, error) {
 	return data, ok, nil
 }
 
-// immutableDirs returns the trees whose sources never change once written.
+// immutableDirs returns the trees, beside the standard library, whose sources
+// never change once written.
 func immutableDirs() []string {
 	modCache := os.Getenv("GOMODCACHE")
 	if modCache == "" {
@@ -719,7 +743,7 @@ func immutableDirs() []string {
 			modCache = filepath.Join(paths[0], "pkg", "mod")
 		}
 	}
-	return []string{filepath.Join(build.Default.GOROOT, "src"), modCache}
+	return []string{modCache}
 }
 
 // driverFor returns the analysis driver for ws's dependencies.

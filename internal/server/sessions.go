@@ -317,6 +317,9 @@ func (set *sessionSet) sessionLocked(key sessionKey) *Server {
 		calleeWait:       p.calleeWait,
 		planRefactorings: p.planRefactorings,
 		loadPackage:      p.loadPackage,
+
+		// Shared, so that the user is warned once.
+		newerGo: p.newerGo,
 	}
 	s.unsaved = newUnsavedAPI(s.overlay)
 	s.analyzers = newAnalyzerScheduler(s)

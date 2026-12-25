@@ -179,6 +179,7 @@ func (f *fixture) check(dir string) *Package {
 	if len(errs) > 0 {
 		f.t.Logf("type errors: %v", errs)
 	}
+	typecheck.RecordGoVersion(pkg, new(ModuleVersions).GoVersion(abs))
 	return &Package{
 		Path:       path,
 		Dir:        abs,

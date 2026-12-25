@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"go.lsp.dev/protocol"
@@ -24,13 +26,17 @@ func TestSession_NestedModule_RunsAnalyzers(t *testing.T) {
 	c, root := startModules(t, analyzedNestedModules, []string{".", "test"}, []string{"."})
 	x := filepath.Join(root, "test", "x", "x.go")
 	c.open(x)
+	// simplifyslice's finding, beside which a staticcheck check reports the
+	// same expression.
+	simplifiable := func(message string) bool { return strings.HasPrefix(message, "unneeded:") }
 	var finding string
-	awaitLoaded(t, "a finding in x", func() bool {
+	awaitLoaded(t, "the simplifyslice finding in x", func() bool {
 		messages, _ := c.published(x)
-		if len(messages) != 1 {
+		i := slices.IndexFunc(messages, simplifiable)
+		if i < 0 {
 			return false
 		}
-		finding = messages[0]
+		finding = messages[i]
 		return true
 	})
 
@@ -44,7 +50,10 @@ func TestSession_NestedModule_RunsAnalyzers(t *testing.T) {
 	}
 
 	c.s.SetAnalyses(map[string]bool{"simplifyslice": false})
-	c.awaitClean(x)
+	awaitLoaded(t, "the finding to be withdrawn", func() bool {
+		messages, _ := c.published(x)
+		return !slices.ContainsFunc(messages, simplifiable)
+	})
 }
 
 // A code action to resolve names its file only in its data.

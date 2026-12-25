@@ -26,6 +26,8 @@ type Package struct {
 	Dir   string
 	Fset  *token.FileSet
 	Files []*ast.File
+	// Types must report the module's Go version from GoVersion: analyzers
+	// leave out what depends on a version they cannot see.
 	Types *types.Package
 	Info  *types.Info
 	// TypeErrors are the errors the check reported.
@@ -60,7 +62,9 @@ type Driver struct {
 	readFile      func(string) ([]byte, error)
 	sizes         types.Sizes
 	immutableDirs []string
-	buildContext  string
+	// stdlib is the source tree of the standard library under analysis.
+	stdlib       string
+	buildContext string
 
 	modules modules
 
@@ -97,7 +101,8 @@ func WithDependencySource(readFile func(string) ([]byte, error)) Option {
 }
 
 // WithImmutableDirs names trees, such as the module cache, whose files never
-// change once written, so their facts are keyed by directory alone.
+// change once written, so their facts are keyed by directory alone. The
+// standard library is always one of them.
 func WithImmutableDirs(dirs ...string) Option {
 	return func(d *Driver) { d.immutableDirs = dirs }
 }
@@ -123,6 +128,8 @@ func NewDriver(opts ...Option) (*Driver, error) {
 	for _, opt := range opts {
 		opt(d)
 	}
+	d.stdlib = filepath.Join(goroot(), "src")
+	d.immutableDirs = append(d.immutableDirs, d.stdlib)
 	registerFactTypes()
 	return d, nil
 }

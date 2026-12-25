@@ -80,7 +80,7 @@ func (in *instantiation) infers(pass *goanalysis.Pass, keep int, want *types.Typ
 }
 
 func runInferTypeArgs(pass *goanalysis.Pass) (any, error) {
-	inspectSources(pass, func(_ *ast.File, n ast.Node) {
+	inspectFiles(pass, func(n ast.Node) {
 		in, ok := explicitInstantiation(pass.TypesInfo, n)
 		if !ok {
 			return

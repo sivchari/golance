@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // runRecheck re-type-checks key's unit: it lists and filters the
@@ -68,6 +70,10 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+
+	if e.opts.GoVersion != nil {
+		typecheck.RecordGoVersion(pkg, e.opts.GoVersion(key.dir))
 	}
 
 	cp := &CheckedPackage{

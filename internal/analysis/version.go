@@ -3,17 +3,17 @@ package analysis
 import (
 	"go/ast"
 	"go/build"
-	"go/token"
 	"go/types"
 	"go/version"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/mod/modfile"
 	goanalysis "golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/stdversion"
 )
 
 // toolchainVersion returns the newest language version this binary's
@@ -42,14 +42,36 @@ type moduleEntry struct {
 	module   goanalysis.Module
 }
 
+// ModuleVersions reports the Go version of the module enclosing a directory.
+// The zero value is ready to use, and safe for concurrent use.
+type ModuleVersions struct {
+	modules modules
+}
+
+// GoVersion returns the version, such as "go1.26", of the module dir belongs
+// to.
+func (v *ModuleVersions) GoVersion(dir string) string {
+	return v.modules.lookup(dir).GoVersion
+}
+
 // dependencyModule returns the module of an imported package. The standard
 // library has none: its declared version is the toolchain's, which would
 // forbid inlining any of it into older modules.
 func (d *Driver) dependencyModule(dir string) goanalysis.Module {
-	if rel, err := filepath.Rel(filepath.Join(build.Default.GOROOT, "src"), dir); err == nil && filepath.IsLocal(rel) {
+	if rel, err := filepath.Rel(d.stdlib, dir); err == nil && filepath.IsLocal(rel) {
 		return goanalysis.Module{}
 	}
 	return d.modules.lookup(dir)
+}
+
+// goroot returns the GOROOT of the user's go command. The one compiled into
+// this binary is that of the machine that built it.
+func goroot() string {
+	out, err := exec.Command("go", "env", "GOROOT").Output()
+	if err != nil {
+		return os.Getenv("GOROOT")
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // lookup returns the module dir belongs to. A directory outside any module
@@ -120,29 +142,4 @@ func withFileVersions(info *types.Info, files []*ast.File, moduleVersion string)
 		out.FileVersions[f] = v
 	}
 	return &out
-}
-
-// stdversionAnalyzer is stdversion made to see the module's Go version,
-// which the packages golance type-checks do not record.
-var stdversionAnalyzer = func() *goanalysis.Analyzer {
-	a := *stdversion.Analyzer
-	a.Run = func(pass *goanalysis.Pass) (any, error) {
-		if pass.Pkg.GoVersion() == "" && pass.Module != nil {
-			versioned, err := emptyPackage(pass.Module.GoVersion)
-			if err != nil {
-				return nil, err
-			}
-			p := *pass
-			p.Pkg = versioned
-			pass = &p
-		}
-		return stdversion.Analyzer.Run(pass)
-	}
-	return &a
-}()
-
-// emptyPackage returns a package that records goVersion and nothing else.
-func emptyPackage(goVersion string) (*types.Package, error) {
-	conf := types.Config{GoVersion: goVersion}
-	return conf.Check("p", token.NewFileSet(), nil, nil)
 }

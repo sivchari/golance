@@ -25,7 +25,7 @@ import (
 )
 
 // factsFormat changes whenever the meaning of a stored fact set does.
-const factsFormat = "golance-facts-1"
+const factsFormat = "golance-facts-2"
 
 // depFacts is one dependency's fact set and the content key it is valid for.
 type depFacts struct {
@@ -183,13 +183,19 @@ func sourcePath(dir, file string) string {
 	return filepath.Join(dir, file)
 }
 
+// immutable reports whether dir's files never change once written.
+func (d *Driver) immutable(dir string) bool {
+	return slices.ContainsFunc(d.immutableDirs, func(root string) bool {
+		rel, err := filepath.Rel(root, dir)
+		return err == nil && filepath.IsLocal(rel)
+	})
+}
+
 // hashSources adds the identity of a package's sources to h.
 func (b *factBatch) hashSources(h hash.Hash, dir string, goFiles []string) bool {
-	for _, root := range b.d.immutableDirs {
-		if rel, err := filepath.Rel(root, dir); err == nil && filepath.IsLocal(rel) {
-			writeHash(h, dir)
-			return true
-		}
+	if b.d.immutable(dir) {
+		writeHash(h, dir)
+		return true
 	}
 	files := slices.Clone(goFiles)
 	slices.Sort(files)
@@ -319,7 +325,10 @@ func (b *factBatch) typeCheck(pkgPath, dir string, goFiles []string) (*Package, 
 		if err != nil {
 			broken = true
 		}
-		if file != nil {
+		// A file importing "C" cannot be checked from source, and checking it
+		// against a stand-in leaves expressions without types, on which
+		// analyzers panic. The rest of the package is analyzed without it.
+		if file != nil && !importsC(file) {
 			files = append(files, file)
 		}
 	}
@@ -327,9 +336,8 @@ func (b *factBatch) typeCheck(pkgPath, dir string, goFiles []string) (*Package, 
 	imp := &recordingImporter{ImporterFrom: b.imp}
 	var typeErrs []types.Error
 	conf := types.Config{
-		Importer:    imp,
-		FakeImportC: true,
-		Sizes:       b.d.sizes,
+		Importer: imp,
+		Sizes:    b.d.sizes,
 		Error: func(err error) {
 			if terr, ok := errors.AsType[types.Error](err); ok {
 				typeErrs = append(typeErrs, terr)
@@ -364,4 +372,8 @@ func (b *factBatch) typeCheck(pkgPath, dir string, goFiles []string) (*Package, 
 			return b.d.readFile(name)
 		},
 	}, clean && !imp.failed
+}
+
+func importsC(f *ast.File) bool {
+	return slices.ContainsFunc(f.Imports, func(spec *ast.ImportSpec) bool { return spec.Path.Value == `"C"` })
 }

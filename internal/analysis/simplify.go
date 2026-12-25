@@ -41,6 +41,19 @@ var maprangeAnalyzer = &goanalysis.Analyzer{
 	Run:  runMapRange,
 }
 
+// inspectFiles calls visit for every node of pass's files, generated ones
+// included.
+func inspectFiles(pass *goanalysis.Pass, visit func(ast.Node)) {
+	for _, f := range pass.Files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			if n != nil {
+				visit(n)
+			}
+			return true
+		})
+	}
+}
+
 // inspectSources visits every node of the hand-written files of pass.
 func inspectSources(pass *goanalysis.Pass, visit func(*ast.File, ast.Node)) {
 	for _, f := range pass.Files {
@@ -228,7 +241,7 @@ func packageFunc(info *types.Info, call *ast.CallExpr) *types.Func {
 
 func runMapRange(pass *goanalysis.Pass) (any, error) {
 	info := pass.TypesInfo
-	inspectSources(pass, func(_ *ast.File, n ast.Node) {
+	inspectFiles(pass, func(n ast.Node) {
 		rs, ok := n.(*ast.RangeStmt)
 		if !ok || rs.Value != nil {
 			return
