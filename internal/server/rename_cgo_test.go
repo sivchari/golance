@@ -2,6 +2,7 @@ package server
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -187,6 +188,104 @@ func TestRename_NextToCgo(t *testing.T) {
 			}
 			if out, err := buildWithCgo(applyRename(t, root, edit)); err != nil {
 				t.Errorf("the renamed module does not build: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+// explicitCModule refers to generics with a type argument from C and no
+// untyped argument: the checker then skips their constraints without a word.
+// Each method is asked for by one of them only.
+var explicitCModule = map[string]string{
+	"go.mod": "module example.com/ea\n\ngo 1.25\n",
+
+	"lib/lib.go": `package lib
+
+type Caller interface{ Called() int }
+
+func Call[A any, S Caller]() int {
+	var s S
+	return s.Called()
+}
+
+type Valuer interface{ Valued() int }
+
+func Value[A any, S Valuer]() int {
+	var s S
+	return s.Valued()
+}
+
+type Boxer interface{ Boxed() int }
+
+type Box[A any, S Boxer] struct{ Item S }
+
+type T struct{}
+
+func (T) «call»Called() int { return 0 }
+
+func (T) «value»Valued() int { return 0 }
+
+func (T) «type»Boxed() int { return 0 }
+
+func (T) «other»Spare() int { return 0 }
+`,
+
+	"use/use.go": `package use
+
+import "C"
+
+import "example.com/ea/lib"
+
+var (
+	_ = lib.Call[C.int, lib.T]()
+	_ = lib.Value[C.int, lib.T]
+	_ lib.Box[C.int, lib.T]
+	_ = lib.T.Spare
+)
+`,
+}
+
+func TestRename_ExplicitTypeArgumentFromC(t *testing.T) {
+	module, marks := renameMarks(explicitCModule)
+	s, paths := newIndexedServerOver(t, module)
+	root := filepath.Dir(paths[goModName])
+	if out, err := buildWithCgo(root); err != nil {
+		t.Fatalf("the module does not build: %v\n%s", err, out)
+	}
+
+	for _, tt := range []struct {
+		label, old, newName string
+		refused             bool
+	}{
+		{label: "call", old: "Called", newName: "Dialled", refused: true},
+		{label: "value", old: "Valued", newName: "Priced", refused: true},
+		{label: "type", old: "Boxed", newName: "Packed", refused: true},
+		{label: "other", old: "Spare", newName: "Extra"},
+	} {
+		t.Run(tt.label+"_"+tt.newName, func(t *testing.T) {
+			mark := marks[tt.label]
+			edit, err := renameAt(t, s, paths[mark.file], mark.pos, tt.newName)
+			if !tt.refused {
+				if err != nil || edit == nil {
+					t.Fatalf("rename = %v, %v; want edits", edit, err)
+				}
+				if count := countCodeEdits(t, edit); count != 2 {
+					t.Errorf("rename edits %d occurrences, want 2", count)
+				}
+				if out, err := buildWithCgo(applyRename(t, root, edit)); err != nil {
+					t.Errorf("the renamed module does not build: %v\n%s", err, out)
+				}
+				return
+			}
+			checkRefused(t, edit, err, "cgo")
+			// What the refusal prevents: with the method renamed, T no
+			// longer satisfies the constraint.
+			broken := t.TempDir()
+			for rel, content := range module {
+				writeModuleFile(t, broken, rel, strings.Replace(content, ") "+tt.old+"()", ") "+tt.newName+"()", 1))
+			}
+			if out, err := buildWithCgo(broken); err == nil {
+				t.Errorf("the module still builds with %s renamed to %s: %s", tt.old, tt.newName, out)
 			}
 		})
 	}

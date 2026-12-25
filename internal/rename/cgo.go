@@ -106,8 +106,9 @@ func resolved(info *types.Info, id *ast.Ident) bool {
 type flow struct {
 	at       ast.Expr
 	from, to types.Type
-	// skipped has the type parameters of a generic call that could not be
-	// inferred, whose constraints are then not checked.
+	// skipped has the type parameters of a generic reference whose
+	// constraints are not checked, for want of a type to infer from or to
+	// instantiate with.
 	skipped *types.TypeParamList
 }
 
@@ -129,8 +130,8 @@ func (r renaming) meets(file *ast.File, info *types.Info) ast.Expr {
 
 // breaks reports whether the rename can stop f from compiling, which the
 // checker does not tell. A constraint it skipped can ask for the member of a
-// type the value is only made of, such as a slice's element, so asking for one
-// of that name is enough. Beyond that only a field is concerned, where a value
+// type the flow only mentions, such as a slice's element or a type argument,
+// so asking for one of that name is enough. Beyond that only a field is concerned, where a value
 // of its struct meets an untyped one. A skipped inference can also give a
 // struct written out a C struct's type, which takes it only while the fields
 // match.
@@ -183,6 +184,34 @@ func exprFlows(e ast.Expr, info *types.Info) []flow {
 	case *ast.IndexExpr:
 		if m, ok := underlying(info.TypeOf(e.X)).(*types.Map); ok {
 			return []flow{flowTo(info, e.Index, m.Key())}
+		}
+		return typeArgFlows(info, e, e.X, []ast.Expr{e.Index})
+	case *ast.IndexListExpr:
+		return typeArgFlows(info, e, e.X, e.Indices)
+	}
+	return nil
+}
+
+// typeArgFlows returns a flow for e, which instantiates x with args, if one of
+// them has no type: the checker then checks none of x's constraints, and says
+// nothing.
+func typeArgFlows(info *types.Info, e, x ast.Expr, args []ast.Expr) []flow {
+	params := typeParams(callee(info, x))
+	if params.Len() == 0 || !slices.ContainsFunc(args, func(arg ast.Expr) bool { return untypedType(info.TypeOf(arg)) }) {
+		return nil
+	}
+	return []flow{{at: e, skipped: params}}
+}
+
+// typeParams returns the type parameters of the function or type obj is, nil
+// if it has none.
+func typeParams(obj types.Object) *types.TypeParamList {
+	switch obj := obj.(type) {
+	case *types.Func:
+		return obj.Signature().TypeParams()
+	case *types.TypeName:
+		if generic, ok := obj.Type().(interface{ TypeParams() *types.TypeParamList }); ok {
+			return generic.TypeParams()
 		}
 	}
 	return nil
@@ -480,7 +509,7 @@ func (a *Analysis) checkUntyped(found *renamed) error {
 			}
 			if met != nil {
 				pos := a.prog.fset.PositionFor(met.Pos(), false)
-				return refusef("cannot rename %s: golance does not run cgo, and cannot check what it would break where a C value is used at %s:%d", a.old, filepath.Base(pos.Filename), pos.Line)
+				return refusef("cannot rename %s: golance does not run cgo, and cannot check what it would break at %s:%d, which involves C", a.old, filepath.Base(pos.Filename), pos.Line)
 			}
 		}
 	}
