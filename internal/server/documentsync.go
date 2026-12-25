@@ -183,6 +183,7 @@ func (s *Server) handleDidSave(_ context.Context, params json.RawMessage) error 
 	if err := s.overlay.DidSave(&p); err != nil {
 		return err
 	}
+	s.imports.stale()
 	ws := s.workspace()
 	if ws == nil {
 		return nil

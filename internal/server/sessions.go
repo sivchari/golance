@@ -323,6 +323,7 @@ func (set *sessionSet) sessionLocked(key sessionKey) *Server {
 	}
 	s.unsaved = newUnsavedAPI(s.overlay)
 	s.analyzers = newAnalyzerScheduler(s)
+	s.imports = newImportResolver(s)
 	// The limit on concurrent analyses is the server's, not each module's.
 	s.analyzers.slots, s.analyzers.quiet = p.analyzers.slots, p.analyzers.quiet
 	s.ctx, s.cancel = context.WithCancel(p.rpc.Context())
