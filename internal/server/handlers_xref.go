@@ -379,17 +379,29 @@ func unmoved(_ string, start, end int) (from, to int, ok bool) { return start, e
 // outsideDefinition finds the declaration of what cf is on in another package.
 type outsideDefinition func(ctx context.Context, cf checkedFileResult) (xref.Location, bool)
 
-// recordedDefinition is dependencyDefinition without reading a package of the
-// workspace from source: what the index does not record of one, it may still
-// answer from its own reading of the position.
+// recordedDefinition is dependencyDefinition for an answer that waits for
+// nothing: an index not open yet is left to searchDefinition to wait for, and
+// a package of the workspace is not read from source, as what the index does
+// not record of one it may still answer from its own reading of the position.
 func (s *Server) recordedDefinition(ctx context.Context, cf checkedFileResult) (xref.Location, bool) {
-	pkgPath, _, ok := langfeat.DependencyDefinitionTarget(cf.cp, cf.path, cf.offset)
-	if ws := s.workspace(); ok && ws != nil {
-		if pkg, found := ws.snap.Package(pkgPath); found && pkg.Root {
-			return s.factsIndexDeclaration(ctx, cf)
-		}
+	ws := s.workspace()
+	if ws == nil {
+		return xref.Location{}, false
 	}
-	return s.dependencyDefinition(ctx, cf)
+	root := false
+	if pkgPath, _, ok := langfeat.DependencyDefinitionTarget(cf.cp, cf.path, cf.offset); ok {
+		pkg, found := ws.snap.Package(pkgPath)
+		root = found && pkg.Root
+	}
+	switch open := s.idx.Load() != nil; {
+	case root && open:
+		return s.factsIndexDeclaration(ctx, cf)
+	case root:
+		return xref.Location{}, false
+	case open:
+		return s.dependencyDefinition(ctx, cf)
+	}
+	return s.sourceDefinition(ctx, cf)
 }
 
 // definitionFrom answers definition about cf from the types of cf.cp.
@@ -517,12 +529,18 @@ func builtinDefLocation(logger *log.Logger, info *langfeat.BuiltinDefInfo) (xref
 // query the index could resolve in a DB read, the dominant cost behind a
 // slow "go to definition" on a large workspace.
 func (s *Server) dependencyDefinition(ctx context.Context, cf checkedFileResult) (xref.Location, bool) {
+	if loc, ok := s.factsIndexDeclaration(ctx, cf); ok {
+		return loc, true
+	}
+	return s.sourceDefinition(ctx, cf)
+}
+
+// sourceDefinition is dependencyDefinition by the declaration's package read
+// from source, which needs no index.
+func (s *Server) sourceDefinition(ctx context.Context, cf checkedFileResult) (xref.Location, bool) {
 	ws := s.workspace()
 	if ws == nil {
 		return xref.Location{}, false
-	}
-	if loc, ok := s.factsIndexDeclaration(ctx, cf); ok {
-		return loc, true
 	}
 	phaseTimerFrom(ctx).enter("depcheck.Decl")
 	info, err := langfeat.DependencyDefinition(ctx, cf.cp, ws.depProvider, cf.path, cf.offset)

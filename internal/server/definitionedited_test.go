@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -218,5 +220,34 @@ func TestDefinition_EditedFile_AnswersFromTheLastCheck(t *testing.T) {
 	got := s.knownDefinition(context.Background(), uri.File(path), positionIn(edited, strings.Index(edited, "H()\n")))
 	if len(got) != 1 || got[0].Range.Start.Line != 11 {
 		t.Errorf("definition of H = %+v, want its declaration on line 11", got)
+	}
+}
+
+// TestDefinition_FromTheLastCheckWaitsForNoIndex asserts that what the types
+// tell is answered while the index is still being opened, the declaration in
+// another package included.
+func TestDefinition_FromTheLastCheckWaitsForNoIndex(t *testing.T) {
+	const text = "package a\n\nimport \"strings\"\n\nfunc F() string {\n\treturn strings.ToUpper(g())\n}\n\nfunc g() string { return \"\" }\n"
+	s, paths := newIndexedServerOver(t, map[string]string{"go.mod": "module example.com/def\n\ngo 1.26\n", "a/a.go": text})
+	path := paths["a/a.go"]
+	openFile(t, s, path)
+	engine := s.workspace().engine
+	if _, err := engine.Get(context.Background(), path); err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	engine.Stop()
+	engine.Wait()
+	// As at a startup whose index is still being opened.
+	s.idx.Store(nil)
+	s.warmOpen.begin()
+	defer s.warmOpen.release()
+
+	for call, want := range map[string]string{"g()": "a.go", "ToUpper": "strings.go"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		got := s.knownDefinition(ctx, uri.File(path), positionIn(text, strings.Index(text, call)))
+		if ctx.Err() != nil || len(got) != 1 || filepath.Base(got[0].URI.FsPath()) != want {
+			t.Errorf("definition of %s = %+v (ctx err %v), want it in %s", call, got, ctx.Err(), want)
+		}
+		cancel()
 	}
 }
