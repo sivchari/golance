@@ -96,6 +96,11 @@ func (r *rootExportSource) refersToWithheld(ctx context.Context, pkg *types.Pack
 	if idx == nil || idx.db == nil {
 		return false
 	}
+	// Empty but for a broken package, and then there is nothing to walk.
+	withheld := idx.db.Withheld()
+	if withheld.Len() == 0 || ctx.Err() != nil {
+		return false
+	}
 	snap := r.graphSrc.Snapshot()
 	seen := make(map[string]bool)
 	var reaches func(path string) bool
@@ -104,7 +109,7 @@ func (r *rootExportSource) refersToWithheld(ctx context.Context, pkg *types.Pack
 			return false
 		}
 		seen[path] = true
-		if index.ExportWithheld(ctx, idx.db, path) {
+		if withheld.Has(store.Hash(path)) {
 			return true
 		}
 		p, ok := snap.Package(path)

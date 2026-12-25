@@ -19,14 +19,14 @@ type UnitPointerReplacement struct {
 // unit written in the meantime keeps what was written.
 func (db *DB) ReplaceUnitPointers(rs []UnitPointerReplacement) (int, error) {
 	written := 0
-	err := db.bolt.Update(func(tx *bbolt.Tx) error {
+	err := db.updateUnits(func(tx *bbolt.Tx, put func(uint64, UnitPointer) error) error {
 		units := tx.Bucket(bucketUnit)
 		for i := range rs {
 			key := hashKey(rs[i].PkgHash)
 			if !bytes.Equal(units.Get(key), encodeUnitPointer(rs[i].Old)) {
 				continue
 			}
-			if err := units.Put(key, encodeUnitPointer(rs[i].New)); err != nil {
+			if err := put(rs[i].PkgHash, rs[i].New); err != nil {
 				return err
 			}
 			written++

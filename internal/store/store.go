@@ -9,6 +9,8 @@ import (
 	"math"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.etcd.io/bbolt"
@@ -119,6 +121,12 @@ type DB struct {
 	// replaces the underlying file, which only the exclusive writer this
 	// handle represents may safely do.
 	readOnly bool
+
+	// unitWrites orders the writes of unit records with the changes of
+	// withheld, see updateUnits.
+	unitWrites sync.Mutex
+	withheld   atomic.Pointer[UnitSet]
+	unitReads  atomic.Uint64
 }
 
 // Open opens (creating if necessary) the index database at path and ensures
@@ -194,7 +202,12 @@ func Open(path string) (*DB, error) {
 		_ = bdb.Close()
 		return nil, fmt.Errorf("store: init buckets: %w", err)
 	}
-	return &DB{bolt: bdb, path: path, recreated: recreated}, nil
+	db := &DB{bolt: bdb, path: path, recreated: recreated}
+	if err := db.loadWithheld(); err != nil {
+		_ = bdb.Close()
+		return nil, err
+	}
+	return db, nil
 }
 
 // resetStale discards every top-level bucket bdb currently has — whatever
@@ -275,7 +288,12 @@ func openReadOnlyTimeout(path string, timeout time.Duration) (*DB, error) {
 	if err != nil {
 		return nil, wrapOpenErr(path, err)
 	}
-	return &DB{bolt: bdb, path: path, readOnly: true}, nil
+	db := &DB{bolt: bdb, path: path, readOnly: true}
+	if err := db.loadWithheld(); err != nil {
+		_ = bdb.Close()
+		return nil, err
+	}
+	return db, nil
 }
 
 // wrapOpenErr wraps a bbolt.Open failure for path with context, calling out
@@ -443,7 +461,7 @@ func (db *DB) CollectBlobKeys(marks map[uint64]struct{}) (skipped int, err error
 }
 
 // PutRawUnitRecord writes raw directly as pkgHash's "unit" bucket entry,
-// bypassing encodeUnitPointer entirely — something no production caller
+// bypassing encodeUnitPointer entirely, and [DB.Withheld] with it — something no production caller
 // ever has a reason to do (every real writer goes through
 // PutUnit/PutUnitsBatch/PutUnitPointersBatch, which always encode a valid
 // UnitPointer). Test-only, exported so internal/server's CAS GC tests can
@@ -749,6 +767,7 @@ func (db *DB) GetUnit(ctx context.Context, pkgHash uint64) (UnitPointer, error) 
 	if err := ctx.Err(); err != nil {
 		return UnitPointer{}, err
 	}
+	db.unitReads.Add(1)
 	var p UnitPointer
 	err := db.bolt.View(func(tx *bbolt.Tx) error {
 		v := tx.Bucket(bucketUnit).Get(hashKey(pkgHash))
@@ -787,11 +806,10 @@ func (db *DB) PutUnit(e *UnitEntry) error {
 // a single transaction. Use this for index-build time bulk writes instead of
 // calling PutUnit in a loop, to avoid one commit per package.
 func (db *DB) PutUnitsBatch(entries []UnitEntry) error {
-	return db.bolt.Update(func(tx *bbolt.Tx) error {
-		unitB := tx.Bucket(bucketUnit)
+	return db.updateUnits(func(tx *bbolt.Tx, put func(uint64, UnitPointer) error) error {
 		for i := range entries {
 			e := &entries[i]
-			if err := unitB.Put(hashKey(e.PkgHash), encodeUnitPointer(e.Pointer)); err != nil {
+			if err := put(e.PkgHash, e.Pointer); err != nil {
 				return err
 			}
 			if err := applyIndexEntries(tx, e.PkgHash, &e.Index); err != nil {
@@ -813,10 +831,9 @@ func (db *DB) PutUnitsBatch(entries []UnitEntry) error {
 // stat mismatch — see internal/index), since its blob's index entries are
 // already correctly recorded from when that BlobKey was first written.
 func (db *DB) PutUnitPointersBatch(entries map[uint64]UnitPointer) error {
-	return db.bolt.Update(func(tx *bbolt.Tx) error {
-		unitB := tx.Bucket(bucketUnit)
+	return db.updateUnits(func(_ *bbolt.Tx, put func(uint64, UnitPointer) error) error {
 		for hash, p := range entries {
-			if err := unitB.Put(hashKey(hash), encodeUnitPointer(p)); err != nil {
+			if err := put(hash, p); err != nil {
 				return err
 			}
 		}
