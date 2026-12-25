@@ -5,8 +5,9 @@ A memory-bounded LSP server for Go, built for large monorepos.
 golance keeps its resident memory independent of workspace size. It indexes
 the whole workspace once, persists the analysis to disk (content-hash keyed,
 so editor restarts never re-index), and answers cross-reference queries by
-reading the on-disk index on demand. While you edit, only the package you
-are editing is type-checked, with dependencies resolved from export data.
+reading the on-disk index on demand. While you edit, the package you are
+editing is type-checked, with dependencies resolved from export data, and the
+workspace packages importing it follow at low priority.
 
 Inspired by [rust-glancer](https://rust-glancer.github.io/blog/hello-world/)'s
 frozen-analysis design, reusing Go's own `go/parser` + `go/types` for
@@ -97,7 +98,21 @@ and semantic tokens for Go templates.
   never use the network. Only a command you run yourself does.
 - The commands are named `golance.*`, not `gopls.*`.
 - `run_govulncheck` needs `govulncheck` on the `PATH`.
-- Diagnostics are reported for open files only.
+- Diagnostics of go.mod, go.work and templates are reported for open files
+  only.
+
+## Diagnostics of files that are not open
+
+Once the index is built, the errors of the workspace's Go files are shown
+whether or not they are open.
+
+- Where golance cannot vouch for a type error, it leaves the error of a closed
+  file out: in a package that imports "C", or that depends on an import that
+  does not resolve.
+- An unsaved edit that changes what a package declares has the importers with
+  no open file checked once you pause, 500 of them at most; the others follow
+  when you save.
+- Analyzers report on open files only.
 
 ## Development
 

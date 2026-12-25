@@ -157,13 +157,25 @@ type Options struct {
 	// Logf receives what a background recheck has no caller to tell: that a
 	// check panicked, and where. Defaults to log.Printf.
 	Logf func(format string, args ...any)
-	// CheckImports, if set, returns the problems among paths, the imports of
-	// the unit of package pkgPath in dir, before it is type-checked. An import
-	// with a problem is not resolved. It must not call into Engine.
-	CheckImports func(dir, pkgPath string, paths []string) map[string]ImportProblem
-	// ImportFailed, if set, is told why resolving path failed, which the
-	// diagnostic then leaves out.
-	ImportFailed func(path string, err error)
+	// Imports, if set, has a say in how imports resolve.
+	Imports *ImportHooks
+}
+
+// ImportHooks are what an Engine's caller says and hears of the imports of a
+// check. Each may be nil.
+type ImportHooks struct {
+	// Check returns the problems among paths, the imports of the unit of
+	// package pkgPath in dir, before it is type-checked, whole or one file of
+	// it. An import with a problem is not resolved. It must not call into
+	// Engine.
+	Check func(dir, pkgPath string, paths []string) map[string]ImportProblem
+	// Rules is Check for a detached check, which looks up no imports: it
+	// returns what the rules of [RuleProblems] say. It must not call into
+	// Engine.
+	Rules func(pkgPath string, paths []string) map[string]ImportProblem
+	// Failed is told why resolving path failed, which the diagnostic then
+	// leaves out.
+	Failed func(path string, err error)
 }
 
 // pkgInfo is what Engine remembers about a unit once it has resolved the
@@ -324,7 +336,8 @@ type Engine struct {
 	reader      overlay.FileReader
 	newImporter Importer
 	opts        Options
-	limits      Limits // opts.Limits with the defaults filled in
+	limits      Limits      // opts.Limits with the defaults filled in
+	imports     ImportHooks // *opts.Imports, zero without one
 
 	// ctx and cancel are the engine's own lifecycle context: every flight
 	// (see runFlight) runs on ctx, not on any individual Get caller's
@@ -411,6 +424,10 @@ func New(snap SnapshotSource, reader overlay.FileReader, imp Importer, opts Opti
 	if opts.Logf == nil {
 		opts.Logf = log.Printf
 	}
+	var imports ImportHooks
+	if opts.Imports != nil {
+		imports = *opts.Imports
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	idle := make(chan struct{})
 	close(idle)
@@ -420,6 +437,7 @@ func New(snap SnapshotSource, reader overlay.FileReader, imp Importer, opts Opti
 		newImporter: imp,
 		opts:        opts,
 		limits:      withDefaults(opts.Limits),
+		imports:     imports,
 		ctx:         ctx,
 		cancel:      cancel,
 		dirs:        make(map[unitKey]pkgInfo),

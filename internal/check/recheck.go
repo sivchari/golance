@@ -101,11 +101,14 @@ func (e *Engine) checkWhole(ctx context.Context, key unitKey, pi pkgInfo, keepPa
 	}
 
 	var problems map[string]ImportProblem
-	// An excluded file's unit reports syntax errors only. A detached check
-	// reports what the index would, which looks up no imports, and has no one
-	// to tell what a lookup finds.
-	if cp.excludedFile == "" && keepParsed {
+	switch {
+	case cp.excludedFile != "": // the unit reports syntax errors only
+	case keepParsed:
 		problems = e.importProblems(key.dir, cp.pkgPath, cp.files)
+	// A detached check reports what the index would, which looks up no
+	// imports, and has no one to tell what a lookup finds.
+	default:
+		problems = e.importRules(cp.pkgPath, cp.files)
 	}
 	imp := e.newImporter(ctx)
 	if p, ok := imp.(prefetcher); ok {
@@ -144,20 +147,29 @@ func (e *Engine) unitPackage(key unitKey, src *unitSource, keepParsed bool) *Che
 	}
 }
 
-// importProblems returns what Options.CheckImports says about the imports of
+// importProblems returns what ImportHooks.Check says about the imports of
 // files, the syntax of the package pkgPath in dir.
 func (e *Engine) importProblems(dir, pkgPath string, files []*ast.File) map[string]ImportProblem {
-	if e.opts.CheckImports == nil {
+	if e.imports.Check == nil {
 		return nil
 	}
-	return e.opts.CheckImports(dir, pkgPath, importPaths(files))
+	return e.imports.Check(dir, pkgPath, importPaths(files))
+}
+
+// importRules returns what ImportHooks.Rules says about the imports of files,
+// the syntax of the package pkgPath.
+func (e *Engine) importRules(pkgPath string, files []*ast.File) map[string]ImportProblem {
+	if e.imports.Rules == nil {
+		return nil
+	}
+	return e.imports.Rules(pkgPath, importPaths(files))
 }
 
 // typeCheck type-checks files, the syntax of cp's unit with or without all of
 // its function bodies, and gives cp what that finds. Imports are resolved
 // through imp, but for those with one of problems.
 func (e *Engine) typeCheck(ctx context.Context, key unitKey, cp *CheckedPackage, files []*ast.File, imp types.ImporterFrom, problems map[string]ImportProblem, goVersion string) {
-	pkg, info, typeErrs := e.checkUnit(key, cp.fset, files, cp.pkgPath, cancelable(ctx, guard(imp, problems, e.opts.ImportFailed)),
+	pkg, info, typeErrs := e.checkUnit(key, cp.fset, files, cp.pkgPath, cancelable(ctx, guard(imp, problems, e.imports.Failed)),
 		typecheck.WithGoVersion(goVersion), typecheck.WithArch(e.opts.Arch))
 	cp.pkg, cp.info = pkg, info
 	cp.typeErrs, cp.notes, cp.pending = applyImportProblems(files, typeErrs, problems)

@@ -351,8 +351,11 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	defer s.analyzers.publishMu.Unlock()
 	s.analyzers.closed(path)
 	s.releaseDiagnostics(path)
-	// Withdraws what only the module diagnostics published.
-	s.republishDiagnostics(path)
+	// Withdraws what only the module diagnostics published, unless the index is
+	// about to replace the list with one that says the same.
+	if !s.handsClausesToIndex(path) {
+		s.republishDiagnostics(path)
+	}
 	// What was discarded, or is no longer open, is for the closed recheck.
 	s.invalidateClosedRecheck()
 	return nil

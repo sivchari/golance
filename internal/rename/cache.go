@@ -6,6 +6,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/sivchari/golance/internal/graph"
 )
 
 // Cache keeps what reading the workspace for one rename learned, for the
@@ -17,6 +19,31 @@ type Cache struct {
 	// linknames has, by path, whether a file had a //go:linkname directive
 	// when it was last read.
 	linknames map[string]linkname
+	// cgo has, by import path, whether a package of the graph cgoOf uses cgo.
+	cgo   map[string]bool
+	cgoOf *graph.Snapshot
+}
+
+// cgoUse returns what setCgoUse kept of the package at path of snapshot.
+func (c *Cache) cgoUse(snapshot *graph.Snapshot, path string) (uses, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cgoOf != snapshot {
+		return false, false
+	}
+	uses, ok = c.cgo[path]
+	return uses, ok
+}
+
+// setCgoUse keeps whether the package at path of snapshot uses cgo, dropping
+// what it kept of another graph.
+func (c *Cache) setCgoUse(snapshot *graph.Snapshot, path string, uses bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cgoOf != snapshot || c.cgo == nil {
+		c.cgoOf, c.cgo = snapshot, make(map[string]bool)
+	}
+	c.cgo[path] = uses
 }
 
 // linkname is what a file of a size and modification time had.

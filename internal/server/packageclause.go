@@ -15,11 +15,13 @@ import (
 )
 
 const (
-	mainPackage = "main"
 	// docPackage files are ignored by the go command.
 	docPackage = "documentation"
 	// mismatchedCode is go/types' code for a file of another package.
 	mismatchedCode = "MismatchedPkgName"
+	// foundPackages starts what the go command says of a directory with files
+	// of several packages.
+	foundPackages = "found packages "
 )
 
 // packageClause is the package clause of one Go file.
@@ -65,10 +67,20 @@ func (s *Server) disagreement(path string) []protocol.Diagnostic {
 	return clauseDiagnostics(path, s.packageClauses(ws, dir))
 }
 
-// clauseDiagnostics is what is said about the file at path of a directory
-// with these clauses: what the go command says on every file, and on a file
-// disagreeing with the first what type checking says.
+// clauseDiagnostics is [clauseFindings] in its LSP form.
 func clauseDiagnostics(path string, clauses []packageClause) []protocol.Diagnostic {
+	found := clauseFindings(path, clauses)
+	out := make([]protocol.Diagnostic, len(found))
+	for i := range found {
+		out[i] = protocolDiagnostic(&found[i])
+	}
+	return out
+}
+
+// clauseFindings is what is said about the file at path of a directory with
+// these clauses, open or not: what the go command says on every file, and on a
+// file disagreeing with the first what type checking says.
+func clauseFindings(path string, clauses []packageClause) []check.Diag {
 	i := slices.IndexFunc(clauses, func(c packageClause) bool { return c.file == filepath.Base(path) })
 	if i < 0 {
 		return nil
@@ -78,20 +90,24 @@ func clauseDiagnostics(path string, clauses []packageClause) []protocol.Diagnost
 	if other < 0 {
 		return nil
 	}
-	severity := protocol.DiagnosticSeverityError
-	out := []protocol.Diagnostic{{
-		Severity: severity,
-		Source:   protocol.NewOptional(check.SourceGoList),
-		Message: protocol.String(fmt.Sprintf("found packages %s (%s) and %s (%s) in %s",
-			first.base, first.file, clauses[other].base, clauses[other].file, filepath.Dir(path))),
+	out := []check.Diag{{
+		File:     path,
+		Severity: check.SeverityError,
+		Source:   check.SourceGoList,
+		Message: fmt.Sprintf("%s%s (%s) and %s (%s) in %s", foundPackages,
+			first.base, first.file, clauses[other].base, clauses[other].file, filepath.Dir(path)),
 	}}
 	if c := clauses[i]; c.base != first.base {
-		out = append(out, protocol.Diagnostic{
-			Range:    c.at,
-			Severity: severity,
-			Source:   protocol.NewOptional(check.SourceCompiler),
-			Code:     protocol.String(mismatchedCode),
-			Message:  protocol.String(fmt.Sprintf("package %s; expected package %s", c.name, first.base)),
+		out = append(out, check.Diag{
+			File:      path,
+			StartLine: c.at.Start.Line,
+			StartCol:  c.at.Start.Character,
+			EndLine:   c.at.End.Line,
+			EndCol:    c.at.End.Character,
+			Severity:  check.SeverityError,
+			Source:    check.SourceCompiler,
+			Code:      mismatchedCode,
+			Message:   fmt.Sprintf("package %s; expected package %s", c.name, first.base),
 		})
 	}
 	return out
@@ -101,7 +117,7 @@ func clauseDiagnostics(path string, clauses []packageClause) []protocol.Diagnost
 // files: only one the go command complained about, or with an open file naming
 // another package than the load did, can disagree.
 func (s *Server) mayDisagree(dir, name string, errs []string) bool {
-	if slices.ContainsFunc(errs, func(e string) bool { return strings.HasPrefix(e, "found packages ") }) {
+	if slices.ContainsFunc(errs, func(e string) bool { return strings.HasPrefix(e, foundPackages) }) {
 		return true
 	}
 	return slices.ContainsFunc(s.overlay.OpenFilesInDir(dir), func(path string) bool {
@@ -201,4 +217,81 @@ func (s *Server) saidOfClauses(files []string) map[string]string {
 		}
 	}
 	return said
+}
+
+// disagreeing returns the clauses of the files of dir, if they can disagree.
+func (s *Server) disagreeing(ws *workspace, dir string) []packageClause {
+	node, ok := ws.snap.Package(ws.dirToPkg[dir])
+	if !ok || !inWorkspace(ws.snap, node) || !s.mayDisagree(dir, node.Name, node.Errors) {
+		return nil
+	}
+	return s.packageClauses(ws, dir)
+}
+
+// addClauseFindings adds to want, what the index has to publish, the findings
+// about package clauses: the same as for an open file. They are not recorded in
+// the index, whose units do not hold the files of another package.
+func (s *Server) addClauseFindings(ws *workspace, want map[string][]check.Diag) {
+	for dir := range ws.dirToPkg {
+		clauses := s.disagreeing(ws, dir)
+		for _, c := range clauses {
+			path := filepath.Join(dir, c.file)
+			found := clauseFindings(path, clauses)
+			if len(found) == 0 {
+				continue
+			}
+			// A unit may hold the file all the same, and say so elsewhere.
+			rest := slices.DeleteFunc(want[path], func(d check.Diag) bool { return d.Code == mismatchedCode })
+			want[path] = append(rest, found...)
+		}
+	}
+}
+
+// addClosedClauseDiagnostics adds to byFile, what res publishes, the findings
+// about the package clauses of its closed files. Those of an open file are
+// added as it is sent.
+func (s *Server) addClosedClauseDiagnostics(res *check.Result, byFile map[string][]protocol.Diagnostic) {
+	ws := s.workspace()
+	if ws == nil || s.overlay == nil {
+		return
+	}
+	clauses := s.disagreeing(ws, res.Dir)
+	if len(clauses) == 0 {
+		return
+	}
+	for _, file := range res.Files {
+		if s.overlay.IsOpen(file) {
+			continue
+		}
+		if out := clauseDiagnostics(file, clauses); len(out) > 0 {
+			byFile[file] = append(byFile[file], out...)
+		}
+	}
+}
+
+// withoutClauseDiagnostics returns diags without the findings about package
+// clauses, which are added anew to an open file each time it is sent.
+func withoutClauseDiagnostics(diags []protocol.Diagnostic) []protocol.Diagnostic {
+	return slices.DeleteFunc(slices.Clone(diags), func(d protocol.Diagnostic) bool {
+		if code, ok := d.Code.(protocol.String); ok && string(code) == mismatchedCode {
+			return true
+		}
+		message, ok := d.Message.(protocol.String)
+		return ok && strings.HasPrefix(string(message), foundPackages)
+	})
+}
+
+// handsClausesToIndex reports whether the file at path, just closed, has
+// findings about package clauses that the index is about to publish, and if so
+// forgets what was said of it as an open one.
+func (s *Server) handsClausesToIndex(path string) bool {
+	ws := s.workspace()
+	if ws == nil || s.idx.Load() == nil || !s.indexDiags.verified.Load() ||
+		len(clauseFindings(path, s.disagreeing(ws, filepath.Dir(path)))) == 0 {
+		return false
+	}
+	s.modules.mu.Lock()
+	defer s.modules.mu.Unlock()
+	delete(s.modules.clauses, path)
+	return true
 }

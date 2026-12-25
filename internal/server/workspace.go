@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"os"
@@ -779,8 +780,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 			GoVersion:      s.moduleVersions.GoVersion,
 			Arch:           snap.BuildContext().GOARCH,
 			Logf:           s.logger.Printf,
-			CheckImports:   s.imports.check,
-			ImportFailed:   s.imports.failed,
+			Imports:        s.importHooks(),
 		})
 		engine.SetTrace(s.debugLog())
 		// rootFallback is a SEPARATE, small Engine dedicated to resolving a
@@ -820,8 +820,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 			GoVersion:      s.moduleVersions.GoVersion,
 			Arch:           snap.BuildContext().GOARCH,
 			Logf:           s.logger.Printf,
-			CheckImports:   s.imports.check,
-			ImportFailed:   s.imports.failed,
+			Imports:        s.importHooks(),
 		})
 		ei.fallback = rootFallback
 		// What rootFallback checked holds types of the cache it was checked
@@ -1066,6 +1065,9 @@ func (s *Server) revalidateGraph(opts graph.Options, patterns []string) {
 	}
 	s.recheckGoVersionChanges()
 	s.revalidateIndex(s.context(), opts.Dir)
+	// What follows from the graph alone may have changed with no unit of the
+	// index changing.
+	s.publishUnderIndex()
 }
 
 // reloadGraph loads opts.Dir's import graph under the current configuration
@@ -1277,9 +1279,21 @@ func isModuleFile(path string) bool {
 func needsGraphReload(ws *workspace, knownDirs map[string]bool, ch protocol.FileEvent) bool {
 	path := ch.URI.FsPath()
 	if _, known := ws.fileToPkg[path]; known {
-		return ch.Type == protocol.FileChangeTypeDeleted
+		return ch.Type == protocol.FileChangeTypeDeleted || packageRenamed(ws, path)
 	}
 	return knownDirs[filepath.Dir(path)]
+}
+
+// packageRenamed reports whether the file at path, which the graph knows, now
+// names another package on disk than the graph has it in. The import rules and
+// the go command's complaints about the directory follow from the graph.
+func packageRenamed(ws *workspace, path string) bool {
+	pkg, ok := ws.snap.Package(ws.fileToPkg[path])
+	if !ok || pkg.Name == "" {
+		return false
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.PackageClauseOnly)
+	return err == nil && f.Name.Name != pkg.Name
 }
 
 // packageDirs returns the set of directories snap already has a package

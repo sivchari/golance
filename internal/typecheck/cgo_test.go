@@ -101,3 +101,23 @@ func (m sourceImporter) ImportFrom(path, _ string, _ types.ImportMode) (*types.P
 	}
 	return pkg, nil
 }
+
+func TestOfUntyped_Messages(t *testing.T) {
+	for _, tt := range []struct {
+		message string
+		want    bool
+	}{
+		{message: "cannot convert C.struct_x{} (value with invalid type) to type T", want: true},
+		{message: "cannot use p (variable of type *invalid type) as *int value in argument to f", want: true},
+		{message: "invalid operation: p == q (mismatched types *invalid type and *int)", want: true},
+		{message: "cannot use f() (value of type invalid type) as T value in variable declaration", want: true},
+		{message: `cannot use "invalid type" (untyped string constant) as int value in assignment`},
+		{message: "invalid recursive type T"},
+		{message: "invalid operation: x + y (mismatched types int and string)"},
+		{message: "undefined: x"},
+	} {
+		if got := OfUntyped(tt.message); got != tt.want {
+			t.Errorf("OfUntyped(%q) = %t, want %t", tt.message, got, tt.want)
+		}
+	}
+}
