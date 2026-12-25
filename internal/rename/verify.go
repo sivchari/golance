@@ -17,6 +17,10 @@ import (
 // name denotes, or changes which methods satisfy which interface. edits may
 // include those of files the analysis did not read, which are ignored.
 func (a *Analysis) Verify(ctx context.Context, edits map[string][]Edit) error {
+	// A quiet rename to a name nothing has can neither clash nor capture.
+	if a.certain {
+		return nil
+	}
 	edited := make(map[string][]byte)
 	for file, es := range edits {
 		if data, ok := a.Content[file]; ok {
@@ -50,7 +54,7 @@ func (a *Analysis) Verify(ctx context.Context, edits map[string][]Edit) error {
 	if err := a.changedMeaning(x); err != nil {
 		return err
 	}
-	if !a.member {
+	if !a.member || a.quietly {
 		return nil
 	}
 	return a.changedRequirement(x)
@@ -69,11 +73,15 @@ func (p *program) restricted(keep func(*unit) bool) *program {
 
 // withContent returns w with the files in edited replaced.
 func (w *workspace) withContent(src *Source, edited map[string][]byte) *workspace {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	out := &workspace{
-		src: src, packages: make(map[string]*dirPackage, len(w.packages)), byDir: make(map[string]*dirPackage, len(w.byDir)),
+		src: src, dirs: w.dirs, open: w.open, seed: w.seed,
+		packages: make(map[string]*dirPackage, len(w.packages)), byDir: make(map[string]*dirPackage, len(w.byDir)),
 		importers: w.importers, parses: w.parses, checked: make(map[string]*program),
 	}
-	for path, p := range w.packages {
+	// A package not read yet is read through src, which has the edits.
+	for _, p := range w.packages {
 		copied := *p
 		copied.files = slices.Clone(p.files)
 		for i, f := range copied.files {
@@ -83,8 +91,7 @@ func (w *workspace) withContent(src *Source, edited map[string][]byte) *workspac
 				copied.files[i] = &file
 			}
 		}
-		out.packages[path] = &copied
-		out.byDir[copied.dir] = &copied
+		out.add(&copied)
 	}
 	return out
 }
