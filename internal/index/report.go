@@ -39,11 +39,12 @@ func Reports(db *store.DB, root string, relative bool) ([]Report, error) {
 		if !relative {
 			continue
 		}
-		for j := range out[i].Diagnostics {
-			if d := &out[i].Diagnostics[j]; !filepath.IsAbs(d.File) {
-				d.File = filepath.Join(root, d.File)
+		mapFiles(out[i].Diagnostics, func(path string) string {
+			if filepath.IsAbs(path) {
+				return path
 			}
-		}
+			return filepath.Join(root, path)
+		})
 	}
 	return out, nil
 }
@@ -81,14 +82,22 @@ func newReport(pkgPath string, src *check.Source, root string, relative bool) Re
 	src.ParseErrs.Sort()
 	diags := check.Diagnostics(check.SourcePackage(src), textReader(src.Texts))
 	if relative {
-		for i := range diags {
-			diags[i].File = relPath(root, diags[i].File)
-		}
+		mapFiles(diags, func(path string) string { return relPath(root, path) })
 	}
 	return Report{
 		PkgPath:     pkgPath,
 		Diagnostics: diags,
 		Cgo:         slices.ContainsFunc(src.Files, importsC),
+	}
+}
+
+// mapFiles replaces every file path diags hold.
+func mapFiles(diags []check.Diag, to func(string) string) {
+	for i := range diags {
+		diags[i].File = to(diags[i].File)
+		for j := range diags[i].Related {
+			diags[i].Related[j].File = to(diags[i].Related[j].File)
+		}
 	}
 }
 

@@ -7,7 +7,10 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/sivchari/golance/internal/analysis"
+	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/store"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // depExportEntry is one direct workspace dependency's contribution to a
@@ -36,7 +39,7 @@ type depExportEntry struct {
 // store.unitVersion/store.schemaVersion whenever the facts extraction pass
 // or the UnitBlob/index-entry encoding it produces changes.
 //
-// Bumped to 7 for the UnitBlob's Report section.
+// Bumped to 7 for the UnitBlob's Report section and the Go version in the key.
 //
 // Bumped to 6 for two changes, each of which had taken 5 on its own branch:
 // MethodFingerprint hashes CanonicalSignature instead of types.TypeString,
@@ -170,6 +173,22 @@ type keyTable struct {
 	m      map[string]unitKeyRecord
 	failed map[string]error
 	local  localDeps // the run's dependencies that have no unitKeyRecord
+
+	versions analysis.ModuleVersions
+}
+
+// goVersion returns the language version pkg is type-checked with, the one its
+// module declares.
+func (t *keyTable) goVersion(pkg *graph.Package) string {
+	return typecheck.LangVersion(t.versions.GoVersion(pkg.Dir))
+}
+
+// versionEntry is the contribution of pkg's language version to its unit key:
+// it decides which features are errors, and no file of the package changes
+// with it.
+func (t *keyTable) versionEntry(pkg *graph.Package) depExportEntry {
+	// Not an import path, so it cannot be taken for a dependency's.
+	return depExportEntry{path: "go version", exportHash: stringHash(t.goVersion(pkg))}
 }
 
 // newKeyTable returns a keyTable for one Build, Reindex, or Revalidate run,

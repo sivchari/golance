@@ -69,6 +69,7 @@ func brokenModule(t *testing.T) string {
 	writeFile(t, dir, "tagged/other.go", "//go:build never\n\npackage tagged\n\nvar neverToo int = \"e\"\n")
 	writeFile(t, dir, "missing/missing.go", "package missing\n\nimport \"example.com/nowhere\"\n\nvar V = nowhere.V\n")
 	writeFile(t, dir, "clean/clean.go", "package clean\n")
+	writeFile(t, dir, "twice/twice.go", "package twice\n\nvar X int\n\nvar X string\n")
 	return dir
 }
 
@@ -90,11 +91,49 @@ func TestReports_Build(t *testing.T) {
 				"use/use_test.go":      {`3: cannot use "a" (untyped string constant) as int value in variable declaration`},
 				"use/external_test.go": {`3: cannot use "b" (untyped string constant) as int value in variable declaration`},
 				"onlytests/a_test.go":  {`3: cannot use "c" (untyped string constant) as int value in variable declaration`},
+				"twice/twice.go":       {"3: X redeclared in this block (see details)", "5: X redeclared in this block"},
 			})
+			checkRelatedFiles(t, db, dir, relative, filepath.Join(dir, "twice", "twice.go"))
 			if want := []string{"example.com/app/missing"}; !slices.Equal(unresolved, want) {
 				t.Errorf("unresolved packages = %v, want %v", unresolved, want)
 			}
 		})
+	}
+}
+
+// checkRelatedFiles checks that the locations twice.go's diagnostics point to
+// are in want, and that a relative database stores no path under dir.
+func checkRelatedFiles(t *testing.T, db *store.DB, dir string, relative bool, want string) {
+	t.Helper()
+	reports, err := Reports(db, dir, relative)
+	if err != nil {
+		t.Fatalf("Reports: %v", err)
+	}
+	var related int
+	for _, r := range reports {
+		for _, d := range r.Diagnostics {
+			if d.File != want {
+				continue
+			}
+			for _, rel := range d.Related {
+				related++
+				if rel.File != want {
+					t.Errorf("related file = %q, want %q", rel.File, want)
+				}
+			}
+		}
+	}
+	if related != 2 {
+		t.Errorf("related locations = %d, want each of the two diagnostics to name the other", related)
+	}
+	raw, err := db.Reports()
+	if err != nil {
+		t.Fatalf("Reports: %v", err)
+	}
+	for _, b := range raw {
+		if relative && strings.Contains(string(b), dir) {
+			t.Errorf("stored report %s holds an absolute path", b)
+		}
 	}
 }
 
@@ -177,4 +216,31 @@ func TestReports_FileExcludedSinceGraphLoad(t *testing.T) {
 
 	got, _ := diagnosticsByFile(t, db, dir, false)
 	checkDiagnostics(t, got, nil)
+}
+
+// The module's Go version decides which language features are errors, and
+// changes no file of its packages.
+func TestReports_GoVersion(t *testing.T) {
+	dir := t.TempDir()
+	goMod := func(version string) {
+		writeFile(t, dir, "go.mod", "module example.com/app\n\ngo "+version+"\n")
+	}
+	goMod("1.21")
+	writeFile(t, dir, "loop/loop.go", "package loop\n\nfunc F() {\n\tfor range 10 {\n\t}\n}\n")
+	writeFile(t, dir, "loop/loop_test.go", "package loop_test\n\nfunc G() {\n\tfor range 10 {\n\t}\n}\n")
+	snap, db, cas := buildReplaced(t, dir, &Options{})
+	got, _ := diagnosticsByFile(t, db, dir, false)
+	want := []string{"4: cannot range over 10 (untyped int constant): requires go1.22 or later"}
+	checkDiagnostics(t, got, map[string][]string{"loop/loop.go": want, "loop/loop_test.go": want})
+
+	goMod("1.22")
+	stale := stalePackages(t, snap, db, false)
+	if wantStale := []string{"example.com/app/loop", "example.com/app/loop_test"}; !slices.Equal(stale, wantStale) {
+		t.Fatalf("stale = %v, want %v", stale, wantStale)
+	}
+	if _, err := Build(context.Background(), loadSnapshot(t, dir), db, cas, &Options{}); err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	got, _ = diagnosticsByFile(t, db, dir, false)
+	checkDiagnostics(t, got, map[string][]string{})
 }
