@@ -267,23 +267,9 @@ func packageChanged(ctx context.Context, db *store.DB, cas *store.CAS, keys *key
 	testFiles := testFilesInPackage(pkg, readFileDisk)
 	effectiveFiles := keyFiles(snap, pkg, testFiles, readFileDisk)
 
-	var ownHash uint64
-	var found []store.FileStat // the stats to record instead of old.Files
-	if len(old.Files) > 0 && filesStatMatch(effectiveFiles, old.Files, root, relative) {
-		ownHash = old.ContentHash
-	} else {
-		// Taken before the content is read: a file changed meanwhile then
-		// differs from what is recorded and is read again.
-		if keys.refresh != nil {
-			if files, err := statFiles(effectiveFiles, root, relative); err == nil {
-				found = proven(files, time.Now())
-			}
-		}
-		h, err := contentHash(effectiveFiles, buildFlagsFP, hashReader, root, relative)
-		if err != nil {
-			return false, err
-		}
-		ownHash = h
+	ownHash, found, err := comparedHash(keys, old, effectiveFiles, buildFlagsFP, root, relative)
+	if err != nil {
+		return false, err
 	}
 
 	var deps []depExportEntry
@@ -312,6 +298,25 @@ func packageChanged(ctx context.Context, db *store.DB, cas *store.CAS, keys *key
 		keys.refresh.add(store.Hash(path), old, found)
 	}
 	return false, nil
+}
+
+// comparedHash returns the content hash to compare against old: old's own if
+// the stats of files show them unchanged, the hash of what they hold now
+// otherwise. found is then the stats to record instead of old.Files, nil unless
+// the run records them.
+func comparedHash(keys *keyTable, old store.UnitPointer, files []string, buildFlagsFP, root string, relative bool) (ownHash uint64, found []store.FileStat, err error) {
+	if len(old.Files) > 0 && filesStatMatch(files, old.Files, root, relative) {
+		return old.ContentHash, nil, nil
+	}
+	// Taken before the content is read: a file changed meanwhile then differs
+	// from what is recorded and is read again.
+	if keys.refresh != nil {
+		if stats, statErr := statFiles(files, root, relative); statErr == nil {
+			found = proven(stats, time.Now())
+		}
+	}
+	ownHash, err = contentHash(files, buildFlagsFP, hashReader, root, relative)
+	return ownHash, found, err
 }
 
 // firstErrRecorder keeps the first non-nil error reported to it by any
