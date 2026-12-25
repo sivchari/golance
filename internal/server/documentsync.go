@@ -473,7 +473,7 @@ func reindexDBClosedUnderfoot(err error) bool {
 func (s *Server) reindex(ctx context.Context, ws *workspace, idx *indexState, pkgPath string) error {
 	// Even a failed run may have dropped what was recorded.
 	defer s.publishIndexDiagnostics()
-	stats, err := index.Reindex(ctx, ws.snap, idx.db, idx.cas, pkgPath, s.overlay.ReadFile, &index.Options{RelativePaths: RelativeIndexPaths(ws.root)})
+	stats, err := index.Reindex(ctx, ws.snap, idx.db, idx.cas, pkgPath, s.overlay.ReadFile, &index.Options{RelativePaths: RelativeIndexPaths(ws.root), DepCAS: s.depExportCAS})
 	if err != nil {
 		if reindexDBClosedUnderfoot(err) {
 			return nil
