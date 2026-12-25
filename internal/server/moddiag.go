@@ -47,6 +47,8 @@ type moduleState struct {
 
 	mu    sync.Mutex
 	timer *time.Timer
+	// running counts the scheduled passes under way.
+	running sync.WaitGroup
 	// stopped is set once the session stops scheduling passes.
 	stopped bool
 	// checked is what the check engine last reported per Go file.
@@ -295,9 +297,6 @@ func (s *Server) goEnv() map[string]string {
 }
 
 // scheduleModuleDiagnostics runs a tidy pass once edits settle.
-//
-// The wait runs in the background from the start: a timer callback could
-// start work after the connection has drained its background goroutines.
 func (s *Server) scheduleModuleDiagnostics() {
 	if s.rpc == nil {
 		return
@@ -306,34 +305,41 @@ func (s *Server) scheduleModuleDiagnostics() {
 	defer s.modules.mu.Unlock()
 	switch {
 	case s.modules.stopped:
-	case s.modules.timer != nil:
-		s.modules.timer.Reset(tidyDelay)
+	case s.modules.timer == nil:
+		s.modules.timer = time.AfterFunc(tidyDelay, s.runModulePass)
 	default:
-		timer := time.NewTimer(tidyDelay)
-		s.modules.timer = timer
-		s.spawn(func(ctx context.Context) {
-			select {
-			case <-ctx.Done():
-				return
-			case <-timer.C:
-			}
-			// A schedule arriving before this point is served by this pass.
-			s.modules.mu.Lock()
-			s.modules.timer = nil
-			s.modules.mu.Unlock()
-			s.tidyModules(ctx)
-		})
+		s.modules.timer.Reset(tidyDelay)
 	}
 }
 
-// stopModuleDiagnostics cancels any scheduled pass, for good.
+// runModulePass runs a scheduled pass unless diagnostics have been stopped.
+//
+// It does not go through spawn: the timer can fire after the connection has
+// drained its background goroutines. stopModuleDiagnostics waits for it
+// instead.
+func (s *Server) runModulePass() {
+	s.modules.mu.Lock()
+	if s.modules.stopped {
+		s.modules.mu.Unlock()
+		return
+	}
+	s.modules.running.Add(1)
+	s.modules.mu.Unlock()
+	defer s.modules.running.Done()
+	s.tidyModules(s.context())
+}
+
+// stopModuleDiagnostics cancels any scheduled pass, for good, and waits for one
+// already running. The session's context must be canceled first for that to
+// be quick.
 func (s *Server) stopModuleDiagnostics() {
 	s.modules.mu.Lock()
-	defer s.modules.mu.Unlock()
 	s.modules.stopped = true
 	if s.modules.timer != nil {
 		s.modules.timer.Stop()
 	}
+	s.modules.mu.Unlock()
+	s.modules.running.Wait()
 }
 
 // openModule is the open documents of one module.
