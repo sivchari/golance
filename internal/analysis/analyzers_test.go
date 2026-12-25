@@ -330,6 +330,16 @@ func TestAnalyze_TypeErrorAnalyzers(t *testing.T) {
 			fixed:    "package m\n\nfunc F() {\n\treturn\n}\n",
 		},
 		{
+			name:     "a returned call is not deleted",
+			analyzer: "noresultvalues",
+			src:      "package m\n\nfunc g() int { return 1 }\n\nfunc F() {\n\treturn g()\n}\n",
+		},
+		{
+			name:     "a returned receive is not deleted",
+			analyzer: "noresultvalues",
+			src:      "package m\n\nfunc F(c chan int) {\n\treturn <-c\n}\n",
+		},
+		{
 			name:     "wrong result count with results stays",
 			analyzer: "noresultvalues",
 			src:      "package m\n\nfunc F() int {\n\treturn 1, 2\n}\n",
@@ -340,6 +350,24 @@ func TestAnalyze_TypeErrorAnalyzers(t *testing.T) {
 			src:      "package m\n\nfunc F() {\n\tx = 1\n}\n",
 		},
 	})
+}
+
+// The titles are gopls's, so that the same fix is not listed under two names.
+func TestAnalyze_TypeErrorFixTitles(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ analyzer, src, title string }{
+		{"nonewvars", "package m\n\nfunc F() {\n\tx := 1\n\tx := 2\n\t_ = x\n}\n", "Change ':=' to '='"},
+		{"noresultvalues", "package m\n\nfunc F() {\n\treturn 1\n}\n", "Delete return values"},
+	} {
+		t.Run(tc.analyzer, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, map[string]string{"a.go": tc.src})
+			diags := analyze(t, newTestDriver(t, f), f.check(""), tc.analyzer)
+			if len(diags) != 1 || len(diags[0].Fixes) != 1 || diags[0].Fixes[0].Title != tc.title {
+				t.Errorf("got %+v, want one fix titled %q", diags, tc.title)
+			}
+		})
+	}
 }
 
 func TestAnalyze_MapRange(t *testing.T) {
