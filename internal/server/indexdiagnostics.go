@@ -248,7 +248,7 @@ func closedFileDiagnostics(snap *graph.Snapshot, reports []index.Report) map[str
 		testsTrusted := !slices.ContainsFunc(pkg.TestImports, func(imp string) bool { return checkedAfter(snap, pkg, imp) })
 		current := currentFiles{pkg: pkg, seen: make(map[string]bool)}
 		for _, diag := range r.Diagnostics {
-			if !diag.Syntax && (!trusted || !testsTrusted && strings.HasSuffix(diag.File, "_test.go")) {
+			if diag.Source != check.SourceSyntax && (!trusted || !testsTrusted && strings.HasSuffix(diag.File, "_test.go")) {
 				continue
 			}
 			if current.has(diag.File) {

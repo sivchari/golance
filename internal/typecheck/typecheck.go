@@ -428,8 +428,10 @@ func (imp *Importer) decode(data []byte, path string, size int64) (*types.Packag
 // first one. info is populated with Defs, Uses, Selections, Types, Scopes,
 // Instances, and Implicits. Cgo files are checked without preprocessing: a
 // declaration that depends on C gets an invalid type, and the errors that
-// can follow from that are not returned (see dropCgoFollowUps).
-func CheckPackage(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom) (*types.Package, *types.Info, []types.Error) {
+// can follow from that are not returned (see dropCgoFollowUps). opts adjust
+// the configuration, which by default allows every language feature this
+// binary knows.
+func CheckPackage(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom, opts ...Option) (*types.Package, *types.Info, []types.Error) {
 	var errs []types.Error
 	conf := types.Config{
 		Importer:    imp,
@@ -440,6 +442,9 @@ func CheckPackage(fset *token.FileSet, files []*ast.File, pkgPath string, imp ty
 				errs = append(errs, terr)
 			}
 		},
+	}
+	for _, opt := range opts {
+		opt(&conf)
 	}
 	info := &types.Info{
 		Defs:       make(map[*ast.Ident]types.Object),

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/store"
 )
 
@@ -106,7 +107,7 @@ func TestReports_SyntaxError(t *testing.T) {
 	}
 	for _, r := range reports {
 		if r.PkgPath == "example.com/app/syntax" {
-			if len(r.Diagnostics) == 0 || !r.Diagnostics[0].Syntax {
+			if len(r.Diagnostics) == 0 || r.Diagnostics[0].Source != check.SourceSyntax {
 				t.Errorf("diagnostics = %+v, want a syntax error first", r.Diagnostics)
 			}
 			return

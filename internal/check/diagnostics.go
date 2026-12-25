@@ -4,7 +4,7 @@ import (
 	"go/scanner"
 	"go/token"
 	"go/types"
-	"reflect"
+	"strings"
 
 	"github.com/sivchari/golance/internal/overlay"
 )
@@ -14,10 +14,17 @@ import (
 // job.
 type Severity int
 
-// Severity levels a Diag can have.
+// Severity levels a Diag can have. Parse and type errors are all errors, as
+// the compiler and gopls have it, including those go/types calls soft.
 const (
 	SeverityError Severity = iota
 	SeverityWarning
+)
+
+// The sources a Diag can name, as gopls names them.
+const (
+	SourceSyntax   = "syntax"
+	SourceCompiler = "compiler"
 )
 
 // Diag is one parse or type-checking diagnostic, with positions already
@@ -30,40 +37,112 @@ type Diag struct {
 	EndCol    uint32
 	Message   string
 	Severity  Severity
-	// Syntax marks a parse error, which no dependency can cause.
-	Syntax bool
+	// Source is SourceSyntax for a parse error and SourceCompiler for a type
+	// error.
+	Source string
+	// Code names a type error's go/types error code, such as
+	// "UndeclaredName", and is "" if there is none.
+	Code string
+	// Unnecessary marks code that can be deleted, which editors fade out.
+	Unnecessary bool
+	// Related lists the other locations a type error is about.
+	Related []Related
+}
+
+// Related is another location a diagnostic is about.
+type Related struct {
+	File      string
+	StartLine uint32
+	StartCol  uint32
+	EndLine   uint32
+	EndCol    uint32
+	Message   string
 }
 
 // Diagnostics converts cp's parse and type errors into Diags, reading
 // through reader (overlay-aware) to resolve byte offsets to UTF-16
 // positions. A position that cannot be resolved (e.g. its file is no longer
 // readable) is dropped rather than reported with a wrong location.
+//
+// A file with a syntax error gets its first one only, and none of its type
+// errors: what follows usually comes from that one error.
 func Diagnostics(cp *CheckedPackage, reader overlay.FileReader) []Diag {
 	// The content cp was checked against is the only one its positions are
 	// valid for; an edit may already have replaced it in reader.
 	reader = checkedReader{cp: cp, fallback: reader}
 	var out []Diag
+	unparsed := make(map[string]bool)
 	for _, e := range cp.parseErrs {
-		if d, ok := diagAt(reader, e.Pos, e.Pos, e.Msg, SeverityError); ok {
-			d.Syntax = true
+		if unparsed[e.Pos.Filename] {
+			continue
+		}
+		unparsed[e.Pos.Filename] = true
+		if d, ok := spanDiag(reader, e.Pos, e.Pos, e.Msg, SeverityError); ok {
+			d.Source = SourceSyntax
 			out = append(out, d)
 		}
 	}
-	for _, e := range cp.typeErrs {
-		start, end, ok := typeErrorRange(cp.fset, e)
-		if !ok {
-			start = cp.fset.Position(e.Pos)
-			end = start
-		}
-		sev := SeverityError
-		if e.Soft {
-			sev = SeverityWarning
-		}
-		if d, ok := diagAt(reader, start, end, e.Msg, sev); ok {
-			out = append(out, d)
+	for _, group := range groupTypeErrors(cp.typeErrs) {
+		for _, d := range typeDiags(reader, cp.fset, group) {
+			if !unparsed[d.File] {
+				out = append(out, d)
+			}
 		}
 	}
 	return out
+}
+
+// typeDiags converts one error of go/types, with the secondary errors that
+// follow it, into diagnostics: the error itself, naming the other locations,
+// and one at each of those pointing back.
+func typeDiags(reader overlay.FileReader, fset *token.FileSet, group []types.Error) []Diag {
+	d, ok := typeDiag(reader, fset, group[0])
+	if !ok {
+		return nil
+	}
+	for _, secondary := range group[1:] {
+		if at, ok := typeDiag(reader, fset, secondary); ok {
+			d.Related = append(d.Related, related(&at, strings.TrimPrefix(secondary.Msg, secondaryPrefix)))
+		}
+	}
+	out := []Diag{d}
+	for _, r := range d.Related {
+		other := d
+		other.File, other.StartLine, other.StartCol, other.EndLine, other.EndCol = r.File, r.StartLine, r.StartCol, r.EndLine, r.EndCol
+		other.Message += " (see details)"
+		other.Related = []Related{related(&d, "")}
+		out = append(out, other)
+	}
+	return out
+}
+
+// related refers to d's location with msg.
+func related(d *Diag, msg string) Related {
+	return Related{File: d.File, StartLine: d.StartLine, StartCol: d.StartCol, EndLine: d.EndLine, EndCol: d.EndCol, Message: msg}
+}
+
+// typeDiag converts err alone into a Diag.
+func typeDiag(reader overlay.FileReader, fset *token.FileSet, err types.Error) (Diag, bool) {
+	start, end, ok := typeErrorRange(fset, err)
+	if !ok {
+		start = fset.Position(err.Pos)
+		end = start
+	}
+	if end.Offset <= start.Offset {
+		if text, readErr := reader.ReadFile(start.Filename); readErr == nil {
+			end.Offset = delimiterEnd(text, start.Offset)
+		}
+		// diagAt extends what is still empty over the token there, which a
+		// delimiter is not.
+	}
+	d, ok := diagAt(reader, start, end, err.Msg, SeverityError)
+	if !ok {
+		return Diag{}, false
+	}
+	d.Source = SourceCompiler
+	d.Code = errorCode(err)
+	d.Unnecessary = d.Code == "UnusedVar" || d.Code == "UnusedImport"
+	return d, true
 }
 
 // checkedReader reads the content cp was checked against, falling back to
@@ -82,12 +161,22 @@ func (r checkedReader) ReadFile(path string) ([]byte, error) {
 	return r.fallback.ReadFile(path)
 }
 
-// diagAt builds a Diag spanning [start, end). When start and end are equal —
-// a parse error (which carries only one position), or a type error whose own
-// span collapsed to zero-width (see typeErrorRange) — end is extended to the
-// end of the token starting at start, so the diagnostic is never zero-width
-// when the underlying source has an actual token there.
+// diagAt is spanDiag for a span that should not be empty: when start and end
+// are equal, end is extended to the end of the token starting at start, so
+// the diagnostic is never zero-width when the underlying source has an
+// identifier, keyword or literal there.
 func diagAt(reader overlay.FileReader, start, end token.Position, msg string, sev Severity) (Diag, bool) {
+	if end.Offset <= start.Offset {
+		if text, err := reader.ReadFile(start.Filename); err == nil {
+			end.Offset = identEnd(text, start.Offset)
+		}
+	}
+	return spanDiag(reader, start, end, msg, sev)
+}
+
+// spanDiag builds a Diag spanning [start, end), which is empty if end is not
+// after start.
+func spanDiag(reader overlay.FileReader, start, end token.Position, msg string, sev Severity) (Diag, bool) {
 	text, err := reader.ReadFile(start.Filename)
 	if err != nil {
 		return Diag{}, false
@@ -96,13 +185,9 @@ func diagAt(reader overlay.FileReader, start, end token.Position, msg string, se
 	if !ok {
 		return Diag{}, false
 	}
-	endOffset := end.Offset
-	if endOffset <= start.Offset {
-		endOffset = identEnd(text, start.Offset)
-	}
 	endPos := startPos
-	if endOffset > start.Offset {
-		if e, ok := overlay.UTF16PositionForByteOffset(text, endOffset); ok {
+	if end.Offset > start.Offset {
+		if e, ok := overlay.UTF16PositionForByteOffset(text, end.Offset); ok {
 			endPos = e
 		}
 	}
@@ -115,31 +200,6 @@ func diagAt(reader overlay.FileReader, start, end token.Position, msg string, se
 		Message:   msg,
 		Severity:  sev,
 	}, true
-}
-
-// typeErrorRange extracts the precise span err's own producer (go/types)
-// computed for it — e.g. an entire CallExpr or CompositeLit, not just its
-// start — via the unexported go116start/go116end fields every types.Error
-// has carried since Go 1.16 (the same fields
-// golang.org/x/tools/internal/typesinternal.ErrorCodeStartEnd reads,
-// by the identical reflection technique, pending the still-open proposal
-// https://go.dev/issue/71803 to make them part of the public API: this is
-// what lets gopls itself report a type error's true extent instead of a
-// single position). ok is false if the fields are unreadable (a future Go
-// version could remove them) or the span collapsed to zero-width, in which
-// case the caller falls back to a token-boundary heuristic.
-func typeErrorRange(fset *token.FileSet, err types.Error) (start, end token.Position, ok bool) {
-	v := reflect.ValueOf(err)
-	startField := v.FieldByName("go116start")
-	endField := v.FieldByName("go116end")
-	if !startField.IsValid() || !endField.IsValid() {
-		return token.Position{}, token.Position{}, false
-	}
-	startPos, endPos := token.Pos(startField.Int()), token.Pos(endField.Int())
-	if !startPos.IsValid() || !endPos.IsValid() || startPos == endPos {
-		return token.Position{}, token.Position{}, false
-	}
-	return fset.Position(startPos), fset.Position(endPos), true
 }
 
 // identEnd returns the byte offset one past the token starting at offset in
