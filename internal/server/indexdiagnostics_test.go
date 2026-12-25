@@ -369,3 +369,28 @@ func TestIndexDiagnostics_OnlyGoModOpenBeside(t *testing.T) {
 		t.Error("b.go is still left to the check of a package no Go file is open in")
 	}
 }
+
+// A saved file with a selector still being typed keeps declaring what follows
+// it to its importers, as in gopls, and shows its own syntax error.
+func TestIndexDiagnostics_DanglingSelectorKeepsDependentsClean(t *testing.T) {
+	tests := []struct{ name, broken string }{
+		{"field type", "type S struct {\n\tf x.\n}"},
+		{"parameter type", "func A(v x.) {}"},
+		{"before the next declaration", "var v = x."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newIndexedWorkspace(t, map[string]string{
+				"lib/lib.go": "package lib\n\n" + tt.broken + "\n\nfunc New() int { return 1 }\n",
+				"use/use.go": wsUse,
+			})
+
+			w.s.revalidateIndex(context.Background(), w.root)
+
+			w.waitShown(t, "lib/lib.go", "expected")
+			if messages, ok := w.last(t, "use/use.go"); ok {
+				t.Errorf("use/use.go shows %q, want nothing", messages)
+			}
+		})
+	}
+}
