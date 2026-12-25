@@ -62,19 +62,16 @@ func (e *Engine) InvalidateDependency(dirs []string) {
 
 // Forget drops the cached CheckedPackage for each of dirs (every variant)
 // without rechecking it, for a change to a dependency of packages nothing is
-// showing: the next request checks them again.
+// showing: the next request checks them again. What a check of one of them
+// already running produces is not cached either.
 func (e *Engine) Forget(dirs []string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, dir := range dirs {
 		for _, key := range e.unitKeysLocked(dir) {
-			if !e.unitKnownLocked(key) {
-				continue
+			if e.unitKnownLocked(key) {
+				e.forgetLocked(key)
 			}
-			delete(e.cache, key)
-			st := e.jobStateLocked(key)
-			st.depSeq++
-			st.depInvalGen = st.gen
 		}
 	}
 }
@@ -96,6 +93,28 @@ func (e *Engine) excludedKeysLocked(dir string) []unitKey {
 		}
 	}
 	return keys
+}
+
+// ForgetAll is Forget for every package Engine knows about.
+func (e *Engine) ForgetAll() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for key := range e.dirs {
+		e.forgetLocked(key)
+	}
+	for key := range e.cache {
+		e.forgetLocked(key)
+	}
+}
+
+// forgetLocked is Forget for one unit. Callers must hold e.mu.
+func (e *Engine) forgetLocked(key unitKey) {
+	delete(e.cache, key)
+	st := e.jobStateLocked(key)
+	st.depSeq++
+	st.depInvalGen = st.gen
+	// Rejects the commit of every check started so far.
+	st.doneGen = st.gen + 1
 }
 
 // unitKnownLocked reports whether Engine has ever resolved or cached key.

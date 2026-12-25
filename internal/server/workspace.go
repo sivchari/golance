@@ -86,6 +86,9 @@ type depCacheHolder struct {
 	// gaveUp, if set, reports that no index is going to be ready, which lifts
 	// the gate (see importer).
 	gaveUp func() bool
+	// onReplace, if set, is called after cache has been replaced, with mu
+	// released. Set it before the holder is used.
+	onReplace func()
 
 	mu    sync.Mutex
 	fset  *token.FileSet
@@ -188,11 +191,19 @@ func isPartial(imp types.ImporterFrom) bool {
 // for good.
 func (d *depCacheHolder) importer() types.ImporterFrom {
 	ready := d.indexReady() // may wait, so not under d.mu
+	replaced := false
+	// Deferred first, so that it runs with d.mu released.
+	defer func() {
+		if replaced {
+			d.notifyReplaced()
+		}
+	}()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.cache.Bytes() > maxDepCacheBytes {
 		d.fset = token.NewFileSet()
 		d.cache = typecheck.NewCache()
+		replaced = true
 	}
 	if !ready && (d.gaveUp == nil || !d.gaveUp()) {
 		if cold, ok := d.exports.(coldExportSource); ok {
@@ -217,9 +228,17 @@ func (d *depCacheHolder) importer() types.ImporterFrom {
 // reinstalled.
 func (d *depCacheHolder) reset() {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	d.fset = token.NewFileSet()
 	d.cache = typecheck.NewCache()
+	d.mu.Unlock()
+	d.notifyReplaced()
+}
+
+// notifyReplaced calls onReplace after d.cache has been replaced.
+func (d *depCacheHolder) notifyReplaced() {
+	if d.onReplace != nil {
+		d.onReplace()
+	}
 }
 
 // FileSet returns the *token.FileSet dependency export data is currently
@@ -270,10 +289,15 @@ func (d *depCacheHolder) decodeExport(pkgPath string, data []byte) (*types.Packa
 // already live there.
 func (d *depCacheHolder) invalidate(pkgPaths []string) {
 	d.mu.Lock()
+	old := d.cache
 	d.cache = d.cache.Invalidate(pkgPaths)
+	replaced := d.cache != old
 	d.mu.Unlock()
 	d.provider.Delete(pkgPaths...)
 	d.exportProvider.Delete(pkgPaths...)
+	if replaced {
+		d.notifyReplaced()
+	}
 }
 
 // discardStaleDepCache drops every decoded *types.Package the current
@@ -781,6 +805,9 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// depCache's non-persistent depexport path.
 		rootFallback = check.New(graphSrc, s.overlay, ei.importer, check.Options{PartialExpired: s.gateLifted})
 		ei.fallback = rootFallback
+		// What rootFallback checked holds types of the cache it was checked
+		// against, which a replaced one no longer agrees with.
+		depCache.onReplace = rootFallback.ForgetAll
 		// Retire, not Stop, the outgoing engine: a background recheck queued
 		// or running on it (e.g. requested by a handleDidChange that
 		// captured the old workspace microseconds before this swap) could

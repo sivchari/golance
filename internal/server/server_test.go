@@ -134,6 +134,12 @@ func newTestServerNoIndex(t *testing.T) (*Server, *graph.Snapshot) {
 	if err != nil {
 		t.Fatalf("abs testdata root: %v", err)
 	}
+	return newServerNoIndexOver(t, root)
+}
+
+// newServerNoIndexOver is newTestServerNoIndex over the module at root.
+func newServerNoIndexOver(t *testing.T, root string) (*Server, *graph.Snapshot) {
+	t.Helper()
 	snap, err := graph.Load(graph.Options{Dir: root}, "./...")
 	if err != nil {
 		t.Fatalf("graph.Load: %v", err)
