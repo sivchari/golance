@@ -177,7 +177,7 @@ func (e *Engine) resolvePackage(key unitKey) (pkgInfo, error) {
 // variant (recognized from
 // pi.pkgPath, see externalTestVariant), the reverse — only the "_test"
 // -suffixed package's own files.
-func (e *Engine) resolveFiles(pi pkgInfo, dir string) ([]string, error) {
+func (e *Engine) resolveFiles(pi pkgInfo, dir string, r *unitReader) ([]string, error) {
 	candidates, err := e.listCandidateFiles(dir)
 	if err != nil {
 		return nil, err
@@ -187,20 +187,20 @@ func (e *Engine) resolveFiles(pi pkgInfo, dir string) ([]string, error) {
 	}
 	built := candidates[:0]
 	for _, path := range candidates {
-		if !e.fileExcluded(path) {
+		if !r.excluded(path) {
 			built = append(built, path)
 		}
 	}
 	candidates = built
 
-	name, err := e.canonicalPackageName(pi, candidates)
+	name, err := canonicalPackageName(pi, candidates, r.clauseName)
 	if err != nil {
 		return nil, err
 	}
 
 	files := make([]string, 0, len(candidates))
 	for _, path := range candidates {
-		if pn, ok := e.packageClauseName(path); ok && pn == name {
+		if pn, ok := r.clauseName(path); ok && pn == name {
 			files = append(files, path)
 		}
 	}
@@ -214,22 +214,22 @@ func (e *Engine) resolveFiles(pi pkgInfo, dir string) ([]string, error) {
 // to prefer there). For the base variant (the pre-existing behavior,
 // unchanged) it is pi's known non-test files' name, preferred over falling
 // back to the first non-"_test" package clause found among candidates.
-func (e *Engine) canonicalPackageName(pi pkgInfo, candidates []string) (string, error) {
+func canonicalPackageName(pi pkgInfo, candidates []string, clauseName func(string) (string, bool)) (string, error) {
 	if _, ok := externalTestVariant(pi.pkgPath); ok {
 		for _, f := range candidates {
-			if name, ok := e.packageClauseName(f); ok && strings.HasSuffix(name, "_test") {
+			if name, ok := clauseName(f); ok && strings.HasSuffix(name, "_test") {
 				return name, nil
 			}
 		}
 		return "", fmt.Errorf("check: no external test package clause found among %v", candidates)
 	}
 	for _, f := range pi.goFiles {
-		if name, ok := e.packageClauseName(f); ok && !strings.HasSuffix(name, "_test") {
+		if name, ok := clauseName(f); ok && !strings.HasSuffix(name, "_test") {
 			return name, nil
 		}
 	}
 	for _, f := range candidates {
-		if name, ok := e.packageClauseName(f); ok && !strings.HasSuffix(name, "_test") {
+		if name, ok := clauseName(f); ok && !strings.HasSuffix(name, "_test") {
 			return name, nil
 		}
 	}
@@ -271,14 +271,13 @@ type openChecker interface {
 // dominant cost of a warm, repeated hover otherwise (see
 // TestEngine_Get_RepeatedGetOnUnchangedPackageAvoidsDiskRereads).
 func (e *Engine) readFile(path string) ([]byte, error) {
-	if oc, ok := e.reader.(openChecker); ok && oc.IsOpen(path) {
-		return e.reader.ReadFile(path)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return e.reader.ReadFile(path)
-	}
+	f := e.lookFile(path)
+	return f.data, f.err
+}
 
+// readStatted returns the content of path, which info describes and which is
+// not open, from e.fc if it has not changed since it was read.
+func (e *Engine) readStatted(path string, info os.FileInfo) ([]byte, error) {
 	now := time.Now()
 	e.fcMu.Lock()
 	if entry, ok := e.fc[path]; ok && entry.modTime.Equal(info.ModTime()) && entry.size == info.Size() {

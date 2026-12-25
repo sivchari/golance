@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/overlay"
@@ -176,11 +177,11 @@ func (g *GraphSource) isOpen(path string) bool {
 	return ok && oc.IsOpen(path)
 }
 
-// FileExcluded reports whether build constraints exclude path from its
-// directory's package.
-func (g *GraphSource) FileExcluded(path string, read func(string) ([]byte, error), edited bool) bool {
+// FileExcludedAt reports whether build constraints exclude path from its
+// directory's package (see graph.Package.ExcludedAt).
+func (g *GraphSource) FileExcludedAt(path string, modTime time.Time, read func(string) ([]byte, error)) bool {
 	pkg, ok := g.packageOfDir(filepath.Dir(path))
-	return ok && pkg.Excluded(path, read, edited)
+	return ok && pkg.ExcludedAt(path, modTime, read)
 }
 
 // BuiltWith returns a predicate admitting the files built together with the

@@ -37,14 +37,15 @@ type unitSource struct {
 // content together with their paths, so both edits and additions/removals
 // change the hash.
 func (e *Engine) readUnit(pi pkgInfo, dir string) (unitSource, error) {
-	paths, err := e.resolveFiles(pi, dir)
+	r := e.newUnitReader()
+	paths, err := e.resolveFiles(pi, dir, r)
 	if err != nil {
 		return unitSource{}, err
 	}
 	src := unitSource{files: make([]sourceFile, 0, len(paths))}
 	h := sha256.New()
 	for _, path := range paths {
-		data, err := e.readFile(path)
+		data, err := r.read(path)
 		if err != nil {
 			return unitSource{}, fmt.Errorf("check: read %s: %w", path, err)
 		}
@@ -112,6 +113,11 @@ func (e *Engine) packageClauseName(path string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
+	return e.clauseNameOf(path, data)
+}
+
+// clauseNameOf returns the name in the package clause of data, path's content.
+func (e *Engine) clauseNameOf(path string, data []byte) (string, bool) {
 	e.fcMu.Lock()
 	defer e.fcMu.Unlock()
 	m := e.metaFor(path, data)
