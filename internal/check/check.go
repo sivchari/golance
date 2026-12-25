@@ -364,7 +364,7 @@ func (e *Engine) SetFocus(filePath string) {
 // Because a request-driven flight and a background recheck for the same
 // directory can finish in either order, and because two flights racing an
 // in-place edit (a new contentHash starts a fresh flight rather than
-// joining a stale one — see getOrStartFlight) can also finish in either
+// joining a stale one — see cachedOrFlight) can also finish in either
 // order, a flight's result is still gated by the generation guard in
 // commit before it is cached or published; a waiter that does not hit
 // ctx.Done() first always gets back the CheckedPackage its flight
@@ -434,16 +434,10 @@ func (e *Engine) getUnit(ctx context.Context, key unitKey, pi pkgInfo, dir strin
 		return nil, err
 	}
 
-	e.mu.Lock()
-	if entry, ok := e.cache[key]; ok && entry.pkg.contentHash == src.hash && !e.expired(entry.pkg) {
-		entry.lastUsed = time.Now()
-		cp := entry.pkg
-		e.mu.Unlock()
+	cp, fl := e.cachedOrFlight(key, src.hash)
+	if cp != nil {
 		return cp, nil
 	}
-	e.mu.Unlock()
-
-	fl := e.getOrStartFlight(key, src.hash)
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -457,25 +451,31 @@ func (e *Engine) expired(cp *CheckedPackage) bool {
 	return cp.partial && e.opts.PartialExpired != nil && e.opts.PartialExpired()
 }
 
-// getOrStartFlight returns the in-flight recheck for key+hash, joining it
-// if one is already running, or starting a fresh one (see runFlight)
-// otherwise, and marks it requested so that nothing but Stop cancels it.
-// hash is checked, not just key, because Get computes it before this call:
-// an edit that lands mid-flight changes hash, and must start its own fresh
-// flight rather than join one already committed to stale content. A flight
-// already running for a different (necessarily older) hash is left alone to
-// run to completion undisturbed; callers simply do not join it, and its
-// eventual commit loses to the newer flight's via commit's generation guard
-// (see Get's doc).
-func (e *Engine) getOrStartFlight(key unitKey, hash string) *flight {
+// cachedOrFlight returns key's cached package if it holds hash, and otherwise
+// the flight checking hash: the running one, or a new one, marked requested so
+// that nothing but Stop cancels it.
+//
+// The cache and the flights are consulted under one lock. A flight commits
+// before it is removed, so a caller that looked them up separately could miss
+// both and check the package a second time.
+//
+// hash is checked, not just key, because an edit that lands mid-flight changes
+// it, and must start its own flight rather than join one committed to stale
+// content. A flight for an older hash is left to run to completion, and its
+// commit loses to the newer flight's by commit's generation guard.
+func (e *Engine) cachedOrFlight(key unitKey, hash string) (*CheckedPackage, *flight) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if entry, ok := e.cache[key]; ok && entry.pkg.contentHash == hash && !e.expired(entry.pkg) {
+		entry.lastUsed = time.Now()
+		return entry.pkg, nil
+	}
 	fl := e.joinableLocked(key, hash)
 	if fl == nil {
 		fl = e.startFlightLocked(key, hash)
 	}
 	fl.requested = true
-	return fl
+	return nil, fl
 }
 
 // joinableLocked returns key's running flight if it checks hash against the

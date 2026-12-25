@@ -132,7 +132,29 @@ func TestEngine_Get_CanceledWaiterDoesNotKillFlight(t *testing.T) {
 	})
 }
 
-// TestEngine_Get_EditMidFlightStartsFreshFlight covers getOrStartFlight's
+// TestEngine_CachedOrFlight_CommittedContent_StartsNoCheck covers a flight that
+// commits between a caller hashing the files and asking for the flight: the
+// caller gets the committed package, and no second check starts.
+func TestEngine_CachedOrFlight_CommittedContent_StartsNoCheck(t *testing.T) {
+	e, root := newTestEngine(t, overlay.New(), Options{})
+	path := filepath.Join(root, "basic", "basic.go")
+	want, err := e.Get(context.Background(), path)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	pkgPath, dir, _, ok := e.snap.PackageForFile(path)
+	if !ok {
+		t.Fatalf("no package for %s", path)
+	}
+
+	cp, fl := e.cachedOrFlight(unitKeyFor(pkgPath, dir), want.contentHash)
+
+	if cp != want || fl != nil {
+		t.Errorf("cachedOrFlight = %p, %v, want the committed package %p and no flight", cp, fl, want)
+	}
+}
+
+// TestEngine_Get_EditMidFlightStartsFreshFlight covers cachedOrFlight's
 // hash check: an edit that lands while a flight for the previous content is
 // still running must start its own fresh flight rather than join the stale
 // one, and the stale flight's eventual commit must not clobber the fresh
