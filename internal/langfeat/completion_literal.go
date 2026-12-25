@@ -226,8 +226,8 @@ func shortName(t types.Type) string {
 			switch {
 			case u.Obj().Name() == "Context":
 				return "ctx"
-			case u.Obj().Name() == "error":
-				return "err"
+			case u.Obj().Name() == errorName:
+				return errVarName
 			}
 			r, _ := utf8.DecodeRuneInString(u.Obj().Name())
 			return string(unicode.ToLower(r))

@@ -16,8 +16,8 @@ import (
 // pool: like hover and completion, each operates on a single already-open
 // document, not a workspace-wide query.
 func (s *Server) registerSemanticHandlers() {
-	s.rpc.Handle(protocol.MethodTextDocumentSemanticTokensFull, rpc.Interactive, s.routed((*Server).handleSemanticTokensFull))
-	s.rpc.Handle(protocol.MethodTextDocumentSemanticTokensRange, rpc.Interactive, s.routed((*Server).handleSemanticTokensRange))
+	s.rpc.Handle(protocol.MethodTextDocumentSemanticTokensFull, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentSemanticTokensFull, (*Server).handleSemanticTokensFull))
+	s.rpc.Handle(protocol.MethodTextDocumentSemanticTokensRange, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentSemanticTokensRange, (*Server).handleSemanticTokensRange))
 }
 
 // semanticTokensForFile resolves u's file to its classified semantic

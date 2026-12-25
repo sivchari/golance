@@ -61,7 +61,7 @@ func TestPublishDiagnostics_SuppressesColdGateImportDiag(t *testing.T) {
 	res.Partial = true
 	res.Diags = append(res.Diags, check.Diag{
 		File: file, StartLine: 3, StartCol: 0, EndLine: 3, EndCol: 1,
-		Message: "expected declaration", Severity: check.SeverityError, Syntax: true,
+		Message: "expected declaration", Severity: check.SeverityError, Source: check.SourceSyntax,
 	})
 	s.publishDiagnostics(res)
 
@@ -196,7 +196,7 @@ func TestPublishDiagnostics_PartialResultClearsAFixedSyntaxError(t *testing.T) {
 		return &check.Result{PkgPath: "example.com/cold/app", Dir: filepath.Dir(syntax), Files: []string{dot, syntax}, Diags: diags, Partial: true}
 	}
 
-	s.publishDiagnostics(partial(check.Diag{File: syntax, Message: "expected operand", Syntax: true}))
+	s.publishDiagnostics(partial(check.Diag{File: syntax, Message: "expected operand", Source: check.SourceSyntax}))
 	s.publishDiagnostics(partial())
 
 	published := out.publications(t)

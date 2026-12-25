@@ -119,3 +119,13 @@ func TestAnalyze_DropsUnsafeFixes(t *testing.T) {
 		t.Fatalf("got %+v, want one diagnostic with only the good fix", diags)
 	}
 }
+
+// What fits an int is judged for the architecture being built.
+func TestAnalyze_SizesFollowTheArch(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, map[string]string{"a.go": "package m\n\nfunc shift(x int) int { return x << 40 }\n\nvar _ = shift\n"})
+
+	assertDiagnostics(t, analyze(t, newTestDriver(t, f, WithArch("386")), f.check(""), "shift"),
+		[]string{"3: x (32 bits) too small for shift of 40"})
+	assertDiagnostics(t, analyze(t, newTestDriver(t, f, WithArch("amd64")), f.check(""), "shift"), nil)
+}

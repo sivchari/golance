@@ -49,6 +49,9 @@ type analyzedUnit struct {
 	findings  map[string][]analysis.Diagnostic
 	doneHash  string
 	doneEpoch int
+	// partial marks findings of a run that has not finished: only those of
+	// the analyzers that did not have to wait for dependencies.
+	partial bool
 	// shown marks the files whose latest publish included findings.
 	shown map[string]bool
 
@@ -240,7 +243,7 @@ func (a *analyzerScheduler) scheduleLocked(pkgPath string, u *analyzedUnit) {
 	switch {
 	case u.hash == "":
 		a.cancelLocked(u)
-	case u.doneHash == u.hash && u.doneEpoch == u.epoch:
+	case u.doneHash == u.hash && u.doneEpoch == u.epoch && !u.partial:
 		a.cancelLocked(u)
 	case u.pending && u.pendingHash == u.hash && u.pendingEpoch == u.epoch:
 	default:
@@ -328,7 +331,7 @@ func (a *analyzerScheduler) run(pkgPath string, seq int) {
 		return
 	}
 	if findings, ok := a.analyze(ctx, job); ok {
-		a.publish(job, findings)
+		a.record(job, findings, false)
 	}
 }
 
@@ -341,8 +344,8 @@ func (a *analyzerScheduler) settle(job analysisJob) {
 	}
 }
 
-// analyze runs the enabled analyzers over the content job was scheduled for.
-// ok is false if that content is gone or cannot be analyzed.
+// analyze runs the enabled analyzers over the content job was scheduled for,
+// publishing ahead the findings that are ready before the rest. ok is false if that content is gone or cannot be analyzed.
 func (a *analyzerScheduler) analyze(ctx context.Context, job analysisJob) (map[string][]analysis.Diagnostic, bool) {
 	ws := a.s.workspace()
 	if ws == nil || len(job.files) == 0 {
@@ -363,23 +366,28 @@ func (a *analyzerScheduler) analyze(ctx context.Context, job analysisJob) (map[s
 		a.s.logger.Printf("server: %v", err)
 		return nil, false
 	}
-	diags, err := driver.Analyze(ctx, a.packageOf(cp), a.enabled())
+	diags, err := driver.AnalyzeStaged(ctx, a.packageOf(cp), a.enabled(), func(early []analysis.Diagnostic) {
+		a.record(job, findingsByFile(early), true)
+	})
 	if err != nil {
 		if ctx.Err() == nil {
 			a.s.logger.Printf("server: analyze %s: %v", job.pkgPath, err)
 		}
 		return nil, false
 	}
+	return findingsByFile(diags), true
+}
+
+func findingsByFile(diags []analysis.Diagnostic) map[string][]analysis.Diagnostic {
 	out := make(map[string][]analysis.Diagnostic)
 	for i := range diags {
 		out[diags[i].File] = append(out[diags[i].File], diags[i])
 	}
-	return out, true
+	return out
 }
 
 // packageOf describes cp to the analysis driver.
 func (a *analyzerScheduler) packageOf(cp *check.CheckedPackage) *analysis.Package {
-	diags := check.Diagnostics(cp, a.s.overlay)
 	return &analysis.Package{
 		Path:       cp.PkgPath(),
 		Dir:        cp.Dir(),
@@ -387,8 +395,8 @@ func (a *analyzerScheduler) packageOf(cp *check.CheckedPackage) *analysis.Packag
 		Files:      cp.Files(),
 		Types:      cp.Package(),
 		Info:       cp.Info(),
-		TypeErrors: typeErrorsOf(cp, diags),
-		Broken:     len(diags) > 0,
+		TypeErrors: cp.TypeErrors(),
+		Broken:     len(check.Diagnostics(cp, a.s.overlay)) > 0,
 		ReadFile: func(file string) ([]byte, error) {
 			if text, ok := cp.FileText(file); ok {
 				return text, nil
@@ -398,37 +406,9 @@ func (a *analyzerScheduler) packageOf(cp *check.CheckedPackage) *analysis.Packag
 	}
 }
 
-// typeErrorsOf turns cp's published errors back into the positions analyzers
-// work with.
-func typeErrorsOf(cp *check.CheckedPackage, diags []check.Diag) []types.Error {
-	files := make(map[string]*token.File, len(cp.Files()))
-	for _, f := range cp.Files() {
-		if tf := cp.FileSet().File(f.Pos()); tf != nil {
-			files[tf.Name()] = tf
-		}
-	}
-	var out []types.Error
-	for _, d := range diags {
-		tf := files[d.File]
-		text, ok := cp.FileText(d.File)
-		if tf == nil || !ok {
-			continue
-		}
-		offset, ok := byteOffsetForPosition(text, protocol.Position{Line: d.StartLine, Character: d.StartCol})
-		if !ok || offset > tf.Size() {
-			continue
-		}
-		out = append(out, types.Error{
-			Fset: cp.FileSet(), Pos: tf.Pos(offset), Msg: d.Message,
-			Soft: d.Severity == check.SeverityWarning,
-		})
-	}
-	return out
-}
-
-// publish records job's findings and publishes the files they change, unless
-// the content moved on while analyzers ran.
-func (a *analyzerScheduler) publish(job analysisJob, findings map[string][]analysis.Diagnostic) {
+// record stores job's findings, partial while it still runs, and publishes the
+// files they change, unless the content moved on while analyzers ran.
+func (a *analyzerScheduler) record(job analysisJob, findings map[string][]analysis.Diagnostic, partial bool) {
 	a.publishMu.Lock()
 	defer a.publishMu.Unlock()
 	current := a.currentHash(job.files)
@@ -439,7 +419,14 @@ func (a *analyzerScheduler) publish(job analysisJob, findings map[string][]analy
 		a.mu.Unlock()
 		return
 	}
-	u.findings, u.doneHash, u.doneEpoch, u.pending = findings, job.hash, job.epoch, false
+	// A partial set must not take away findings already shown for this
+	// content.
+	if partial && u.doneHash == job.hash {
+		a.mu.Unlock()
+		return
+	}
+	u.findings, u.doneHash, u.doneEpoch, u.partial = findings, job.hash, job.epoch, partial
+	u.pending = partial
 
 	// A file needs publishing if it gains findings or loses shown ones.
 	changed := make(map[string][]protocol.Diagnostic)
@@ -487,15 +474,20 @@ func sameFinding(typed *protocol.Diagnostic, finding *analysis.Diagnostic) bool 
 }
 
 // mergeFindings appends findings to a file's type errors. A finding that
-// repeats a type error adds nothing but its fix, which code actions serve.
+// repeats a type error adds nothing but its fix, which code actions serve, and,
+// if it is about the same range, its tags, as in gopls.
 func mergeFindings(typed []protocol.Diagnostic, findings []analysis.Diagnostic) []protocol.Diagnostic {
 	out := slices.Clone(typed)
 	for i := range findings {
 		f := &findings[i]
-		if slices.ContainsFunc(typed, func(d protocol.Diagnostic) bool { return sameFinding(&d, f) }) {
+		at := slices.IndexFunc(typed, func(d protocol.Diagnostic) bool { return sameFinding(&d, f) })
+		if at < 0 {
+			out = append(out, protocolFinding(f))
 			continue
 		}
-		out = append(out, protocolFinding(f))
+		if len(f.Tags) > 0 && out[at].Range == protocolRange(f.Start, f.End) {
+			out[at].Tags = protocolFinding(f).Tags
+		}
 	}
 	return out
 }
@@ -646,7 +638,7 @@ func (a *analyzerScheduler) actions(path string, text []byte, diags []protocol.D
 		for j := range found {
 			f := &found[j]
 			source, _ := d.Source.Get()
-			if !sameFinding(d, f) || (source != f.Analyzer && source != diagnosticSource) {
+			if !sameFinding(d, f) || (source != f.Analyzer && source != check.SourceCompiler) {
 				continue
 			}
 			for _, fix := range f.Fixes {
@@ -759,6 +751,7 @@ func (a *analyzerScheduler) driverFor(ws *workspace) (*analysis.Driver, error) {
 		analysis.WithLogger(slog.New(slog.NewTextHandler(a.s.logger.Writer(), nil))),
 		analysis.WithImmutableDirs(immutableDirs()...),
 		analysis.WithBuildContext(ws.snap.BuildFlagsFingerprint()),
+		analysis.WithArch(ws.snap.BuildContext().GOARCH),
 	}
 	// Facts share the machine-wide export data store, which is aged out as a
 	// whole; a nil *store.CAS must not become a non-nil interface.

@@ -195,13 +195,15 @@ func (c *actionContext) matchingValue(values []ast.Expr, want types.Type) int {
 // missingValue spells a result of type want that the return statement at pos
 // does not provide: the err in scope for an error, else the zero value.
 func (c *actionContext) missingValue(imports *importSet, want types.Type, pos token.Pos) (string, error) {
-	if v, ok := c.lookup("err", pos).(*types.Var); ok && isErrorType(want) && types.AssignableTo(v.Type(), want) {
+	if v, ok := c.lookup(errVarName, pos).(*types.Var); ok && isErrorType(want) && types.AssignableTo(v.Type(), want) {
 		return v.Name(), nil
 	}
 	return imports.zeroValue(want)
 }
 
-func isErrorType(t types.Type) bool { return types.Identical(t, types.Universe.Lookup("error").Type()) }
+func isErrorType(t types.Type) bool {
+	return types.Identical(t, types.Universe.Lookup(errorName).Type())
+}
 
 // isZeroLiteral reports whether e is an obvious zero value.
 func isZeroLiteral(e ast.Expr) bool {
@@ -705,8 +707,8 @@ func typeBasedName(t types.Type) string {
 	}
 	switch t := t.(type) {
 	case *types.Named:
-		if t.Obj().Name() == "error" {
-			return "err"
+		if t.Obj().Name() == errorName {
+			return errVarName
 		}
 		return lowerFirst(t.Obj().Name())
 	case *types.Basic:

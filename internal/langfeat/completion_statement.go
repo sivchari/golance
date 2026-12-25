@@ -88,7 +88,7 @@ func (c *completer) assignedError() (string, bool) {
 		return "", false
 	}
 	obj := c.objectOf(last)
-	if obj == nil || !types.Identical(obj.Type(), types.Universe.Lookup("error").Type()) {
+	if obj == nil || !types.Identical(obj.Type(), types.Universe.Lookup(errorName).Type()) {
 		return "", false
 	}
 	return last.Name, true
@@ -118,7 +118,7 @@ func (c *completer) errorHandling(errName string) (snippet, label string, ok boo
 		return "", "", false
 	}
 	n := len(results)
-	if n > 0 && results[n-1].typ != nil && types.Identical(results[n-1].typ, types.Universe.Lookup("error").Type()) {
+	if n > 0 && results[n-1].typ != nil && types.Identical(results[n-1].typ, types.Universe.Lookup(errorName).Type()) {
 		var values strings.Builder
 		for _, r := range results[:n-1] {
 			values.WriteString(escapeSnippet(c.zeroValue(r.typ)))
@@ -168,7 +168,7 @@ func (c *completer) zeroValue(t types.Type) string {
 	case *types.Basic:
 		switch {
 		case u.Info()&types.IsBoolean != 0:
-			return "false"
+			return identFalse
 		case u.Info()&types.IsNumeric != 0:
 			return "0"
 		case u.Info()&types.IsString != 0:

@@ -87,5 +87,3 @@ func Paren(n int) iter.Seq[int] {
 		}
 	}
 }
-
-var _ list[int]

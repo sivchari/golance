@@ -1286,7 +1286,7 @@ func selfCandidateKey(named *types.Named) (key candidateKey, ok bool) {
 	if pkg == nil {
 		return candidateKey{}, false
 	}
-	enc := new(objectpath.Encoder)
+	enc := new(typecheck.PathEncoder)
 	objPath, err := enc.For(named.Obj())
 	if err != nil {
 		return candidateKey{}, false
@@ -1723,7 +1723,7 @@ func (r *Resolver) methodFuncSymbol(fn *types.Func) (resolvedSymbol, bool) {
 		return resolvedSymbol{}, false
 	}
 	pkgPath := pkg.Path()
-	enc := new(objectpath.Encoder)
+	enc := new(typecheck.PathEncoder)
 	objPath, err := enc.For(fn)
 	if err != nil {
 		return resolvedSymbol{}, false

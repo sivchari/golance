@@ -17,8 +17,8 @@ import (
 	"github.com/sivchari/golance/internal/depcheck"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/stdversion"
+	"github.com/sivchari/golance/internal/typecheck"
 	"golang.org/x/tools/go/ast/astutil"
-	"golang.org/x/tools/go/types/objectpath"
 )
 
 // declarationFinder returns a lookup of the source declaring objects of
@@ -32,7 +32,7 @@ func (s *Server) declarationFinder(ctx context.Context) func(types.Object) (lang
 			return langfeat.Declaration{}, false
 		}
 		pkgPath := obj.Pkg().Path()
-		objPath, pathErr := objectpath.For(depcheck.OriginObject(obj))
+		objPath, pathErr := typecheck.ObjectPath(depcheck.OriginObject(obj))
 		if pathErr == nil {
 			if decl, ok := s.indexedDeclaration(ctx, obj, string(objPath), fset, files); ok {
 				return decl, true

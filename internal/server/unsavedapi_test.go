@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -180,40 +181,47 @@ func TestHandleDidChange_BodyEditLeavesDependentsAlone(t *testing.T) {
 	})
 }
 
-// TestHandleDidChange_SyntaxErrorKeepsDependentsView asserts that content
-// that does not parse leaves dependents seeing what the last content that
-// did declared.
-func TestHandleDidChange_SyntaxErrorKeepsDependentsView(t *testing.T) {
-	// The dangling selector makes the parser lose Zero and everything after
-	// it, U's declaration included.
-	const dangling = "package s\n\nfunc use(x int) {\n\tx.\n}\n\n// U is edited by the tests.\ntype U struct{ X int }\n"
+// TestHandleDidChange_DependentsSeeWhatBrokenContentDeclares asserts that
+// content with syntax errors shows dependents the declarations the parser
+// recovers from it, as gopls does.
+func TestHandleDidChange_DependentsSeeWhatBrokenContentDeclares(t *testing.T) {
+	const after = "\n// U is edited by the tests.\ntype U struct{ X int }\n"
+	const lost, gone = "undefined: s.U", `could not import example.com/savemod/s (no required module provides package "example.com/savemod/s")`
+	tests := []struct {
+		name, content, want string // want is what the dependent reports first, if anything
+	}{
+		{"unclosed call", "package s\n\nfunc use() {\n\tprintln(\n}\n" + after, lost},
+		{"dangling selector", "package s\n\nfunc use(x U) {\n\tx.\n\treturn\n}\n" + after, ""},
+		{"dangling selector in a type", "package s\n\nvar v U.\n" + after, ""},
+		{"dangling selector before a brace", "package s\n\nfunc use(x U) {\n\tx.\n}\n" + after, ""},
+		// The package's only file then declares nothing at all.
+		{"emptied", "", gone},
+		{"half a package clause", "packag s\n" + after, gone},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, paths := newIndexedServer(t)
+				dep, low := paths["dep/d.go"], paths["s/s.go"]
+				openFile(t, s, dep)
+				openFile(t, s, low)
+				synctest.Wait()
 
-	synctest.Test(t, func(t *testing.T) {
-		s, paths := newIndexedServer(t)
-		dep, low := paths["dep/d.go"], paths["s/s.go"]
-		openFile(t, s, dep)
-		openFile(t, s, low)
-		synctest.Wait()
-		before := checked(t, s, dep)
+				editDoc(t, s, low, 2, tt.content)
+				synctest.Wait()
+				got := messages(t, s, dep)
+				if tt.want == "" && len(got) != 0 || tt.want != "" && (len(got) == 0 || !strings.HasPrefix(got[0], tt.want)) {
+					t.Errorf("dependent reports %q, want %q", got, tt.want)
+				}
 
-		editDoc(t, s, low, 2, dangling)
-		synctest.Wait()
-		if checked(t, s, dep) != before {
-			t.Error("the dependent was rechecked against content that does not parse")
-		}
-
-		editDoc(t, s, low, 3, renamedU)
-		synctest.Wait()
-		broken := messages(t, s, dep)
-		if len(broken) == 0 {
-			t.Fatal("dependent reports nothing after the rename")
-		}
-		editDoc(t, s, low, 4, renamedU+"\nfunc use(x int) {\n\tx.\n}\n")
-		synctest.Wait()
-		if got := messages(t, s, dep); len(got) != len(broken) {
-			t.Errorf("dependent reports %q once the renamed file stops parsing, want still %q", got, broken)
-		}
-	})
+				editDoc(t, s, low, 3, saveModule["s/s.go"])
+				synctest.Wait()
+				if got := messages(t, s, dep); len(got) != 0 {
+					t.Errorf("dependent after repairing reports %q, want none", got)
+				}
+			})
+		})
+	}
 }
 
 // checked returns the current check of path's package.

@@ -34,8 +34,9 @@ func documentPath(params json.RawMessage) string {
 			URI  uri.URI `json:"uri"`
 		} `json:"data"`
 		Arguments []struct {
-			URI uri.URI `json:"uri"`
-			Dir uri.URI `json:"dir"`
+			URI  uri.URI   `json:"uri"`
+			Dir  uri.URI   `json:"dir"`
+			URIs []uri.URI `json:"uris"`
 		} `json:"arguments"`
 	}
 	// A field of another shape is left empty; the handler reports bad params.
@@ -51,6 +52,9 @@ func documentPath(params json.RawMessage) string {
 		return pathOfURI(p.Data.URI)
 	}
 	for _, a := range p.Arguments {
+		if len(a.URIs) > 0 {
+			a.URI = a.URIs[0]
+		}
 		if path := pathOfURI(a.URI); path != "" {
 			return path
 		}

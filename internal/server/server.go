@@ -235,6 +235,9 @@ type Server struct {
 	depMethodSetsVal *depindex.Lazy
 	// warmOpen holds queries while an existing index is being opened.
 	warmOpen warmOpenGate
+	// indexBuild holds the answers that cannot be given without the index,
+	// from the load of the workspace until there is one or none is coming.
+	indexBuild warmOpenGate
 	// depExportCAS is the machine-global, content-addressed store
 	// internal/depexport persists checked non-root dependency export data
 	// into (see its own package doc): unlike depProviderVal, this is opened
@@ -280,6 +283,9 @@ type Server struct {
 	// moduleVersions tells checked packages their module's Go version.
 	moduleVersions analysis.ModuleVersions
 
+	// imports explains failed imports and looks up new ones.
+	imports *importResolver
+
 	diagMu sync.Mutex
 	// diagFiles is keyed by check.Result.PkgPath, not directory: a directory
 	// can hold two independent units (its base package and, separately, its
@@ -290,6 +296,10 @@ type Server struct {
 	diagFiles map[string]map[string]bool // check.Result.PkgPath -> files last published with diagnostics
 	// syntaxOnly is the files among them published by a partial result.
 	syntaxOnly map[string]bool
+	// indexDiags publishes for the files diagFiles does not cover.
+	indexDiags indexDiagnostics
+	// closedRecheck checks for indexDiags what unsaved edits affect.
+	closedRecheck closedRecheck
 
 	indexBuildingWarned atomic.Bool // one-time window/logMessage while the index is still building
 	indexFailedWarned   atomic.Bool // one-time window/showMessage after an indexer failure
@@ -360,6 +370,13 @@ type Server struct {
 	// s.workspace() itself first.
 	wsReady     chan struct{}
 	wsReadyOnce sync.Once
+
+	// modules holds the diagnostics the check engine does not produce.
+	modules moduleState
+	// templates caches the workspace's template files.
+	templates templateState
+	// templateExts is the templateExtensions setting, kept on the primary.
+	templateExts atomic.Pointer[[]string]
 
 	// wsLoadErr records why the initial workspace load failed (e.g. an untidy
 	// go.mod: `go: updates to go.mod needed`) while s.workspace() is still
@@ -438,6 +455,7 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 	s.wire()
 	s.analyzers = newAnalyzerScheduler(s)
 	s.newerGo = newGoVersionNotice()
+	s.imports = newImportResolver(s)
 	return s
 }
 
@@ -458,19 +476,19 @@ func (s *Server) wire() {
 	s.rpc.HandleNotification(protocol.MethodWorkspaceDidChangeConfiguration, s.handleDidChangeConfiguration)
 	s.rpc.HandleNotification(protocol.MethodWorkspaceDidChangeWorkspaceFolders, s.handleDidChangeWorkspaceFolders)
 
-	s.rpc.Handle(protocol.MethodTextDocumentHover, rpc.Interactive, s.instrument(protocol.MethodTextDocumentHover, s.routed((*Server).handleHover)))
-	s.rpc.Handle(protocol.MethodTextDocumentSignatureHelp, rpc.Interactive, s.routed((*Server).handleSignatureHelp))
-	s.rpc.Handle(protocol.MethodTextDocumentDocumentSymbol, rpc.Interactive, s.routed((*Server).handleDocumentSymbol))
-	s.rpc.Handle(protocol.MethodTextDocumentInlayHint, rpc.Interactive, s.routed((*Server).handleInlayHint))
-	s.rpc.Handle(protocol.MethodTextDocumentFormatting, rpc.Interactive, s.routed((*Server).handleFormatting))
+	s.rpc.Handle(protocol.MethodTextDocumentHover, rpc.Interactive, s.instrument(protocol.MethodTextDocumentHover, s.forDocument(protocol.MethodTextDocumentHover, (*Server).handleHover)))
+	s.rpc.Handle(protocol.MethodTextDocumentSignatureHelp, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentSignatureHelp, (*Server).handleSignatureHelp))
+	s.rpc.Handle(protocol.MethodTextDocumentDocumentSymbol, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentDocumentSymbol, (*Server).handleDocumentSymbol))
+	s.rpc.Handle(protocol.MethodTextDocumentInlayHint, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentInlayHint, (*Server).handleInlayHint))
+	s.rpc.Handle(protocol.MethodTextDocumentFormatting, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentFormatting, (*Server).handleFormatting))
 	s.registerCodeActionHandlers()
 	s.registerSemanticHandlers()
 
-	s.rpc.Handle(protocol.MethodTextDocumentDefinition, rpc.Background, s.instrument(protocol.MethodTextDocumentDefinition, s.routed((*Server).handleDefinition)))
-	s.rpc.Handle(protocol.MethodTextDocumentReferences, rpc.Background, s.instrument(protocol.MethodTextDocumentReferences, s.routed((*Server).handleReferences)))
-	s.rpc.Handle(protocol.MethodTextDocumentImplementation, rpc.Background, s.instrument(protocol.MethodTextDocumentImplementation, s.routed((*Server).handleImplementation)))
+	s.rpc.Handle(protocol.MethodTextDocumentDefinition, rpc.Background, s.instrument(protocol.MethodTextDocumentDefinition, s.forDocument(protocol.MethodTextDocumentDefinition, (*Server).handleDefinition)))
+	s.rpc.Handle(protocol.MethodTextDocumentReferences, rpc.Background, s.instrument(protocol.MethodTextDocumentReferences, s.forDocument(protocol.MethodTextDocumentReferences, (*Server).handleReferences)))
+	s.rpc.Handle(protocol.MethodTextDocumentImplementation, rpc.Background, s.instrument(protocol.MethodTextDocumentImplementation, s.forDocument(protocol.MethodTextDocumentImplementation, (*Server).handleImplementation)))
 	s.rpc.Handle(protocol.MethodWorkspaceSymbol, rpc.Background, s.handleWorkspaceSymbol)
-	s.rpc.Handle(protocol.MethodTextDocumentRename, rpc.Background, s.routed((*Server).handleRename))
+	s.rpc.Handle(protocol.MethodTextDocumentRename, rpc.Background, s.forDocument(protocol.MethodTextDocumentRename, (*Server).handleRename))
 	s.registerNavHandlers()
 
 	// prepareCallHierarchy/outgoingCalls type-check a single package (the
@@ -478,7 +496,7 @@ func (s *Server) wire() {
 	// Interactive like those; incomingCalls instead answers from the
 	// persisted reverse reference index (like references), so it runs
 	// Background alongside it. See handlers_callhierarchy.go's doc.
-	s.rpc.Handle(protocol.MethodTextDocumentPrepareCallHierarchy, rpc.Interactive, s.routed((*Server).handlePrepareCallHierarchy))
+	s.rpc.Handle(protocol.MethodTextDocumentPrepareCallHierarchy, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentPrepareCallHierarchy, (*Server).handlePrepareCallHierarchy))
 	s.rpc.Handle(protocol.MethodCallHierarchyIncomingCalls, rpc.Background, s.routed((*Server).handleIncomingCalls))
 	s.rpc.Handle(protocol.MethodCallHierarchyOutgoingCalls, rpc.Interactive, s.routed((*Server).handleOutgoingCalls))
 
@@ -486,7 +504,7 @@ func (s *Server) wire() {
 	// prepareCallHierarchy, so it runs Interactive; supertypes/subtypes
 	// answer from the persisted facts index (like implementation), so they
 	// run Background alongside it. See handlers_typehierarchy.go's doc.
-	s.rpc.Handle(protocol.MethodTextDocumentPrepareTypeHierarchy, rpc.Interactive, s.routed((*Server).handlePrepareTypeHierarchy))
+	s.rpc.Handle(protocol.MethodTextDocumentPrepareTypeHierarchy, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentPrepareTypeHierarchy, (*Server).handlePrepareTypeHierarchy))
 	s.rpc.Handle(protocol.MethodTypeHierarchySupertypes, rpc.Background, s.routed((*Server).handleTypeHierarchySupertypes))
 	s.rpc.Handle(protocol.MethodTypeHierarchySubtypes, rpc.Background, s.routed((*Server).handleTypeHierarchySubtypes))
 
@@ -497,7 +515,7 @@ func (s *Server) wire() {
 	// request already gets its own goroutine (see internal/rpc.pool), so a
 	// slow `go test` invocation cannot block any other Interactive or
 	// Background request. See handlers_codelens.go's doc.
-	s.rpc.Handle(protocol.MethodTextDocumentCodeLens, rpc.Interactive, s.routed((*Server).handleCodeLens))
+	s.rpc.Handle(protocol.MethodTextDocumentCodeLens, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentCodeLens, (*Server).handleCodeLens))
 	s.rpc.Handle(protocol.MethodWorkspaceExecuteCommand, rpc.Interactive, s.routed((*Server).handleExecuteCommand))
 }
 
@@ -551,6 +569,7 @@ func (s *Server) Stop() {
 	}
 	s.closeDocumentsAndAnalyzers()
 	s.watch.Stop()
+	s.stopModuleDiagnostics()
 	s.closePrivateIndex()
 }
 
@@ -561,6 +580,7 @@ func (s *Server) closeDocumentsAndAnalyzers() {
 		s.logger.Printf("server: remove the document directory: %v", err)
 	}
 	s.analyzers.close()
+	s.imports.close()
 }
 
 // workspace returns the current workspace bundle, or nil before the

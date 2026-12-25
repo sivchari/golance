@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,10 +19,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	goanalysis "golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/passes/printf"
 
 	"github.com/sivchari/golance/internal/store"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // factsFormat changes whenever the meaning of a stored fact set does.
@@ -36,47 +41,80 @@ type depFacts struct {
 	complete bool
 }
 
-// factBatch computes the facts of the packages one analysis depends on. Its
-// type information is shared between them and released with it.
+// factNode is one package in the import closure of an analyzed package.
+type factNode struct {
+	path    string
+	dir     string
+	goFiles []string
+	// key identifies what facts depends on: the package's sources and those
+	// of everything it imports.
+	key string
+	// sourcesRead is false if a source could not be hashed into key.
+	sourcesRead bool
+	// deps are the imports, but for those that would close a cycle, which
+	// leave the node incomplete.
+	deps  []*factNode
+	cycle bool
+	// facts is set once, when the package's facts are known.
+	facts atomic.Pointer[depFacts]
+
+	// waiting counts the deps not yet computed, and dependents are the
+	// nodes to tell once this one is.
+	waiting    atomic.Int32
+	dependents []*factNode
+}
+
+// factBatch holds the facts of the packages one analysis depends on. The
+// type information of those it computes is shared between them and released
+// with it.
 type factBatch struct {
 	d           *Driver
 	passes      []*goanalysis.Analyzer
 	fingerprint string
 	fset        *token.FileSet
 	imp         types.ImporterFrom
-	done        map[string]depFacts
+	// nodes is only written while the batch is planned.
+	nodes map[string]*factNode
+	// missing are the nodes whose facts are still to be computed, each after
+	// its imports.
+	missing []*factNode
 }
 
-// dependencyFacts computes the facts that passes export for every package
-// pkg imports, directly or not, and returns a lookup over them.
+// planFacts collects the facts that passes export for every package pkg
+// imports, directly or not, as far as they are already known.
 //
 // The result depends only on the sources involved: each set is computed
 // from its own package and the sets of its imports, never from whatever
 // happened to be analyzed earlier.
-func (d *Driver) dependencyFacts(ctx context.Context, pkg *Package, passes []*goanalysis.Analyzer) (func(string) *factSet, error) {
-	none := func(string) *factSet { return nil }
+func (d *Driver) planFacts(ctx context.Context, pkg *Package, passes []*goanalysis.Analyzer) (*factBatch, error) {
+	b := &factBatch{d: d, passes: passes, nodes: make(map[string]*factNode)}
 	if d.deps == nil || len(passes) == 0 {
-		return none, nil
+		return b, nil
 	}
-	b := &factBatch{
-		d:           d,
-		passes:      requireOrder(passes),
-		fingerprint: d.fingerprint(passes),
-		fset:        token.NewFileSet(),
-		done:        make(map[string]depFacts),
-	}
+	b.fingerprint = d.fingerprint(requireOrder(passes))
+	b.fset = token.NewFileSet()
 	b.imp = d.deps.Importer(b.fset)
 	for _, path := range importsOf(pkg.Files) {
-		if _, err := b.facts(ctx, path); err != nil {
+		if _, err := b.plan(ctx, path); err != nil {
 			return nil, err
 		}
 	}
-	return func(path string) *factSet {
-		if f, ok := b.done[path]; ok {
-			return f.set
-		}
-		return b.done["vendor/"+path].set
-	}, nil
+	return b, nil
+}
+
+// lookupFacts returns the facts of an imported package, nil if unavailable.
+func (b *factBatch) lookupFacts(pkgPath string) *factSet {
+	n := b.nodes[pkgPath]
+	if n == nil {
+		n = b.nodes["vendor/"+pkgPath]
+	}
+	if n == nil {
+		return nil
+	}
+	if f := n.facts.Load(); f != nil {
+		return f.set
+	}
+	return nil
 }
 
 // importsOf returns the distinct import paths of files, sorted.
@@ -115,58 +153,131 @@ func (d *Driver) fingerprint(passes []*goanalysis.Analyzer) string {
 	return strings.Join(parts, "\x00")
 }
 
-// facts returns pkgPath's fact set, computing it and those of its imports as
-// needed. The only error is ctx's: a package that cannot be analyzed has an
-// empty, incomplete set.
-func (b *factBatch) facts(ctx context.Context, pkgPath string) (depFacts, error) {
-	if f, ok := b.done[pkgPath]; ok {
-		return f, nil
+// plan adds pkgPath and its imports to the batch and returns its node, nil
+// for a package that has no facts. The only error is ctx's.
+func (b *factBatch) plan(ctx context.Context, pkgPath string) (*factNode, error) {
+	if n, ok := b.nodes[pkgPath]; ok {
+		return n, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return depFacts{}, err
+		return nil, err
 	}
 	if pkgPath == "C" || pkgPath == "unsafe" {
-		return depFacts{key: pkgPath, complete: true}, nil
+		return nil, nil
 	}
-	b.done[pkgPath] = depFacts{} // breaks an import cycle
+	n := &factNode{path: pkgPath}
+	b.nodes[pkgPath] = n
 
 	dir, goFiles, imports, ok := b.d.deps.Package(pkgPath)
 	if !ok {
-		return b.done[pkgPath], nil
+		n.facts.Store(&depFacts{})
+		return n, nil
 	}
+	n.dir, n.goFiles = dir, goFiles
 
 	h := sha256.New()
 	writeHash(h, b.fingerprint, pkgPath, b.d.dependencyModule(dir).GoVersion)
-	complete := b.hashSources(h, dir, goFiles)
+	n.sourcesRead = b.hashSources(h, dir, goFiles)
 	imports = slices.Clone(imports)
 	slices.Sort(imports)
 	for _, imp := range imports {
-		dep, err := b.facts(ctx, imp)
+		dep, err := b.plan(ctx, imp)
 		if err != nil {
-			delete(b.done, pkgPath)
-			return depFacts{}, err
+			return nil, err
 		}
-		writeHash(h, imp, dep.key)
-		complete = complete && dep.complete
+		switch {
+		case dep == nil:
+			writeHash(h, imp, imp)
+		case dep.key == "":
+			// Unknown, or still being planned, which is an import cycle.
+			n.cycle = true
+			writeHash(h, imp, "")
+		default:
+			n.deps = append(n.deps, dep)
+			writeHash(h, imp, dep.key)
+		}
 	}
-	f := depFacts{key: hex.EncodeToString(h.Sum(nil)), complete: complete}
+	n.key = hex.EncodeToString(h.Sum(nil))
 
-	if set := b.lookup(ctx, pkgPath, f.key); set != nil {
-		f.set, f.complete = set, true
+	if set := b.lookup(ctx, pkgPath, n.key); set != nil {
+		n.facts.Store(&depFacts{key: n.key, set: set, complete: true})
 	} else {
-		var clean bool
-		f.set, clean = b.compute(ctx, pkgPath, dir, goFiles)
-		if err := ctx.Err(); err != nil {
-			delete(b.done, pkgPath)
-			return depFacts{}, err
-		}
-		f.complete = f.complete && clean
-		if f.complete {
-			b.keep(pkgPath, f)
+		b.missing = append(b.missing, n)
+	}
+	return n, nil
+}
+
+// compute fills in the missing facts, on as many as workers goroutines. The
+// only error is ctx's; what was computed by then is kept.
+func (b *factBatch) compute(ctx context.Context, workers int) error {
+	if len(b.missing) == 0 {
+		return ctx.Err()
+	}
+	ready := b.queue()
+	var left atomic.Int64
+	left.Store(int64(len(b.missing)))
+	var wg sync.WaitGroup
+	for range min(max(workers, 1), len(b.missing)) {
+		wg.Go(func() {
+			for n := range ready {
+				// A canceled batch still walks the graph, so that the queue
+				// drains and closes.
+				if ctx.Err() == nil {
+					b.computeNode(ctx, n)
+				}
+				for _, dependent := range n.dependents {
+					if dependent.waiting.Add(-1) == 0 {
+						ready <- dependent
+					}
+				}
+				if left.Add(-1) == 0 {
+					close(ready)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	b.missing = nil
+	return ctx.Err()
+}
+
+// queue links the missing nodes to their dependents and returns a channel,
+// wide enough for all of them, that holds those that can start.
+func (b *factBatch) queue() chan *factNode {
+	for _, n := range b.missing {
+		for _, dep := range n.deps {
+			if dep.facts.Load() == nil {
+				n.waiting.Add(1)
+				dep.dependents = append(dep.dependents, n)
+			}
 		}
 	}
-	b.done[pkgPath] = f
-	return f, nil
+	ready := make(chan *factNode, len(b.missing))
+	for _, n := range b.missing {
+		if n.waiting.Load() == 0 {
+			ready <- n
+		}
+	}
+	return ready
+}
+
+// computeNode computes and keeps the facts of one package, whose imports
+// are done.
+func (b *factBatch) computeNode(ctx context.Context, n *factNode) {
+	complete := n.sourcesRead && !n.cycle
+	for _, dep := range n.deps {
+		f := dep.facts.Load()
+		complete = complete && f != nil && f.complete
+	}
+	set, clean := b.analyzeDependency(ctx, n)
+	if ctx.Err() != nil {
+		return
+	}
+	f := &depFacts{key: n.key, set: set, complete: complete && clean}
+	if f.complete {
+		b.keep(n.path, *f)
+	}
+	n.facts.Store(f)
 }
 
 func writeHash(h hash.Hash, parts ...string) {
@@ -278,41 +389,70 @@ func (r *recordingImporter) ImportFrom(path, dir string, mode types.ImportMode) 
 	return pkg, nil
 }
 
-// compute type-checks one dependency from source and runs the fact-exporting
-// analyzers over it. clean is false if the set may be missing facts that a
-// later attempt would find.
-func (b *factBatch) compute(ctx context.Context, pkgPath, dir string, goFiles []string) (set *factSet, clean bool) {
+// factMarkers names, for the analyzers whose facts can only come from
+// sources containing it, the text a package needs to have.
+var factMarkers = map[*goanalysis.Analyzer]string{
+	// Print wrappers are variadic.
+	printf.Analyzer:    "...",
+	deprecatedAnalyzer: deprecationMarker,
+	inlineAnalyzer:     "go:fix",
+}
+
+// passesFor returns what has to run over a package with these sources to
+// find its facts.
+func passesFor(passes []*goanalysis.Analyzer, sources map[string][]byte) []*goanalysis.Analyzer {
+	var want []*goanalysis.Analyzer
+	for _, a := range passes {
+		marker, needed := factMarkers[a]
+		if !needed || containsMarker(sources, marker) {
+			want = append(want, a)
+		}
+	}
+	return requireOrder(want)
+}
+
+func containsMarker(sources map[string][]byte, marker string) bool {
+	for _, content := range sources {
+		if bytes.Contains(content, []byte(marker)) {
+			return true
+		}
+	}
+	return false
+}
+
+// analyzeDependency type-checks one dependency from source and runs the
+// fact-exporting analyzers over it. clean is false if the set may be missing
+// facts that a later attempt would find.
+func (b *factBatch) analyzeDependency(ctx context.Context, n *factNode) (set *factSet, clean bool) {
 	defer func() {
 		if p := recover(); p != nil {
-			b.d.logger.Error("analysis: computing facts panicked", "package", pkgPath, "panic", p, "stack", string(debug.Stack()))
+			b.d.logger.Error("analysis: computing facts panicked", "package", n.path, "panic", p, "stack", string(debug.Stack()))
 			set, clean = newFactSet(), false
 		}
 	}()
 
-	pkg, clean := b.typeCheck(pkgPath, dir, goFiles)
-	deps := func(path string) *factSet {
-		if f, ok := b.done[path]; ok {
-			return f.set
-		}
-		return b.done["vendor/"+path].set
+	sources, clean := b.readSources(n.dir, n.goFiles)
+	passes := passesFor(b.passes, sources)
+	if len(passes) == 0 {
+		return newFactSet(), clean
 	}
+	pkg, imported := b.typeCheck(n.path, n.dir, n.goFiles, sources)
 	run := &passRun{
 		pkg:    pkg,
-		module: b.d.dependencyModule(dir),
-		facts:  newPassFacts(pkg.Types, deps),
+		module: b.d.dependencyModule(n.dir),
+		facts:  newPassFacts(pkg.Types, b.lookupFacts),
 		report: func(*goanalysis.Analyzer, *goanalysis.Diagnostic) {},
 	}
-	if err := b.d.run(ctx, run, runnable(b.passes, pkg.Broken)); err != nil {
+	if err := b.d.run(ctx, run, runnable(passes, pkg.Broken)); err != nil {
 		return newFactSet(), false
 	}
-	return run.facts.exported(), clean
+	return run.facts.exported(), clean && imported
 }
 
-func (b *factBatch) typeCheck(pkgPath, dir string, goFiles []string) (*Package, bool) {
-	clean := true
-	texts := make(map[string][]byte, len(goFiles))
-	files := make([]*ast.File, 0, len(goFiles))
-	broken := false
+// readSources returns the content of a package's files by path. clean is
+// false if one could not be read.
+func (b *factBatch) readSources(dir string, goFiles []string) (sources map[string][]byte, clean bool) {
+	sources, clean = make(map[string][]byte, len(goFiles)), true
 	for _, name := range goFiles {
 		path := sourcePath(dir, name)
 		content, err := b.d.readFile(path)
@@ -320,7 +460,22 @@ func (b *factBatch) typeCheck(pkgPath, dir string, goFiles []string) (*Package, 
 			clean = false
 			continue
 		}
-		texts[path] = content
+		sources[path] = content
+	}
+	return sources, clean
+}
+
+// typeCheck checks a dependency from sources. imported is false if an import
+// failed.
+func (b *factBatch) typeCheck(pkgPath, dir string, goFiles []string, sources map[string][]byte) (pkg *Package, imported bool) {
+	files := make([]*ast.File, 0, len(goFiles))
+	broken := false
+	for _, name := range goFiles {
+		path := sourcePath(dir, name)
+		content, ok := sources[path]
+		if !ok {
+			continue
+		}
 		file, err := parser.ParseFile(b.fset, path, content, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
 			broken = true
@@ -335,6 +490,8 @@ func (b *factBatch) typeCheck(pkgPath, dir string, goFiles []string) (*Package, 
 
 	imp := &recordingImporter{ImporterFrom: b.imp}
 	var typeErrs []types.Error
+	var info *types.Info
+	var tpkg *types.Package
 	conf := types.Config{
 		Importer: imp,
 		Sizes:    b.d.sizes,
@@ -344,17 +501,22 @@ func (b *factBatch) typeCheck(pkgPath, dir string, goFiles []string) (*Package, 
 			}
 		},
 	}
-	info := &types.Info{
-		Defs:         make(map[*ast.Ident]types.Object),
-		Uses:         make(map[*ast.Ident]types.Object),
-		Selections:   make(map[*ast.SelectorExpr]*types.Selection),
-		Types:        make(map[ast.Expr]types.TypeAndValue),
-		Scopes:       make(map[ast.Node]*types.Scope),
-		Instances:    make(map[*ast.Ident]types.Instance),
-		Implicits:    make(map[ast.Node]types.Object),
-		FileVersions: make(map[*ast.File]string),
-	}
-	tpkg, _ := conf.Check(pkgPath, b.fset, files, info)
+	// The workers share b.imp, so another one's decode can be setting an
+	// import list this check reads.
+	typecheck.RetryTornImports(func() {
+		typeErrs = nil
+		info = &types.Info{
+			Defs:         make(map[*ast.Ident]types.Object),
+			Uses:         make(map[*ast.Ident]types.Object),
+			Selections:   make(map[*ast.SelectorExpr]*types.Selection),
+			Types:        make(map[ast.Expr]types.TypeAndValue),
+			Scopes:       make(map[ast.Node]*types.Scope),
+			Instances:    make(map[*ast.Ident]types.Instance),
+			Implicits:    make(map[ast.Node]types.Object),
+			FileVersions: make(map[*ast.File]string),
+		}
+		tpkg, _ = conf.Check(pkgPath, b.fset, files, info)
+	})
 
 	return &Package{
 		Path:       pkgPath,
@@ -366,12 +528,12 @@ func (b *factBatch) typeCheck(pkgPath, dir string, goFiles []string) (*Package, 
 		TypeErrors: typeErrs,
 		Broken:     broken || len(typeErrs) > 0,
 		ReadFile: func(name string) ([]byte, error) {
-			if content, ok := texts[name]; ok {
+			if content, ok := sources[name]; ok {
 				return content, nil
 			}
 			return b.d.readFile(name)
 		},
-	}, clean && !imp.failed
+	}, !imp.failed
 }
 
 func importsC(f *ast.File) bool {

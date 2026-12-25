@@ -92,7 +92,8 @@ func isTrue(b *bool) bool { return b != nil && *b }
 // completionClientOf returns the recorded client capabilities. A server that
 // has not been initialized serves the plainest client there is.
 func (s *Server) completionClientOf() completionClient {
-	if c := s.completionClient.Load(); c != nil {
+	// The primary session holds what the client said of itself.
+	if c := s.primary().completionClient.Load(); c != nil {
 		return *c
 	}
 	return completionClient{}
@@ -103,7 +104,7 @@ func (s *Server) completionClientOf() completionClient {
 // snippets on by default, as in gopls.
 func (s *Server) completionSnippetOptions() langfeat.CompletionOptions {
 	opts := langfeat.CompletionOptions{Snippets: s.completionClientOf().snippets, Postfix: true}
-	if prefs := s.completionPrefs.Load(); prefs != nil {
+	if prefs := s.primary().completionPrefs.Load(); prefs != nil {
 		opts.Placeholders = isTrue(prefs.usePlaceholders)
 		opts.Postfix = prefs.postfix == nil || *prefs.postfix
 	}
@@ -118,9 +119,40 @@ func (s *Server) handleCompletion(ctx context.Context, params json.RawMessage) (
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
+	var (
+		cf     checkedFileResult
+		list   *langfeat.CompletionList
+		failed error
+	)
+	if err := s.untilKnown(ctx, func() (unknown bool) {
+		cf, list, failed = s.completionCandidates(ctx, &p)
+		return list != nil && cf.cp.Partial() && lacksTypes(cf, list.Items)
+	}); err != nil {
+		return nil, err
+	}
+	if list == nil {
+		if failed != nil {
+			return nil, failed
+		}
+		return protocol.CompletionItemSlice(nil), nil
+	}
+	if list.Unimported {
+		s.appendUnimported(ctx, cf, list)
+	}
+	out := s.toProtocolCompletion(cf.text, list, list.Items)
+	if list.IsIncomplete {
+		return &protocol.CompletionList{IsIncomplete: true, Items: out}, nil
+	}
+	return protocol.CompletionItemSlice(out), nil
+}
+
+// completionCandidates returns what the checked package of p's file offers at
+// p, nil where there is nothing to complete against. It fails only when ctx
+// ends.
+func (s *Server) completionCandidates(ctx context.Context, p *protocol.CompletionParams) (checkedFileResult, *langfeat.CompletionList, error) {
 	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
 	if !cf.ok {
-		return protocol.CompletionItemSlice(nil), nil
+		return cf, nil, nil
 	}
 	opts := s.completionSnippetOptions()
 	pathsCut := false
@@ -135,20 +167,22 @@ func (s *Server) handleCompletion(ctx context.Context, params json.RawMessage) (
 	list, err := langfeat.CompletionWithOptions(ctx, cf.cp, cf.text, cf.path, cf.offset, opts)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return cf, nil, ctx.Err()
 		}
 		s.logger.Printf("server: completion %s: %v", cf.path, err)
-		return protocol.CompletionItemSlice(nil), nil
+		return cf, nil, nil
 	}
 	list.IsIncomplete = list.IsIncomplete || pathsCut
-	if list.Unimported {
-		s.appendUnimported(ctx, cf, list)
+	return cf, list, nil
+}
+
+// lacksTypes reports whether items, the candidates at cf, show a type the
+// check does not know, or are the members of one and so missing altogether.
+func lacksTypes(cf checkedFileResult, items []langfeat.CompletionItem) bool {
+	if len(items) == 0 {
+		return langfeat.CompletesMembers(cf.cp, cf.text, cf.path, cf.offset)
 	}
-	out := s.toProtocolCompletion(cf.text, list, list.Items)
-	if list.IsIncomplete {
-		return &protocol.CompletionList{IsIncomplete: true, Items: out}, nil
-	}
-	return protocol.CompletionItemSlice(out), nil
+	return slices.ContainsFunc(items, func(it langfeat.CompletionItem) bool { return langfeat.MentionsUnknownType(it.Detail) })
 }
 
 // toProtocolCompletion converts items, whose text replaces list's ranges, to

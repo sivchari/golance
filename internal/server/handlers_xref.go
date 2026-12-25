@@ -236,16 +236,28 @@ func (s *Server) handleDefinition(ctx context.Context, params json.RawMessage) (
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	resolver, ok := s.resolverOrWarn(ctx)
+	var (
+		resolver *xref.Resolver
+		ok       bool
+		fallback protocol.LocationSlice
+	)
+	if err := s.untilKnown(ctx, func() (unknown bool) {
+		if resolver, ok = s.resolverOrWarn(ctx); ok {
+			return false
+		}
+		fallback = s.definitionFallback(ctx, p.TextDocument.URI, p.Position)
+		return len(fallback) == 0 && s.onIdentifier(ctx, p.TextDocument.URI, p.Position)
+	}); err != nil {
+		return nil, err
+	}
 	if !ok {
-		locs := s.definitionFallback(ctx, p.TextDocument.URI, p.Position)
 		// The fallback needs a loaded workspace; with none because the load
 		// failed, an empty result would read as "no definition here" rather
 		// than "golance is broken until go.mod is fixed".
-		if len(locs) == 0 && s.wsLoadErr.Load() != nil {
+		if len(fallback) == 0 && s.wsLoadErr.Load() != nil {
 			return nil, s.indexUnavailableError(ctx, "definition")
 		}
-		return locs, nil
+		return fallback, nil
 	}
 	path := p.TextDocument.URI.FsPath()
 	line, col, ok := s.xrefPosition(path, p.Position)

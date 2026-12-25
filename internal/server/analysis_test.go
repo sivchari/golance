@@ -187,7 +187,7 @@ func newAnalysisServer(t *testing.T, files map[string]string) (*Server, *publish
 		t.Fatalf("store.OpenCAS: %v", err)
 	}
 	relative := RelativeIndexPaths(root)
-	if _, err := index.Build(context.Background(), snap, db, cas, &index.Options{RelativePaths: relative}); err != nil {
+	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
 		t.Fatalf("index.Build: %v", err)
 	}
 
@@ -246,6 +246,25 @@ func TestAnalysis_PublishesFindingsWithDocumentVersion(t *testing.T) {
 	// Type errors are published first, without waiting for analyzers.
 	if first := log.forFile(file)[0]; len(first.Diagnostics) != 0 {
 		t.Errorf("first publish = %+v, want the clean type-check", first.Diagnostics)
+	}
+}
+
+// TestAnalysis_PublishesFindingsThatNeedNoFactsFirst opens a file whose
+// dependencies still have to be analyzed for the printf check.
+func TestAnalysis_PublishesFindingsThatNeedNoFactsFirst(t *testing.T) {
+	const src = "package m\n\nimport \"fmt\"\n\nfunc F(s []int) {\n\tfor i, _ := range s {\n\t\tfmt.Printf(\"%s\", i)\n\t}\n}\n"
+	s, log, root := newAnalysisServer(t, map[string]string{"a.go": src})
+	// Without the machine's store, the facts of fmt are not already known.
+	s.depExportCAS = nil
+	file := filepath.Join(root, "a.go")
+	didOpenFile(t, s, file, src)
+	log.await(t, file, "with both findings", hasSources("printf", "simplifyrange"))
+	if !slices.ContainsFunc(log.forFile(file), hasSources("simplifyrange")) {
+		t.Errorf("no publish held only the finding that needs no facts: %+v", log.forFile(file))
+	}
+	waitAnalyzed(t, s)
+	if last := log.forFile(file); !hasSources("printf", "simplifyrange")(last[len(last)-1]) {
+		t.Errorf("last publish = %+v, want both findings", last[len(last)-1])
 	}
 }
 
@@ -310,7 +329,7 @@ func TestAnalysis_TypeErrorFixMergesIntoTypeError(t *testing.T) {
 	s, log, root := newAnalysisServer(t, map[string]string{"a.go": src})
 	file := filepath.Join(root, "a.go")
 	didOpenFile(t, s, file, src)
-	got := log.await(t, file, "with the type error", hasSources("golance"))
+	got := log.await(t, file, "with the type error", hasSources("compiler"))
 
 	var actions []protocol.CodeAction
 	deadline := time.After(publishWait)

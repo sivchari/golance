@@ -119,8 +119,8 @@ func (c *actionContext) negate(cond ast.Expr) string {
 		if obj := c.info.Uses[e]; obj != nil && obj.Parent() == types.Universe {
 			switch e.Name {
 			case "true":
-				return "false"
-			case "false":
+				return identFalse
+			case identFalse:
 				return "true"
 			}
 		}

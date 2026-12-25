@@ -4,6 +4,8 @@ import (
 	"go/ast"
 	"go/types"
 	"strings"
+
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // Link names a symbol's documentation page. The zero Link is no page: only an
@@ -103,6 +105,14 @@ func fieldOwner(field *types.Var) *types.TypeName {
 	if pkg == nil {
 		return nil
 	}
+	var owner *types.TypeName
+	typecheck.ReadScopes(func() { owner = declaringType(pkg, field) })
+	return owner
+}
+
+// declaringType is fieldOwner within pkg, which a decode may be writing into
+// unless the caller keeps them out.
+func declaringType(pkg *types.Package, field *types.Var) *types.TypeName {
 	var alias *types.TypeName
 	for _, name := range pkg.Scope().Names() {
 		t, ok := pkg.Scope().Lookup(name).(*types.TypeName)

@@ -50,6 +50,16 @@ func moduleKey(dir, gowork string) (sessionKey, bool) {
 	return sessionKey{root: mod, ignoreWork: true}, true
 }
 
+// documentKey is moduleKey for the file at path. A go.work belongs to the
+// session loading it, whether or not its directory holds a module.
+func documentKey(path, gowork string) (sessionKey, bool) {
+	dir := filepath.Dir(path)
+	if gowork == "" && filepath.Base(path) == goWorkFile {
+		return sessionKey{root: dir}, true
+	}
+	return moduleKey(dir, gowork)
+}
+
 // vendoringDir returns dir, or for a vendored one the directory above its
 // vendor tree.
 func vendoringDir(dir string) string {

@@ -2,8 +2,10 @@ package analysis
 
 import (
 	"bufio"
+	"debug/buildinfo"
 	"encoding/json"
 	"fmt"
+	"go/version"
 	"io"
 	"os"
 	"os/exec"
@@ -17,135 +19,12 @@ import (
 	"go.lsp.dev/uri"
 )
 
-// paritySources exercises analyzers of every origin: golance's own, vet's,
-// modernize and the SSA-based ones. It compiles under go1.26.
-var paritySources = map[string]string{
-	"own.go": `package m
-
-import (
-	"io/ioutil"
-	"maps"
-	"strings"
+// The fixtures under testdata/gopls that are shared with the E2E comparison:
+// analyzers of every origin, and inlinable calls.
+var (
+	suitesDir = filepath.Join("testdata", "gopls", "suites")
+	inlineDir = filepath.Join("testdata", "gopls", "inline")
 )
-
-type point struct{ x int }
-
-var points = []*point{&point{1}}
-
-var index = map[point]point{point{1}: point{2}}
-
-var table = [1]point{point{3}}
-
-const limit = 1
-
-type spare struct{}
-
-func generic[T any](T) {}
-
-func unused() {}
-
-func half(x, y int) int { return x }
-
-func Own(s []int, m map[int]int) {
-	for i, _ := range s {
-		println(i)
-	}
-	_ = s[1:len(s)]
-	generic[int](1)
-	for k := range maps.Keys(m) {
-		println(k)
-	}
-	_, _ = ioutil.ReadFile("x")
-	_ = strings.Title("x")
-	half(1, 2)
-}
-`,
-	"vet.go": `package m
-
-import (
-	"context"
-	"errors"
-	"fmt"
-	"log"
-	"strings"
-	"sync"
-)
-
-type guarded struct{ mu sync.Mutex }
-
-func copied(g guarded) {}
-
-func Vet(b bool, s []int, p *int) {
-	fmt.Printf("%d", "x")
-	ctx, _ := context.WithCancel(context.Background())
-	_ = ctx
-	s = append(s)
-	s = s
-	fmt.Println(s)
-	var target error
-	errors.As(target, target)
-	strings.ToUpper("x")
-	if b && b {
-		log.Printf("%s")
-	}
-	if p == nil {
-		println(*p)
-	}
-	var wg sync.WaitGroup
-	go func() {
-		wg.Add(1)
-		defer wg.Done()
-	}()
-	wg.Wait()
-	copied(guarded{})
-	return
-	println()
-}
-`,
-	"modernize.go": `package m
-
-import (
-	"fmt"
-	"sort"
-	"strings"
-)
-
-type Options struct {
-	Nested struct{ A int } ` + "`json:\"nested,omitempty\"`" + `
-}
-
-func Modern(a, b int, xs []int, s string) (interface{}, []byte) {
-	x := a
-	if a < b {
-		x = b
-	}
-	for i := 0; i < 10; i++ {
-		println(i, x)
-	}
-	found := false
-	for _, v := range xs {
-		if v == a {
-			found = true
-			break
-		}
-	}
-	println(found)
-	sort.Slice(xs, func(i, j int) bool { return xs[i] < xs[j] })
-	out := ""
-	for _, part := range strings.Split(s, ",") {
-		out += part
-	}
-	if strings.HasPrefix(s, "a") {
-		s = strings.TrimPrefix(s, "a")
-	}
-	i := strings.Index(s, "=")
-	if i >= 0 {
-		println(s[:i], s[i+1:])
-	}
-	return out, []byte(fmt.Sprintf("%d", a))
-}
-`,
-}
 
 // parityDiagnostic is the part of a published diagnostic both servers must
 // agree on.
@@ -193,7 +72,7 @@ func TestAnalyze_GoplsParity(t *testing.T) {
 	if _, err := exec.LookPath("gopls"); err != nil {
 		t.Skip("gopls not found on PATH; skipping golance-vs-gopls parity check")
 	}
-	assertGoplsParity(t, paritySources, map[string]any{"staticcheck": false})
+	assertGoplsParity(t, readSources(t, suitesDir), map[string]any{"staticcheck": false})
 }
 
 // generated marks every one of sources as written by a program.
@@ -205,49 +84,14 @@ func generated(sources map[string]string) map[string]string {
 	return out
 }
 
-// inlineSources holds calls that are reported whether or not inlining them
-// gives a tidy result.
-var inlineSources = map[string]string{
-	"inline.go": `package m
-
-var limit = 1
-
-//go:fix inline
-func Deferred() { defer println(); println() }
-
-//go:fix inline
-func Twice(x int) int { return x + x }
-
-//go:fix inline
-func Limit() int { return limit }
-
-//go:fix inline
-func Plain() int { return 1 }
-
-func next() int { return limit }
-
-func Use() {
-	Deferred()
-	_ = Twice(next())
-	_ = Plain()
-}
-
-func Shadow() {
-	limit := 2
-	_ = limit
-	_ = Limit()
-}
-`,
-}
-
 func TestAnalyze_InlineGoplsParity(t *testing.T) {
-	assertGoplsParity(t, inlineSources, map[string]any{"staticcheck": false})
+	assertGoplsParity(t, readSources(t, inlineDir), map[string]any{"staticcheck": false})
 }
 
 // Generated files get only some of the findings.
 func TestAnalyze_GeneratedFileGoplsParity(t *testing.T) {
 	t.Run("analyzers", func(t *testing.T) {
-		assertGoplsParity(t, generated(paritySources), map[string]any{"staticcheck": false})
+		assertGoplsParity(t, generated(readSources(t, suitesDir)), map[string]any{"staticcheck": false})
 	})
 	t.Run("staticcheck", func(t *testing.T) {
 		assertGoplsParity(t, generated(staticcheckSources), map[string]any{"staticcheck": true})
@@ -256,17 +100,102 @@ func TestAnalyze_GeneratedFileGoplsParity(t *testing.T) {
 		assertGoplsParity(t, generated(readSources(t, filepath.Join("testdata", "gopls", "basic"))), map[string]any{"staticcheck": false})
 	})
 	t.Run("inline", func(t *testing.T) {
-		assertGoplsParity(t, generated(inlineSources), map[string]any{"staticcheck": false})
+		assertGoplsParity(t, generated(readSources(t, inlineDir)), map[string]any{"staticcheck": false})
 	})
+}
+
+// parityDiff returns how what golance publishes for a file, got, differs from
+// what gopls published, want. A finding of an analyzer gopls does not report
+// having, among goplsAnalyzers, has nothing to be compared with and is
+// returned apart.
+func parityDiff(got []Diagnostic, want []parityDiagnostic, goplsAnalyzers map[string]bool) (diff, uncompared []string) {
+	registered := DefaultSettings()
+	var mine, theirs []string
+	for i := range got {
+		line := normalizeParity(parityOf(&got[i]))
+		if _, analyzer := registered[got[i].Analyzer]; analyzer && !goplsAnalyzers[got[i].Analyzer] {
+			uncompared = append(uncompared, line)
+			continue
+		}
+		mine = append(mine, line)
+	}
+	for i := range want {
+		theirs = append(theirs, normalizeParity(want[i].String()))
+	}
+	slices.Sort(mine)
+	slices.Sort(theirs)
+	for _, line := range theirs {
+		if !slices.Contains(mine, line) {
+			diff = append(diff, "only gopls: "+line)
+		}
+	}
+	for _, line := range mine {
+		if !slices.Contains(theirs, line) {
+			diff = append(diff, "only golance: "+line)
+		}
+	}
+	return diff, uncompared
+}
+
+// goplsAnalyzersOf returns the names of the analyzers the gopls at path says
+// it has.
+func goplsAnalyzersOf(t *testing.T, path string) map[string]bool {
+	t.Helper()
+	out, err := exec.Command(path, "api-json").Output()
+	if err != nil {
+		t.Fatalf("%s api-json: %v", path, err)
+	}
+	var api struct{ Analyzers []struct{ Name string } }
+	if err := json.Unmarshal(out, &api); err != nil || len(api.Analyzers) == 0 {
+		t.Fatalf("%s api-json lists %d analyzers: %v", path, len(api.Analyzers), err)
+	}
+	names := make(map[string]bool, len(api.Analyzers))
+	for _, a := range api.Analyzers {
+		names[a.Name] = true
+	}
+	return names
+}
+
+// olderGo reports whether a program built with the Go release built cannot
+// know the language of the release toolchain. An unreadable release is taken
+// to say nothing.
+func olderGo(built, toolchain string) bool {
+	return version.IsValid(built) && version.IsValid(toolchain) &&
+		version.Compare(version.Lang(toolchain), version.Lang(built)) > 0
+}
+
+// staleGopls returns why the gopls at path cannot be compared with in dir, ""
+// if it can. One built with an older Go than the go command's publishes only
+// part of its diagnostics, or none, and logs nothing about it.
+func staleGopls(t *testing.T, path, dir string) string {
+	t.Helper()
+	info, err := buildinfo.ReadFile(path)
+	if err != nil {
+		return "" // a wrapper, which tells nothing about what it runs
+	}
+	cmd := exec.Command("go", "env", "GOVERSION")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go env GOVERSION: %v", err)
+	}
+	toolchain := strings.TrimSpace(string(out))
+	if !olderGo(info.GoVersion, toolchain) {
+		return ""
+	}
+	return fmt.Sprintf("gopls at %s was built with %s and analyses with the standard library of %s, which it cannot check: "+
+		"run these tests with the toolchain it was built with, or with a gopls built by %s", path, info.GoVersion, toolchain, toolchain)
 }
 
 // assertGoplsParity compares what golance and gopls publish for sources with
 // each of them running its default analyzers under settings.
 func assertGoplsParity(t *testing.T, sources map[string]string, settings map[string]any) {
 	t.Helper()
-	if _, err := exec.LookPath("gopls"); err != nil {
+	gopls, err := exec.LookPath("gopls")
+	if err != nil {
 		t.Skip("gopls not found on PATH; skipping golance-vs-gopls parity check")
 	}
+	goplsAnalyzers := goplsAnalyzersOf(t, gopls)
 	f := newFixture(t, sources)
 	published := goplsPublished(t, f.root, sources, settings)
 	var staticcheck *bool
@@ -284,32 +213,35 @@ func assertGoplsParity(t *testing.T, sources map[string]string, settings map[str
 	}
 	diags := analyze(t, newTestDriver(t, f), pkg, names...)
 
+	var differences []string
 	for name := range sources {
 		file := filepath.Join(f.root, name)
-		var got, want []string
+		var got []Diagnostic
 		for i := range diags {
 			if diags[i].File == file {
-				got = append(got, normalizeParity(parityOf(&diags[i])))
+				got = append(got, diags[i])
 			}
 		}
-		for i := range published[name] {
-			want = append(want, normalizeParity(published[name][i].String()))
+		if len(got) == 0 {
+			differences = append(differences, name+": golance reported nothing")
 		}
-		if len(want) == 0 {
-			t.Errorf("%s: gopls reported nothing", name)
+		diff, uncompared := parityDiff(got, published[name], goplsAnalyzers)
+		for _, line := range diff {
+			differences = append(differences, name+": "+line)
 		}
-		slices.Sort(got)
-		slices.Sort(want)
-		for _, line := range want {
-			if !slices.Contains(got, line) {
-				t.Errorf("%s: only gopls: %s", name, line)
-			}
+		for _, line := range uncompared {
+			t.Logf("%s: not compared, this gopls has no such analyzer: %s", name, line)
 		}
-		for _, line := range got {
-			if !slices.Contains(want, line) {
-				t.Errorf("%s: only golance: %s", name, line)
-			}
-		}
+	}
+	if len(differences) == 0 {
+		return
+	}
+	if why := staleGopls(t, gopls, f.root); why != "" {
+		t.Fatalf("%s\n(%d differences, which say nothing about golance)", why, len(differences))
+	}
+	slices.Sort(differences)
+	for _, line := range differences {
+		t.Error(line)
 	}
 }
 

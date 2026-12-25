@@ -25,6 +25,7 @@ package graph
 
 import (
 	"fmt"
+	"go/build"
 	"hash/fnv"
 	"maps"
 	"slices"
@@ -114,6 +115,9 @@ type Package struct {
 	TestGoFiles []string `json:"testGoFiles,omitempty"`
 	// IgnoredFiles are the .go files in Dir that build constraints exclude.
 	IgnoredFiles []string `json:"ignoredFiles,omitempty"`
+	// Errors are the go command's complaints about this package, such as
+	// that nothing provides it or that it closes an import cycle.
+	Errors []string `json:"errors,omitempty"`
 
 	// build is the owning Snapshot's build configuration; see Excluded.
 	build *buildConfig
@@ -162,6 +166,11 @@ type Snapshot struct {
 	// the disk cache serializes Packages, not Snapshot): a snapshot served
 	// from the cache never reports it.
 	UsedTempModFile bool `json:"-"`
+
+	// extra holds the packages With added, looked up while the module files
+	// had the content extraDigest.
+	extra       map[string]*Package
+	extraDigest string
 }
 
 // Options configures a Load call.
@@ -348,6 +357,7 @@ func fromPackages(pkgs []*packages.Package, rootSet map[string]bool) map[string]
 			Root:       rootSet[p.PkgPath],
 
 			IgnoredFiles: goFilesOnly(p.IgnoredFiles),
+			Errors:       errorMessages(p),
 		}
 	}
 
@@ -397,7 +407,17 @@ func fromPackages(pkgs []*packages.Package, rootSet map[string]bool) map[string]
 			ForTest:    p.ForTest,
 
 			IgnoredFiles: goFilesOnly(p.IgnoredFiles),
+			Errors:       errorMessages(p),
 		}
+	}
+	return out
+}
+
+// errorMessages returns the messages of p's errors.
+func errorMessages(p *packages.Package) []string {
+	var out []string
+	for _, e := range p.Errors {
+		out = append(out, e.Msg)
 	}
 	return out
 }
@@ -630,7 +650,7 @@ func kahnPass(scope map[string]bool, edgesOf func(path string) []string) (order 
 
 // Before reports whether a is guaranteed to finish processing strictly
 // before b in the dependency-ordered walk both Build's scheduler
-// (schedulableDepsOf) and Reindex's closure walk (orderedReverseClosure)
+// (schedulableDepsOf) and Reindex's closure walk (Affected)
 // derive from Order — the single shared definition of "safely
 // processed-before" every caller that needs to know whether it may rely on
 // b's result while processing a should use, instead of each deriving its
@@ -667,6 +687,18 @@ func (s *Snapshot) setLoadOptions(opts *Options) {
 	}
 }
 
+// BuildContext returns the build context s was loaded under: go/build's
+// default, with GOOS, GOARCH, CGO_ENABLED and the tags that the load's build
+// flags and environment set.
+func (s *Snapshot) BuildContext() build.Context {
+	if s.build == nil {
+		return build.Default
+	}
+	ctx := s.build.ctx
+	ctx.BuildTags = slices.Clone(ctx.BuildTags)
+	return ctx
+}
+
 // LoadOptions returns the BuildFlags, Env, and DirectoryFilters s was loaded
 // under; Dir and Offline are left unset.
 func (s *Snapshot) LoadOptions() Options { return s.loadOpts }
@@ -699,6 +731,10 @@ func (s *Snapshot) Dir() string { return s.dir }
 // (build flags plus GOFLAGS/GOOS/GOARCH/CGO_ENABLED) Load actually resolved
 // s's packages under (see buildFlagsFingerprint).
 func (s *Snapshot) BuildFlagsFingerprint() string { return s.buildFlagsFP }
+
+// Importers returns the packages directly importing pkgPath, from their
+// production or in-package test files, sorted. The caller must not modify it.
+func (s *Snapshot) Importers(pkgPath string) []string { return s.revDeps[pkgPath] }
 
 // ClosureUnits returns pkgPath plus the import path of every package in the
 // graph that (transitively) imports pkgPath — the set of packages whose

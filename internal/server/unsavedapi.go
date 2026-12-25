@@ -20,6 +20,7 @@ import (
 
 	"go.lsp.dev/uri"
 
+	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/typecheck"
@@ -31,9 +32,8 @@ import (
 // An edit inside a function body changes nothing they see, and leaves them on
 // the export data, where every package agrees on the types they share.
 //
-// Content with syntax errors keeps the fingerprint of the last content that
-// parsed: the parser can lose every declaration after a half-typed
-// expression, which would be reported in each importer as an undefined name.
+// Content with syntax errors declares what the parser recovers from it, as in
+// gopls: its importers report the names the errors hide as undefined.
 type unsavedAPI struct {
 	overlay *overlay.Overlay
 
@@ -42,8 +42,8 @@ type unsavedAPI struct {
 }
 
 // fileAPI is one file's state in unsavedAPI: the fingerprint of the content
-// the index holds, the one update last saw, and that of the open content as
-// last parsed without errors, for the text hashing to textHash.
+// the index holds, the one update last saw, and that of the open content, for
+// the text hashing to textHash.
 type fileAPI struct {
 	indexed  [sha256.Size]byte
 	reported [sha256.Size]byte
@@ -56,10 +56,11 @@ func newUnsavedAPI(ov *overlay.Overlay) *unsavedAPI {
 	return &unsavedAPI{overlay: ov, files: make(map[string]*fileAPI)}
 }
 
-// declaresForImporters reports whether path's declarations are visible to
-// the packages importing its package.
-func declaresForImporters(path string) bool {
-	return strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go")
+// declaresForOthers reports whether the checks of other packages can see what
+// path declares: its importers', or, for a _test.go file, that of the external
+// test of its directory.
+func declaresForOthers(path string) bool {
+	return strings.HasSuffix(path, ".go")
 }
 
 // fileLocked returns path's state, taking its on-disk content as what the
@@ -83,9 +84,7 @@ func (u *unsavedAPI) currentLocked(path string, f *fileAPI) ([sha256.Size]byte, 
 	}
 	if textHash != f.textHash {
 		f.textHash = textHash
-		if sum, parsed := apiFingerprint(text); parsed {
-			f.open = sum
-		}
+		f.open, _ = apiFingerprint(check.RepairSelectors(text))
 	}
 	return f.open, true
 }
@@ -93,7 +92,7 @@ func (u *unsavedAPI) currentLocked(path string, f *fileAPI) ([sha256.Size]byte, 
 // update records path's content after it was opened, changed or closed, and
 // reports whether what it declares changed since the last call.
 func (u *unsavedAPI) update(path string) bool {
-	if u == nil || !declaresForImporters(path) {
+	if u == nil || !declaresForOthers(path) {
 		return false
 	}
 	u.mu.Lock()
@@ -110,13 +109,13 @@ func (u *unsavedAPI) update(path string) bool {
 
 // reindexed records that the index now holds path's saved content.
 func (u *unsavedAPI) reindexed(path string) {
-	if u == nil || !declaresForImporters(path) {
+	if u == nil || !declaresForOthers(path) {
 		return
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if f, ok := u.files[path]; ok {
-		if sum, parsed := diskFingerprint(path); parsed {
+		if sum, ok := diskFingerprint(path); ok {
 			f.indexed = sum
 		}
 	}
@@ -144,7 +143,7 @@ func (u *unsavedAPI) changed() (paths []string, sig [sha256.Size]byte) {
 	defer u.mu.Unlock()
 	h := sha256.New()
 	for _, path := range open {
-		if !declaresForImporters(path) {
+		if !declaresForOthers(path) {
 			continue
 		}
 		f := u.fileLocked(path)
@@ -162,12 +161,17 @@ func (u *unsavedAPI) changed() (paths []string, sig [sha256.Size]byte) {
 
 // diskFingerprint returns apiFingerprint of path's on-disk content, or the
 // zero value and false if it cannot be read.
-func diskFingerprint(path string) (sum [sha256.Size]byte, parsed bool) {
+//
+// The content is left unrepaired, unlike the open content: where the repair
+// recovers more, the difference has the importers checked from source, which
+// covers an index built from the file before it was repaired.
+func diskFingerprint(path string) (sum [sha256.Size]byte, ok bool) {
 	src, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		return sum, false
 	}
-	return apiFingerprint(src)
+	sum, _ = apiFingerprint(src)
+	return sum, true
 }
 
 // apiFingerprint hashes what src declares: its package clause and its
@@ -363,7 +367,7 @@ func (ei *engineImporter) source(ctx context.Context, pkgPath string, view *sour
 // checkSource is source without the memo: it type-checks pkgPath's
 // declarations from the editor's content, resolving its imports through imp.
 func (ei *engineImporter) checkSource(ctx context.Context, pkgPath string, imp types.ImporterFrom) (*types.Package, error) {
-	_, goFiles, ok := ei.graphSrc.PackageDir(pkgPath)
+	dir, goFiles, ok := ei.graphSrc.PackageDir(pkgPath)
 	if !ok {
 		return nil, fmt.Errorf("server: %s is not a known package", pkgPath)
 	}
@@ -374,15 +378,24 @@ func (ei *engineImporter) checkSource(ctx context.Context, pkgPath string, imp t
 		if err != nil {
 			return nil, err
 		}
-		if f, _ := parser.ParseFile(fset, path, src, parser.SkipObjectResolution); f != nil {
+		// A file whose package clause does not parse declares nothing.
+		f, _ := parser.ParseFile(fset, path, check.RepairSelectors(src), parser.SkipObjectResolution)
+		if f != nil && f.Name != nil && f.Name.Name != "" && f.Name.Name != "_" {
 			asts = append(asts, f)
 		}
+	}
+	if len(asts) == 0 {
+		// Shown in the importer, as "could not import path (reason)".
+		return nil, check.NoProviderError{Path: pkgPath}
 	}
 	conf := types.Config{
 		Importer:         imp,
 		IgnoreFuncBodies: true,
 		FakeImportC:      true,
 		Error:            func(error) {},
+	}
+	if ei.goVersion != nil {
+		conf.GoVersion = typecheck.LangVersion(ei.goVersion(dir))
 	}
 	pkg, _ := conf.Check(pkgPath, fset, asts, nil)
 	// A canceled check left imports unresolved, which must not be remembered.

@@ -66,14 +66,19 @@ func isCgoFollowUpShape(e types.Error) bool {
 // opaque type in type position. It looks up only the types e names, so its
 // cost does not grow with the declarations of pkg's dependencies.
 func namesOpaqueType(pkg *types.Package, e types.Error) bool {
-	for _, m := range typeInMessage.FindAllStringSubmatch(e.Msg, -1) {
-		// The printed type may be composite (*T, []T, map[T]U, func(T)).
-		parts := strings.FieldsFunc(m[1], func(r rune) bool { return strings.ContainsRune("*[](){},;:", r) })
-		if slices.ContainsFunc(parts, func(name string) bool { return isOpaque(lookupType(pkg, e.Pos, name)) }) {
-			return true
+	var found bool
+	// The packages looked into include ones only referred to so far.
+	ReadScopes(func() {
+		for _, m := range typeInMessage.FindAllStringSubmatch(e.Msg, -1) {
+			// The printed type may be composite (*T, []T, map[T]U, func(T)).
+			parts := strings.FieldsFunc(m[1], func(r rune) bool { return strings.ContainsRune("*[](){},;:", r) })
+			if slices.ContainsFunc(parts, func(name string) bool { return isOpaque(lookupType(pkg, e.Pos, name)) }) {
+				found = true
+				return
+			}
 		}
-	}
-	return false
+	})
+	return found
 }
 
 // lookupType returns the type that go/types prints as name in an error about

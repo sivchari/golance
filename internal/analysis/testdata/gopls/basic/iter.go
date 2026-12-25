@@ -78,5 +78,3 @@ func Generic[T any](s []T) iter.Seq[T] {
 		}
 	}
 }
-
-var _ tree

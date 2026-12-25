@@ -3,6 +3,7 @@ package check
 import (
 	"context"
 	"go/types"
+	"runtime/debug"
 
 	"github.com/sivchari/golance/internal/typecheck"
 )
@@ -220,6 +221,12 @@ func (e *Engine) runBackground(key unitKey) {
 // diagnostics frozen. A second failure is left to the next independent
 // trigger rather than retried in a loop.
 func (e *Engine) attempt(ctx context.Context, key unitKey, edited bool, own **flight) {
+	// As in runFlight, for what panics on the way to a flight.
+	defer func() {
+		if r := recover(); r != nil {
+			e.opts.Logf("check: panic during recheck of %s: %v\n%s", key.dir, r, debug.Stack())
+		}
+	}()
 	if !edited {
 		release, ok := e.awaitEdited(ctx)
 		if !ok {

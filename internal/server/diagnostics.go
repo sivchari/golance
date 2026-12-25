@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"time"
 
 	"go.lsp.dev/protocol"
@@ -25,8 +27,9 @@ const refreshSemanticTokensTimeout = 5 * time.Second
 // refreshInlayHintsTimeout's reasoning.
 const refreshCodeLensTimeout = 5 * time.Second
 
-// diagnosticSource names golance as the origin of a parse or type error.
-const diagnosticSource = "golance"
+// errorCodeURL precedes a type error's code to give the address of its
+// documentation, the one gopls links to.
+const errorCodeURL = "https://pkg.go.dev/golang.org/x/tools/internal/typesinternal#"
 
 // publishDiagnostics is registered as check.Options.OnResult: it converts a
 // recheck's diagnostics into textDocument/publishDiagnostics notifications,
@@ -39,14 +42,19 @@ const diagnosticSource = "golance"
 // file gets an empty list — whether it previously had diagnostics that are
 // now gone, or it has never had any diagnostics at all — so the client can
 // tell a file is clean instead of hearing nothing. A file that is not open,
-// or that this unit is not authoritative for, is never sent an empty list:
+// or that this unit is not authoritative for, is sent an empty list only when
+// the client was shown errors the index had recorded for it:
 // the latter matters now that two units can share res.Dir, so one
 // publishing must not clear or otherwise speak for a file only the other
 // one checked. A partial result is published by publishPartial instead.
 func (s *Server) publishDiagnostics(res *check.Result) {
-	if res.Partial {
+	switch {
+	// A package nothing is open in is the index's to speak for, once it can:
+	// what were sent from here the index would never withdraw.
+	case s.indexDiags.verified.Load() && !s.hasOpenGoFile(res.Dir):
+	case res.Partial:
 		s.publishPartial(res)
-	} else {
+	default:
 		s.publishComplete(res)
 	}
 	s.pushPullBasedRefreshes()
@@ -59,8 +67,13 @@ func (s *Server) publishComplete(res *check.Result) {
 	// found for this exact content.
 	s.analyzers.publishMu.Lock()
 	defer s.analyzers.publishMu.Unlock()
-	for file, found := range s.analyzers.checked(res, byFile) {
-		byFile[file] = mergeFindings(byFile[file], found)
+	if res.Pending {
+		// Analyzers would read the types the pending import leaves invalid.
+		s.analyzers.superseded(res.PkgPath)
+	} else {
+		for file, found := range s.analyzers.checked(res, byFile) {
+			byFile[file] = mergeFindings(byFile[file], found)
+		}
 	}
 
 	owned := make(map[string]bool, len(res.Files))
@@ -68,7 +81,20 @@ func (s *Server) publishComplete(res *check.Result) {
 		owned[f] = true
 	}
 
+	s.indexDiags.mu.Lock()
+	defer s.indexDiags.mu.Unlock()
+
+	found := make(map[string]bool, len(byFile))
+	for f := range byFile {
+		found[f] = true
+	}
+	clean := s.claimCheckedLocked(res.Dir, res.Files, found)
 	empty := s.updateDiagFiles(res.PkgPath, res.Dir, owned, byFile)
+	for _, f := range clean {
+		if !slices.Contains(empty, f) {
+			empty = append(empty, f)
+		}
+	}
 
 	for _, file := range empty {
 		s.notifyDiagnostics(file, nil)
@@ -88,7 +114,7 @@ func (s *Server) publishComplete(res *check.Result) {
 func (s *Server) publishPartial(res *check.Result) {
 	var syntax []check.Diag
 	for _, d := range res.Diags {
-		if d.Syntax {
+		if d.Source == check.SourceSyntax {
 			syntax = append(syntax, d)
 		}
 	}
@@ -99,7 +125,10 @@ func (s *Server) publishPartial(res *check.Result) {
 	defer s.analyzers.publishMu.Unlock()
 	s.analyzers.superseded(res.PkgPath)
 
+	s.indexDiags.mu.Lock()
 	fixed := s.updateSyntaxFiles(res.PkgPath, res.Files, byFile)
+	s.markPublishedElsewhereLocked(fixed)
+	s.markPublishedElsewhereLocked(slices.Collect(maps.Keys(byFile)))
 
 	for _, file := range fixed {
 		s.notifyDiagnostics(file, nil)
@@ -107,6 +136,7 @@ func (s *Server) publishPartial(res *check.Result) {
 	for file, diags := range byFile {
 		s.notifyDiagnostics(file, diags)
 	}
+	s.indexDiags.mu.Unlock()
 
 	if s.gateLifted() {
 		// Not from here: OnResult must not call into the engine.
@@ -150,17 +180,42 @@ func (s *Server) pushPullBasedRefreshes() {
 func groupDiagsByFile(diags []check.Diag) map[string][]protocol.Diagnostic {
 	byFile := make(map[string][]protocol.Diagnostic)
 	for _, d := range diags {
-		byFile[d.File] = append(byFile[d.File], protocol.Diagnostic{
-			Range: protocol.Range{
-				Start: protocol.Position{Line: d.StartLine, Character: d.StartCol},
-				End:   protocol.Position{Line: d.EndLine, Character: d.EndCol},
-			},
-			Severity: diagnosticSeverity(d.Severity),
-			Source:   protocol.NewOptional(diagnosticSource),
-			Message:  protocol.String(d.Message),
-		})
+		byFile[d.File] = append(byFile[d.File], protocolDiagnostic(&d))
 	}
 	return byFile
+}
+
+// protocolDiagnostic converts a parse or type error to its LSP form.
+func protocolDiagnostic(d *check.Diag) protocol.Diagnostic {
+	out := protocol.Diagnostic{
+		Range: protocol.Range{
+			Start: protocol.Position{Line: d.StartLine, Character: d.StartCol},
+			End:   protocol.Position{Line: d.EndLine, Character: d.EndCol},
+		},
+		Severity: diagnosticSeverity(d.Severity),
+		Source:   protocol.NewOptional(d.Source),
+		Message:  protocol.String(d.Message),
+	}
+	if d.Code != "" {
+		out.Code = protocol.String(d.Code)
+		out.CodeDescription = protocol.CodeDescription{Href: uri.URI(errorCodeURL + d.Code)}
+	}
+	if d.Unnecessary {
+		out.Tags = protocol.NewDiagnosticTags(protocol.DiagnosticTagUnnecessary)
+	}
+	for _, r := range d.Related {
+		out.RelatedInformation = append(out.RelatedInformation, protocol.DiagnosticRelatedInformation{
+			Location: protocol.Location{
+				URI: uri.File(r.File),
+				Range: protocol.Range{
+					Start: protocol.Position{Line: r.StartLine, Character: r.StartCol},
+					End:   protocol.Position{Line: r.EndLine, Character: r.EndCol},
+				},
+			},
+			Message: r.Message,
+		})
+	}
+	return out
 }
 
 // updateDiagFiles reconciles s.diagFiles[pkgPath] (the set of files pkgPath
@@ -263,11 +318,8 @@ func (s *Server) refreshCodeLens(ctx context.Context) {
 	}
 }
 
-func (s *Server) notifyDiagnostics(file string, diags []protocol.Diagnostic) {
-	// A file's diagnostics come from the session it is open in only.
-	if s.ownedElsewhere(file) {
-		return
-	}
+// sendDiagnostics publishes diags as the whole list of file.
+func (s *Server) sendDiagnostics(file string, diags []protocol.Diagnostic) {
 	params := &protocol.PublishDiagnosticsParams{
 		URI:         uri.File(file),
 		Diagnostics: diags,

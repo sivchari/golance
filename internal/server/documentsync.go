@@ -1,9 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -14,8 +17,8 @@ import (
 	"github.com/sivchari/golance/internal/index"
 )
 
-// handleDidOpen tracks the document's overlay content, focuses its
-// package in the check engine (exempting it from LRU eviction), and
+// handleDidOpen tracks the document's overlay content and, for Go source,
+// focuses its package in the check engine (exempting it from LRU eviction), and
 // schedules a recheck so diagnostics are published for a freshly opened
 // file even before any edit. A file inside a graph-known NON-workspace
 // package (GOROOT/module-cache — see workspace.nonWorkspacePackageForFile)
@@ -44,6 +47,12 @@ func (s *Server) handleDidOpen(ctx context.Context, params json.RawMessage) erro
 	}
 	s.overlay.DidOpen(&p)
 	path := p.TextDocument.URI.FsPath()
+	s.scheduleModuleDiagnostics()
+	if s.kindOf(path) != kindGo {
+		// Syntax errors show at once, without a workspace.
+		s.republishDiagnostics(path)
+		return nil
+	}
 	ws := s.workspace()
 	if ws == nil {
 		s.markPendingOpen(path)
@@ -115,11 +124,16 @@ func (s *Server) handleDidChange(_ context.Context, params json.RawMessage) erro
 	if err := s.overlay.DidChange(&p); err != nil {
 		return err
 	}
+	path := p.TextDocument.URI.FsPath()
+	s.scheduleModuleDiagnostics()
+	if s.kindOf(path) != kindGo {
+		s.republishDiagnostics(path)
+		return nil
+	}
 	ws := s.workspace()
 	if ws == nil {
 		return nil
 	}
-	path := p.TextDocument.URI.FsPath()
 	if _, ok := ws.nonWorkspacePackageForFile(path); ok {
 		return nil
 	}
@@ -140,6 +154,11 @@ func (s *Server) recheckChanged(ws *workspace, path string) {
 	if declarations {
 		s.recheckImporters(ws, path)
 	}
+	// An edit also puts off a recheck under way.
+	if declarations || !s.closedRecheck.idle() {
+		s.scheduleClosedRecheck()
+	}
+	s.republishPackageClauses(ws, path)
 }
 
 // recheckImporters drops the engine's checks of every package importing
@@ -183,11 +202,21 @@ func (s *Server) handleDidSave(_ context.Context, params json.RawMessage) error 
 	if err := s.overlay.DidSave(&p); err != nil {
 		return err
 	}
+	s.imports.stale()
+	path := p.TextDocument.URI.FsPath()
+	if s.kindOf(path) != kindGo {
+		s.scheduleModuleDiagnostics()
+		s.republishDiagnostics(path)
+		return nil
+	}
+	s.modules.mu.Lock()
+	s.modules.saves++
+	s.modules.mu.Unlock()
+	s.scheduleModuleDiagnostics()
 	ws := s.workspace()
 	if ws == nil {
 		return nil
 	}
-	path := p.TextDocument.URI.FsPath()
 	// A save inside a graph-known non-workspace package (GOROOT/module-cache
 	// — see handleDidOpen's doc) needs neither an Engine recheck nor
 	// reindexing: dependency source outside the workspace is never a facts
@@ -299,7 +328,12 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 		return err
 	}
 	path := p.TextDocument.URI.FsPath()
+	unsavedContent := s.differsFromDisk(path)
 	s.overlay.DidClose(&p)
+	if unsavedContent {
+		// The index may have been built from what is being discarded.
+		s.reindexPackageOf(path)
+	}
 	// Discarding unsaved declarations restores what the package's other
 	// open files and its importers are checked against.
 	if ws := s.workspace(); s.unsaved.update(path) && ws != nil {
@@ -308,13 +342,45 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 		}
 		s.recheckImporters(ws, path)
 	}
+	if ws := s.workspace(); ws != nil {
+		s.republishPackageClauses(ws, path)
+	}
 	// Under publishMu, so an analysis finishing now cannot publish after the
-	// clear.
+	// release.
 	s.analyzers.publishMu.Lock()
 	defer s.analyzers.publishMu.Unlock()
 	s.analyzers.closed(path)
-	s.clearDiagnosticsForClosedFile(path)
+	s.releaseDiagnostics(path)
+	// Withdraws what only the module diagnostics published.
+	s.republishDiagnostics(path)
+	// What was discarded, or is no longer open, is for the closed recheck.
+	s.invalidateClosedRecheck()
 	return nil
+}
+
+// differsFromDisk reports whether the content held for the open file at path
+// is not what its file holds.
+func (s *Server) differsFromDisk(path string) bool {
+	held, err := s.overlay.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	onDisk, err := os.ReadFile(filepath.Clean(path))
+	return err != nil || !bytes.Equal(held, onDisk)
+}
+
+// reindexPackageOf brings the index up to date for the package of path, in the
+// background.
+func (s *Server) reindexPackageOf(path string) {
+	ws, idx := s.workspace(), s.idx.Load()
+	if ws == nil || idx == nil {
+		return
+	}
+	pkgPath, ok := s.pkgPathForFile(path)
+	if !ok {
+		return
+	}
+	s.spawn(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath) })
 }
 
 // clearDiagnosticsForClosedFile republishes an empty diagnostic list for
@@ -449,17 +515,38 @@ func reindexDBClosedUnderfoot(err error) bool {
 // to drop a self-heal failure silently, uses it to report the failure to
 // the client instead of only to this log.
 func (s *Server) reindex(ctx context.Context, ws *workspace, idx *indexState, pkgPath string) error {
-	stats, err := index.Reindex(ctx, ws.snap, idx.db, idx.cas, pkgPath, diskReadFile, &index.Options{RelativePaths: RelativeIndexPaths(ws.root)})
+	return s.reindexPackages(ctx, ws, idx, []string{pkgPath}, nil)
+}
+
+// reindexPackages is reindex for several packages changed at once, which
+// publishes what each package they affect turns out to hold as soon as it has
+// been checked. failed, if not nil, is called with each that could not be.
+func (s *Server) reindexPackages(ctx context.Context, ws *workspace, idx *indexState, pkgPaths []string, failed func(pkgPath string)) error {
+	// What an unsaved edit breaks is relative to what is saved.
+	defer s.invalidateClosedRecheck()
+	// Even a failed run may have dropped what was recorded.
+	defer s.publishIndexDiagnostics()
+	progress := s.startReindexProgress(index.Affected(ws.snap, pkgPaths))
+	defer progress.end()
+	opts := &index.Options{RelativePaths: RelativeIndexPaths(ws.root), DepCAS: s.depExportCAS, Checked: func(pkgPath string, err error) {
+		if err != nil && failed != nil {
+			failed(pkgPath)
+		}
+		progress.checked(pkgPath)
+	}}
+	stats, err := index.ReindexPackages(ctx, ws.snap, idx.db, idx.cas, pkgPaths, diskReadFile, opts)
 	if err != nil {
 		if reindexDBClosedUnderfoot(err) {
 			return nil
 		}
-		s.logger.Printf("server: reindex %s: %v", pkgPath, err)
-		return err
+		s.logger.Printf("server: reindex %s%s: %v", pkgPaths[0], others(pkgPaths), err)
 	}
 	changed := stats.Changed
 	if len(changed) == 0 {
-		changed = []string{pkgPath}
+		if err != nil {
+			return err
+		}
+		changed = pkgPaths
 	}
 	ws.depCache.invalidate(changed)
 	ws.rootFallback.Forget(closureDirs(ws, withImporters(ws.snap, changed)))
@@ -472,7 +559,16 @@ func (s *Server) reindex(ctx context.Context, ws *workspace, idx *indexState, pk
 	s.analyzers.dependenciesChanged(dirs)
 	ws.engine.InvalidateDependency(dirs)
 	idx.resolver.Invalidate(changed)
-	return nil
+	return err
+}
+
+// others says how many packages a log line naming the first of pkgPaths left
+// out.
+func others(pkgPaths []string) string {
+	if len(pkgPaths) < 2 {
+		return ""
+	}
+	return fmt.Sprintf(" and %d more", len(pkgPaths)-1)
 }
 
 // withImporters returns paths and every package importing one of them.

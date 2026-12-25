@@ -75,5 +75,3 @@ func Use() {
 	_ = []error{MixedArgs{}}
 	_ = any(MixedArgs{})
 }
-
-var _ hidden

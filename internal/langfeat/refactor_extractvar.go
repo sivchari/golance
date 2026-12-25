@@ -327,7 +327,7 @@ func (c *actionContext) pureCall(call *ast.CallExpr) bool {
 		return true
 	}
 	if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && tv.IsBuiltin() {
-		return slices.Contains([]string{"len", "cap", "make", "new", "real", "imag", "complex", "min", "max"}, id.Name)
+		return slices.Contains([]string{builtinLen, builtinCap, builtinMake, builtinNew, builtinReal, builtinImag, builtinComplex, builtinMin, builtinMax}, id.Name)
 	}
 	return false
 }

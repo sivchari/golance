@@ -11,6 +11,8 @@ import (
 
 	goanalysis "golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/types/objectpath"
+
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // factKey identifies a fact of one package: object is empty for a package
@@ -99,7 +101,7 @@ type passFacts struct {
 	deps    func(pkgPath string) *factSet
 	objects map[objectFactKey]goanalysis.Fact
 	own     map[reflect.Type]goanalysis.Fact
-	paths   objectpath.Encoder
+	paths   typecheck.PathEncoder
 }
 
 func newPassFacts(pkg *types.Package, deps func(string) *factSet) *passFacts {

@@ -213,8 +213,20 @@ func TestAnalyze_UnusedDeclarations(t *testing.T) {
 			src: "package m\n\nvar v = 1\n\nconst c = 2\n\n// t is dead.\ntype t struct{}\n\n" +
 				"func (t) String() string { return \"\" }\n\nvar (\n\tw int\n\tK int\n)\n",
 			want: []string{
-				`3: var "v" is unused`, `5: const "c" is unused`, `8: type "t" is unused`, `13: var "w" is unused`,
+				`3: var "v" is unused`, `5: const "c" is unused`, `13: var "w" is unused`,
 			},
+		},
+		{
+			name:     "a type methods are declared on stays, as for gopls",
+			analyzer: "unusedfunc",
+			src: "package m\n\ntype own struct{}\n\nfunc (x *own) G() *own { return x.G() }\n\n" +
+				"type blank struct{}\n\nfunc (blank) _() {}\n\ntype T struct{}\n\ntype a = T\n\nfunc (a) String() string { return \"\" }\n",
+		},
+		{
+			name:     "an embedded interface is not a declared method",
+			analyzer: "unusedfunc",
+			src:      "package m\n\ntype s struct{ error }\n\ntype i interface{ error }\n",
+			want:     []string{`3: type "s" is unused`, `5: type "i" is unused`},
 		},
 		{
 			name:     "referenced, exported, numbered and linked stay",

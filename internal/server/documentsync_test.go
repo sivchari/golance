@@ -151,7 +151,7 @@ func TestHandleDidSave_TestFileReindexesNewSymbol(t *testing.T) {
 			t.Fatalf("store.OpenCAS: %v", err)
 		}
 		relative := RelativeIndexPaths(dir)
-		if _, err := index.Build(context.Background(), snap, db, cas, &index.Options{RelativePaths: relative}); err != nil {
+		if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
 			t.Fatalf("index.Build: %v", err)
 		}
 
@@ -355,7 +355,7 @@ func Echo(name string) string {
 		t.Fatalf("store.OpenCAS: %v", err)
 	}
 	relative := RelativeIndexPaths(dir)
-	if _, err := index.Build(context.Background(), snap, db, cas, &index.Options{RelativePaths: relative}); err != nil {
+	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
 		t.Fatalf("index.Build: %v", err)
 	}
 
@@ -415,7 +415,7 @@ func Run(name string) string {
 		t.Fatalf("store.OpenCAS: %v", err)
 	}
 	relative := RelativeIndexPaths(dir)
-	if _, err := index.Build(context.Background(), snap, db, cas, &index.Options{RelativePaths: relative}); err != nil {
+	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
 		t.Fatalf("index.Build: %v", err)
 	}
 
@@ -798,7 +798,7 @@ func TestHandleDidOpen_SelfHealsMissingFacts(t *testing.T) {
 			t.Fatalf("store.Open: %v", err)
 		}
 		relative := RelativeIndexPaths(dir)
-		if _, err := index.Build(context.Background(), snapBeforeB, db, cas, &index.Options{RelativePaths: relative}); err != nil {
+		if _, err := index.Build(context.Background(), snapBeforeB, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
 			t.Fatalf("index.Build: %v", err)
 		}
 		if err := db.Close(); err != nil {
@@ -901,7 +901,7 @@ func TestHandleDidOpen_NoSelfHealWhenFresh(t *testing.T) {
 			t.Fatalf("store.OpenCAS: %v", err)
 		}
 		relative := RelativeIndexPaths(dir)
-		if _, err := index.Build(context.Background(), snap, db, cas, &index.Options{RelativePaths: relative}); err != nil {
+		if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
 			t.Fatalf("index.Build: %v", err)
 		}
 
@@ -977,4 +977,36 @@ func TestHandleDidOpen_NoSelfHealForFreshHelperBuiltServer(t *testing.T) {
 			t.Errorf("UnitPointer changed after opening an unmodified fixture file: before=%+v after=%+v (selfHealFactsIfStale must not reindex an up-to-date package)", before, after)
 		}
 	})
+}
+
+// TestServerReindex_KeepsDependencyExportsInTheCache verifies that a reindex
+// in the server process compiles dependencies into the dependency export
+// cache, rather than checking them from source and holding them in memory.
+func TestServerReindex_KeepsDependencyExportsInTheCache(t *testing.T) {
+	root := t.TempDir()
+	writeModuleFile(t, root, "go.mod", "module example.com/reindexdeps\n\ngo 1.25\n")
+	const src = "package p\n\nimport \"strings\"\n\n// Up upper-cases s.\nfunc Up(s string) string { return strings.ToUpper(s) }\n"
+	file := writeModuleFile(t, root, "p/p.go", src)
+	s := newTestServerAtRoot(t, root)
+	dir := t.TempDir()
+	cas, err := store.OpenCAS(dir)
+	if err != nil {
+		t.Fatalf("store.OpenCAS: %v", err)
+	}
+	s.depExportCAS = cas
+
+	writeModuleFile(t, root, "p/p.go", src+"\nfunc added() {}\n")
+	ws := s.workspace()
+	ws.engine.Invalidate(filepath.Dir(file))
+	if err := s.reindex(context.Background(), ws, s.idx.Load(), "example.com/reindexdeps/p"); err != nil {
+		t.Fatalf("reindex: %v", err)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	if len(entries) == 0 {
+		t.Error("reindex left no dependency export data in the cache")
+	}
 }

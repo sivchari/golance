@@ -34,6 +34,9 @@ type Source struct {
 	Owned func(importPath string) bool
 	// Cache, if set, carries work over to the next rename of the workspace.
 	Cache *Cache
+	// GoVersion, if set, returns the Go version of the module enclosing dir,
+	// such as "go1.21", which packages there are type-checked with.
+	GoVersion func(dir string) string
 }
 
 func (s *Source) owned(importPath string) bool {
