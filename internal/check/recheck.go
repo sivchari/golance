@@ -78,6 +78,10 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 		return nil, err
 	}
 
+	if e.opts.GoVersion != nil {
+		typecheck.RecordGoVersion(pkg, e.opts.GoVersion(key.dir))
+	}
+
 	cp := &CheckedPackage{
 		pkgPath:     pi.pkgPath,
 		dir:         key.dir,

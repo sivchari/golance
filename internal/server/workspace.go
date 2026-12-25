@@ -689,7 +689,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// two-phase ordering is safe — mirrors engine's own identical
 		// bootstrap just below.
 		ei := &engineImporter{depCache: depCache, graphSrc: graphSrc, rootExport: rootExport}
-		engine = check.New(graphSrc, s.overlay, ei.importer, check.Options{OnResult: s.publishDiagnostics})
+		engine = check.New(graphSrc, s.overlay, ei.importer, check.Options{OnResult: s.publishDiagnostics, GoVersion: s.moduleVersions.GoVersion})
 		// rootFallback is a SEPARATE, small Engine dedicated to resolving a
 		// root import decodeRoot could not answer (no index yet for it, an
 		// open/dirty file, or a stale blob) — deliberately never engine
@@ -742,6 +742,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// GetPackage flight already in flight against it deserves the same
 		// run-to-completion guarantee engine's own in-flight Get gets.
 		if old != nil {
+			s.analyzers.reset()
 			old.engine.Retire()
 			old.rootFallback.Retire()
 		}
@@ -811,6 +812,9 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	s.refreshIndexResolver(root, snap, s.idx.Load())
 
 	s.refreshOnWorkspaceReady()
+
+	// Last, as it reads files: nothing above may wait for it.
+	s.warnNewerGo(root, snap)
 }
 
 // refreshIndexResolver rebuilds cur's Resolver against root/snap and
