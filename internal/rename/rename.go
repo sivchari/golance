@@ -996,7 +996,7 @@ func (a *Analysis) checkPulled(found *renamed) error {
 	if len(declaring) == 0 {
 		return nil
 	}
-	pulled := regexp.MustCompile(`(?m)^//go:linkname\s+\S+\s+(?:` + strings.Join(sortedKeys(declaring), "|") + `)\.(?:\S*\.)?` + regexp.QuoteMeta(a.old) + `\b`)
+	pulled := regexp.MustCompile(`(?m)^//go:linkname\s+\S+\s+(?:` + strings.Join(sortedKeys(declaring), "|") + `)\.(?:\S*[.*])?` + regexp.QuoteMeta(a.old) + `\b`)
 	for _, path := range sortedKeys(a.ws.packages) {
 		for _, f := range a.ws.packages[path].files {
 			if bytes.Contains(f.data, []byte("//go:linkname")) && pulled.Match(f.data) {
