@@ -62,6 +62,22 @@ func (p *pendingPackages) mark(pkgPaths ...string) {
 	p.publishLocked()
 }
 
+// observe marks pkgPath, whose record was found out of date with no event
+// saying so. Any later read of it, or comparison, lifts the mark, whenever that
+// began: a change it did not see has its own event or is found again.
+func (p *pendingPackages) observe(pkgPath string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, marked := p.marks[pkgPath]; marked {
+		return
+	}
+	if p.marks == nil {
+		p.marks = make(map[string]uint64)
+	}
+	p.marks[pkgPath] = 0 // before every event
+	p.publishLocked()
+}
+
 // done forgets those of pkgPaths that no event after upTo names: their files
 // have been read since.
 func (p *pendingPackages) done(upTo uint64, pkgPaths []string) {

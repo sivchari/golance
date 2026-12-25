@@ -5,6 +5,35 @@ import (
 	"testing"
 )
 
+// A record found out of date with no event saying so is pending until the next
+// read of the package, even one begun before it was found, and an event's mark
+// is not weakened by finding it.
+func TestPendingPackages_Observe(t *testing.T) {
+	var p pendingPackages
+	upTo := p.latest()
+	p.observe("a")
+	if !p.current().has("a") {
+		t.Fatal("current() lacks a after observe")
+	}
+	p.done(upTo, []string{"a"})
+	if p.current() != nil {
+		t.Error("a is pending after a read of it")
+	}
+
+	p.observe("a")
+	p.settle(upTo, nil)
+	if p.current() != nil {
+		t.Error("a is pending after a comparison that did not find it stale")
+	}
+
+	p.mark("a")
+	p.observe("a")
+	p.done(upTo, []string{"a"})
+	if !p.current().has("a") {
+		t.Error("a is not pending although the read began before the event")
+	}
+}
+
 // A package stays pending until what was read covers the last event naming it,
 // and the set stays the same one while its packages do.
 func TestPendingPackages_MarkDoneSettle(t *testing.T) {

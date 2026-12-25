@@ -9,6 +9,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -760,6 +761,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// without needing its own retargeting — see newRootExportSource's
 		// doc for why.
 		rootExport := newRootExportSource(graphSrc, s.overlay, func() *indexState { return s.idx.Load() }, RelativeIndexPaths(root))
+		rootExport.outOfDate = s.pending.observe
 		// engine's own dependency Importer is engineImporter, not
 		// depCache.importer directly: it resolves a ROOT-package import
 		// through the facts index's own persisted export data first
@@ -1214,20 +1216,27 @@ func (s *Server) watchedFilesChanged(changes []protocol.FileEvent) {
 	}
 }
 
-// markChanged records the packages of the Go files among changes as pending,
-// until the revalidation that has to follow settles them.
+// markChanged records as pending, until the revalidation that has to follow
+// settles them, the packages of the Go files among changes whose records no
+// longer serve their importers.
 func (s *Server) markChanged(changes []protocol.FileEvent) {
-	var pkgPaths []string
+	paths := make(map[string][]string)
 	for _, ch := range changes {
 		path := ch.URI.FsPath()
 		if !strings.HasSuffix(path, ".go") {
 			continue
 		}
 		if pkgPath, ok := s.pkgPathForFile(path); ok {
-			pkgPaths = append(pkgPaths, pkgPath)
+			paths[pkgPath] = append(paths[pkgPath], path)
 		}
 	}
-	s.pending.mark(pkgPaths...)
+	if len(paths) > markCheckLimit {
+		s.pending.mark(slices.Collect(maps.Keys(paths))...)
+		return
+	}
+	for pkgPath, changed := range paths {
+		s.markOutdated(context.Background(), pkgPath, changed...)
+	}
 }
 
 // retryFailedWorkspaceLoad re-runs the whole initial load (import graph, then

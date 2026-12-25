@@ -33,6 +33,10 @@ type rootExportSource struct {
 	overlay  *overlay.Overlay
 	idx      func() *indexState
 	relative bool
+	// outOfDate, if set, is told of a package whose record blob finds out of
+	// date, so that later checks take it from source together with those
+	// importing it.
+	outOfDate func(pkgPath string)
 }
 
 // newRootExportSource returns a rootExportSource resolving against
@@ -45,6 +49,19 @@ type rootExportSource struct {
 // s.idx.Load() live), without needing any retargeting of its own.
 func newRootExportSource(graphSrc *check.GraphSource, ov *overlay.Overlay, idx func() *indexState, relative bool) *rootExportSource {
 	return &rootExportSource{graphSrc: graphSrc, overlay: ov, idx: idx, relative: relative}
+}
+
+// current reports whether the export data idx records for pkgPath still
+// describes it, telling outOfDate if it does not.
+func (r *rootExportSource) current(ctx context.Context, idx *indexState, pkgPath string) bool {
+	changed, err := index.PackageExportChanged(ctx, r.graphSrc.Snapshot(), idx.db, pkgPath, index.DefaultToolchainFingerprint(), "", r.relative)
+	if err != nil {
+		return false
+	}
+	if changed && r.outOfDate != nil {
+		r.outOfDate(pkgPath)
+	}
+	return !changed
 }
 
 // blob resolves pkgPath's persisted export data. ok is false whenever
@@ -60,8 +77,7 @@ func (r *rootExportSource) blob(ctx context.Context, pkgPath string) (data []byt
 	if !pok || len(goFiles) == 0 {
 		return nil, false
 	}
-	changed, err := index.PackageExportChanged(ctx, r.graphSrc.Snapshot(), idx.db, pkgPath, index.DefaultToolchainFingerprint(), "", r.relative)
-	if err != nil || changed {
+	if !r.current(ctx, idx, pkgPath) {
 		return nil, false
 	}
 	pointer, err := idx.db.GetUnit(ctx, store.Hash(pkgPath))

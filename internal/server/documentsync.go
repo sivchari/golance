@@ -108,7 +108,7 @@ func (s *Server) selfHealFactsIfStale(ctx context.Context, ws *workspace, path s
 	if !changed {
 		return
 	}
-	s.pending.mark(pkgPath)
+	s.markOutdated(ctx, pkgPath, path)
 	s.spawn(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath) })
 }
 
@@ -195,7 +195,7 @@ func (s *Server) recheckImporters(ws *workspace, path string) {
 // simply dropping the save: the facts index is nil not just before the
 // very first successful build, but also briefly whenever revalidateIndex
 // swaps out a stale one for a rebuilt one.
-func (s *Server) handleDidSave(_ context.Context, params json.RawMessage) error {
+func (s *Server) handleDidSave(ctx context.Context, params json.RawMessage) error {
 	var p protocol.DidSaveTextDocumentParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return err
@@ -232,8 +232,9 @@ func (s *Server) handleDidSave(_ context.Context, params json.RawMessage) error 
 	if !ok {
 		return nil
 	}
-	// Until the reindex below, or a later one, has read it.
-	s.pending.mark(pkgPath)
+	// Until the reindex below, or a later one, has read it, unless the save
+	// changed nothing its importers see.
+	s.markOutdated(ctx, pkgPath, path)
 	idx := s.idx.Load()
 	if idx == nil {
 		s.markDirty(pkgPath)

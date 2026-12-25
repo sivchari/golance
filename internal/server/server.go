@@ -281,6 +281,10 @@ type Server struct {
 	// pending is the packages changed since the index read them.
 	pending pendingPackages
 
+	// warmCompare is set from installing an index opened from disk until it
+	// is first compared with the files, see recheckAfterWarmComparison.
+	warmCompare atomic.Bool
+
 	// analyzers runs go/analysis analyzers over checked packages.
 	analyzers *analyzerScheduler
 

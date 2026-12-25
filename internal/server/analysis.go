@@ -715,6 +715,7 @@ func (d analysisDependencies) Importer(fset *token.FileSet) types.ImporterFrom {
 		exports = coldGateSource{cold}
 	}
 	root := newRootExportSource(ws.graphSrc, d.s.overlay, func() *indexState { return d.s.idx.Load() }, RelativeIndexPaths(ws.root))
+	root.outOfDate = d.s.pending.observe
 	return typecheck.NewImporter(fset, indexedExports{ctx: d.s.analyzers.ctx, root: root}, exports, typecheck.NewCache())
 }
 

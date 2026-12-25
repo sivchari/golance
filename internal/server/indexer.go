@@ -671,6 +671,7 @@ func (s *Server) revalidateIndex(ctx context.Context, root string) {
 	defer s.publishVerifiedDiagnostics()
 	defer s.indexLag.caughtUp(lag)
 	pkgs, wholeDBStale, refresh := s.compareIndex(ctx)
+	s.recheckAfterWarmComparison()
 	seeded := false
 	if idx := s.idx.Load(); idx != nil {
 		seeded = idx.seeded
@@ -797,7 +798,7 @@ func (s *Server) compareIndex(ctx context.Context) (pkgs []string, wholeDBStale 
 	}
 	// A database stale as a whole says nothing about single packages.
 	if !wholeDBStale {
-		s.pending.settle(upTo, pkgs)
+		s.pending.settle(upTo, s.outdated(ctx, ws, idx, pkgs))
 	}
 	return pkgs, wholeDBStale, refresh
 }

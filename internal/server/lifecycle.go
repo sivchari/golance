@@ -207,6 +207,7 @@ func (s *Server) loadInitialWorkspace(root string) bool {
 // depCacheHolder.importer) leave its uncached imports unresolved, a result
 // the engine would otherwise keep serving until the file changed.
 func (s *Server) installWarmIndex(idx *indexState) {
+	s.warmCompare.Store(true)
 	s.idx.Store(idx)
 	s.indexGivenUp.Store(false)
 	s.warmOpen.release() // before the recheck, which asks for the index
