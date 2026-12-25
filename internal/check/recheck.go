@@ -2,21 +2,15 @@ package check
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"errors"
 	"fmt"
 	"go/ast"
-	"go/parser"
-	"go/scanner"
-	"go/token"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/typecheck"
 )
 
@@ -34,15 +28,9 @@ import (
 // after both parsing and type-checking so a canceled recheck returns
 // promptly without touching the cache.
 func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, error) {
-	e.mu.Lock()
-	pi, ok := e.dirs[key]
-	e.mu.Unlock()
-	if !ok {
-		var err error
-		pi, err = e.resolvePackage(key)
-		if err != nil {
-			return nil, err
-		}
+	pi, err := e.unitInfo(key)
+	if err != nil {
+		return nil, err
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -51,11 +39,7 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 
 	gen := e.nextGen(key)
 
-	files, err := e.resolveFiles(pi, key.dir)
-	if err != nil {
-		return nil, err
-	}
-	hash, err := e.contentHash(files)
+	src, err := e.readUnit(pi, key.dir)
 	if err != nil {
 		return nil, err
 	}
@@ -64,15 +48,20 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 		return nil, err
 	}
 
-	fset := token.NewFileSet()
-	astFiles, texts, parseErrs := parseFiles(fset, e.reader, files)
+	fset, astFiles, texts, parseErrs := e.parseUnit(key, src)
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
 	imp := e.newImporter(ctx)
-	pkg, info, typeErrs := typecheck.CheckPackage(fset, astFiles, pi.pkgPath, imp)
+	if p, ok := imp.(prefetcher); ok {
+		p.Prefetch(ctx, importPaths(astFiles))
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	pkg, info, typeErrs := typecheck.CheckPackage(fset, astFiles, pi.pkgPath, cancelImporter{ctx: ctx, base: imp})
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -88,13 +77,49 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 		parseErrs:   parseErrs,
 		typeErrs:    typeErrs,
 		texts:       texts,
-		contentHash: hash,
+		contentHash: src.hash,
+		gen:         gen,
 		builtAt:     time.Now(),
 	}
 
 	e.commit(key, gen, cp)
 
 	return cp, nil
+}
+
+// unitInfo returns the package key's unit holds.
+func (e *Engine) unitInfo(key unitKey) (pkgInfo, error) {
+	e.mu.Lock()
+	pi, ok := e.dirs[key]
+	e.mu.Unlock()
+	if ok {
+		return pi, nil
+	}
+	return e.resolvePackage(key)
+}
+
+// prefetcher is implemented by an importer that can prepare several imports
+// at once, in parallel, before type-checking asks for them one at a time.
+type prefetcher interface {
+	Prefetch(ctx context.Context, paths []string)
+}
+
+// importPaths returns the distinct paths files import, excluding the
+// pseudo-packages "C" and "unsafe".
+func importPaths(files []*ast.File) []string {
+	seen := map[string]bool{"C": true, "unsafe": true}
+	var paths []string
+	for _, f := range files {
+		for _, spec := range f.Imports {
+			path, err := strconv.Unquote(spec.Path.Value)
+			if err != nil || seen[path] {
+				continue
+			}
+			seen[path] = true
+			paths = append(paths, path)
+		}
+	}
+	return paths
 }
 
 // resolvePackage determines key's package by probing SnapshotSource with
@@ -179,21 +204,6 @@ func (e *Engine) canonicalPackageName(pi pkgInfo, candidates []string) (string, 
 	return "", fmt.Errorf("check: no package clause found among %v", candidates)
 }
 
-// packageClauseName reads path's package clause without parsing the rest of
-// the file. ok is false if the file cannot be read or has no parseable
-// package clause.
-func (e *Engine) packageClauseName(path string) (string, bool) {
-	src, err := e.readFile(path)
-	if err != nil {
-		return "", false
-	}
-	f, err := parser.ParseFile(token.NewFileSet(), path, src, parser.PackageClauseOnly)
-	if err != nil || f == nil {
-		return "", false
-	}
-	return f.Name.Name, true
-}
-
 // fileCacheEntry is one readFile memoization: path's content as of modTime
 // and size, both read straight from the same os.Stat call that validates
 // it.
@@ -219,9 +229,9 @@ type openChecker interface {
 // same as calling e.reader.ReadFile directly, except a path the reader
 // reports as not open (see openChecker) is memoized by disk (mtime, size)
 // in e.fc. Both resolveFiles' package-clause filter (packageClauseName) and
-// contentHash read every candidate file of a package on every single Get —
+// readUnit read every candidate file of a package on every single Get —
 // including a Get that ends up being an unchanged-content cache hit, since
-// contentHash's result is what Get compares against the cache to know that.
+// readUnit's hash is what Get compares against the cache to know that.
 // Without this, a package of N files pays N full reads-and-parses plus N
 // full reads-and-hashes on every request that touches it, even when
 // nothing has changed since the last one; with it, an unchanged disk file
@@ -324,57 +334,4 @@ func isCandidateGoFile(name string) bool {
 		return false
 	}
 	return !strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "_")
-}
-
-// parseFiles parses each of files (in order) with parser.AllErrors so a
-// syntax error in one file still yields a partial AST rather than aborting
-// the whole package, collecting every error into a single ErrorList sorted
-// by position. It also returns the exact source bytes each file was parsed
-// from, keyed by path, so the caller can attach them to the resulting
-// CheckedPackage (see CheckedPackage.FileText) instead of leaving callers
-// to re-read the overlay afterward.
-func parseFiles(fset *token.FileSet, reader overlay.FileReader, files []string) ([]*ast.File, map[string][]byte, scanner.ErrorList) {
-	var errs scanner.ErrorList
-	var out []*ast.File
-	texts := make(map[string][]byte, len(files))
-	for _, path := range files {
-		src, err := reader.ReadFile(path)
-		if err != nil {
-			errs.Add(token.Position{Filename: path}, err.Error())
-			continue
-		}
-		texts[path] = src
-		f, err := parser.ParseFile(fset, path, src, parser.ParseComments|parser.AllErrors)
-		if f != nil {
-			out = append(out, f)
-		}
-		if err != nil {
-			var list scanner.ErrorList
-			if errors.As(err, &list) {
-				errs = append(errs, list...)
-			} else {
-				errs.Add(token.Position{Filename: path}, err.Error())
-			}
-		}
-	}
-	errs.Sort()
-	return out, texts, errs
-}
-
-// contentHash hashes files' content (overlay-aware and, for an unchanged
-// disk file, memoized — see readFile) together with their paths, so both
-// edits and additions/removals change the hash.
-func (e *Engine) contentHash(files []string) (string, error) {
-	h := sha256.New()
-	for _, path := range files {
-		data, err := e.readFile(path)
-		if err != nil {
-			return "", fmt.Errorf("check: read %s: %w", path, err)
-		}
-		h.Write([]byte(path))
-		h.Write([]byte{0})
-		h.Write(data)
-		h.Write([]byte{0})
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }

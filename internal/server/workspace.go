@@ -234,9 +234,9 @@ func (d *depCacheHolder) decodeExport(pkgPath string, data []byte) (*types.Packa
 }
 
 // invalidate replaces d.cache with typecheck.Cache.Invalidate(pkgPaths)'s
-// result (see its own doc: this also drops any complete entry that still
-// embeds one of pkgPaths, and every incomplete placeholder, not just
-// pkgPaths themselves) and drops pkgPaths from d.provider's and
+// result (see its own doc: this also drops every entry that refers to one of
+// pkgPaths, directly or through another dropped entry, not just pkgPaths
+// themselves) and drops pkgPaths from d.provider's and
 // d.exportProvider's own LRUs (see depcheck.Provider.Delete's doc for why a
 // workspace package can be cached there too — either Provider's recursive
 // import resolution can reach one), so the next recheck that imports any of
@@ -267,6 +267,7 @@ func (d *depCacheHolder) invalidate(pkgPaths []string) {
 // no-op if no workspace is installed (Stop raced this, or this session
 // never got past its initial graph load).
 func (s *Server) discardStaleDepCache() {
+	s.unsaved.reset()
 	if ws := s.workspace(); ws != nil {
 		ws.depCache.reset()
 	}
@@ -296,11 +297,14 @@ func (d *depMetadataSource) Package(pkgPath string) (dir string, goFiles, import
 	if snap == nil {
 		return "", nil, nil, false
 	}
-	pkg, ok := snap.Package(pkgPath)
-	if !ok {
-		return "", nil, nil, false
-	}
-	return pkg.Dir, pkg.GoFiles, pkg.Imports, true
+	return depcheck.NewGraphMetadataSource(snap).Package(pkgPath)
+}
+
+// IsWorkspace reports whether pkgPath is one of the current snapshot's
+// workspace packages (see depcheck.GraphMetadataSource.IsWorkspace).
+func (d *depMetadataSource) IsWorkspace(pkgPath string) bool {
+	snap := d.snap.Load()
+	return snap == nil || depcheck.NewGraphMetadataSource(snap).IsWorkspace(pkgPath)
 }
 
 // depsKey returns a stable digest of snap's non-workspace package set — the
@@ -402,7 +406,11 @@ func depsKey(snap *graph.Snapshot) string {
 // nothing in correctness. Rebuilding it — correctly, from scratch —
 // whenever depsKey differs is what keeps that safe.
 func (s *Server) ensureDepProvider(snap *graph.Snapshot) (navProvider, exportProvider *depcheck.Provider, exports *depexport.Cache) {
-	key := depsKey(snap)
+	// The build flags fingerprint is part of every export data key, and must
+	// be the one the indexer used (index.Build derives it from its own
+	// snapshot the same way) for its blobs to be found here.
+	buildFP := snap.BuildFlagsFingerprint()
+	key := depsKey(snap) + buildFP
 
 	s.depProviderMu.Lock()
 	defer s.depProviderMu.Unlock()
@@ -429,7 +437,7 @@ func (s *Server) ensureDepProvider(snap *graph.Snapshot) (navProvider, exportPro
 		providerCap := depcheck.RecommendedCap(nonRootPackageCount(snap), s.resolvedIndexJobs())
 		s.depProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap})
 		s.depExportProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap})
-		s.depExportsVal = depexport.NewCache(s.depExportCAS, s.depProviderSrc, s.depExportProviderVal, depexport.Options{})
+		s.depExportsVal = depexport.NewCache(s.depExportCAS, s.depProviderSrc, s.depExportProviderVal, depexport.Options{BuildFlagsFingerprint: buildFP})
 		// Lets depProviderVal's own recursive import resolution (ctxImporter,
 		// walking a checked package's own transitive imports) consult
 		// depExportsVal's persistent, machine-global CAS instead of always
@@ -688,7 +696,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// synchronously, only later during an actual recheck, so this
 		// two-phase ordering is safe — mirrors engine's own identical
 		// bootstrap just below.
-		ei := &engineImporter{depCache: depCache, graphSrc: graphSrc, rootExport: rootExport}
+		ei := &engineImporter{depCache: depCache, graphSrc: graphSrc, rootExport: rootExport, unsaved: s.unsaved}
 		engine = check.New(graphSrc, s.overlay, ei.importer, check.Options{OnResult: s.publishDiagnostics})
 		// rootFallback is a SEPARATE, small Engine dedicated to resolving a
 		// root import decodeRoot could not answer (no index yet for it, an
@@ -724,14 +732,12 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// depCache's non-persistent depexport path.
 		rootFallback = check.New(graphSrc, s.overlay, ei.importer, check.Options{})
 		ei.fallback = rootFallback
-		// Retire, not Stop, the outgoing engine: a debounce timer already
-		// scheduled on it (e.g. by a handleDidChange that captured the old
-		// workspace microseconds before this swap), or a background
-		// recheck still running against the now-discarded import graph,
-		// could otherwise still fire afterward and publish diagnostics via
-		// Options.OnResult computed against stale state — Retire's timer
-		// cancellation and OnResult suppression (see its own doc) prevent
-		// exactly that. Unlike Stop, Retire does not cancel the engine's
+		// Retire, not Stop, the outgoing engine: a background recheck queued
+		// or running on it (e.g. requested by a handleDidChange that
+		// captured the old workspace microseconds before this swap) could
+		// otherwise still publish diagnostics computed against the
+		// now-discarded import graph — Retire's cancellation and OnResult
+		// suppression (see its own doc) prevent exactly that. Unlike Stop, Retire does not cancel the engine's
 		// own lifecycle ctx, so a request-driven Get flight already in
 		// progress against the old engine (e.g. a hover the user
 		// triggered microseconds before this reload) keeps running to

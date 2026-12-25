@@ -30,6 +30,7 @@ type CheckedPackage struct {
 	texts map[string][]byte
 
 	contentHash string
+	gen         uint64 // the unit's generation this check read its content at, see nextGen
 	builtAt     time.Time
 }
 

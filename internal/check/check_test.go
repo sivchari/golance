@@ -521,7 +521,6 @@ func TestEngine_Invalidate_InvalidatesBothVariants(t *testing.T) {
 		seen := make(map[string]bool)
 
 		e, root := newTestEngine(t, overlay.New(), Options{
-			DebounceDelay: 20 * time.Millisecond,
 			OnResult: func(r *Result) {
 				mu.Lock()
 				seen[r.PkgPath] = true
