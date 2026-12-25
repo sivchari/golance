@@ -38,6 +38,8 @@ type docScope struct {
 	load func(path string) *types.Package
 	// locate returns where obj is declared.
 	locate func(obj types.Object) (token.Position, bool)
+	// named holds where the links linkNames adds lead.
+	named map[*comment.DocLink]token.Position
 }
 
 // markdown renders text, a doc comment's, as markdown. A doc link points at
@@ -77,7 +79,9 @@ func (d *docScope) plaintext(text string) string {
 
 func (d *docScope) parse(text string) *comment.Doc {
 	p := comment.Parser{LookupPackage: d.lookupPackage, LookupSym: d.lookupSym}
-	return p.Parse(text)
+	doc := p.Parse(text)
+	d.linkNames(doc.Content)
+	return doc
 }
 
 // docLinks yields the doc links of blocks, in order.
@@ -186,6 +190,9 @@ func linkURI(path string) string {
 
 // target returns the declaration link names.
 func (d *docScope) target(link *comment.DocLink) (token.Position, bool) {
+	if pos, ok := d.named[link]; ok {
+		return pos, true
+	}
 	// A package spelled by its whole import path is not one the declaring
 	// file names.
 	if slices.ContainsFunc(link.Text, func(t comment.Text) bool {
@@ -216,6 +223,10 @@ func (d *docScope) target(link *comment.DocLink) (token.Position, bool) {
 		}
 	}
 	if obj == nil {
+		// A name the imported package does not have leads to the import.
+		if pkg != d.pkg {
+			return d.importSpec(link.ImportPath)
+		}
 		return token.Position{}, false
 	}
 	return d.locate(obj)
