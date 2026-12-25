@@ -141,11 +141,17 @@ type Analysis struct {
 	sel selection
 	// member reports whether a method or field name changes, which method
 	// sets, and so interfaces, depend on.
-	member    bool
-	paths     map[string]bool
-	prog      *program
-	index     *index
-	old, next string
+	member bool
+	// roots are the packages declaring what the seeds name.
+	roots []string
+	// elsewhere, if set, is what the packages not type-checked say of the
+	// renamed object.
+	elsewhere    *importers
+	seedPackages map[string]bool
+	paths        map[string]bool
+	prog         *program
+	index        *index
+	old, next    string
 }
 
 // Analyze computes the rename to newName of the identifiers at seeds, which
@@ -272,38 +278,70 @@ func (a *Analysis) selectScope(ctx context.Context, seeds []Position, seedPackag
 	if err != nil {
 		return err
 	}
-	a.member = found.member
-	if found.member && a.confined(found.packages) {
-		a.sel, found.member = selection{only: true, names: names}, false
-	} else {
-		a.sel = selectionFor(found, names, files)
-	}
-	a.paths = make(map[string]bool)
-	for _, root := range found.packages {
-		if found.member || found.shared {
-			maps.Copy(a.paths, a.ws.closure(root))
-		} else {
+	a.member, a.seedPackages = found.member, seedPackages
+	a.roots = slices.Compact(slices.Sorted(slices.Values(found.packages)))
+	switch {
+	case found.member && a.confined(a.roots):
+		a.sel = selection{only: true, names: names}
+		a.paths = make(map[string]bool)
+		for _, root := range a.roots {
 			a.paths[root] = true
 		}
-	}
-	maps.Copy(a.paths, seedPackages)
-	if found.shared && !found.member {
-		a.sel.whole = maps.Clone(seedPackages)
-		for _, root := range found.packages {
-			a.sel.whole[root] = true
+		maps.Copy(a.paths, seedPackages)
+	case found.member:
+		a.checkDependents()
+	case found.shared && !found.testOnly:
+		a.readImporters()
+	default:
+		a.sel = selectionFor(found, names, files)
+		a.paths = maps.Clone(seedPackages)
+		for _, root := range a.roots {
+			a.paths[root] = true
 		}
 	}
 	return nil
 }
 
-// selectionFor returns the units a rename of the scope found examines, files
-// being those holding the seeds.
+// checkDependents selects every package depending on a root, to be
+// type-checked.
+func (a *Analysis) checkDependents() {
+	a.elsewhere = nil
+	a.sel = selection{all: true, names: []string{a.old, a.next}}
+	a.paths = maps.Clone(a.seedPackages)
+	for _, root := range a.roots {
+		maps.Copy(a.paths, a.ws.closure(root))
+	}
+}
+
+// readImporters selects the packages a rename of an exported package-level
+// object type-checks, and reads from syntax what the others that import its
+// package say of it.
+func (a *Analysis) readImporters() {
+	if len(a.roots) != 1 {
+		a.checkDependents()
+		return
+	}
+	found := a.importersOf(a.roots[0])
+	if found.embeds {
+		// The field takes the new name too, and with it what the embedding
+		// type promotes.
+		a.member = true
+		a.checkDependents()
+		return
+	}
+	a.elsewhere = found
+	paths := maps.Clone(found.check)
+	maps.Copy(paths, a.seedPackages)
+	paths[a.roots[0]] = true
+	whole := maps.Clone(paths)
+	a.paths = a.ws.withIntermediates(paths, a.roots)
+	a.sel = selection{names: []string{a.old, a.next}, whole: whole}
+}
+
+// selectionFor returns the units a rename of the unshared object found
+// examines, files being those holding the seeds.
 func selectionFor(found scope, names, files []string) selection {
 	switch {
-	case found.member:
-		return selection{all: true, names: names}
-	case found.shared:
-		return selection{names: names}
 	case found.local:
 		return selection{only: true, names: names, files: files}
 	default:
@@ -318,7 +356,7 @@ func (a *Analysis) scopeOf(prog *program, seeds []Position) (scope, error) {
 	if len(refs) == 0 {
 		return scope{}, ErrNoIdentifier
 	}
-	out := scope{local: true}
+	out := scope{local: true, testOnly: true}
 	for i := range refs {
 		found, err := a.classify(x, &refs[i])
 		if err != nil {
@@ -332,6 +370,7 @@ func (a *Analysis) scopeOf(prog *program, seeds []Position) (scope, error) {
 		out.shared = out.shared || found.shared
 		out.member = out.member || found.member
 		out.local = out.local && found.local
+		out.testOnly = out.testOnly && found.testOnly
 	}
 	return out, nil
 }
@@ -340,6 +379,10 @@ func (a *Analysis) scopeOf(prog *program, seeds []Position) (scope, error) {
 type scope struct {
 	packages              []string // declaring the objects
 	shared, member, local bool
+	// testOnly reports whether a test file declares the object: no other
+	// package can name it, though the package's own path may declare
+	// another of the same name.
+	testOnly bool
 }
 
 func (a *Analysis) classify(x *index, r *ref) (scope, error) {
@@ -400,6 +443,9 @@ func (a *Analysis) classifyDeclared(x *index, obj types.Object) (scope, error) {
 	}
 	if obj.Parent() != nil && obj.Parent() == obj.Pkg().Scope() {
 		s.shared = token.IsExported(a.old) || token.IsExported(a.next)
+		// An object not checked from source here comes from export data,
+		// which has no test files.
+		s.testOnly = x.p.own[obj.Pkg()] && strings.HasSuffix(x.p.fset.PositionFor(obj.Pos(), false).Filename, "_test.go")
 		return s, nil
 	}
 	s.local = true
@@ -475,10 +521,9 @@ func (a *Analysis) widen(ctx context.Context, seeds []Position) error {
 			return err
 		}
 		if t.embedded && !a.member {
-			// The field takes the new name too, and with it what the
-			// embedding type promotes.
+			// As in readImporters.
 			a.member = true
-			a.sel = selection{all: true, names: a.sel.names}
+			a.checkDependents()
 			continue
 		}
 		if len(t.missing) == 0 {
@@ -774,6 +819,7 @@ func (a *Analysis) collect(keys map[objectKey]bool) error {
 			a.Content[f.path] = f.data
 		}
 	}
+	a.addElsewhere(found)
 	for file, offsets := range found.edits {
 		for _, offset := range slices.Sorted(maps.Keys(offsets)) {
 			a.Edits[file] = append(a.Edits[file], Edit{Start: offset, End: offset + len(a.old), NewText: a.next})
@@ -782,17 +828,39 @@ func (a *Analysis) collect(keys map[objectKey]bool) error {
 	return nil
 }
 
+// addElsewhere adds the references of the packages only read.
+func (a *Analysis) addElsewhere(found *renamed) {
+	if a.elsewhere == nil {
+		return
+	}
+	for file, offsets := range a.elsewhere.refs {
+		if p := a.ws.byDir[filepath.Dir(file)]; p != nil && a.paths[p.path] {
+			continue // checked, so its references are found already
+		}
+		for _, offset := range offsets {
+			found.add(file, offset)
+		}
+		a.Content[file] = a.elsewhere.data[file]
+	}
+}
+
 // checkUnexport refuses a new name that hides a target from a package using
 // it.
 func (a *Analysis) checkUnexport(found *renamed) error {
 	if !token.IsExported(a.old) || token.IsExported(a.next) {
 		return nil
 	}
+	refuse := func(from string) error {
+		return refusef("renaming %q to %q would make it unexported and break references from package %s", a.old, a.next, from)
+	}
 	for i := range found.uses {
 		r := &found.uses[i]
 		if path, ok := found.declaredIn[r.key]; ok && path != r.unit.path {
-			return refusef("renaming %q to %q would make it unexported and break references from package %s", a.old, a.next, r.unit.path)
+			return refuse(r.unit.path)
 		}
+	}
+	if a.elsewhere != nil && a.elsewhere.from != "" {
+		return refuse(a.elsewhere.from)
 	}
 	return nil
 }
@@ -809,7 +877,9 @@ func (a *Analysis) checkOutsideGo(found *renamed) error {
 	linkname := regexp.MustCompile(`(?m)^//go:linkname\s.*\b` + regexp.QuoteMeta(a.old) + `\b`)
 	for _, u := range a.prog.units {
 		for _, f := range u.files {
-			if linkname.Match(f.data) {
+			// Looking for the directive first is far cheaper than the
+			// pattern.
+			if bytes.Contains(f.data, []byte("//go:linkname")) && linkname.Match(f.data) {
 				return refusef("cannot rename %s: %s refers to it in a //go:linkname directive", a.old, filepath.Base(f.path))
 			}
 		}

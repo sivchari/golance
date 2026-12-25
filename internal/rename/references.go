@@ -63,10 +63,16 @@ func References(ctx context.Context, src *Source, seed Position) ([]Reference, e
 	}
 	seen := make(map[at]bool)
 	var out []Reference
+	add := func(r Reference) {
+		if key := (at{r.File, r.Offset}); !seen[key] {
+			seen[key] = true
+			out = append(out, r)
+		}
+	}
 	for _, u := range prog.units {
 		x.refs(u, []string{name}, func(r ref) {
 			offset := prog.fset.PositionFor(r.ident.Pos(), false).Offset
-			if !keys[r.key] || seen[at{r.file, offset}] {
+			if !keys[r.key] {
 				return
 			}
 			declaration := r.declares != nil && x.key(r.declares) == r.key
@@ -74,9 +80,11 @@ func References(ctx context.Context, src *Source, seed Position) ([]Reference, e
 			if declaration && r.key != refs[0].key {
 				return
 			}
-			seen[at{r.file, offset}] = true
-			out = append(out, Reference{File: r.file, Offset: offset, Length: len(name), Declaration: declaration})
+			add(Reference{File: r.file, Offset: offset, Length: len(name), Declaration: declaration})
 		})
 	}
+	a.elsewhere.each(func(file string, offset int) {
+		add(Reference{File: file, Offset: offset, Length: len(name)})
+	})
 	return out, nil
 }

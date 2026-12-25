@@ -50,6 +50,7 @@ type sourceFile struct {
 	data    []byte
 	clause  string // package clause name
 	imports []string
+	locals  []string // what each import is named here, "" for by its own name
 	// excluded reports whether build constraints keep the file out of the
 	// current configuration.
 	excluded bool
@@ -190,7 +191,7 @@ func readDir(src *Source, seed maphash.Seed, meta *graph.Package, open []string)
 		if h.clause == "" {
 			continue
 		}
-		f := &sourceFile{path: path, data: data, clause: h.clause, imports: h.imports}
+		f := &sourceFile{path: path, data: data, clause: h.clause, imports: h.imports, locals: h.locals}
 		read := func(name string) ([]byte, error) {
 			if name == path {
 				return data, nil
@@ -212,7 +213,12 @@ func readHeader(path string, data []byte) header {
 	h := header{clause: file.Name.Name}
 	for _, spec := range file.Imports {
 		if imp, err := strconv.Unquote(spec.Path.Value); err == nil {
+			local := ""
+			if spec.Name != nil {
+				local = spec.Name.Name
+			}
 			h.imports = append(h.imports, imp)
+			h.locals = append(h.locals, local)
 		}
 	}
 	return h
@@ -252,27 +258,53 @@ func (w *workspace) closure(roots ...string) map[string]bool {
 func (w *workspace) withTestImports(paths map[string]bool) map[string]bool {
 	out := maps.Clone(paths)
 	for _, path := range sortedKeys(paths) {
-		var queue []string
+		var imports []string
 		for _, f := range w.packages[path].externalTest() {
-			queue = append(queue, f.imports...)
+			imports = append(imports, f.imports...)
 		}
-		if len(queue) == 0 {
-			continue
-		}
-		dependents := w.closure(path)
-		seen := map[string]bool{path: true}
-		for len(queue) > 0 {
-			imp := queue[0]
-			queue = queue[1:]
-			if seen[imp] || !dependents[imp] {
-				continue
-			}
-			seen[imp] = true
-			out[imp] = true
-			for _, f := range w.packages[imp].base() {
-				queue = append(queue, f.imports...)
-			}
-		}
+		w.addDependents(out, path, imports)
 	}
 	return out
+}
+
+// withIntermediates adds to paths the packages through which one of them
+// imports a package of roots: checked from source like it, they see the same
+// types of the root.
+func (w *workspace) withIntermediates(paths map[string]bool, roots []string) map[string]bool {
+	out := maps.Clone(paths)
+	for _, root := range roots {
+		var imports []string
+		for _, path := range sortedKeys(paths) {
+			if path == root {
+				continue
+			}
+			for _, f := range w.packages[path].files {
+				imports = append(imports, f.imports...)
+			}
+		}
+		w.addDependents(out, root, imports)
+	}
+	return out
+}
+
+// addDependents adds to paths those of queue that depend on root, and what
+// they import that does.
+func (w *workspace) addDependents(paths map[string]bool, root string, queue []string) {
+	if len(queue) == 0 {
+		return
+	}
+	dependents := w.closure(root)
+	seen := map[string]bool{root: true}
+	for len(queue) > 0 {
+		imp := queue[0]
+		queue = queue[1:]
+		if seen[imp] || !dependents[imp] {
+			continue
+		}
+		seen[imp] = true
+		paths[imp] = true
+		for _, f := range w.packages[imp].base() {
+			queue = append(queue, f.imports...)
+		}
+	}
 }

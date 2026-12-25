@@ -17,6 +17,7 @@ type Cache struct {
 type header struct {
 	clause  string
 	imports []string
+	locals  []string // what each import is named here, "" for by its own name
 }
 
 // hashSeed returns the seed of c's content hashes.
