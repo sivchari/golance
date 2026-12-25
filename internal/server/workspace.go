@@ -523,12 +523,11 @@ func (s *Server) dependencyOptions(snap *graph.Snapshot) []xref.Option {
 	return []xref.Option{xref.WithDependencies(provider), xref.WithMethodSets(s.depMethodSetsVal)}
 }
 
-// resolvedIndexJobs returns s.opts.IndexJobs, defaulted exactly like
-// index.Options.Parallelism (index.Options.withDefaults' own identical
-// formula) when it is <= 0 ("automatic") — the concurrency input
-// ensureDepProvider's depcheck.RecommendedCap call sizes its cap from, for
-// consistency with the indexer subprocess's own sizing even though this
-// depProvider serves the live session, not a batch build.
+// resolvedIndexJobs returns s.opts.IndexJobs, or NumCPU/2 when it is <= 0
+// ("automatic"): the concurrency input ensureDepProvider's
+// depcheck.RecommendedCap call sizes its cap from. Unlike
+// index.Options.Parallelism's default it does not follow GOMAXPROCS, as a
+// smaller cap on the live session's depProvider thrashes.
 func (s *Server) resolvedIndexJobs() int {
 	if s.opts.IndexJobs > 0 {
 		return s.opts.IndexJobs
