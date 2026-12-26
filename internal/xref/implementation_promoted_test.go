@@ -2,12 +2,8 @@ package xref
 
 import (
 	"context"
-	"os"
 	"slices"
 	"testing"
-
-	"github.com/sivchari/golance/internal/depcheck"
-	"github.com/sivchari/golance/internal/depindex"
 )
 
 var promotedFixture = map[string]string{
@@ -112,19 +108,11 @@ func (Impl) Done()     {}
 `,
 }
 
-func newPromotedResolver(t *testing.T) (*Resolver, string) {
-	t.Helper()
-	root := writeFixture(t, promotedFixture)
-	_, snap, db, cas := newResolverAndStoreForDir(t, root)
-	provider := depcheck.NewProvider(depcheck.NewGraphMetadataSource(snap), depcheck.Options{})
-	return New(db, cas, snap, false, WithDependencies(provider), WithMethodSets(depindex.NewLazy(snap, os.ReadFile))), root
-}
-
 // TestReferences_EmbeddedInterfaceMethod checks that types embedding an
 // interface do not keep References on its method from the implementers' call
 // sites.
 func TestReferences_EmbeddedInterfaceMethod(t *testing.T) {
-	r, root := newPromotedResolver(t)
+	r, root := newFixtureResolver(t, promotedFixture)
 	path, line, col := at(t, root, "a/a.go", "Make", 0)
 	locs, err := r.References(context.Background(), path, line, col, true)
 	if err != nil {
@@ -140,7 +128,7 @@ func TestReferences_EmbeddedInterfaceMethod(t *testing.T) {
 // interface method reports the method's own declaration exactly when a type
 // of another package has it by embedding, as gopls does.
 func TestImplementation_PromotedQueriedMethod(t *testing.T) {
-	r, root := newPromotedResolver(t)
+	r, root := newFixtureResolver(t, promotedFixture)
 
 	tests := []struct {
 		label, file, name string

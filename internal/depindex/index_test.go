@@ -13,6 +13,7 @@ import (
 
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/index"
+	"github.com/sivchari/golance/internal/sigmatch"
 )
 
 // buildFixture writes files to a fresh directory and returns the index of
@@ -121,7 +122,7 @@ func names(matches []Match) []string {
 	return out
 }
 
-func sig(text string) uint64 { return hashSignature(text) }
+func sig(text string) uint64 { return sigmatch.Fingerprint(text) }
 
 func TestIndex_Queries(t *testing.T) {
 	x, _ := buildFixture(t, embeddingFixture, ".")

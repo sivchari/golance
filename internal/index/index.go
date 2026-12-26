@@ -128,12 +128,15 @@ func (o *Options) withDefaults() Options {
 // benefit. This constant is the precise replacement: a real fact-extraction
 // change bumps it, a release that merely changes unrelated code does not.
 //
+// 3: generic signatures are fingerprinted, and signature texts recorded
+// (with factsSchemaVersion 9).
+//
 // 2: the SymbolIDs of methods promoted from other packages are recorded
 // (with factsSchemaVersion 8, so that no older blob is reused).
 //
 // 1: directories holding only test files are indexed, and files build
 // constraints exclude are not.
-const factsRebuildEpoch = 2
+const factsRebuildEpoch = 3
 
 // DefaultToolchainFingerprint returns the fingerprint Build records (and
 // Revalidate/PackageChanged callers must compare against) when

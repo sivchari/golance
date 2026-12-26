@@ -10,7 +10,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sivchari/golance/internal/graph"
-	"github.com/sivchari/golance/internal/store"
+	"github.com/sivchari/golance/internal/sigmatch"
 )
 
 // Method identifies one method of a method set.
@@ -18,9 +18,12 @@ type Method struct {
 	// ID is the method's name, qualified by its package path when
 	// unexported (see MethodID).
 	ID string
-	// Signature is the hash of the canonical signature, 0 when it matches
-	// any (see the package doc).
+	// Signature is the fingerprint of the canonical signature (see
+	// internal/sigmatch), 0 when it matches any (see the package doc).
 	Signature uint64
+	// Text is the canonical signature, needed where it or the signature it is
+	// compared with mentions type parameters.
+	Text string
 	// Arity is the shape of the signature (see Arity), compared where
 	// Signature matches any; 0 is unknown.
 	Arity uint32
@@ -96,6 +99,7 @@ type Index struct {
 	decls []decl
 	files []string
 	named map[typeRef]uint32 // type or alias name -> index into types
+	texts map[uint64]string  // signature fingerprint -> canonical text
 }
 
 // Build parses every non-root package of snap, reading files with read, and
@@ -144,7 +148,7 @@ func (x *Index) MethodSet(pkgPath, name string) (methods []Method, iface, ok boo
 	t := &x.types[i]
 	methods = make([]Method, len(t.methods))
 	for j, e := range t.methods {
-		methods[j] = Method{ID: x.ids[e.id], Signature: e.sig, Arity: e.arity}
+		methods[j] = Method{ID: x.ids[e.id], Signature: e.sig, Text: x.texts[e.sig], Arity: e.arity}
 	}
 	return methods, t.iface, true
 }
@@ -191,7 +195,7 @@ func (x *Index) Subtypes(methods []Method) []Match {
 		found := make(map[string]Location, len(methods))
 		for _, m := range methods {
 			e, ok := find(t.methods, x.idOf[m.ID])
-			if !ok || !sameSignature(e, m) {
+			if !ok || !x.sameSignature(e, m) {
 				break
 			}
 			found[m.ID] = x.location(e.decl)
@@ -227,7 +231,7 @@ func (x *Index) Supertypes(methods []Method) []Match {
 		found := make(map[string]Location, len(t.methods))
 		for _, e := range t.methods {
 			m, ok := have[e.id]
-			if !ok || !sameSignature(e, m) {
+			if !ok || !x.sameSignature(e, m) {
 				break
 			}
 			found[x.ids[e.id]] = x.location(e.decl)
@@ -248,10 +252,23 @@ func (x *Index) location(i uint32) Location {
 	return Location{File: x.files[d.file], Line: d.line, Col: d.col, EndCol: d.col + d.nameLen}
 }
 
-func sameSignature(e entry, m Method) bool {
-	if e.sig != 0 && m.Signature != 0 {
-		return e.sig == m.Signature
+func (x *Index) sameSignature(e entry, m Method) bool {
+	if e.sig == 0 || m.Signature == 0 {
+		return sameArity(e, m)
 	}
+	if e.sig == m.Signature {
+		return true
+	}
+	if !sigmatch.Generic(e.sig) && !sigmatch.Generic(m.Signature) {
+		return false
+	}
+	if m.Text == "" {
+		return sameArity(e, m)
+	}
+	return sigmatch.Unify(x.texts[e.sig], m.Text)
+}
+
+func sameArity(e entry, m Method) bool {
 	return e.arity == 0 || m.Arity == 0 || e.arity == m.Arity
 }
 
@@ -267,7 +284,3 @@ func isExported(name string) bool {
 	r := []rune(name[:min(len(name), 4)])
 	return len(r) > 0 && strings.ToUpper(string(r[0])) == string(r[0]) && strings.ToLower(string(r[0])) != string(r[0])
 }
-
-// hashSignature returns the hash a Method.Signature holds for the canonical
-// rendering sig.
-func hashSignature(sig string) uint64 { return store.Hash(sig) }

@@ -782,41 +782,48 @@ func (s *Server) handleImplementation(ctx context.Context, params json.RawMessag
 	phaseTimerFrom(ctx).enter("facts.Implementation")
 	locs, err := s.implementationLocations(ctx, resolver, path, line, col)
 	if err != nil {
-		// context.Canceled/DeadlineExceeded propagates as-is: rpc's
-		// dispatchRequest already maps it to a requestCancelled response,
-		// and there is nothing useful to fall back to for a request the
-		// client itself gave up on.
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
-		}
-		// Every other error still tries implementationLiveFallback before
-		// deciding how to answer: most are an ordinary "no symbol at this
-		// position" miss (xref.ErrNoSymbolAt), but one specific, genuine
-		// failure mode is resolver.Implementation needing to decode the
-		// QUERIED interface/method's OWN declaring package's export data
-		// (never a candidate's, which implementingTypes/implementedInterfaces
-		// already tolerate -- see internal/xref's implDiag doc) -- a gap
-		// internal/xref's doc.go documents and deliberately defers, since
-		// that package never sees the LSP session's own live type-checked
-		// info. The file the cursor is in is, by construction, the one the
-		// user has open, so implementationLiveFallback answers straight
-		// from that live go/types data instead (see its own doc for
-		// exactly what it covers and what it still cannot) -- logged first
-		// so a genuine facts-read failure the fallback also fails to cover
-		// does not vanish silently.
-		if !errors.Is(err, xref.ErrNoSymbolAt) {
-			s.logger.Printf("server: implementation at %s:%d:%d: %v", path, line, col, err)
-		}
-		if fb, ok := s.implementationLiveFallback(ctx, p.TextDocument.URI, p.Position); ok {
-			return fb, nil
-		}
-		if errors.Is(err, xref.ErrNoSymbolAt) {
-			return protocol.LocationSlice(nil), nil
-		}
-		return nil, err
+		return s.implementationWithoutSymbol(ctx, &p, line, col, err)
 	}
 	phaseTimerFrom(ctx).enter("toLSP")
 	return s.toLSPLocations(ctx, locs), nil
+}
+
+// implementationWithoutSymbol answers handleImplementation when the resolver
+// failed with cause at line and col.
+func (s *Server) implementationWithoutSymbol(ctx context.Context, p *protocol.ImplementationParams, line, col int, cause error) (any, error) {
+	// context.Canceled/DeadlineExceeded propagates as-is: rpc's
+	// dispatchRequest already maps it to a requestCancelled response, and
+	// there is nothing useful to fall back to for a request the client itself
+	// gave up on.
+	if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
+		return nil, cause
+	}
+	if method, ok := universeErrorAt(s.identifierAt(ctx, p.TextDocument.URI, p.Position)); ok {
+		return s.errorImplementations(ctx, method)
+	}
+	// Every other error still tries implementationLiveFallback before
+	// deciding how to answer: most are an ordinary "no symbol at this
+	// position" miss (xref.ErrNoSymbolAt), but one specific, genuine failure
+	// mode is resolver.Implementation needing to decode the QUERIED
+	// interface/method's OWN declaring package's export data (never a
+	// candidate's, which implementingTypes/implementedInterfaces already
+	// tolerate -- see internal/xref's implDiag doc) -- a gap internal/xref's
+	// doc.go documents and deliberately defers, since that package never sees
+	// the LSP session's own live type-checked info. The file the cursor is in
+	// is, by construction, the one the user has open, so
+	// implementationLiveFallback answers straight from that live go/types
+	// data instead -- logged first so a genuine facts-read failure the
+	// fallback also fails to cover does not vanish silently.
+	if !errors.Is(cause, xref.ErrNoSymbolAt) {
+		s.logger.Printf("server: implementation at %s:%d:%d: %v", p.TextDocument.URI.FsPath(), line, col, cause)
+	}
+	if fb, ok := s.implementationLiveFallback(ctx, p.TextDocument.URI, p.Position); ok {
+		return fb, nil
+	}
+	if errors.Is(cause, xref.ErrNoSymbolAt) {
+		return protocol.LocationSlice(nil), nil
+	}
+	return nil, cause
 }
 
 // implementationLiveFallback answers handleImplementation when
@@ -834,8 +841,8 @@ func (s *Server) handleImplementation(ctx context.Context, params json.RawMessag
 // concrete type -> interfaces direction is decode-based even in
 // internal/xref itself (see implementedInterfaces' own doc for why), so a
 // fingerprint-only fallback would gain nothing there. A candidate this
-// pass cannot confirm from the index alone (a generic receiver, or a
-// genuine fingerprint mismatch a decode could still resolve) is simply
+// pass cannot confirm by equal fingerprints (a signature mentioning type
+// parameters, or a mismatch a decode could still resolve) is simply
 // omitted, never guessed at; ok is false whenever there is nothing to
 // add, letting the caller fall through to its existing empty result.
 func (s *Server) implementationLiveFallback(ctx context.Context, u uri.URI, pos protocol.Position) (protocol.LocationSlice, bool) {
@@ -860,14 +867,49 @@ func (s *Server) implementationLiveFallback(ctx context.Context, u uri.URI, pos 
 	return nil, false
 }
 
-// typeNameAt resolves the identifier at offset (a byte offset from the
-// start of file) to the *types.TypeName it denotes, the same identifier
-// resolution langfeat.CallHierarchyFuncAt uses for a *types.Func (see its
-// doc) applied to a type name instead: cp's own astFileByName/
-// posForOffset pair (internal/langfeat/position.go) is unexported, so
-// this reimplements that same small, well-established pattern rather
-// than exporting it purely for this one caller.
-func typeNameAt(cp *check.CheckedPackage, file string, offset int) (*types.TypeName, bool) {
+// universeErrorAt reports whether the identifier at cf is the predeclared
+// error or, if method is set, its Error method.
+func universeErrorAt(cf checkedFileResult) (method, ok bool) {
+	if !cf.ok {
+		return false, false
+	}
+	universe := types.Universe.Lookup("error")
+	switch obj := objectAt(cf.cp, cf.path, cf.offset).(type) {
+	case *types.TypeName:
+		return false, obj == universe
+	case *types.Func:
+		return true, obj.Pkg() == nil && obj.Name() == "Error"
+	}
+	return false, false
+}
+
+// errorImplementations answers an implementation query on the predeclared
+// error, or on its Error method if method is set, from every session.
+func (s *Server) errorImplementations(ctx context.Context, method bool) (protocol.LocationSlice, error) {
+	found, err := s.onceRecorded(ctx, func() ([]xref.Location, error) {
+		var locs []xref.Location
+		for _, session := range s.sessions() {
+			resolver := session.resolver()
+			if resolver == nil {
+				continue
+			}
+			found, err := resolver.ErrorImplementations(ctx, method)
+			if err != nil {
+				return nil, err
+			}
+			locs = append(locs, found...)
+		}
+		return sortedLocations(locs), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.toLSPLocations(ctx, found), nil
+}
+
+// objectAt returns what the identifier enclosing offset denotes, nil if there
+// is none.
+func objectAt(cp *check.CheckedPackage, file string, offset int) types.Object {
 	var astFile *ast.File
 	for _, f := range cp.Files() {
 		if tf := cp.FileSet().File(f.Pos()); tf != nil && tf.Name() == file {
@@ -876,25 +918,26 @@ func typeNameAt(cp *check.CheckedPackage, file string, offset int) (*types.TypeN
 		}
 	}
 	if astFile == nil {
-		return nil, false
+		return nil
 	}
 	tf := cp.FileSet().File(astFile.Pos())
 	if offset < 0 || offset > tf.Size() {
-		return nil, false
+		return nil
 	}
 	path, _ := astutil.PathEnclosingInterval(astFile, tf.Pos(offset), tf.Pos(offset))
 	for _, n := range path {
-		id, ok := n.(*ast.Ident)
-		if !ok {
-			continue
+		if id, ok := n.(*ast.Ident); ok {
+			return cp.Info().ObjectOf(id)
 		}
-		tn, ok := cp.Info().ObjectOf(id).(*types.TypeName)
-		if !ok || tn.Pkg() == nil {
-			return nil, false
-		}
-		return tn, true
 	}
-	return nil, false
+	return nil
+}
+
+// typeNameAt resolves the identifier at offset (a byte offset from the
+// start of file) to the declared, not predeclared, type it denotes.
+func typeNameAt(cp *check.CheckedPackage, file string, offset int) (*types.TypeName, bool) {
+	tn, ok := objectAt(cp, file, offset).(*types.TypeName)
+	return tn, ok && tn.Pkg() != nil
 }
 
 // implementationLiveMethod is implementationLiveFallback's counterpart to
@@ -948,9 +991,9 @@ func (s *Server) implementationLiveMethod(ctx context.Context, ws *workspace, id
 }
 
 // implementationLiveInterface is implementationLiveFallback's counterpart
-// to internal/xref's implementationsOfInterface, sourced from named's
+// to internal/xref's implementationsOfInterfaceTarget, sourced from named's
 // live *types.Interface instead of a decoded one. Unlike
-// implementationsOfInterface it does not also look for embedding
+// implementationsOfInterfaceTarget it does not also look for embedding
 // interfaces: that direction's own candidate confirmation
 // (embeddingInterfaces) is decode-based in internal/xref for a reason
 // unrelated to the queried side's own decode (see its doc), so this
@@ -982,14 +1025,12 @@ func (s *Server) implementationLiveInterface(ctx context.Context, ws *workspace,
 // liveInterfaceFingerprints computes named/iface's own method names and
 // canonical signature fingerprints directly from live go/types data,
 // using the exported index.MethodFingerprint -- the exact function
-// internal/index's registerMethodSet used at index time to record what a
-// genuine implementer's own entries carry, so the two compare equal
-// without decoding anything. ok is false for the empty interface
-// (interface{}/any -- every type trivially implements it; the same
-// exclusion internal/xref's implementationsOfInterface applies) or a
-// generic interface (registerMethodSet never fingerprints a generic
-// receiver, so there is nothing for a fingerprint-only pass to compare
-// against).
+// internal/index used at index time to record what a genuine implementer's
+// own entries carry, so the two compare equal without decoding anything. ok
+// is false for the empty interface (interface{}/any -- every type trivially
+// implements it; the same exclusion internal/xref's
+// implementationsOfInterfaceTarget applies) or a generic interface, whose
+// signatures an implementer's do not equal.
 func liveInterfaceFingerprints(named *types.Named, iface *types.Interface) (names []string, fps map[string]uint64, ok bool) {
 	if iface.NumMethods() == 0 || named.TypeParams().Len() > 0 {
 		return nil, nil, false
