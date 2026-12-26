@@ -626,6 +626,7 @@ func (a *Analysis) targets(x *index, seeds []Position) (targets, error) {
 	if err != nil {
 		return targets{}, err
 	}
+	x.coupleReceivers(l, a.old, refs)
 	var concrete, abstract bool
 	for i := range refs {
 		if fn, ok := refs[i].obj.(*types.Func); ok && fn.Signature().Recv() != nil {

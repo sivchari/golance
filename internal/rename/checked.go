@@ -85,7 +85,11 @@ func FromChecked(src *Source, cp *Checked, seed Position, newName string) (Direc
 		}
 		return d.edits()
 	}
-	group, ok := d.coupled(obj)
+	group, ok := []types.Object{obj}, true
+	// Only where a receiver is declared, as targets has it.
+	if cp.Info.Defs[id] != nil {
+		group, ok = d.coupled(obj)
+	}
 	if !ok {
 		return Direct{}, false
 	}
