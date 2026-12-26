@@ -195,7 +195,10 @@ func packageStamps(dir string) (stamps []fileStamp, ok bool) {
 // work.
 func (ei *engineImporter) importer(ctx context.Context) types.ImporterFrom {
 	base, target := ei.depCache.pinnedImporter()
-	if !ei.depCache.indexReady() {
+	// The index may have become ready since base was taken: a closure's
+	// packages are a set of their own, which nothing decoded into target may
+	// join.
+	if _, cold := base.(*closureImporter); cold || !ei.depCache.indexReady() {
 		return base
 	}
 	decodeRoot := func(ctx context.Context, pkgPath string) (*types.Package, bool) {
