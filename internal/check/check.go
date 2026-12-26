@@ -394,6 +394,9 @@ type Engine struct {
 	settled  time.Time
 	depSlots chan struct{}
 
+	// previous is guarded by mu.
+	previous previousCheck
+
 	// fcMu guards fc, the per-file disk-content cache backing readFile, and
 	// meta, what is derived from each file's content (see fileMeta). A
 	// separate lock from mu: readFile is called from inside a recheck
@@ -804,6 +807,9 @@ func (e *Engine) commitCache(key unitKey, gen uint64, cp *CheckedPackage) (st *d
 		return st, false
 	}
 	st.doneGen = gen
+	if old := e.cache[key]; old != nil {
+		e.keepReplacedLocked(key, old.pkg, cp.contentHash)
+	}
 	e.cache[key] = &cacheEntry{pkg: cp, lastUsed: time.Now()}
 	if cp.pkg != nil {
 		e.goVersions[key] = cp.pkg.GoVersion()
@@ -988,6 +994,7 @@ func (e *Engine) trimLocked(keys []unitKey, limit, bytes int, added unitKey) int
 		delete(e.cache, key)
 		delete(e.parsed, key)
 		delete(e.fileFlights, key)
+		e.dropPreviousLocked(key.dir)
 		excess--
 	}
 	return bytes

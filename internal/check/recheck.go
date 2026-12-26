@@ -46,13 +46,18 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 	depSeq := e.jobStateLocked(key).depSeq
 	e.mu.Unlock()
 
-	cp, err := e.checkWhole(ctx, key, pi, true)
+	src, err := e.readUnit(pi, key.dir)
 	if err != nil {
 		return nil, err
 	}
-	cp.gen, cp.depSeq = gen, depSeq
-
-	e.unitChecks.Add(1)
+	cp := e.reuse(key, src.hash, gen, depSeq)
+	if cp == nil {
+		if cp, err = e.checkSource(ctx, key, pi, src, true); err != nil {
+			return nil, err
+		}
+		cp.gen, cp.depSeq = gen, depSeq
+		e.unitChecks.Add(1)
+	}
 	e.commit(key, gen, cp)
 
 	return cp, nil
@@ -85,7 +90,11 @@ func (e *Engine) checkWhole(ctx context.Context, key unitKey, pi pkgInfo, keepPa
 	if err != nil {
 		return nil, err
 	}
+	return e.checkSource(ctx, key, pi, src, keepParsed)
+}
 
+// checkSource is checkWhole of the files src holds.
+func (e *Engine) checkSource(ctx context.Context, key unitKey, pi pkgInfo, src *unitSource, keepParsed bool) (*CheckedPackage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
