@@ -226,7 +226,11 @@ func (c *completer) collectLexical() {
 		if c.ctx.Err() != nil {
 			return
 		}
-		for _, name := range s.Names() {
+		names := s.Names()
+		// A package scope holds thousands: growing by doubling copies them
+		// all again and again.
+		c.candidates = slices.Grow(c.candidates, len(names))
+		for _, name := range names {
 			if seen[name] {
 				continue
 			}
@@ -252,7 +256,9 @@ func (c *completer) collectLexical() {
 				base /= 2
 			}
 			c.addObject(obj, name, base, isVariable(obj))
-			c.roots = append(c.roots, deepRoot{obj: obj, name: name, addressable: isVariable(obj)})
+			if leadsFurther(obj) {
+				c.roots = append(c.roots, deepRoot{obj: obj, name: name, addressable: isVariable(obj)})
+			}
 		}
 	}
 	c.addExpectedPackage(seen)

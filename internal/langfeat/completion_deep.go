@@ -112,6 +112,11 @@ func (s *deepSearch) settled(depth int) bool {
 	return len(s.top) == maxDeepItems && s.top[maxDeepItems-1].score >= bound
 }
 
+// keeps reports whether a candidate scoring score would be among the best.
+func (s *deepSearch) keeps(score float64) bool {
+	return len(s.top) < maxDeepItems || score > s.top[maxDeepItems-1].score
+}
+
 // expand rates the members of node, depth selectors from the cursor, and
 // appends to next those to look into after.
 func (s *deepSearch) expand(next []deepNode, node *deepNode, depth int) []deepNode {
@@ -157,6 +162,14 @@ func (s *deepSearch) visit(node *deepNode, obj types.Object, addressable bool, b
 	if name == "_" || advance(c.prefix, node.matched, name) != len(c.prefix) || s.settled(depth) || slices.Contains(node.path, obj) {
 		return
 	}
+	// Rating costs far more than telling that no rating would do.
+	most := s.ceiling
+	if obj.Exported() {
+		most /= unexportedBonus
+	}
+	if !s.keeps(most * (1 - node.cost)) {
+		return
+	}
 	cand := candidate{
 		obj: obj, label: node.chain + name, kind: kindForObject(obj),
 		member: true, viaPackage: node.viaPackage, edits: node.edits, from: node.from,
@@ -165,7 +178,7 @@ func (s *deepSearch) visit(node *deepNode, obj types.Object, addressable bool, b
 		return
 	}
 	cand.score *= 1 - node.cost
-	if len(s.top) == maxDeepItems && cand.score <= s.top[maxDeepItems-1].score {
+	if !s.keeps(cand.score) {
 		return
 	}
 	match := c.match(cand.label)
@@ -199,7 +212,12 @@ func (s *deepSearch) descend(next []deepNode, parent *deepNode, obj types.Object
 	if obj.Type() == nil || s.c.hidden(obj) || slices.Contains(parent.path, obj) {
 		return next
 	}
+	cost := parent.cost + selectorCostOf(obj)
+	if !s.keeps(s.ceiling * (1 - cost)) {
+		return next // nothing through obj can rank among the best
+	}
 	child := func(node deepNode) []deepNode {
+		node.cost = cost
 		s.extend(&node, parent, obj)
 		return append(next, node)
 	}
@@ -225,6 +243,11 @@ func (s *deepSearch) extend(node, parent *deepNode, obj types.Object) {
 	node.edits, node.from = parent.edits, parent.from
 	node.viaPackage = node.viaPackage || parent.viaPackage
 	node.matched = advance(s.c.prefix, parent.matched, node.chain[len(parent.chain):])
+}
+
+// selectorCostOf is the fraction of its score a candidate loses for going
+// through obj.
+func selectorCostOf(obj types.Object) float64 {
 	cost := selectorCost
 	if !obj.Exported() {
 		cost -= unexportedRebate
@@ -232,7 +255,26 @@ func (s *deepSearch) extend(node, parent *deepNode, obj types.Object) {
 	if isFuncType(obj.Type()) {
 		cost += functionSurcharge
 	}
-	node.cost = parent.cost + cost
+	return cost
+}
+
+// leadsFurther reports whether the deep search can reach anything through
+// obj.
+func leadsFurther(obj types.Object) bool {
+	switch obj.(type) {
+	case *types.TypeName, *types.Builtin, *types.Nil, *types.Label:
+		return false
+	case *types.PkgName:
+		return true
+	}
+	t := obj.Type()
+	if t == nil {
+		return false
+	}
+	if sig, ok := t.Underlying().(*types.Signature); ok {
+		return sig.Results().Len() == 1 && hasMembers(sig.Results().At(0).Type())
+	}
+	return hasMembers(t)
 }
 
 // hasMembers reports whether a value of type t may have fields or methods.

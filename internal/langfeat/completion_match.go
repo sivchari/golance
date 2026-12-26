@@ -59,6 +59,11 @@ func (c *completer) fitValue(obj types.Object, t types.Type, addressable, far bo
 	if t == nil || !validType(t) {
 		return fit{}
 	}
+	// With nothing to compare a type with, nothing made of the value fits
+	// either.
+	if e := &c.exp; !e.hasType() && e.kinds == 0 && len(e.mods) == 0 && e.convertTo == nil {
+		return c.fitResults(obj, t)
+	}
 	if f := c.derive(obj, t, addressable, far, maxDerivations); f.weight > 0 {
 		return f
 	}
