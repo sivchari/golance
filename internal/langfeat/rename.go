@@ -45,5 +45,5 @@ func ObjectAt(cp *check.CheckedPackage, file string, offset int) (types.Object, 
 	if id == nil {
 		return nil, nil
 	}
-	return cp.Info().ObjectOf(id), nil
+	return cp.Declared(cp.Info().ObjectOf(id)), nil
 }

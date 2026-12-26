@@ -160,8 +160,8 @@ type Options struct {
 	// Imports, if set, has a say in how imports resolve.
 	Imports *ImportHooks
 	// Declaring, if set, is typecheck.PathEncoder.Declaring, with which the
-	// members a check reaches through another package's type are recorded as
-	// their declaring packages' own (see typecheck.PathEncoder.RecordDeclared).
+	// members a checked package reaches through another package's type are
+	// traced to their declaring packages' own (see CheckedPackage.Declared).
 	Declaring func(from, filename string) string
 }
 
@@ -397,6 +397,9 @@ type Engine struct {
 	idle     chan struct{}
 	settled  time.Time
 	depSlots chan struct{}
+
+	// previous is guarded by mu.
+	previous previousCheck
 
 	// fcMu guards fc, the per-file disk-content cache backing readFile, and
 	// meta, what is derived from each file's content (see fileMeta). A
@@ -808,6 +811,9 @@ func (e *Engine) commitCache(key unitKey, gen uint64, cp *CheckedPackage) (st *d
 		return st, false
 	}
 	st.doneGen = gen
+	if old := e.cache[key]; old != nil {
+		e.keepReplacedLocked(key, old.pkg, cp.contentHash)
+	}
 	e.cache[key] = &cacheEntry{pkg: cp, lastUsed: time.Now()}
 	if cp.pkg != nil {
 		e.goVersions[key] = cp.pkg.GoVersion()
@@ -992,6 +998,7 @@ func (e *Engine) trimLocked(keys []unitKey, limit, bytes int, added unitKey) int
 		delete(e.cache, key)
 		delete(e.parsed, key)
 		delete(e.fileFlights, key)
+		e.dropPreviousLocked(key.dir)
 		excess--
 	}
 	return bytes

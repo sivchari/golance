@@ -46,13 +46,18 @@ func (e *Engine) runRecheck(ctx context.Context, key unitKey) (*CheckedPackage, 
 	depSeq := e.jobStateLocked(key).depSeq
 	e.mu.Unlock()
 
-	cp, err := e.checkWhole(ctx, key, pi, true)
+	src, err := e.readUnit(pi, key.dir)
 	if err != nil {
 		return nil, err
 	}
-	cp.gen, cp.depSeq = gen, depSeq
-
-	e.unitChecks.Add(1)
+	cp := e.reuse(key, src.hash, gen, depSeq)
+	if cp == nil {
+		if cp, err = e.checkSource(ctx, key, pi, src, true); err != nil {
+			return nil, err
+		}
+		cp.gen, cp.depSeq = gen, depSeq
+		e.unitChecks.Add(1)
+	}
 	e.commit(key, gen, cp)
 
 	return cp, nil
@@ -85,7 +90,11 @@ func (e *Engine) checkWhole(ctx context.Context, key unitKey, pi pkgInfo, keepPa
 	if err != nil {
 		return nil, err
 	}
+	return e.checkSource(ctx, key, pi, src, keepParsed)
+}
 
+// checkSource is checkWhole of the files src holds.
+func (e *Engine) checkSource(ctx context.Context, key unitKey, pi pkgInfo, src *unitSource, keepParsed bool) (*CheckedPackage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -171,10 +180,13 @@ func (e *Engine) importRules(pkgPath string, files []*ast.File) map[string]Impor
 func (e *Engine) typeCheck(ctx context.Context, key unitKey, cp *CheckedPackage, files []*ast.File, imp types.ImporterFrom, problems map[string]ImportProblem, goVersion string) {
 	pkg, info, typeErrs := e.checkUnit(key, cp.fset, files, cp.pkgPath, cancelable(ctx, guard(imp, problems, e.imports.Failed)),
 		typecheck.WithGoVersion(goVersion), typecheck.WithArch(e.opts.Arch))
-	if pkg != nil {
-		(&typecheck.PathEncoder{Declaring: e.opts.Declaring}).RecordDeclared(pkg, info, imp)
-	}
 	cp.pkg, cp.info = pkg, info
+	if pkg != nil {
+		// Resolved by the requests that need it, after the check's context has
+		// ended: nothing here may hold up the diagnostics.
+		cp.declared = typecheck.NewDeclarations(pkg, info, e.opts.Declaring,
+			func() types.ImporterFrom { return e.newImporter(context.Background()) })
+	}
 	cp.typeErrs, cp.notes, cp.pending = applyImportProblems(files, typeErrs, problems)
 	cp.partial = e.partial(imp, problems)
 	cp.builtAt = time.Now()

@@ -7,6 +7,8 @@ import (
 	"go/types"
 	"slices"
 	"time"
+
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // CheckedPackage is the result of type-checking one package: its parsed
@@ -27,6 +29,8 @@ type CheckedPackage struct {
 	clauseless []string
 	pkg        *types.Package
 	info       *types.Info
+	// declared is nil for a package no Engine checked.
+	declared *typecheck.Declarations
 
 	parseErrs scanner.ErrorList
 	typeErrs  []types.Error
@@ -122,6 +126,27 @@ func (cp *CheckedPackage) Sound() bool {
 // Info returns the *types.Info populated by the check (Defs, Uses,
 // Selections, Types, Scopes, Instances, Implicits).
 func (cp *CheckedPackage) Info() *types.Info { return cp.info }
+
+// Declared returns the object declaring obj, which differs from it only for a
+// field or method reached through another package's type, see
+// typecheck.Declarations. A caller that identifies, places or documents what
+// an identifier names asks for this object.
+func (cp *CheckedPackage) Declared(obj types.Object) types.Object {
+	if cp.declared == nil {
+		return obj
+	}
+	return cp.declared.Object(obj)
+}
+
+// DeclaredInfo is Info with every use recorded as Declared answers for it, for
+// a caller that looks the uses of an object up. The first call walks all uses
+// of the package.
+func (cp *CheckedPackage) DeclaredInfo() *types.Info {
+	if cp.declared == nil {
+		return cp.info
+	}
+	return cp.declared.Info()
+}
 
 // TypeErrors returns the errors go/types reported in files without a syntax
 // error, those Diagnostics reports, in its order. The caller must not modify
