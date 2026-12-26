@@ -120,24 +120,30 @@ func previousStmt(path []ast.Node) ast.Stmt {
 // imported packages have no doc: only export data, not source, is
 // available for them.
 func docForObject(cp *check.CheckedPackage, obj types.Object) string {
-	if obj.Pkg() != cp.Package() {
-		return ""
-	}
-	pos := obj.Pos()
-	tf := cp.FileSet().File(pos)
-	if tf == nil {
-		return ""
-	}
-	var declFile *ast.File
-	for _, f := range cp.Files() {
-		if cp.FileSet().File(f.Pos()) == tf {
-			declFile = f
-			break
-		}
-	}
+	declFile := declaringFile(cp, obj)
 	if declFile == nil {
 		return ""
 	}
-	path, _ := astutil.PathEnclosingInterval(declFile, pos, pos)
-	return declarationDoc(cp.FileSet(), declFile, path, pos)
+	pos := obj.Pos()
+	// Searching the declaration alone costs what it holds, not the file.
+	decl := Declaration{Fset: cp.FileSet(), File: declFile, Pos: pos}.Trimmed()
+	path, _ := astutil.PathEnclosingInterval(decl.File, pos, pos)
+	return declarationDoc(decl.Fset, decl.File, path, pos)
+}
+
+// declaringFile returns the file of cp that declares obj, nil if none does.
+func declaringFile(cp *check.CheckedPackage, obj types.Object) *ast.File {
+	if obj.Pkg() != cp.Package() {
+		return nil
+	}
+	tf := cp.FileSet().File(obj.Pos())
+	if tf == nil {
+		return nil
+	}
+	for _, f := range cp.Files() {
+		if cp.FileSet().File(f.Pos()) == tf {
+			return f
+		}
+	}
+	return nil
 }

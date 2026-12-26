@@ -470,7 +470,14 @@ func canBeDeprecated(kind TokenKind, obj types.Object) bool {
 // declared in cp's own package — docForObject returns "" for anything
 // else, since only export data (no source) is available for it.
 func isDeprecated(cp *check.CheckedPackage, obj types.Object) bool {
-	return strings.Contains(docForObject(cp, obj), "Deprecated:")
+	const marker = "Deprecated:"
+	// Hardly any declaration says so: that is told from the comments around
+	// it, without looking into it.
+	file := declaringFile(cp, obj)
+	if file == nil || !mentionsAround(file, obj.Pos(), marker) {
+		return false
+	}
+	return strings.Contains(docForObject(cp, obj), marker)
 }
 
 // isDefaultLibrary reports whether obj is predeclared (obj.Pkg() == nil,
