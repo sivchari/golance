@@ -149,6 +149,25 @@ func (x *Index) MethodSet(pkgPath, name string) (methods []Method, iface, ok boo
 	return methods, t.iface, true
 }
 
+// MethodLocation returns where the method id of the type or alias name,
+// declared by pkgPath, is declared; a promoted one is declared by another
+// type, possibly of another package.
+func (x *Index) MethodLocation(pkgPath, name, id string) (Location, bool) {
+	i, ok := x.named[typeRef{pkg: pkgPath, name: name}]
+	if !ok {
+		return Location{}, false
+	}
+	method, ok := x.idOf[id]
+	if !ok {
+		return Location{}, false
+	}
+	e, ok := find(x.types[i].methods, method)
+	if !ok {
+		return Location{}, false
+	}
+	return x.location(e.decl), true
+}
+
 // Subtypes returns the types whose method set includes every method of
 // methods: the implementations of an interface with that method set. It
 // returns none for an empty set.

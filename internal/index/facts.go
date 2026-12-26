@@ -241,10 +241,19 @@ func registerMethodSet(idx *store.PackageIndexEntries, pkgHash, typeIDHash uint6
 		if !ok {
 			continue
 		}
-		idx.Methods = append(idx.Methods, store.MethodSymbolEntry{
-			Name:  fn.Name(),
-			Entry: methodEntrySelf(pkgHash, typeIDHash, fn, generic, enc, fset),
-		})
+		addMethod(idx, pkgHash, typeIDHash, fn, generic, enc, fset)
+	}
+}
+
+// addMethod records fn as a method of the type identified by (pkgHash,
+// typeIDHash). The SymbolID of one promoted from another package is recorded
+// too: that package may be a dependency, whose facts nothing else records and
+// whose method internal/xref then finds by name.
+func addMethod(idx *store.PackageIndexEntries, pkgHash, typeIDHash uint64, fn *types.Func, generic bool, enc *typecheck.PathEncoder, fset *token.FileSet) {
+	e, sid := methodEntrySelf(pkgHash, typeIDHash, fn, generic, enc, fset)
+	idx.Methods = append(idx.Methods, store.MethodSymbolEntry{Name: fn.Name(), Entry: e})
+	if sid != "" && e.MethodPkgHash != pkgHash {
+		idx.SymStrs = append(idx.SymStrs, store.SymStrEntry{IDHash: e.MethodIDHash, SymbolID: sid})
 	}
 }
 
@@ -264,11 +273,7 @@ func registerInterfaceMethodSet(idx *store.PackageIndexEntries, pkgHash, typeIDH
 	}
 	generic := named.TypeParams().Len() > 0
 	for i := 0; i < iface.NumMethods(); i++ {
-		fn := iface.Method(i)
-		idx.Methods = append(idx.Methods, store.MethodSymbolEntry{
-			Name:  fn.Name(),
-			Entry: methodEntrySelf(pkgHash, typeIDHash, fn, generic, enc, fset),
-		})
+		addMethod(idx, pkgHash, typeIDHash, iface.Method(i), generic, enc, fset)
 	}
 }
 
@@ -278,7 +283,8 @@ func registerInterfaceMethodSet(idx *store.PackageIndexEntries, pkgHash, typeIDH
 // applied here too since a method is itself a definition info.Defs walks
 // separately — see symbolID's doc for why this always lands on the same
 // IDHash addDef already recorded for fn) plus, unless generic, its
-// canonical signature fingerprint.
+// canonical signature fingerprint. It also returns that SymbolID, empty if
+// fn has no package.
 //
 // fn.Pkg() is nil for a method belonging to the predeclared universe scope
 // (concretely: error's Error method, reached whenever an indexed interface
@@ -296,21 +302,22 @@ func registerInterfaceMethodSet(idx *store.PackageIndexEntries, pkgHash, typeIDH
 // registerInterfaceMethodSet's callers. The Fingerprint is unaffected too:
 // it is computed from fn's signature alone (no package involved for
 // Error() string) and remains valid for confirming a real implementer.
-func methodEntrySelf(pkgHash, typeIDHash uint64, fn *types.Func, generic bool, enc *typecheck.PathEncoder, fset *token.FileSet) store.MethodEntry {
-	e := store.MethodEntry{
+func methodEntrySelf(pkgHash, typeIDHash uint64, fn *types.Func, generic bool, enc *typecheck.PathEncoder, fset *token.FileSet) (e store.MethodEntry, sid string) {
+	e = store.MethodEntry{
 		PkgHash:          pkgHash,
 		TypeSymbolIDHash: typeIDHash,
 	}
 	if pkg := fn.Pkg(); pkg != nil {
+		sid = symbolID(fn, enc, fset)
 		e.MethodPkgHash = store.Hash(pkg.Path())
-		e.MethodIDHash = store.Hash(symbolID(fn, enc, fset))
+		e.MethodIDHash = store.Hash(sid)
 	}
 	if !generic {
 		if sig, ok := fn.Type().(*types.Signature); ok {
 			e.Fingerprint = MethodFingerprint(sig)
 		}
 	}
-	return e
+	return e, sid
 }
 
 // fingerprintQualifier renders every package — including a signature's own

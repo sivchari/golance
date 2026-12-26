@@ -346,7 +346,16 @@ type methodSetQuery struct {
 	names   []string // the bare names, parallel to methods
 	iface   bool     // find implementations rather than implemented interfaces
 	method  string   // the queried method's name, empty for a query on a type
-	self    Location // the queried declaration, never its own result
+	self    Location // the queried declaration
+	selfPkg string   // the package declaring self
+}
+
+// leavesOut reports whether the declaration at loc, found through a type of
+// the package pkgPath, is not an answer: the queried declaration never
+// implements itself, except that a type of another package having the queried
+// method by embedding reports it, as gopls does.
+func (q *methodSetQuery) leavesOut(loc Location, pkgPath string) bool {
+	return loc == q.self && (q.method == "" || pkgPath == q.selfPkg)
 }
 
 // checkedQuery returns the query about named's method set as the type check
@@ -446,6 +455,9 @@ func (r *Resolver) dependencyImplementationsOf(ctx context.Context, dep *depende
 	// Only the declaration queried is left out: a query on an alias reports
 	// the type it names.
 	q.self, _ = r.declarationOf(dep.obj)
+	if pkg := dep.obj.Pkg(); pkg != nil {
+		q.selfPkg = pkg.Path()
+	}
 	if method != nil {
 		q.method = method.Name()
 	}
@@ -460,12 +472,12 @@ func (r *Resolver) dependencyImplementationsOf(ctx context.Context, dep *depende
 	if err != nil {
 		return nil, err
 	}
-	return finishImplementations(append(out, found...), q.self), nil
+	return finishImplementations(append(out, found...)), nil
 }
 
-// finishImplementations orders locs, without duplicates and without self.
-func finishImplementations(locs []Location, self Location) []Location {
-	locs = slices.DeleteFunc(dedupeLocations(locs), func(l Location) bool { return l == self })
+// finishImplementations orders locs, without duplicates.
+func finishImplementations(locs []Location) []Location {
+	locs = dedupeLocations(locs)
 	sortLocations(locs)
 	return locs
 }
@@ -487,7 +499,7 @@ func (r *Resolver) addDependencyMatches(ctx context.Context, target resolvedSymb
 	if len(found) == 0 {
 		return locs, nil
 	}
-	return finishImplementations(append(locs, found...), q.self), nil
+	return finishImplementations(append(locs, found...)), nil
 }
 
 // factsQuery builds the query about a workspace symbol from the facts index.
@@ -516,7 +528,7 @@ func (r *Resolver) factsQuery(ctx context.Context, target resolvedSymbol) (metho
 	if err != nil {
 		return q, false, ignoreNotFound(err)
 	}
-	q.self = self
+	q.self, q.selfPkg = self, r.pkgPathForHash(target.PkgHash)
 	entries, err := r.ownMethodEntries(ctx, typ.PkgHash, typ.TypeSymbolIDHash)
 	if err != nil {
 		return q, false, err
@@ -573,7 +585,10 @@ func (r *Resolver) dependencyMatches(ctx context.Context, q *methodSetQuery) ([]
 				continue
 			}
 		}
-		out = append(out, Location{File: loc.File, Line: loc.Line, Col: loc.Col, EndCol: loc.EndCol})
+		found := Location{File: loc.File, Line: loc.Line, Col: loc.Col, EndCol: loc.EndCol}
+		if !q.leavesOut(found, m.PkgPath) {
+			out = append(out, found)
+		}
 	}
 	return out, nil
 }
@@ -595,16 +610,56 @@ func (r *Resolver) workspaceMatches(ctx context.Context, q *methodSetQuery) ([]L
 			}
 			pkgHash, idHash = sym.PkgHash, sym.IDHash
 		}
-		_, _, loc, err := r.symbolByHash(ctx, pkgHash, idHash)
+		loc, err := r.declarationOfSymbol(ctx, resolvedSymbol{PkgHash: pkgHash, IDHash: idHash, Name: q.method})
 		if err != nil {
 			if err := ignoreNotFound(err); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		out = append(out, loc)
+		if !q.leavesOut(loc, r.pkgPathForHash(key.PkgHash)) {
+			out = append(out, loc)
+		}
 	}
 	return out, nil
+}
+
+// declarationOfSymbol returns where sym is declared: in the facts, or, for a
+// method a workspace type has from a dependency, in the dependencies' method
+// sets. sym.Name is read only for the latter. A symbol neither holds is
+// errSymbolNotFound.
+func (r *Resolver) declarationOfSymbol(ctx context.Context, sym resolvedSymbol) (Location, error) {
+	_, _, loc, err := r.symbolByHash(ctx, sym.PkgHash, sym.IDHash)
+	if !errors.Is(err, errSymbolNotFound) {
+		return loc, err
+	}
+	pkgPath, dep := r.dependencyPath(sym.PkgHash)
+	if !dep || r.methodSets == nil {
+		return Location{}, errSymbolNotFound
+	}
+	ids, err := r.db.SymbolIDStrings(ctx, sym.IDHash)
+	if err != nil {
+		return Location{}, err
+	}
+	sets, err := r.methodSets.Get(ctx)
+	if err != nil {
+		return Location{}, fmt.Errorf("xref: index dependency method sets: %w", err)
+	}
+	for _, id := range ids {
+		p, path, ok := splitSymbolID(id)
+		if !ok || p != pkgPath {
+			continue
+		}
+		// A method's object path starts at a type that has it.
+		typeName, _, ok := strings.Cut(path, ".")
+		if !ok {
+			continue
+		}
+		if at, ok := sets.MethodLocation(pkgPath, typeName, depindex.MethodID(pkgPath, sym.Name)); ok {
+			return Location{File: at.File, Line: at.Line, Col: at.Col, EndCol: at.EndCol}, nil
+		}
+	}
+	return Location{}, errSymbolNotFound
 }
 
 // workspaceCandidates returns the workspace types that answer q, with their

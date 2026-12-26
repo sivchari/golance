@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"go/types"
 	"slices"
 	"strings"
@@ -101,7 +104,7 @@ func (r *Resolver) implementationOfMethod(ctx context.Context, pkgPath string, t
 		return nil, err
 	}
 	if types.IsInterface(named) {
-		return r.methodImplementations(ctx, named, target.Name)
+		return r.methodImplementations(ctx, named, target)
 	}
 	return r.methodInterfaces(ctx, named, target.Name)
 }
@@ -126,7 +129,7 @@ func (r *Resolver) implementationOfMethodByKey(ctx context.Context, key candidat
 	}
 	switch recvKind {
 	case index.KindInterface:
-		locs, err := r.methodImplementationsByKey(ctx, key, recvPkgPath, recvName, target.Name)
+		locs, err := r.methodImplementationsByKey(ctx, key, recvPkgPath, recvName, target)
 		return locs, true, err
 	case index.KindType:
 		syms, err := r.interfacesSatisfiedByMethodByKey(ctx, key, target.Name)
@@ -289,12 +292,57 @@ func entriesAllGeneric(entries []store.MethodSymbolEntry) bool {
 // decoded (unexported, or declared in a _test.go file): ifaceKey identifies
 // the interface directly, bypassing resolveMethodFunc/methodReceiver
 // entirely.
-func (r *Resolver) methodImplementationsByKey(ctx context.Context, ifaceKey candidateKey, recvPkgPath, recvName, methodName string) ([]Location, error) {
-	syms, err := r.methodImplementationSymbolsByKey(ctx, ifaceKey, recvPkgPath, recvName, methodName)
+func (r *Resolver) methodImplementationsByKey(ctx context.Context, ifaceKey candidateKey, recvPkgPath, recvName string, target resolvedSymbol) ([]Location, error) {
+	entries, resolveIface, err := r.interfaceByKey(ctx, ifaceKey, recvPkgPath, recvName)
 	if err != nil {
 		return nil, err
 	}
+	diag := newImplDiag(methodSymbolEntryNames(entries))
+	impls, err := r.implementingTypesByKey(ctx, ifaceKey, entries, resolveIface, diag)
+	if err != nil {
+		return nil, err
+	}
+	embedders, err := r.embeddingInterfacesByKey(ctx, ifaceKey, entries, resolveIface, diag)
+	if err != nil {
+		return nil, err
+	}
+	return r.methodLocations(ctx, target, impls, embedders)
+}
+
+// methodLocations returns where the candidates' methods named like target are
+// declared. A candidate that has target itself by embedding reports its
+// declaration only from another package than the declaring one, as gopls
+// does.
+func (r *Resolver) methodLocations(ctx context.Context, target resolvedSymbol, found ...candidateOccurrences) ([]Location, error) {
+	var syms []resolvedSymbol
+	for _, candidates := range found {
+		for key, byName := range candidates {
+			sym, ok := candidateMethodSymbol(byName, target.Name)
+			if !ok || sym.PkgHash == target.PkgHash && sym.IDHash == target.IDHash && key.PkgHash == target.PkgHash {
+				continue
+			}
+			syms = append(syms, sym)
+		}
+	}
 	return r.locationsOfSymbols(ctx, syms)
+}
+
+// interfaceByKey returns the method entries of the interface ifaceKey and a
+// function decoding it, for the candidates the entries cannot confirm.
+func (r *Resolver) interfaceByKey(ctx context.Context, ifaceKey candidateKey, pkgPath, name string) ([]store.MethodSymbolEntry, func() (*types.Interface, bool), error) {
+	entries, err := r.ownMethodEntries(ctx, ifaceKey.PkgHash, ifaceKey.TypeSymbolIDHash)
+	if err != nil {
+		return nil, nil, err
+	}
+	decode := func() (*types.Interface, bool) {
+		named, ok := r.resolveNamedOK(ctx, pkgPath, name)
+		if !ok {
+			return nil, false
+		}
+		iface, ok := named.Underlying().(*types.Interface)
+		return iface, ok
+	}
+	return entries, decode, nil
 }
 
 // methodImplementationSymbolsByKey is methodImplementationSymbols'
@@ -305,19 +353,11 @@ func (r *Resolver) methodImplementationsByKey(ctx context.Context, ifaceKey cand
 // candidate whose own receiver is generic (see its doc) -- the common case
 // never needs them at all.
 func (r *Resolver) methodImplementationSymbolsByKey(ctx context.Context, ifaceKey candidateKey, recvPkgPath, recvName, methodName string) ([]resolvedSymbol, error) {
-	entries, err := r.ownMethodEntries(ctx, ifaceKey.PkgHash, ifaceKey.TypeSymbolIDHash)
+	entries, resolveIface, err := r.interfaceByKey(ctx, ifaceKey, recvPkgPath, recvName)
 	if err != nil {
 		return nil, err
 	}
 	diag := newImplDiag(methodSymbolEntryNames(entries))
-	resolveIface := func() (*types.Interface, bool) {
-		named, ok := r.resolveNamedOK(ctx, recvPkgPath, recvName)
-		if !ok {
-			return nil, false
-		}
-		iface, ok := named.Underlying().(*types.Interface)
-		return iface, ok
-	}
 	impls, err := r.implementingTypesByKey(ctx, ifaceKey, entries, resolveIface, diag)
 	if err != nil {
 		return nil, err
@@ -606,9 +646,11 @@ func (r *Resolver) correspondingMethodSymbols(ctx context.Context, target resolv
 // methodReceiverKey resolves target's receiver type identity and target's
 // own method fingerprint directly from the facts index -- the reverse of
 // candidateMethodSymbol: among target.Name's own bucketMethod postings
-// (store.DB.LookupMethod), it finds the single entry recorded for target's
-// own (MethodPkgHash, MethodIDHash) and returns its receiver's candidateKey
-// plus Fingerprint. This needs no export data at all, unlike
+// (store.DB.LookupMethod), it finds the entries recorded for target's own
+// (MethodPkgHash, MethodIDHash) and returns the candidateKey plus
+// Fingerprint of the type declaring the method. Types that have the method
+// by embedding are recorded under the same method and are not its receiver.
+// This needs no export data at all, unlike
 // resolveMethodFunc's objectpath-over-export lookup, which fails
 // structurally for a method whose receiver type is unexported (export data
 // never carries an unexported package-scope type) or declared in a
@@ -620,12 +662,109 @@ func (r *Resolver) methodReceiverKey(ctx context.Context, target resolvedSymbol)
 	if err != nil {
 		return candidateKey{}, 0, false, err
 	}
+	entries = slices.DeleteFunc(entries, func(e store.MethodEntry) bool {
+		return e.MethodPkgHash != target.PkgHash || e.MethodIDHash != target.IDHash
+	})
+	if len(entries) == 0 {
+		return candidateKey{}, 0, false, nil
+	}
+	receiver, err := r.declaringEntry(ctx, target, entries)
+	if err != nil {
+		return candidateKey{}, 0, false, err
+	}
+	return candidateKey{PkgHash: receiver.PkgHash, TypeSymbolIDHash: receiver.TypeSymbolIDHash}, receiver.Fingerprint, true, nil
+}
+
+// declaringEntry returns the entry of entries, all recorded for the method
+// target, whose type declares it: the others have it by embedding. The first
+// of them answers if no named type declares it (an embedded literal
+// interface's method, say).
+func (r *Resolver) declaringEntry(ctx context.Context, target resolvedSymbol, entries []store.MethodEntry) (store.MethodEntry, error) {
+	if len(entries) == 1 {
+		return entries[0], nil
+	}
+	_, _, loc, err := r.symbolByHash(ctx, target.PkgHash, target.IDHash)
+	if err != nil {
+		return entries[0], ignoreNotFound(err)
+	}
+	declaring := declaringTypeName(loc)
 	for _, e := range entries {
-		if e.MethodPkgHash == target.PkgHash && e.MethodIDHash == target.IDHash {
-			return candidateKey{PkgHash: e.PkgHash, TypeSymbolIDHash: e.TypeSymbolIDHash}, e.Fingerprint, true, nil
+		if e.PkgHash != target.PkgHash {
+			continue
+		}
+		name, _, _, err := r.symbolByHash(ctx, e.PkgHash, e.TypeSymbolIDHash)
+		if err != nil {
+			if err := ignoreNotFound(err); err != nil {
+				return store.MethodEntry{}, err
+			}
+			continue
+		}
+		if name == declaring {
+			return e, nil
 		}
 	}
-	return candidateKey{}, 0, false, nil
+	return entries[0], nil
+}
+
+// declaringTypeName returns the name of the type declaration that declares
+// the method named at loc: a method declaration's receiver base type, or the
+// interface type listing it. It is empty if the file cannot be parsed there.
+func declaringTypeName(loc Location) string {
+	fset := token.NewFileSet()
+	file, _ := parser.ParseFile(fset, loc.File, nil, parser.SkipObjectResolution)
+	if file == nil {
+		return ""
+	}
+	at := func(name *ast.Ident) bool {
+		p := fset.Position(name.Pos())
+		return u32pos(p.Line) == loc.Line && u32pos(p.Column) == loc.Col
+	}
+	var found string
+	for _, decl := range file.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if d.Recv != nil && len(d.Recv.List) > 0 && at(d.Name) {
+				return baseTypeName(d.Recv.List[0].Type)
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				typ, ok := spec.(*ast.TypeSpec)
+				if !ok {
+					continue
+				}
+				iface, ok := typ.Type.(*ast.InterfaceType)
+				if !ok {
+					continue
+				}
+				for _, field := range iface.Methods.List {
+					if slices.ContainsFunc(field.Names, at) {
+						found = typ.Name.Name
+					}
+				}
+			}
+		}
+	}
+	return found
+}
+
+// baseTypeName returns the type name of the receiver type expression expr.
+func baseTypeName(expr ast.Expr) string {
+	for {
+		switch e := expr.(type) {
+		case *ast.StarExpr:
+			expr = e.X
+		case *ast.ParenExpr:
+			expr = e.X
+		case *ast.IndexExpr:
+			expr = e.X
+		case *ast.IndexListExpr:
+			expr = e.X
+		case *ast.Ident:
+			return e.Name
+		default:
+			return ""
+		}
+	}
 }
 
 // interfacesSatisfiedByMethodByKey is interfacesSatisfiedByMethod's
@@ -1303,12 +1442,25 @@ func selfCandidateKey(named *types.Named) (key candidateKey, ok bool) {
 // itself rather than on iface's name: it returns each implementer's
 // matching method location instead of the implementer type's own
 // declaration location.
-func (r *Resolver) methodImplementations(ctx context.Context, iface *types.Named, methodName string) ([]Location, error) {
-	syms, err := r.methodImplementationSymbols(ctx, iface, methodName)
+func (r *Resolver) methodImplementations(ctx context.Context, named *types.Named, target resolvedSymbol) ([]Location, error) {
+	iface, ok := named.Underlying().(*types.Interface)
+	if !ok {
+		return nil, fmt.Errorf("xref: %s is not an interface", named.Obj().Name())
+	}
+	names := make([]string, iface.NumMethods())
+	for i := range names {
+		names[i] = iface.Method(i).Name()
+	}
+	diag := newImplDiag(names)
+	impls, err := r.implementingTypes(ctx, named, iface, names, diag)
 	if err != nil {
 		return nil, err
 	}
-	return r.locationsOfSymbols(ctx, syms)
+	embedders, err := r.embeddingInterfaces(ctx, named, iface, names, diag)
+	if err != nil {
+		return nil, err
+	}
+	return r.methodLocations(ctx, target, impls, embedders)
 }
 
 // methodImplementationSymbols is methodImplementations' resolvedSymbol
@@ -1754,7 +1906,7 @@ func (r *Resolver) methodFuncSymbol(fn *types.Func) (resolvedSymbol, bool) {
 func (r *Resolver) locationsOfSymbols(ctx context.Context, syms []resolvedSymbol) ([]Location, error) {
 	var out []Location
 	for _, s := range syms {
-		_, _, loc, err := r.symbolByHash(ctx, s.PkgHash, s.IDHash)
+		loc, err := r.declarationOfSymbol(ctx, s)
 		if err != nil {
 			if errors.Is(err, errSymbolNotFound) {
 				continue
