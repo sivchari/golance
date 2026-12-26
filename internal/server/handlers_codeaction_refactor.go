@@ -29,7 +29,7 @@ type codeActionClient struct {
 	// resolve means an action's edit may be left to codeAction/resolve.
 	resolve bool
 	// documentChanges and createFile describe the workspace edits it takes.
-	documentChanges, createFile bool
+	documentChanges, createFile, renameFile bool
 	// showDocument means it opens a document the server names.
 	showDocument bool
 }
@@ -43,6 +43,7 @@ func codeActionClientFrom(p *protocol.InitializeParams) *codeActionClient {
 	if ws := p.Capabilities.Workspace; ws != nil && ws.WorkspaceEdit != nil {
 		out.documentChanges = ws.WorkspaceEdit.DocumentChanges != nil && *ws.WorkspaceEdit.DocumentChanges
 		out.createFile = out.documentChanges && slices.Contains(ws.WorkspaceEdit.ResourceOperations, protocol.ResourceOperationKindCreate)
+		out.renameFile = out.documentChanges && slices.Contains(ws.WorkspaceEdit.ResourceOperations, protocol.ResourceOperationKindRename)
 	}
 	if w := p.Capabilities.Window; w != nil && w.ShowDocument != nil {
 		out.showDocument = w.ShowDocument.Support

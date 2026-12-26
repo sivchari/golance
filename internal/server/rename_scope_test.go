@@ -181,7 +181,7 @@ func TestHandlePrepareRename_DecidesFromTheDeclaration(t *testing.T) {
 		{label: "main", refused: "func main"},
 		{label: "std", refused: "standard library"},
 		{label: "builtin", refused: "builtin"},
-		{label: "qualifier"},
+		{label: "qualifier", accepted: true},
 	} {
 		t.Run(tt.label, func(t *testing.T) {
 			mark := marks[tt.label]

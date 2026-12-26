@@ -41,8 +41,8 @@ func TestPrepareRename_PackageName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareRename: %v", err)
 	}
-	if got != nil {
-		t.Errorf("PrepareRename = %+v, want nil (package names are not renameable)", got)
+	if got == nil || got.StartOffset != offset {
+		t.Errorf("PrepareRename = %+v, want the qualifier's range", got)
 	}
 }
 
