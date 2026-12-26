@@ -5,6 +5,7 @@ import (
 	"go/scanner"
 	"go/token"
 	"go/types"
+	"slices"
 	"time"
 )
 
@@ -15,14 +16,30 @@ import (
 type CheckedPackage struct {
 	pkgPath string
 	dir     string
+	// excludedFile is the file this package was checked for, when build
+	// constraints exclude it from the package of its directory.
+	excludedFile string
 
 	fset  *token.FileSet
 	files []*ast.File
-	pkg   *types.Package
-	info  *types.Info
+	// clauseless are the files reported on for their syntax errors only, their
+	// package clause not parsing; files does not have them.
+	clauseless []string
+	pkg        *types.Package
+	info       *types.Info
 
 	parseErrs scanner.ErrorList
 	typeErrs  []types.Error
+
+	// partial is set when the importer left an import unresolved for now,
+	// which any of typeErrs may follow from.
+	partial bool
+	// notes are the diagnostics about import specs that are not among
+	// typeErrs.
+	notes []importNote
+	// pending is set while an import is being looked up, and what depends on
+	// it is left unchecked.
+	pending bool
 
 	// texts holds the exact source bytes each of files was parsed from,
 	// keyed by path — the same content contentHash hashed and go/types
@@ -30,8 +47,44 @@ type CheckedPackage struct {
 	texts map[string][]byte
 
 	contentHash string
+	gen         uint64 // the unit's generation this check read its content at, see nextGen
 	builtAt     time.Time
+	depSeq      uint64 // the unit's dirState.depSeq as of gen
+	// fileOnly marks a file check, see FileOnly. uses is what the bodies it
+	// left out refer to, nil if that is not known.
+	fileOnly bool
+	uses     *useTally
 }
+
+// FileOnly reports whether only the function bodies of the file it was asked
+// about were type-checked. Its information about that file and about the
+// declarations of the package is that of the unit's check; it has none about
+// the bodies of other files, and its errors for those files are not those of
+// the unit's check.
+func (cp *CheckedPackage) FileOnly() bool { return cp.fileOnly }
+
+// UsesElsewhere returns how often obj is referred to by the function bodies
+// cp did not type-check, those cp.Info() does not count: none for a check of
+// the whole unit. ok is false if cp cannot tell.
+func (cp *CheckedPackage) UsesElsewhere(obj types.Object) (n int, ok bool) {
+	switch {
+	case !cp.fileOnly || obj.Pkg() == nil:
+		return 0, true
+	case cp.uses == nil || instantiated(obj):
+		return 0, false
+	case obj.Pkg() != cp.pkg:
+		return cp.uses.imported[obj], true
+	}
+	at, placed := (&placer{cp: cp, bodies: make(map[string][]span)}).place(obj)
+	if !placed {
+		return 0, true
+	}
+	return cp.uses.own[at], true
+}
+
+// Partial reports whether cp was checked without a dependency that will be
+// there later, so that its type errors and information cannot be relied on.
+func (cp *CheckedPackage) Partial() bool { return cp.partial }
 
 // PkgPath returns the package's import path.
 func (cp *CheckedPackage) PkgPath() string { return cp.pkgPath }
@@ -43,6 +96,15 @@ func (cp *CheckedPackage) Dir() string { return cp.dir }
 // resolved against.
 func (cp *CheckedPackage) FileSet() *token.FileSet { return cp.fset }
 
+// SyntaxError reports whether path, one of cp's files, fails to parse. known
+// is false for a package no Engine read, which records no parse errors.
+func (cp *CheckedPackage) SyntaxError(path string) (broken, known bool) {
+	if cp.contentHash == "" {
+		return false, false
+	}
+	return slices.ContainsFunc(cp.parseErrs, func(err *scanner.Error) bool { return err.Pos.Filename == path }), true
+}
+
 // Files returns the package's parsed files, in the order they were checked.
 // A file with syntax errors is still present, as a partial AST.
 func (cp *CheckedPackage) Files() []*ast.File { return cp.files }
@@ -51,9 +113,31 @@ func (cp *CheckedPackage) Files() []*ast.File { return cp.files }
 // TypeErrors is non-empty.
 func (cp *CheckedPackage) Package() *types.Package { return cp.pkg }
 
+// Sound reports whether cp has no error that can hide what an identifier
+// means: no parse error, and no type error but unused variables and imports.
+func (cp *CheckedPackage) Sound() bool {
+	return len(cp.parseErrs) == 0 && !slices.ContainsFunc(cp.typeErrs, func(e types.Error) bool { return !e.Soft })
+}
+
 // Info returns the *types.Info populated by the check (Defs, Uses,
 // Selections, Types, Scopes, Instances, Implicits).
 func (cp *CheckedPackage) Info() *types.Info { return cp.info }
+
+// TypeErrors returns the errors go/types reported in files without a syntax
+// error, those Diagnostics reports, in its order. The caller must not modify
+// them.
+func (cp *CheckedPackage) TypeErrors() []types.Error {
+	if len(cp.parseErrs) == 0 {
+		return cp.typeErrs
+	}
+	unparsed := make(map[string]bool, len(cp.parseErrs))
+	for _, e := range cp.parseErrs {
+		unparsed[e.Pos.Filename] = true
+	}
+	return slices.DeleteFunc(slices.Clone(cp.typeErrs), func(e types.Error) bool {
+		return unparsed[cp.fset.Position(e.Pos).Filename]
+	})
+}
 
 // FromSource builds a CheckedPackage from an already source-type-checked,
 // non-workspace package (internal/depcheck.Provider's real-source pipeline)
@@ -112,11 +196,19 @@ type Result struct {
 	Files   []string
 	Diags   []Diag
 	BuiltAt time.Time
+	// Partial is CheckedPackage.Partial of the package these describe.
+	Partial bool
+	// Subset is set when Files are only some of the unit's: the ones just
+	// edited, published ahead of the rest. What was published for the other
+	// files stands.
+	Subset bool
+	// Pending is set while an import of the package is being looked up.
+	Pending bool
 }
 
 // newResult builds a Result from cp and its diagnostics.
 func newResult(cp *CheckedPackage, diags []Diag) *Result {
-	files := make([]string, 0, len(cp.files))
+	files := slices.Clone(cp.clauseless)
 	for _, f := range cp.files {
 		if tf := cp.fset.File(f.Pos()); tf != nil {
 			files = append(files, tf.Name())
@@ -128,5 +220,7 @@ func newResult(cp *CheckedPackage, diags []Diag) *Result {
 		Files:   files,
 		Diags:   diags,
 		BuiltAt: cp.builtAt,
+		Partial: cp.partial,
+		Pending: cp.pending,
 	}
 }

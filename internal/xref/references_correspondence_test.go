@@ -82,9 +82,8 @@ func CallConcrete() string {
 // counterpart when the implementer only has the method via struct
 // embedding. A call through the embedding type's value is itself recorded
 // (by addRefs, via info.Selections) against the EMBEDDED field's own
-// method, so this exercises correspondingMethodSymbols'/
-// concreteMethodSymbol's promoted-package resolution (see
-// implementation.go's methodFuncSymbol) rather than locationsFor itself.
+// method, so this exercises correspondingMethodSymbols' promoted-package
+// resolution rather than locationsFor itself.
 func TestReferences_InterfaceMethodIncludesPromotedConcreteCallSite(t *testing.T) {
 	dir := t.TempDir()
 	writeTestFile(t, dir, "go.mod", "module example.com/refcorrembed\n\ngo 1.23\n")

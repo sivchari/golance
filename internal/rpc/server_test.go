@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -789,15 +791,21 @@ func TestContext_CanceledWhenServeReturns(t *testing.T) {
 // while Go-launched work is still outstanding. fn is launched from inside a
 // registered request handler (as production code always does — see
 // internal/server's lifecycle.go/documentsync.go), not directly from the
-// test, so this also exercises Go/Context under their real call pattern.
+// test, so this also exercises Go/Context under their real call pattern. The
+// input stays open until the handler has called Go, which starts nothing once
+// the drain has begun.
 func TestGo_TrackedByServeShutdownDrain(t *testing.T) {
 	s := newTestServer(t)
 	finished := make(chan struct{})
+	launched := make(chan struct{})
 	s.Handle("initialize", Interactive, func(context.Context, json.RawMessage) (any, error) {
-		s.Go(func(ctx context.Context) {
+		defer close(launched)
+		if !s.Go(func(ctx context.Context) {
 			<-ctx.Done() // blocks until Serve returns and cancels Context()
 			close(finished)
-		})
+		}) {
+			t.Error("Go() = false while Serve was still reading")
+		}
 		return nil, nil
 	})
 
@@ -805,6 +813,7 @@ func TestGo_TrackedByServeShutdownDrain(t *testing.T) {
 	var out bytes.Buffer
 	go func() {
 		_, _ = pw.Write([]byte(frame(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)))
+		<-launched
 		_ = pw.Close()
 	}()
 
@@ -829,7 +838,9 @@ func TestGo_TrackedByServeShutdownDrain(t *testing.T) {
 func TestGo_PanicRecoveredLoggedAndDrainsOnShutdown(t *testing.T) {
 	var logBuf bytes.Buffer
 	s := NewServer(WithLogger(log.New(&logBuf, "", 0)))
+	launched := make(chan struct{})
 	s.Handle("initialize", Interactive, func(context.Context, json.RawMessage) (any, error) {
+		defer close(launched)
 		s.Go(func(context.Context) {
 			panic("deliberate background panic")
 		})
@@ -840,6 +851,7 @@ func TestGo_PanicRecoveredLoggedAndDrainsOnShutdown(t *testing.T) {
 	var out bytes.Buffer
 	go func() {
 		_, _ = pw.Write([]byte(frame(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)))
+		<-launched // Go starts nothing once the drain has begun
 		_ = pw.Close()
 	}()
 
@@ -859,6 +871,57 @@ func TestGo_PanicRecoveredLoggedAndDrainsOnShutdown(t *testing.T) {
 	if !strings.Contains(got, "goroutine") {
 		t.Fatalf("log output = %q, want a stack trace", got)
 	}
+}
+
+// TestGo_AfterServeReturnsStartsNothing covers a timer or a watcher firing
+// once the session is over: Serve has stopped waiting, so nothing may be added
+// to what it waited for.
+func TestGo_AfterServeReturnsStartsNothing(t *testing.T) {
+	s := newTestServer(t)
+	if err := s.Serve(context.Background(), strings.NewReader(""), io.Discard); err != nil {
+		t.Fatalf("Serve() error = %v", err)
+	}
+
+	var ran atomic.Bool
+	if s.Go(func(context.Context) { ran.Store(true) }) {
+		t.Error("Go() = true after Serve had returned")
+	}
+	s.wg.Wait()
+	if ran.Load() {
+		t.Error("Go started work after Serve had returned")
+	}
+}
+
+// TestGo_DuringDrainStartsNothing covers the same firing while Serve is still
+// waiting, where adding to what it waits for is a data race.
+func TestGo_DuringDrainStartsNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewServer(WithLogger(log.New(io.Discard, "", 0)))
+		release := make(chan struct{})
+		s.Handle("initialize", Interactive, func(context.Context, json.RawMessage) (any, error) {
+			<-release
+			return nil, nil
+		})
+
+		in := strings.NewReader(frame(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+		served := make(chan error, 1)
+		go func() { served <- s.Serve(t.Context(), in, io.Discard) }()
+		synctest.Wait() // Serve is draining, behind the handler.
+
+		var ran atomic.Bool
+		if s.Go(func(context.Context) { ran.Store(true) }) {
+			t.Error("Go() = true while Serve was draining")
+		}
+		synctest.Wait()
+		if ran.Load() {
+			t.Error("Go started work while Serve was draining")
+		}
+
+		close(release)
+		if err := <-served; err != nil {
+			t.Fatalf("Serve() error = %v", err)
+		}
+	})
 }
 
 // TestServe_DrainTimeoutAbandonsWedgedHandler verifies Serve's shutdown-time
@@ -907,6 +970,52 @@ func TestServe_DrainTimeoutAbandonsWedgedHandler(t *testing.T) {
 
 		if got := logBuf.String(); !strings.Contains(got, "shutdown drain timed out") {
 			t.Fatalf("log output = %q, want it to mention the drain timeout", got)
+		}
+	})
+}
+
+func TestServe_SessionEndSurroundsCancel(t *testing.T) {
+	var (
+		s     *Server
+		steps []string
+	)
+	state := func(step string) {
+		if s.Context().Err() == nil {
+			steps = append(steps, step+" live")
+			return
+		}
+		steps = append(steps, step+" canceled")
+	}
+	s = NewServer(WithSessionEnd(func() func() {
+		state("before")
+		return func() { state("after") }
+	}))
+	if err := s.Serve(t.Context(), strings.NewReader(""), io.Discard); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if want := []string{"before live", "after canceled"}; !slices.Equal(steps, want) {
+		t.Errorf("steps = %q, want %q", steps, want)
+	}
+}
+
+func TestServe_WithDrainTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewServer(WithLogger(log.New(io.Discard, "", 0)), WithDrainTimeout(time.Second))
+		block := make(chan struct{})
+		defer close(block)
+		var out bytes.Buffer
+		in := &bytes.Buffer{}
+		s.Handle("initialize", Interactive, func(context.Context, json.RawMessage) (any, error) {
+			<-block
+			return nil, nil
+		})
+		in.WriteString(frame(t, `{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+		start := time.Now()
+		if err := s.Serve(t.Context(), in, &out); err != nil {
+			t.Fatalf("Serve: %v", err)
+		}
+		if got := time.Since(start); got != time.Second {
+			t.Errorf("Serve returned after %s, want 1s", got)
 		}
 	})
 }

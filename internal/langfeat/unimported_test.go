@@ -208,7 +208,7 @@ func loadFmtPackage(t *testing.T) *types.Package {
 		t.Fatalf("graph.Load(fmt): %v", err)
 	}
 	depMeta := depcheck.NewGraphMetadataSource(snap)
-	depExp := depexport.NewCache(nil, depMeta, depcheck.NewProvider(depMeta, depcheck.Options{}), depexport.Options{})
+	depExp := depexport.NewCache(testCAS, depMeta, depcheck.NewProvider(depMeta, depcheck.Options{}), depexport.Options{})
 	imp := typecheck.NewImporter(token.NewFileSet(), nil, depExp, typecheck.NewCache())
 	pkg, err := imp.ImportFrom("fmt", "", 0)
 	if err != nil {

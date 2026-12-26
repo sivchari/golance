@@ -17,6 +17,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"math"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -53,6 +54,18 @@ func runGopls(bin string) *exec.Cmd {
 	return exec.Command(bin)
 }
 
+// leftoverDir returns a temporary directory whose removal may fail: a go
+// command gopls started outlives the kill and can still write under it.
+func leftoverDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "gopls-home") //nolint:usetesting // t.TempDir fails the test on such a write
+	if err != nil {
+		t.Fatalf("temp dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 // startGoplsClient starts a real gopls over stdio for workspace root,
 // reusing lspClient (e2e_client_test.go) and the same isolated env
 // startClientIn gives golance (fake HOME, the e2e suite's shared GOCACHE,
@@ -66,7 +79,7 @@ func startGoplsClient(t *testing.T, root string) *lspClient {
 		t.Skip("gopls not found on PATH; skipping gopls-parity check")
 	}
 
-	fakeHome := t.TempDir()
+	fakeHome := leftoverDir(t)
 	cmd := runGopls(bin)
 	cmd.Dir = root
 	cmd.Env = e2eEnv(t, fakeHome)

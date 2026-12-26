@@ -182,7 +182,8 @@ func TestHandleDidChangeWatchedFiles_GraphReloadNeverOrphanedByShutdown(t *testi
 					Type: protocol.FileChangeTypeChanged,
 				}},
 			})
-			_ = pw.Close() // EOF: Serve should wind down once the notification (and its tracked graph reload) is drained
+			synctest.Wait() // for the handler: a draining server starts no reload
+			_ = pw.Close()  // EOF: Serve should wind down once the notification (and its tracked graph reload) is drained
 		}()
 
 		select {

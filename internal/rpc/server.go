@@ -71,6 +71,11 @@ type Server struct {
 	// closing the connection.
 	wg sync.WaitGroup
 
+	// drainMu makes Go's check of draining and its wg.Add one step: an Add
+	// from zero must not run beside drain's Wait.
+	drainMu  sync.Mutex
+	draining bool
+
 	// ctx is the session-lifetime context: a child of the ctx passed to
 	// Serve, canceled when Serve returns for any reason. An atomic.Pointer,
 	// not a plain field, so Context/Go are safe to call from any goroutine
@@ -83,6 +88,9 @@ type Server struct {
 	// waits for in-flight handlers and Go-launched background work before
 	// abandoning them, set by NewServer to defaultDrainTimeout.
 	drainTimeout time.Duration
+
+	// sessionEnd is WithSessionEnd's function, nil if none.
+	sessionEnd func() (canceled func())
 
 	// requestTimeout bounds how long a single Background-priority request
 	// (see dispatchRequest) may run before its context is canceled with
@@ -113,6 +121,20 @@ func WithBackgroundWorkers(n int) Option {
 // concurrently. n <= 0 means unbounded, which is the default.
 func WithInteractiveWorkers(n int) Option {
 	return func(s *Server) { s.pools[Interactive] = newPool(n) }
+}
+
+// WithDrainTimeout bounds how long Serve waits, once the session has ended,
+// for handlers and background work before abandoning them. The default is
+// defaultDrainTimeout.
+func WithDrainTimeout(d time.Duration) Option {
+	return func(s *Server) { s.drainTimeout = d }
+}
+
+// WithSessionEnd sets a function Serve runs as the session ends, before it
+// cancels Context. The function that one returns runs after the cancellation
+// and before the drain.
+func WithSessionEnd(f func() (canceled func())) Option {
+	return func(s *Server) { s.sessionEnd = f }
 }
 
 // defaultBackgroundWorkers is WithBackgroundWorkers' default pool size.
@@ -235,7 +257,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	// promptly, so drain's own wait does not block on work that would
 	// otherwise never stop on its own.
 	defer s.drain()
-	defer cancel()
+	defer s.endSession(cancel)
 	br := bufio.NewReaderSize(r, 1<<20)
 	for {
 		raw, err := readFrame(br)
@@ -270,6 +292,18 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	}
 }
 
+// endSession cancels the session context, between the two halves of
+// sessionEnd.
+func (s *Server) endSession(cancel context.CancelFunc) {
+	if s.sessionEnd == nil {
+		cancel()
+		return
+	}
+	canceled := s.sessionEnd()
+	cancel()
+	canceled()
+}
+
 // drain waits for wg — every in-flight request/notification handler plus
 // every Go-launched background goroutine — to finish, bounded by
 // drainTimeout. A handler that never returns (a genuine bug, or a client
@@ -279,6 +313,10 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 // abandoning a wedged handler here trades a clean wait for guaranteed
 // forward progress instead of orphaning the whole process indefinitely.
 func (s *Server) drain() {
+	s.drainMu.Lock()
+	s.draining = true
+	s.drainMu.Unlock()
+
 	done := make(chan struct{})
 	go func() {
 		s.wg.Wait()
@@ -326,7 +364,17 @@ func (s *Server) Context() context.Context {
 // the whole process down instead of just this one piece of background
 // work. wg.Done still runs either way, so a panicking fn cannot wedge
 // Serve's shutdown-time drain.
-func (s *Server) Go(fn func(ctx context.Context)) {
+//
+// Go reports whether it started fn. Once Serve has begun to drain it starts
+// nothing, whoever asks: a timer, a watcher or a handler still running. A
+// caller that has recorded fn as under way, or has others waiting for it, must
+// then undo that.
+func (s *Server) Go(fn func(ctx context.Context)) (started bool) {
+	s.drainMu.Lock()
+	defer s.drainMu.Unlock()
+	if s.draining {
+		return false
+	}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -337,6 +385,7 @@ func (s *Server) Go(fn func(ctx context.Context)) {
 		}()
 		fn(s.Context())
 	}()
+	return true
 }
 
 func (s *Server) dispatchRequest(ctx context.Context, m *message) {
@@ -388,8 +437,8 @@ func (s *Server) dispatchRequest(ctx context.Context, m *message) {
 	// otherwise have no ordering guarantee between them at all).
 	barrier := s.queueFor(notificationQueueKey(params)).join()
 
-	s.pools[reg.priority].run(func() {
-		s.runRequest(reqCtx, cancel, barrier, idKey, id, method, params, reg.handler)
+	s.pools[reg.priority].run(reqCtx, func(ctx context.Context) {
+		s.runRequest(ctx, cancel, barrier, idKey, id, method, params, reg.handler)
 	})
 }
 
@@ -640,7 +689,7 @@ func (s *Server) Request(ctx context.Context, method string, params any) (json.R
 }
 
 func (s *Server) writeMessage(m *message) error {
-	b, err := json.Marshal(m)
+	b, err := m.encode()
 	if err != nil {
 		return fmt.Errorf("rpc: marshal message: %w", err)
 	}

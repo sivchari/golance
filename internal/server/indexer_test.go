@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -82,7 +81,7 @@ func buildTestIndexDB(t *testing.T, snap *graph.Snapshot, dbPath string, cas *st
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
-	if _, err := index.Build(context.Background(), snap, db, cas, &index.Options{RelativePaths: RelativeIndexPaths(snap.Dir())}); err != nil {
+	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: RelativeIndexPaths(snap.Dir())})); err != nil {
 		t.Fatalf("index.Build: %v", err)
 	}
 	if err := db.Close(); err != nil {
@@ -850,17 +849,8 @@ func newNotifyCaptureServer(t *testing.T) (*Server, *bytes.Buffer) {
 	}
 
 	var out bytes.Buffer
-	pr, pw := io.Pipe()
 	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-	done := make(chan struct{})
-	go func() {
-		_ = rpcServer.Serve(context.Background(), pr, &out)
-		close(done)
-	}()
-	if err := pw.Close(); err != nil {
-		t.Fatalf("close pipe writer: %v", err)
-	}
-	<-done
+	serveOpen(t, rpcServer, &out)
 
 	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 	s.setWorkspace(root, snap)
@@ -1171,17 +1161,8 @@ func TestRepairIndexPackagesLocked_ReportsFailureViaLogMessage(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	pr, pw := io.Pipe()
 	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-	done := make(chan struct{})
-	go func() {
-		_ = rpcServer.Serve(context.Background(), pr, &out)
-		close(done)
-	}()
-	if err := pw.Close(); err != nil {
-		t.Fatalf("close pipe writer: %v", err)
-	}
-	<-done
+	serveOpen(t, rpcServer, &out)
 
 	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 	s.setWorkspace(dir, fullSnap)
