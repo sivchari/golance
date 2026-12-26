@@ -255,15 +255,21 @@ func (c *completer) collectLexical() {
 			if name == nilName && s == types.Universe {
 				base /= 2
 			}
-			c.addObject(obj, name, base, isVariable(obj))
-			if leadsFurther(obj) {
-				c.roots = append(c.roots, deepRoot{obj: obj, name: name, addressable: isVariable(obj)})
-			}
+			c.addVisible(obj, name, base)
 		}
 	}
 	c.addExpectedPackage(seen)
 	c.collectTypeConstants()
 	c.collectTypeLiteralNames()
+}
+
+// addVisible adds obj, visible at the cursor as name, and keeps it for the
+// deep search if that can reach anything through it.
+func (c *completer) addVisible(obj types.Object, name string, base float64) {
+	c.addObject(obj, name, base, isVariable(obj))
+	if leadsFurther(obj) {
+		c.roots = append(c.roots, deepRoot{obj: obj, name: name, addressable: isVariable(obj)})
+	}
 }
 
 // addExpectedPackage adds the package of the expected type if the file does
@@ -550,12 +556,8 @@ func (c *completer) members(t types.Type, addressable bool) []member {
 			}
 		}
 	}
-	methodSet := t
-	if _, ok := t.Underlying().(*types.Pointer); !ok && !types.IsInterface(t) {
-		methodSet = types.NewPointer(t)
-	}
-	for method := range types.NewMethodSet(methodSet).Methods() {
-		add(method.Obj().Name())
+	for _, name := range methodNames(t) {
+		add(name)
 	}
 
 	_, isPointer := t.Underlying().(*types.Pointer)
@@ -568,6 +570,51 @@ func (c *completer) members(t types.Type, addressable bool) []member {
 		out = append(out, member{obj: obj, depth: len(index) - 1, addressable: addressable || isPointer || indirect})
 	}
 	return out
+}
+
+// methodNames returns the names in the method set of t, or of *t if that
+// has more, in the order of the method set.
+func methodNames(t types.Type) []string {
+	if named, ok := declaresAllItsMethods(t); ok {
+		// Reading them off the type saves building the set.
+		methods := slices.SortedFunc(named.Methods(), func(a, b *types.Func) int { return strings.Compare(a.Id(), b.Id()) })
+		names := make([]string, len(methods))
+		for i, m := range methods {
+			names[i] = m.Name()
+		}
+		return names
+	}
+	if _, ok := t.Underlying().(*types.Pointer); !ok && !types.IsInterface(t) {
+		t = types.NewPointer(t)
+	}
+	var names []string
+	for method := range types.NewMethodSet(t).Methods() {
+		names = append(names, method.Obj().Name())
+	}
+	return names
+}
+
+// declaresAllItsMethods returns the defined type t is or points to, if its
+// method set is what that type declares: nothing is promoted into it.
+func declaresAllItsMethods(t types.Type) (*types.Named, bool) {
+	if ptr, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok {
+		return nil, false
+	}
+	switch u := named.Underlying().(type) {
+	case *types.Interface, *types.Pointer:
+		return nil, false
+	case *types.Struct:
+		for f := range u.Fields() {
+			if f.Embedded() {
+				return nil, false
+			}
+		}
+	}
+	return named, true
 }
 
 // literalField describes the struct literal whose field names apply at the
