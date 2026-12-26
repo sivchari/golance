@@ -3,7 +3,6 @@ package golance_test
 import (
 	"bufio"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -13,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -161,8 +159,8 @@ func buildGolanceBinary(t *testing.T) string {
 // caches (internal/graph.CacheFile, internal/server.indexDBFile) never leak
 // into the developer's real cache directory.
 //
-// golance runs in its own process group (Setpgid) so teardown can end it
-// together with everything it launches (see killGroup).
+// golance runs in its own process group, where there are such, so teardown can
+// end it together with everything it launches (see killGroup).
 func startClient(t *testing.T, root string) *lspClient {
 	t.Helper()
 	return startClientIn(t, root, t.TempDir())
@@ -186,7 +184,7 @@ func startClientIn(t *testing.T, root, fakeHome string) *lspClient {
 	cmd := runGolance(bin)
 	cmd.Dir = root
 	cmd.Env = e2eEnv(t, fakeHome)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(cmd)
 	stderrFile, err := os.Create(filepath.Clean(stderrPath))
 	if err != nil {
 		t.Fatalf("create stderr log: %v", err)
@@ -222,30 +220,6 @@ func startClientIn(t *testing.T, root, fakeHome string) *lspClient {
 	}
 	go c.readLoop()
 	return c
-}
-
-// killGroup kills cmd's process group, reaps cmd, and waits for the rest of
-// the group to end: a process still exiting could write into the directories
-// the test is about to remove, failing it with "directory not empty".
-func killGroup(t *testing.T, cmd *exec.Cmd) {
-	t.Helper()
-	if cmd.Process == nil {
-		return
-	}
-	group := -cmd.Process.Pid
-	_ = syscall.Kill(group, syscall.SIGKILL)
-	_ = cmd.Wait()
-	deadline := time.After(10 * time.Second)
-	tick := time.NewTicker(10 * time.Millisecond)
-	defer tick.Stop()
-	for !errors.Is(syscall.Kill(group, 0), syscall.ESRCH) {
-		select {
-		case <-deadline:
-			t.Errorf("golance's process group %d outlived SIGKILL", -group)
-			return
-		case <-tick.C:
-		}
-	}
 }
 
 // runGolance starts bin with no arguments. bin is a function parameter, so
