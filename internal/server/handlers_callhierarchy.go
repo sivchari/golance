@@ -598,7 +598,7 @@ func callHierarchyDetail(pkgPath, filePath string) string {
 	if pkgPath == "" {
 		return base
 	}
-	return pkgPath + " • " + base
+	return check.ImportPath(pkgPath) + " • " + base
 }
 
 // compareLocation orders two protocol.Location values by URI then by

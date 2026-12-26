@@ -44,6 +44,16 @@ func externalTestVariant(pkgPath string) (basePkgPath string, ok bool) {
 	return strings.CutSuffix(pkgPath, externalTestPkgPathMarker)
 }
 
+// ImportPath returns the path a user knows the package pkgPath by: an
+// external test package checked under a path of golance's own is shown as
+// gopls shows it, with the "_test" suffix.
+func ImportPath(pkgPath string) string {
+	if base, ok := externalTestVariant(pkgPath); ok {
+		return base + "_test"
+	}
+	return pkgPath
+}
+
 // graphIndex is the snapshot-derived state a GraphSource resolves
 // PackageForFile against: the snapshot itself plus the fileToPkg/dirToPkg
 // indexes built from it. It is immutable once built, so a *graphIndex can be

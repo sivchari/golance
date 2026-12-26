@@ -88,3 +88,25 @@ func detailOfCall(item *protocol.CallHierarchyItem) string {
 	}
 	return *item.Detail
 }
+
+// An external test package is called by the path gopls gives it, not by the
+// name golance keeps it under.
+func TestHandleIncomingCalls_FromExternalTest(t *testing.T) {
+	s, root := newActionServer(t, map[string]string{
+		"p/p.go":        "package p\n\nfunc Run() {}\n",
+		"p/ext_test.go": "package p_test\n\nimport \"example.com/a/p\"\n\nfunc use() { p.Run() }\n",
+	}, codeActionClient{})
+	file := filepath.Join(root, "p", "p.go")
+	item := preparedItem(t, s, file, identPositionIn(t, file, mustReadFile(t, file), "Run", 1))
+
+	const want = "example.com/a/p_test • ext_test.go"
+	calls := incomingCallsFor(t, s, &item)
+	if len(calls) != 1 || detailOfCall(&calls[0].From) != want {
+		t.Fatalf("callers = %+v, want one of detail %q", calls, want)
+	}
+	testFile := filepath.Join(root, "p", "ext_test.go")
+	caller := preparedItem(t, s, testFile, identPositionIn(t, testFile, mustReadFile(t, testFile), "use", 1))
+	if got := detailOfCall(&caller); got != want {
+		t.Errorf("prepared detail = %q, want %q", got, want)
+	}
+}

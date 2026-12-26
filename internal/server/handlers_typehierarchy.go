@@ -23,6 +23,7 @@ import (
 
 	"go.lsp.dev/protocol"
 
+	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/xref"
 )
@@ -154,7 +155,7 @@ func (s *Server) relatedTypeHierarchy(ctx context.Context, item *protocol.TypeHi
 // type to SymbolKindStruct: a type hierarchy view's icon set is Class vs
 // Interface, per the LSP spec's own SymbolKind semantics gopls follows).
 func typeHierarchyItem(name string, isInterface bool, pkgPath string, loc protocol.Location) protocol.TypeHierarchyItem {
-	detail := pkgPath
+	detail := check.ImportPath(pkgPath)
 	kind := protocol.SymbolKindClass
 	if isInterface {
 		kind = protocol.SymbolKindInterface
