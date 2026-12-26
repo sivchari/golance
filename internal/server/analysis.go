@@ -368,7 +368,8 @@ func (a *analyzerScheduler) analyze(ctx context.Context, job analysisJob) (map[s
 		a.s.logger.Printf("server: %v", err)
 		return nil, false
 	}
-	diags, err := driver.AnalyzeStaged(ctx, a.packageOf(cp), a.enabled(), func(early []analysis.Diagnostic) {
+	enabled := a.enabled()
+	diags, err := driver.AnalyzeStaged(ctx, a.packageOf(cp), enabled, func(early []analysis.Diagnostic) {
 		a.record(job, findingsByFile(early), true)
 	})
 	if err != nil {
@@ -377,6 +378,7 @@ func (a *analyzerScheduler) analyze(ctx context.Context, job analysisJob) (map[s
 		}
 		return nil, false
 	}
+	a.fixed.analyzed(cp, enabled, diags)
 	return findingsByFile(diags), true
 }
 
