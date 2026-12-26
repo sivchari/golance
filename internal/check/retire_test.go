@@ -125,34 +125,12 @@ func TestEngine_Retire_SuppressesOnResult(t *testing.T) {
 	})
 }
 
-// TestEngine_Retire_CancelsPendingDebounceTimer covers the debounce half of
-// Retire, mirroring TestEngine_Stop_CancelsPendingDebounceTimer: a debounce
-// timer armed before Retire must never fire afterward.
-func TestEngine_Retire_CancelsPendingDebounceTimer(t *testing.T) {
+// TestEngine_Retire_CancelsQueuedRecheck covers the queued half of Retire,
+// mirroring TestEngine_Stop_CancelsQueuedRecheck: a recheck scheduled before
+// Retire but not started yet must never run afterward.
+func TestEngine_Retire_CancelsQueuedRecheck(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var mu sync.Mutex
-		var count int
-
-		e, root := newTestEngine(t, overlay.New(), Options{
-			DebounceDelay: 20 * time.Millisecond,
-			OnResult: func(*Result) {
-				mu.Lock()
-				count++
-				mu.Unlock()
-			},
-		})
-		dir := filepath.Join(root, "debounce")
-
-		e.Invalidate(dir)
-		e.Retire()
-		time.Sleep(150 * time.Millisecond) // long enough for the debounce delay to have elapsed, if it were still armed
-
-		mu.Lock()
-		got := count
-		mu.Unlock()
-		if got != 0 {
-			t.Fatalf("OnResult called %d times after Retire, want 0 (the pending debounce timer must never fire)", got)
-		}
+		checkQueuedRecheckNeverRuns(t, (*Engine).Retire)
 	})
 }
 
@@ -171,7 +149,6 @@ func TestEngine_Retire_CancelsInFlightBackgroundRecheck(t *testing.T) {
 		var count int
 
 		e, root := newTestEngine(t, gr, Options{
-			DebounceDelay: 20 * time.Millisecond,
 			OnResult: func(*Result) {
 				mu.Lock()
 				count++
