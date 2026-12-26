@@ -126,6 +126,29 @@ func TestDepCacheHolder_Importer_ColdIndexBuildDoesNotSourceCheckClosure(t *test
 	}
 }
 
+// The server's holder has the import's declarations during a cold build,
+// without checking any function body.
+func TestDepCacheHolder_Importer_ColdBuildResolvesImportsFromDeclarations(t *testing.T) {
+	holder, exportProvider := buildColdGateDepCache(t, func() bool { return false })
+	exports, ok := holder.exports.(*depexport.Cache)
+	if !ok {
+		t.Fatalf("exports = %T, want *depexport.Cache", holder.exports)
+	}
+	holder.cold = &coldImports{exports: exports, building: func() bool { return true }}
+
+	pkg, _, errs := checkDepImportSrc(t, holder.importer())
+
+	if got := exportProvider.CheckedWithBodies(); got != 0 {
+		t.Errorf("exportProvider.CheckedWithBodies() = %d, want 0 (declarations are all a cold build needs)", got)
+	}
+	for _, e := range errs {
+		t.Errorf("unexpected type error: %v", e)
+	}
+	if pkg == nil || !pkg.Complete() {
+		t.Fatal("CheckPackage did not produce a complete *types.Package")
+	}
+}
+
 // localFuncIdent returns the *ast.Ident info.Defs recorded for the "Local"
 // function declaration, for TestDepCacheHolder_Importer_
 // ColdIndexBuildDoesNotSourceCheckClosure's own Defs assertion.

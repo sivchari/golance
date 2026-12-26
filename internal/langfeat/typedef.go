@@ -6,8 +6,8 @@ import (
 	"go/types"
 
 	"github.com/sivchari/golance/internal/check"
+	"github.com/sivchari/golance/internal/typecheck"
 	"golang.org/x/tools/go/ast/astutil"
-	"golang.org/x/tools/go/types/objectpath"
 )
 
 // TypeDefInfo is the result of a TypeDefinition query: where the named type
@@ -51,7 +51,7 @@ func TypeDefinition(cp *check.CheckedPackage, file string, offset int) (*TypeDef
 	if id == nil {
 		return nil, nil
 	}
-	obj := cp.Info().ObjectOf(id)
+	obj := cp.Declared(cp.Info().ObjectOf(id))
 	if obj == nil {
 		return nil, nil
 	}
@@ -75,7 +75,7 @@ func TypeDefinition(cp *check.CheckedPackage, file string, offset int) (*TypeDef
 		return sameFileTypeDef(cp, tn)
 	}
 
-	objPath, err := objectpath.For(tn)
+	objPath, err := typecheck.ObjectPath(tn)
 	if err == nil {
 		return &TypeDefInfo{PkgPath: tn.Pkg().Path(), ObjPath: string(objPath)}, nil
 	}

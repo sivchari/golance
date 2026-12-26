@@ -24,11 +24,16 @@
 package graph
 
 import (
+	"cmp"
 	"fmt"
+	"go/build"
 	"hash/fnv"
-	"os"
+	"maps"
+	"runtime"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"golang.org/x/tools/go/packages"
 )
@@ -106,6 +111,18 @@ type Package struct {
 	// candidate.
 	ForTest string `json:"forTest,omitempty"`
 	Root    bool   `json:"root,omitempty"` // matched a Load pattern directly, as opposed to being pulled in only as a dependency
+	// TestGoFiles are the in-package _test.go files the go command selected
+	// for this package ("p [p.test]"). A directory holding only test files
+	// has an empty GoFiles and these as its whole content.
+	TestGoFiles []string `json:"testGoFiles,omitempty"`
+	// IgnoredFiles are the .go files in Dir that build constraints exclude.
+	IgnoredFiles []string `json:"ignoredFiles,omitempty"`
+	// Errors are the go command's complaints about this package, such as
+	// that nothing provides it or that it closes an import cycle.
+	Errors []string `json:"errors,omitempty"`
+
+	// build is the owning Snapshot's build configuration; see Excluded.
+	build *buildConfig
 }
 
 // Snapshot is an immutable view of the import graph: every loaded package,
@@ -134,6 +151,19 @@ type Snapshot struct {
 	// buildFlagsFingerprint and BuildFlagsFingerprint).
 	buildFlagsFP string
 
+	// toolchain is what the load used (see Toolchain).
+	toolchain Toolchain
+	// modules is nil for a snapshot that no load produced.
+	modules *moduleState
+
+	// loadOpts holds the user-controlled configuration this Snapshot was
+	// loaded under (see LoadOptions).
+	loadOpts Options
+
+	// build is the configuration Load ran under; nil for a Snapshot built
+	// without one.
+	build *buildConfig
+
 	// UsedTempModFile is true when Load could only produce this Snapshot by
 	// retrying against a temporary copy of go.mod/go.sum that go updated as
 	// `go mod tidy` would, because the user's own go.mod is untidy (issue
@@ -143,6 +173,11 @@ type Snapshot struct {
 	// the disk cache serializes Packages, not Snapshot): a snapshot served
 	// from the cache never reports it.
 	UsedTempModFile bool `json:"-"`
+
+	// extra holds the packages With added, looked up while the module files
+	// had the content extraDigest.
+	extra       map[string]*Package
+	extraDigest string
 }
 
 // Options configures a Load call.
@@ -150,6 +185,11 @@ type Options struct {
 	Dir        string   // working directory packages.Load runs from
 	BuildFlags []string // forwarded to packages.Config.BuildFlags
 	Offline    bool     // inject GOPROXY=off, forbidding network module downloads
+	// Env overrides the process environment for the go commands Load runs.
+	Env map[string]string
+	// DirectoryFilters excludes directories below Dir from the workspace; nil
+	// excludes none. A pointer to keep Options cheap to pass by value.
+	DirectoryFilters *DirectoryFilters
 }
 
 // Load runs go/packages.Load for patterns and returns the resulting
@@ -157,11 +197,12 @@ type Options struct {
 // `go mod download` under the hood (the same as `go build`/gopls); pass
 // Offline to forbid that.
 func Load(opts Options, patterns ...string) (*Snapshot, error) {
+	started := time.Now()
 	cfg := &packages.Config{
 		Mode:       loadMode,
 		Dir:        opts.Dir,
 		BuildFlags: opts.BuildFlags,
-		Env:        os.Environ(),
+		Env:        opts.environ(),
 		// Tests requests go list's test variants ("-test=true"), the
 		// package doc's Q1 reference — without it, a _test.go file's
 		// test-only imports (starting with "testing" itself) are simply
@@ -169,9 +210,12 @@ func Load(opts Options, patterns ...string) (*Snapshot, error) {
 		// builds a package specially "for" a test unless asked to.
 		Tests: true,
 	}
-	if opts.Offline {
-		cfg.Env = append(cfg.Env, "GOPROXY=off")
-	}
+	// Asked alongside the load, which takes far longer.
+	// Read before the load: a module file changed meanwhile then differs
+	// from what the result is recorded as loaded from.
+	modules := readModuleState(opts.Dir)
+	found := make(chan Toolchain, 1)
+	go func(dir string, env []string) { found <- findToolchain(dir, env) }(cfg.Dir, cfg.Env)
 	roots, err := packages.Load(cfg, patterns...)
 	usedTempModFile := false
 	if err != nil {
@@ -199,16 +243,21 @@ func Load(opts Options, patterns ...string) (*Snapshot, error) {
 	}
 
 	var all []*packages.Package
-	packages.Visit(roots, func(p *packages.Package) bool {
+	packages.Visit(withoutTestMains(roots), func(p *packages.Package) bool {
 		all = append(all, p)
 		return true
 	}, nil)
 
 	pkgs := fromPackages(all, rootSet)
+	excludeDirectories(pkgs, opts.Dir, opts.appliedFilters())
 	snap := newSnapshot(pkgs, opts.Dir)
+	snap.setLoadOptions(&opts)
+	snap.setBuildConfig(newBuildConfig(opts.BuildFlags, cfg.Env, started))
 	// opts.BuildFlags, not the temp-file flags the fallback added: those carry
 	// a per-call temp path and would change the fingerprint on every Load.
-	snap.buildFlagsFP = buildFlagsFingerprint(opts.BuildFlags, cfg.Env)
+	snap.toolchain = <-found
+	snap.modules = modules
+	snap.buildFlagsFP = opts.fingerprint(cfg.Env)
 	snap.UsedTempModFile = usedTempModFile
 	return snap, nil
 }
@@ -256,12 +305,15 @@ func buildFlagsFingerprint(buildFlags, env []string) string {
 		_, _ = h.Write([]byte(f))
 		_, _ = h.Write([]byte{0})
 	}
-	for _, key := range []string{"GOFLAGS", "GOOS", "GOARCH", "CGO_ENABLED"} {
+	for _, key := range []string{envGOFLAGS, "GOOS", "GOARCH", "CGO_ENABLED"} {
 		_, _ = h.Write([]byte(key))
 		_, _ = h.Write([]byte{'='})
 		_, _ = h.Write([]byte(envLookup(env, key)))
 		_, _ = h.Write([]byte{0})
 	}
+	// What was saved for such a target while everything was sized as on amd64
+	// must not be taken for its own.
+	_, _ = h.Write([]byte(sizesMarker(cmp.Or(envLookup(env, "GOARCH"), runtime.GOARCH))))
 	return fmt.Sprintf("%016x", h.Sum64())
 }
 
@@ -321,6 +373,9 @@ func fromPackages(pkgs []*packages.Package, rootSet map[string]bool) map[string]
 			GoFiles:    p.GoFiles,
 			Imports:    importPaths(p),
 			Root:       rootSet[p.PkgPath],
+
+			IgnoredFiles: goFilesOnly(p.IgnoredFiles),
+			Errors:       errorMessages(p),
 		}
 	}
 
@@ -336,6 +391,7 @@ func fromPackages(pkgs []*packages.Package, rootSet map[string]bool) map[string]
 			// this is never merged into Imports itself).
 			if base, ok := out[p.PkgPath]; ok {
 				base.TestImports = extraImports(base.Imports, importPaths(p))
+				base.TestGoFiles = testGoFiles(p.GoFiles)
 			}
 			continue
 		}
@@ -367,9 +423,52 @@ func fromPackages(pkgs []*packages.Package, rootSet map[string]bool) map[string]
 			Imports:    importPaths(p),
 			Root:       false,
 			ForTest:    p.ForTest,
+
+			IgnoredFiles: goFilesOnly(p.IgnoredFiles),
+			Errors:       errorMessages(p),
 		}
 	}
 	return out
+}
+
+// errorMessages returns the messages of p's errors.
+func errorMessages(p *packages.Package) []string {
+	var out []string
+	for _, e := range p.Errors {
+		out = append(out, e.Msg)
+	}
+	return out
+}
+
+// testGoFiles returns the _test.go files among files.
+func testGoFiles(files []string) []string {
+	var out []string
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// goFilesOnly returns the .go files among files: go list's ignored set also
+// names non-Go sources.
+func goFilesOnly(files []string) []string {
+	var out []string
+	for _, f := range files {
+		if strings.HasSuffix(f, ".go") {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// setBuildConfig attaches cfg to s and every package of s.
+func (s *Snapshot) setBuildConfig(cfg *buildConfig) {
+	s.build = cfg
+	for _, pkg := range s.Packages {
+		pkg.build = cfg
+	}
 }
 
 // importPaths returns the real, deduplicated, sorted import paths of p's
@@ -420,12 +519,33 @@ func extraImports(base, testImports []string) []string {
 // points at a go-build cache artifact rather than a source file; keeping it
 // out of the canonical map avoids exactly the Dir collision that would
 // otherwise corrupt internal/check.GraphSource's directory-keyed fallback
-// lookup for q itself. Its own dependencies (flag, os/exec, ...) are still
-// visited and gain ordinary canonical entries like any other plain package
-// — gopls's own metadata graph does not prune those either (Q1) — only
-// this one non-importable node is excluded.
+// lookup for q itself.
 func isSyntheticTestBinary(p *packages.Package) bool {
 	return p.Name == "main" && strings.HasSuffix(p.PkgPath, ".test")
+}
+
+// withoutTestMains returns roots with each test main replaced by those of its
+// imports that source can import too.
+//
+// The internal ones (testing/internal/testdeps, and internal/fuzz through it)
+// are left out as gopls leaves them out: no source can import them, and their
+// types would answer implementation queries. The others (testing) stay,
+// because a file build constraints exclude is checked against the graph even
+// when no other file imports them.
+func withoutTestMains(roots []*packages.Package) []*packages.Package {
+	out := make([]*packages.Package, 0, len(roots))
+	for _, p := range roots {
+		if !isSyntheticTestBinary(p) {
+			out = append(out, p)
+			continue
+		}
+		for _, path := range slices.Sorted(maps.Keys(p.Imports)) {
+			if !slices.Contains(strings.Split(path, "/"), "internal") {
+				out = append(out, p.Imports[path])
+			}
+		}
+	}
+	return out
 }
 
 // newSnapshot builds a Snapshot from a package map, computing the topo
@@ -569,7 +689,7 @@ func kahnPass(scope map[string]bool, edgesOf func(path string) []string) (order 
 
 // Before reports whether a is guaranteed to finish processing strictly
 // before b in the dependency-ordered walk both Build's scheduler
-// (schedulableDepsOf) and Reindex's closure walk (orderedReverseClosure)
+// (schedulableDepsOf) and Reindex's closure walk (Affected)
 // derive from Order — the single shared definition of "safely
 // processed-before" every caller that needs to know whether it may rely on
 // b's result while processing a should use, instead of each deriving its
@@ -597,10 +717,47 @@ func (s *Snapshot) Before(a, b string) bool {
 	return pa < pb
 }
 
+// setLoadOptions records the user-controlled part of opts.
+func (s *Snapshot) setLoadOptions(opts *Options) {
+	s.loadOpts = Options{BuildFlags: slices.Clone(opts.BuildFlags), Env: maps.Clone(opts.Env)}
+	if filters := opts.directoryFilters(); len(filters) > 0 {
+		cp := slices.Clone(filters)
+		s.loadOpts.DirectoryFilters = &cp
+	}
+}
+
+// BuildContext returns the build context s was loaded under: go/build's
+// default, with GOOS, GOARCH, CGO_ENABLED and the tags that the load's build
+// flags and environment set.
+func (s *Snapshot) BuildContext() build.Context {
+	if s.build == nil {
+		return build.Default
+	}
+	ctx := s.build.ctx
+	ctx.BuildTags = slices.Clone(ctx.BuildTags)
+	return ctx
+}
+
+// LoadOptions returns the BuildFlags, Env, and DirectoryFilters s was loaded
+// under; Dir and Offline are left unset.
+func (s *Snapshot) LoadOptions() Options { return s.loadOpts }
+
+// ConfigKey returns LoadOptions' Options.ConfigKey.
+func (s *Snapshot) ConfigKey() string { return s.loadOpts.ConfigKey() }
+
 // Package returns the graph node for path, if present.
 func (s *Snapshot) Package(path string) (*Package, bool) {
 	p, ok := s.Packages[path]
 	return p, ok
+}
+
+// loadedAt returns when the go command that produced s started, the zero
+// time for a Snapshot built without one.
+func (s *Snapshot) loadedAt() time.Time {
+	if s.build == nil {
+		return time.Time{}
+	}
+	return s.build.loadedAt
 }
 
 // Dir returns the workspace root directory Load ran from (Options.Dir),
@@ -613,6 +770,20 @@ func (s *Snapshot) Dir() string { return s.dir }
 // (build flags plus GOFLAGS/GOOS/GOARCH/CGO_ENABLED) Load actually resolved
 // s's packages under (see buildFlagsFingerprint).
 func (s *Snapshot) BuildFlagsFingerprint() string { return s.buildFlagsFP }
+
+// Importers returns the packages directly importing pkgPath, from their
+// production or in-package test files, sorted. The caller must not modify it.
+func (s *Snapshot) Importers(pkgPath string) []string { return s.revDeps[pkgPath] }
+
+// WithToolchain qualifies fp with the toolchain s was loaded with.
+func (s *Snapshot) WithToolchain(fp string) string { return fp + s.toolchain.fingerprintSuffix() }
+
+// BuildFingerprint returns what everything derived from s is keyed by:
+// BuildFlagsFingerprint qualified with the toolchain.
+func (s *Snapshot) BuildFingerprint() string { return s.WithToolchain(s.buildFlagsFP) }
+
+// Toolchain returns the toolchain s was loaded with.
+func (s *Snapshot) Toolchain() Toolchain { return s.toolchain }
 
 // ClosureUnits returns pkgPath plus the import path of every package in the
 // graph that (transitively) imports pkgPath — the set of packages whose

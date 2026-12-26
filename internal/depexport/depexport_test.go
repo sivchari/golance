@@ -218,6 +218,66 @@ func TestCache_DoesNotPersistOutsideImmutableDirs(t *testing.T) {
 	}
 }
 
+// TestCache_ResolveUnmemoized_AlreadyMemoized_WritesNoSecondExport covers a
+// flight that ends between a caller missing the memo and asking for the flight:
+// the caller gets the memoized bytes instead of writing the export data again.
+func TestCache_ResolveUnmemoized_AlreadyMemoized_WritesNoSecondExport(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		cas  func(*testing.T) *store.CAS
+	}{
+		{name: "with a CAS", cas: newTestCAS},
+		{name: "without a CAS", cas: func(*testing.T) *store.CAS { return nil }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, goFile := writeLocalPackage(t)
+			const pkgPath = "example.com/local"
+			meta := fakeMetadataSource{pkgPath: pkgPath, dir: dir, goFiles: []string{goFile}}
+			provider := depcheck.NewProvider(meta, depcheck.Options{})
+			cache := NewCache(tt.cas(t), meta, provider, Options{MemoizeForRun: true})
+			first, ok, err := cache.ExportData(pkgPath)
+			if err != nil || !ok || len(first) == 0 {
+				t.Fatalf("ExportData(%s): len=%d ok=%v err=%v", pkgPath, len(first), ok, err)
+			}
+
+			got, complete, ok, err := cache.resolveUnmemoized(pkgPath)
+
+			if err != nil || !ok || !complete || len(got) == 0 {
+				t.Fatalf("resolveUnmemoized(%s): len=%d complete=%v ok=%v err=%v", pkgPath, len(got), complete, ok, err)
+			}
+			if &got[0] != &first[0] {
+				t.Error("resolveUnmemoized wrote the export data again, want the memoized bytes")
+			}
+		})
+	}
+}
+
+// TestCache_ResolveUnmemoized_AlreadyMemoizedIncomplete_ChecksNoSecondTime is
+// the same for a package whose check reported an error: its export data is
+// kept nowhere but the memo.
+func TestCache_ResolveUnmemoized_AlreadyMemoizedIncomplete_ChecksNoSecondTime(t *testing.T) {
+	dir, goFile := writeLocalPackage(t)
+	if err := os.WriteFile(goFile, []byte("package local\n\nfunc F() Missing { return nil }\n"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", goFile, err)
+	}
+	const pkgPath = "example.com/local"
+	meta := fakeMetadataSource{pkgPath: pkgPath, dir: dir, goFiles: []string{goFile}}
+	cache := NewCache(newTestCAS(t), meta, depcheck.NewProvider(meta, depcheck.Options{}), Options{MemoizeForRun: true})
+	first, complete, ok, err := cache.ExportDataComplete(pkgPath)
+	if err != nil || !ok || complete || len(first) == 0 {
+		t.Fatalf("ExportDataComplete(%s): len=%d complete=%v ok=%v err=%v, want an incomplete result", pkgPath, len(first), complete, ok, err)
+	}
+
+	got, complete, ok, err := cache.resolveUnmemoized(pkgPath)
+
+	if err != nil || !ok || complete || len(got) == 0 {
+		t.Fatalf("resolveUnmemoized(%s): len=%d complete=%v ok=%v err=%v", pkgPath, len(got), complete, ok, err)
+	}
+	if &got[0] != &first[0] {
+		t.Error("resolveUnmemoized checked the package again, want the memoized bytes")
+	}
+}
+
 // TestCache_NilCASStillResolves verifies a Cache constructed with cas=nil
 // (e.g. because the machine-global cache directory could not be opened —
 // see NewCache's own doc) still resolves export data correctly on every
@@ -341,16 +401,12 @@ func TestCache_Singleflight(t *testing.T) {
 }
 
 // TestCache_CgoDependency verifies a dependency go/packages reports cgo
-// source files for (its GoFiles includes a raw `import "C"` file — see
-// internal/depcheck's own existing best-effort handling of an unresolved
-// "C" import, imported here unchanged) still produces usable, decodable
-// export data for its non-cgo-typed public API: depexport deliberately
-// adds no cgo-specific handling of its own (see the package doc), relying
-// entirely on depcheck.Provider's pre-existing degrade-gracefully behavior
-// (types.Config.Error swallowed, IgnoreFuncBodies so a body-only C
-// reference never even surfaces). This exercises the real "plugin" stdlib
-// package, whose GoFiles includes plugin_dlopen.go (import "C") on
-// platforms that support it; skipped elsewhere.
+// source files for (its GoFiles includes a raw `import "C"` file, which
+// internal/depcheck checks without cgo preprocessing) produces usable,
+// decodable export data for its public API: depexport adds no cgo-specific
+// handling of its own. This exercises the real "plugin" stdlib package,
+// whose GoFiles includes plugin_dlopen.go (import "C") on platforms that
+// support it; skipped elsewhere.
 func TestCache_CgoDependency(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "freebsd" {
 		t.Skip("plugin package is not available on this platform")
