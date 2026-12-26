@@ -429,7 +429,7 @@ func referenceEdits(j *judged, id *ast.Ident, next string) []Edit {
 		name := strings.TrimPrefix(types.TypeString(obj.Type(), nil), "*")
 		name, _, _ = strings.Cut(name, "[")
 		receivers[name] = append(receivers[name], obj)
-		if renamed[obj] {
+		if renamed[obj] && j.info.Defs[id] != nil {
 			typ = name
 		}
 	}

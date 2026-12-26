@@ -202,11 +202,10 @@ func (x *index) links(name string, member bool) (links, error) {
 }
 
 // identityLinks couples the declarations named name that are one to the
-// language or to a user, whatever requires them of each other.
+// language, whatever requires them of each other.
 func (x *index) identityLinks(name string) links {
 	out := make(links)
 	seen := make(map[site]objectKey)
-	receivers := make(map[objectKey]objectKey) // receiver type to one of its receivers
 	for _, u := range x.p.units {
 		x.refs(u, []string{name}, func(r ref) {
 			if r.key == (objectKey{}) {
@@ -227,15 +226,32 @@ func (x *index) identityLinks(name string) links {
 				}
 			}
 		})
+	}
+	return out
+}
+
+// coupleReceivers adds to l the coupling of the receivers named name that one
+// type's methods declare, if one of seeds declares a receiver: as gopls,
+// renaming a use of a receiver renames only its own method's.
+func (x *index) coupleReceivers(l links, name string, seeds []ref) {
+	declares := false
+	for i := range seeds {
+		v, ok := seeds[i].declares.(*types.Var)
+		declares = declares || ok && v.Kind() == types.RecvVar
+	}
+	if !declares {
+		return
+	}
+	first := make(map[objectKey]objectKey) // receiver type to one of its receivers
+	for _, u := range x.p.units {
 		x.receivers(u, name, func(typ, recv objectKey) {
-			if first, ok := receivers[typ]; ok {
-				out.add(first, recv, nil)
+			if known, ok := first[typ]; ok {
+				l.add(known, recv, nil)
 			} else {
-				receivers[typ] = recv
+				first[typ] = recv
 			}
 		})
 	}
-	return out
 }
 
 // receivers calls f for every method receiver named name of u, with its
