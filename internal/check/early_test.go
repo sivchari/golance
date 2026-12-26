@@ -228,6 +228,8 @@ func TestEngine_Invalidate_RevertRepublishesTheEditedFile(t *testing.T) {
 		}
 		return imp(ctx)
 	}
+	release := sync.OnceFunc(func() { close(gate) })
+	defer release()
 	path := filepath.Join(root, earlyAName)
 
 	openText(ov, path, "package p\n\nfunc A() int { return x }\n")
@@ -235,7 +237,10 @@ func TestEngine_Invalidate_RevertRepublishesTheEditedFile(t *testing.T) {
 	<-held
 	openText(ov, path, earlyA)
 	e.Invalidate(root)
-	close(gate)
+	// Before the held check is let go: once it commits, the reverted content's
+	// check is at hand and the whole unit may be published without this.
+	out.waitFor(t, "subset a.go []")
+	release()
 	e.Wait()
 
 	got := describe(out.take())
