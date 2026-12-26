@@ -528,9 +528,15 @@ func closeSharedGopls() {
 }
 
 func TestMain(m *testing.M) {
+	removeHome, err := isolateHome()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "isolate HOME: %v\n", err)
+		os.Exit(1)
+	}
 	code := m.Run()
 	closeSharedGopls()
 	removeSharedDepCAS()
+	removeHome()
 	os.Exit(code)
 }
 
