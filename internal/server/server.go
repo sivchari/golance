@@ -254,6 +254,10 @@ type Server struct {
 	// or reusing the result (see its own doc).
 	depExportCAS *store.CAS
 
+	// decls keeps declarations of other packages read for hovers and
+	// signature help.
+	decls declCache
+
 	// idxMu serializes every revalidateIndex/buildIndex invocation: without
 	// it, the once-per-session post-initialize background check
 	// (lifecycle.go) and a watched-files-triggered revalidateWorkspace pass
