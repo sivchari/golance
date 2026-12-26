@@ -39,7 +39,7 @@ func (s *Server) appendUnimported(ctx context.Context, cf checkedFileResult, lis
 	var items []langfeat.CompletionItem
 	var incomplete bool
 	if uctx.Selector == "" {
-		items, incomplete = s.unimportedPackages(ctx, ws, cf, uctx.Prefix)
+		items, incomplete = s.unimportedPackages(ctx, ws, cf, uctx.Prefix, list.Items)
 	} else {
 		// The import below waits for an index being opened.
 		if s.warmOpen.wait(ctx) != nil {
@@ -54,9 +54,14 @@ func (s *Server) appendUnimported(ctx context.Context, cf checkedFileResult, lis
 }
 
 // unimportedPackages returns, for a shape-1 lookup, the packages whose name
-// starts with prefix.
-func (s *Server) unimportedPackages(ctx context.Context, ws *workspace, cf checkedFileResult, prefix string) (items []langfeat.CompletionItem, incomplete bool) {
+// starts with prefix and is not that of a candidate already offered.
+func (s *Server) unimportedPackages(ctx context.Context, ws *workspace, cf checkedFileResult, prefix string, offered []langfeat.CompletionItem) (items []langfeat.CompletionItem, incomplete bool) {
 	l := s.newUnimportedLookup(ctx, ws, cf)
+	// Such a name is not offered again, so it takes no place among the few.
+	l.taken = make(map[string]bool, len(offered))
+	for i := range offered {
+		l.taken[offered[i].Label] = true
+	}
 	candidates, more := l.packagesStartingWith(prefix)
 	incomplete = l.std == nil || more
 	if len(candidates) == 0 {

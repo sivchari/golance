@@ -206,12 +206,14 @@ func TestCompletion_Deep(t *testing.T) {
 	runCompletionCases(t, []completionCase{
 		{
 			name: "field of a field",
-			src:  scHeader + "func f(s *Server) {\n\tvar addr string = <>\n}\n",
+			// No imports: a package's functions returning a string would rank
+			// above a field two selectors down.
+			src:  "package sc\n\nfunc f(s *Server) {\n\tvar addr string = <>\n}\n",
 			want: []string{"s.options.address"},
 		},
 		{
 			name: "zero-argument method",
-			src:  scHeader + "func f(l *Logger) {\n\tvar addr string = <>\n}\n",
+			src:  "package sc\n\nfunc f(l *Logger) {\n\tvar addr string = <>\n}\n",
 			want: []string{"l.Prefix"},
 		},
 		{
@@ -276,6 +278,13 @@ func TestCompletion_Postfix(t *testing.T) {
 			src:   scHeader + "func f(n int) {\n\tn.pri<>\n}\n",
 			label: "print!",
 			want:  "fmt.Printf(\"n: %v\\\\n\", n)",
+			opts:  snippetOpts,
+		},
+		{
+			name:  "literal behind a package puts the address before it",
+			src:   scHeader + "type zzValidator interface{ Validate() error }\n\nvar _ zzValidator = dep.<>\n",
+			label: "Config{}",
+			want:  "var _ zzValidator = &dep.Config{${1:}}",
 			opts:  snippetOpts,
 		},
 		{

@@ -86,6 +86,15 @@ func newCompleter(ctx context.Context, cp *check.CheckedPackage, text []byte, fi
 	return c, nil
 }
 
+// testOnly reports whether obj is declared by a test file of the package and
+// the file being completed is not one: its build does not have obj.
+func (c *completer) testOnly(obj types.Object) bool {
+	if obj.Pkg() != c.pkg || !obj.Pos().IsValid() || isTestFile(c.path) {
+		return false
+	}
+	return isTestFile(c.cp.FileSet().Position(obj.Pos()).Filename)
+}
+
 // collect gathers the candidates that apply at the cursor.
 func (c *completer) collect() {
 	word := c.text[c.identStart:c.identEnd]

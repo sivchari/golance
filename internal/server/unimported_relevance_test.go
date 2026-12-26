@@ -3,6 +3,7 @@ package server
 import (
 	"testing"
 
+	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/graph"
 )
 
@@ -37,5 +38,17 @@ func TestUnimportedLookup_Relevance(t *testing.T) {
 				t.Errorf("relevance(%q) = %v, want %v", tt.path, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestUnimportedLookup_TakenNames(t *testing.T) {
+	ws := &workspace{
+		snap:         &graph.Snapshot{Packages: map[string]*graph.Package{}},
+		pkgNameIndex: map[string][]string{"log": {"example.com/log"}, "logger": {"example.com/logger"}},
+	}
+	l := &unimportedLookup{ws: ws, cp: &check.CheckedPackage{}, taken: map[string]bool{"log": true}}
+	got, _ := l.packagesStartingWith("log")
+	if len(got) != 1 || got[0].Name != "logger" {
+		t.Errorf("packages = %+v, want logger alone", got)
 	}
 }

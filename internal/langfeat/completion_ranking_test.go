@@ -225,7 +225,7 @@ func TestResolveCompletionDoc_Labels(t *testing.T) {
 	}{
 		{
 			name:  "deep candidate",
-			src:   scHeader + "func f(l *Logger) {\n\tvar p string = <>\n}\n",
+			src:   "package sc\n\nfunc f(l *Logger) {\n\tvar p string = <>\n}\n",
 			label: "l.Prefix",
 			want:  "Prefix returns the prefix.",
 		},

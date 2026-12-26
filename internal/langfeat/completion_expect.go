@@ -72,7 +72,9 @@ type expectation struct {
 	call bool
 
 	// The remaining fields describe a position naming a type.
-	wantType       bool
+	wantType bool
+	// stars counts the "*" written before the type.
+	stars          int
 	assertableFrom types.Type
 	comparable     bool
 	seenTypes      []types.Type
@@ -176,7 +178,12 @@ func (c *completer) statementExpectation(stmt ast.Stmt, child ast.Node, i int) e
 		}
 	case *ast.RangeStmt:
 		if ast.Node(n.X) == child {
-			return expectation{kinds: kindSlice | kindArray | kindMap | kindString | kindChan | kindInteger | kindRangeFunc}
+			e := expectation{kinds: kindSlice | kindArray | kindMap | kindString | kindRangeFunc}
+			// A channel or an integer gives one value a turn.
+			if n.Value == nil {
+				e.kinds |= kindChan | kindInteger
+			}
+			return e
 		}
 	case *ast.DeferStmt, *ast.GoStmt:
 		return expectation{kinds: kindFunc, call: true}
@@ -244,9 +251,13 @@ func (c *completer) typePosition(i int) (expectation, bool) {
 		return want, ast.Node(n.Type) == child
 	case *ast.Ellipsis, *ast.ChanType, *ast.ArrayType, *ast.MapType:
 		return elementPosition(n, child)
-	case *ast.StarExpr, *ast.SelectorExpr:
+	case *ast.SelectorExpr:
 		// Either half of a qualified name is where the whole of it is.
 		return c.typePosition(i + 1)
+	case *ast.StarExpr:
+		t, ok := c.typePosition(i + 1)
+		t.stars++
+		return t, ok
 	case *ast.CompositeLit:
 		return c.literalHeadPosition(n, child, i+1)
 	case *ast.TypeAssertExpr:
@@ -258,9 +269,9 @@ func (c *completer) typePosition(i int) (expectation, bool) {
 	case *ast.CaseClause:
 		return c.typeCasePosition(n, child, i+1)
 	case *ast.IndexExpr:
-		return want, ast.Node(n.Index) == child && c.takesTypeArgs(n.X)
+		return want, c.isTypeArg(n.X, child)
 	case *ast.IndexListExpr:
-		return want, ast.Node(n.X) != child && c.takesTypeArgs(n.X)
+		return want, c.isTypeArg(n.X, child)
 	}
 	return expectation{}, false
 }
@@ -278,9 +289,12 @@ func elementPosition(n, child ast.Node) (expectation, bool) {
 	return want, true
 }
 
-// takesTypeArgs reports whether what brackets follow e are its type
-// arguments: e names a generic type or function.
-func (c *completer) takesTypeArgs(e ast.Expr) bool {
+// isTypeArg reports whether child, in the brackets after e, is a type
+// argument: e names a generic type or function.
+func (c *completer) isTypeArg(e ast.Expr, child ast.Node) bool {
+	if ast.Node(e) == child {
+		return false
+	}
 	if c.isTypeExpr(e) {
 		return true
 	}
@@ -599,7 +613,7 @@ func (c *completer) returnExpectation(n *ast.ReturnStmt, child ast.Node) expecta
 		return expectation{}
 	}
 	e := expectation{typ: results[j].typ, name: results[j].name}
-	if len(n.Results) == 1 {
+	if len(n.Results) == 1 && len(results) > 1 {
 		for _, r := range results {
 			e.assignees = append(e.assignees, r.typ)
 		}

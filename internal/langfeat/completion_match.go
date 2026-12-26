@@ -332,11 +332,14 @@ func untypedAssignable(t, want types.Type) (ok, decided bool) {
 // fitType reports whether naming the type t satisfies a type position, and
 // with which operator: "*" if only a pointer to t does.
 func (c *completer) fitType(t types.Type) (prefix string, ok bool) {
+	for range c.exp.stars {
+		t = types.NewPointer(t)
+	}
 	if c.typeMatches(t) {
 		return "", true
 	}
 	e := &c.exp
-	if !types.IsInterface(t) && (e.assertableFrom != nil || e.typ != nil) && c.typeMatches(types.NewPointer(t)) {
+	if e.stars == 0 && !types.IsInterface(t) && (e.assertableFrom != nil || e.typ != nil) && c.typeMatches(types.NewPointer(t)) {
 		return "*", true
 	}
 	return "", false

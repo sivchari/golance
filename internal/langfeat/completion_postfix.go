@@ -154,8 +154,11 @@ func isMapIndex(c *completer, x ast.Expr) bool {
 	return ok
 }
 
-// common adds the snippets that apply to any value.
+// common adds the snippets that apply to any value. Each is a statement.
 func (p *postfix) common() {
+	if !p.stmt {
+		return
+	}
 	if tuple, ok := p.t.(*types.Tuple); ok {
 		p.tuple(tuple)
 		return
@@ -166,10 +169,8 @@ func (p *postfix) common() {
 	}
 	format := p.pkg("fmt") + "Printf(\"" + strings.ReplaceAll(p.x, "\"", "") + ": " + verb + "\\\\n\", " + p.x + ")"
 	p.add("print", "print to stdout", format, "fmt")
-	if p.stmt {
-		p.add("var", "assign to a variable", p.c.stop(1, p.fresh(shortName(p.t)))+" := "+p.x)
-	}
-	if nillable(p.t) && p.stmt {
+	p.add("var", "assign to a variable", p.c.stop(1, p.fresh(shortName(p.t)))+" := "+p.x)
+	if nillable(p.t) {
 		p.add("ifnotnil", "if not nil", "if "+p.x+" != nil {\n\t${1:}\n}")
 	}
 }

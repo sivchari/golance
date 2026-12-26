@@ -119,11 +119,17 @@ func (c *completer) addConversionLiteral(t types.Type, name string, edits []Edit
 }
 
 func (c *completer) addMake(t types.Type, name string, edits []Edit) {
-	match := c.match(builtinMake)
+	// Typing the type, or the element of a slice, finds its make too.
+	typed := builtinMake + "." + strings.TrimPrefix(name, "[]")
+	match := c.match(typed)
 	if match == 0 {
 		return
 	}
-	cand := candidate{kind: KindFunc, score: literalScore * 0.99 * match, typed: true, edits: edits, filter: builtinMake}
+	filter := builtinMake
+	if c.match(filter) == 0 {
+		filter = typed
+	}
+	cand := candidate{kind: KindFunc, score: literalScore * 0.99 * match, typed: true, edits: edits, filter: filter}
 	if _, ok := t.Underlying().(*types.Slice); ok {
 		cand.label = "make(" + name + ", 0)"
 		if c.opts.Snippets {
@@ -267,12 +273,24 @@ func (c *completer) collectTypeLiteralNames() {
 	}
 }
 
+// implementingOperator returns what to write before a literal of named for it
+// to implement iface, and reports whether anything does.
+func implementingOperator(named *types.Named, iface *types.Interface) (op string, ok bool) {
+	switch {
+	case types.Implements(named, iface):
+		return "", true
+	case types.Implements(types.NewPointer(named), iface):
+		return "&", true
+	}
+	return "", false
+}
+
 // addImplementingLiteral adds a literal of the struct type tn, written after
 // qualifier, if an interface is expected that it implements. edits import
 // its package.
 func (c *completer) addImplementingLiteral(tn *types.TypeName, qualifier string, edits []Edit) {
 	t, referenced, ok := c.literalTarget()
-	if !ok || referenced {
+	if !ok || referenced || c.testOnly(tn) {
 		return
 	}
 	iface, ok := t.Underlying().(*types.Interface)
@@ -291,13 +309,14 @@ func (c *completer) addImplementingLiteral(tn *types.TypeName, qualifier string,
 	if match == 0 {
 		return
 	}
-	var amp string
-	switch {
-	case types.Implements(named, iface):
-	case types.Implements(types.NewPointer(named), iface):
-		amp = "&"
-	default:
+	amp, ok := implementingOperator(named, iface)
+	if !ok {
 		return
+	}
+	// Behind a selector the operator goes before its base.
+	if start, ok := c.selectorStart(); ok && qualifier == "" && amp != "" {
+		edits = append(slices.Clip(edits), Edit{Range: Range{StartOffset: start, EndOffset: start}, NewText: amp})
+		amp = ""
 	}
 	cand := candidate{label: amp + name + "{}", kind: KindVar, score: literalScore * match, typed: true, filter: name, edits: edits}
 	if c.opts.Snippets {

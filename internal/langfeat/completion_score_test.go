@@ -140,6 +140,17 @@ func TestCompletion_Assignees(t *testing.T) {
 			first: []string{"zzSigner"},
 		},
 		{
+			name:  "a return of one value ranks no call down for its results",
+			src:   scHeader + "var zzB int\n\nfunc zzA() (int, int) { return 0, 0 }\n\nfunc f() error {\n\treturn zz<>\n}\n",
+			first: []string{"zzA", "zzB"},
+		},
+		{
+			name:   "postfix statements only where a statement may stand",
+			src:    scHeader + "func f(zzCount int) {\n\t_ = zzCount.pri<>\n}\n",
+			absent: []string{"print!"},
+			opts:   snippetOpts,
+		},
+		{
 			name:  "the assigned slice is what append is given",
 			src:   scHeader + "func f(zzAlpha int, zzNotes []string) {\n\tzzNotes = append(zz<>)\n}\n",
 			first: []string{"zzNotes"},
@@ -185,6 +196,73 @@ func TestCompletion_QualifiedType(t *testing.T) {
 			src:    decls + "func f() {\n\t_ = &zz<>pkg.Name{}\n}\n",
 			want:   []string{"zzKind"},
 			absent: []string{"zzValue"},
+		},
+	})
+}
+
+func TestCompletion_PointerType(t *testing.T) {
+	const decls = scHeader + "type zzNamer interface{ Name() string }\n\ntype zzOther interface{ Name() string }\n\ntype zzImpl struct{}\n\nfunc (*zzImpl) Name() string { return \"\" }\n\n"
+	runCompletionCases(t, []completionCase{
+		{
+			name:   "asserted after a star",
+			src:    decls + "func f(x zzNamer) {\n\t_ = x.(*zz<>)\n}\n",
+			want:   []string{"zzImpl"},
+			absent: []string{"zzOther", "zzNamer"},
+		},
+		{
+			name:   "listed after a star by a type switch",
+			src:    decls + "func f(x zzNamer) {\n\tswitch x.(type) {\n\tcase *zz<>:\n\t}\n}\n",
+			want:   []string{"zzImpl"},
+			absent: []string{"zzOther", "zzNamer"},
+		},
+	})
+}
+
+func TestCompletion_Ranged(t *testing.T) {
+	runCompletionCases(t, []completionCase{
+		{
+			name:  "two variables take no integer",
+			src:   scHeader + "func f(zzCount int, zzItems []bool) {\n\tfor _, v := range zz<> {\n\t\t_ = v\n\t}\n}\n",
+			first: []string{"zzItems"},
+		},
+		{
+			name:  "one variable takes an integer",
+			src:   scHeader + "func f(zzAlpha bool, zzCount int) {\n\tfor i := range zz<> {\n\t\t_ = i\n\t}\n}\n",
+			first: []string{"zzCount"},
+		},
+	})
+}
+
+func TestCompletion_TestFileSymbols(t *testing.T) {
+	const src = scHeader + "func f() {\n\tonlyT<>\n}\n"
+	for _, tt := range []struct {
+		file string
+		want bool
+	}{
+		{file: "zz_scratch.go", want: false},
+		{file: "zz_scratch_test.go", want: true},
+	} {
+		t.Run(tt.file, func(t *testing.T) {
+			labels := completionLabels(newCompletionFixtureIn(t, tt.file, src).complete(t, langfeat.CompletionOptions{}))
+			if got := slices.Contains(labels, "onlyTests"); got != tt.want {
+				t.Errorf("onlyTests offered = %v, want %v, in %q", got, tt.want, labels)
+			}
+		})
+	}
+}
+
+func TestCompletion_DeepTies(t *testing.T) {
+	runCompletionCases(t, []completionCase{
+		{
+			name:   "deep candidates scoring alike are kept by label",
+			src:    scHeader + "type zzDeep struct{ Dd, Cc, Bb, Aa int }\n\nfunc f(zzv zzDeep) {\n\tvar n int = zzv<>\n\t_ = n\n}\n",
+			want:   []string{"zzv.Aa", "zzv.Bb", "zzv.Cc"},
+			absent: []string{"zzv.Dd"},
+		},
+		{
+			name: "a make is found by its type",
+			src:  scHeader + "func f() {\n\tvar m map[string]int = in<>\n\t_ = m\n}\n",
+			want: []string{"make(map[string]int)"},
 		},
 	})
 }
