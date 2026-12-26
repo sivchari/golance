@@ -79,3 +79,43 @@ func TestEngine_Get_RepeatedGetOnUnchangedPackageAvoidsDiskRereads(t *testing.T)
 			got-firstTotal, firstTotal, got)
 	}
 }
+
+// openCountingReader counts, per path, how often the engine asks whether the
+// file is open, which it does once for each time it looks the file up.
+type openCountingReader struct {
+	*overlay.Overlay
+
+	mu    sync.Mutex
+	asked map[string]int
+}
+
+func (r *openCountingReader) IsOpen(path string) bool {
+	r.mu.Lock()
+	r.asked[path]++
+	r.mu.Unlock()
+	return r.Overlay.IsOpen(path)
+}
+
+// TestEngine_Get_LooksEachFileUpOnce asserts that a request stats each of its
+// package's other files once, whatever it then asks about them: whether build
+// constraints admit them, their package clause and their content.
+func TestEngine_Get_LooksEachFileUpOnce(t *testing.T) {
+	reader := &openCountingReader{Overlay: overlay.New(), asked: make(map[string]int)}
+	e, root := newTestEngine(t, reader, Options{})
+	path := filepath.Join(root, "withtests", "withtests.go")
+	ctx := context.Background()
+	if _, err := e.Get(ctx, path); err != nil {
+		t.Fatalf("first Get: %v", err)
+	}
+	clear(reader.asked)
+
+	if _, err := e.Get(ctx, path); err != nil {
+		t.Fatalf("second Get: %v", err)
+	}
+
+	for _, name := range []string{"withtests_test.go", "withtests_ext_test.go"} {
+		if got := reader.asked[filepath.Join(root, "withtests", name)]; got != 1 {
+			t.Errorf("%s looked up %d times, want once", name, got)
+		}
+	}
+}

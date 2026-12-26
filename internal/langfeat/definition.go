@@ -9,8 +9,8 @@ import (
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
+	"github.com/sivchari/golance/internal/typecheck"
 	"golang.org/x/tools/go/ast/astutil"
-	"golang.org/x/tools/go/types/objectpath"
 )
 
 // ImportPathDefinition resolves offset (a byte offset from the start of
@@ -76,7 +76,7 @@ func SamePackageDefinition(cp *check.CheckedPackage, file string, offset int) (*
 	if id == nil {
 		return nil, nil
 	}
-	obj := embeddedFieldTarget(cp.Info(), id, cp.Info().ObjectOf(id))
+	obj := cp.Declared(embeddedFieldTarget(cp.Info(), id, cp.Info().ObjectOf(id)))
 	if obj == nil || obj.Pkg() == nil || obj.Pkg() != cp.Package() {
 		return nil, nil
 	}
@@ -157,7 +157,7 @@ func BuiltinDefinition(cp *check.CheckedPackage, file string, offset int) (*Buil
 	if id == nil {
 		return nil, nil
 	}
-	obj := embeddedFieldTarget(cp.Info(), id, cp.Info().ObjectOf(id))
+	obj := cp.Declared(embeddedFieldTarget(cp.Info(), id, cp.Info().ObjectOf(id)))
 	if obj == nil || obj.Pkg() != nil {
 		return nil, nil
 	}
@@ -250,7 +250,7 @@ func dependencyDefinitionObject(cp *check.CheckedPackage, file string, offset in
 	if id == nil {
 		return nil, nil
 	}
-	obj := embeddedFieldTarget(cp.Info(), id, cp.Info().ObjectOf(id))
+	obj := cp.Declared(embeddedFieldTarget(cp.Info(), id, cp.Info().ObjectOf(id)))
 	if obj == nil || obj.Pkg() == nil || obj.Pkg() == cp.Package() {
 		return nil, nil
 	}
@@ -271,7 +271,7 @@ func DependencyDefinitionTarget(cp *check.CheckedPackage, file string, offset in
 	if err != nil || obj == nil {
 		return "", "", false
 	}
-	op, err := objectpath.For(depcheck.OriginObject(obj))
+	op, err := typecheck.ObjectPath(depcheck.OriginObject(obj))
 	if err != nil {
 		return "", "", false
 	}

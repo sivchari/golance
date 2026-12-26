@@ -5,8 +5,10 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/sivchari/golance/internal/check"
 )
@@ -61,6 +63,15 @@ type Hint struct {
 	Render       RenderKind
 	PaddingLeft  bool
 	PaddingRight bool
+	// Inserts is the text accepting the hint adds to the file. The hints of
+	// one composite literal share it.
+	Inserts []HintInsert
+}
+
+// HintInsert is text to add at Offset.
+type HintInsert struct {
+	Offset int
+	Text   string
 }
 
 // ResolveHints expands a client's raw "hints" settings (keyed by the names
@@ -88,18 +99,42 @@ func InlayHints(cp *check.CheckedPackage, file string, startOffset, endOffset in
 		return nil, err
 	}
 	info := cp.Info()
-	pkg := cp.Package()
+	q := fileQualifier(info, cp.Package(), astFile)
 
 	var hints []Hint
 	ast.Inspect(astFile, func(n ast.Node) bool {
 		if n == nil || !overlapsRange(tf, n, startOffset, endOffset) {
 			return false
 		}
-		hints = append(hints, hintsForNode(info, pkg, tf, n, enabled)...)
+		hints = append(hints, hintsForNode(info, q, tf, n, enabled)...)
 		return true
 	})
-	sort.Slice(hints, func(i, j int) bool { return hints[i].Offset < hints[j].Offset })
+	// A type missing for now is not worth a hint; the client asks again once
+	// the package is checked in full.
+	if cp.Partial() {
+		hints = slices.DeleteFunc(hints, func(h Hint) bool { return MentionsUnknownType(h.Label) })
+	}
+	for i := range hints {
+		hints[i].Label = shortLabel(hints[i].Label)
+	}
+	sort.SliceStable(hints, func(i, j int) bool { return hints[i].Offset < hints[j].Offset })
 	return hints, nil
+}
+
+// maxLabelBytes is how much of a long label is kept, as in gopls.
+const maxLabelBytes = 28
+
+// shortLabel cuts a label too long to sit in a line of code.
+func shortLabel(s string) string {
+	const cut = "..."
+	if len(s) <= maxLabelBytes+len(cut) {
+		return s
+	}
+	end := maxLabelBytes
+	for !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + cut
 }
 
 // overlapsRange reports whether n's half-open source range [Pos, End)
@@ -113,85 +148,79 @@ func overlapsRange(tf *token.File, n ast.Node, start, end int) bool {
 
 // hintsForNode returns the hints n itself contributes, for whichever of
 // its enabled kinds apply to n's node type.
-func hintsForNode(info *types.Info, pkg *types.Package, tf *token.File, n ast.Node, enabled map[HintKind]bool) []Hint {
+func hintsForNode(info *types.Info, q types.Qualifier, tf *token.File, n ast.Node, enabled map[HintKind]bool) []Hint {
 	switch node := n.(type) {
 	case *ast.AssignStmt:
 		if enabled[AssignVariableTypes] && node.Tok == token.DEFINE {
-			return assignVariableTypeHints(info, pkg, tf, node)
+			return variableTypeHints(info, q, tf, AssignVariableTypes, node.Lhs...)
 		}
 	case *ast.RangeStmt:
 		if enabled[RangeVariableTypes] {
-			return rangeVariableTypeHints(info, pkg, tf, node)
+			return variableTypeHints(info, q, tf, RangeVariableTypes, node.Key, node.Value)
 		}
 	case *ast.CallExpr:
-		return callExprHints(info, pkg, tf, node, enabled)
+		return callExprHints(info, q, tf, node, enabled)
 	case *ast.CompositeLit:
-		return compositeLitHints(info, pkg, tf, node, enabled)
+		return compositeLitHints(info, q, tf, node, enabled)
 	case *ast.GenDecl:
 		if enabled[ConstantValues] && node.Tok == token.CONST {
 			return constantValueHints(info, tf, node)
+		}
+		if enabled[AssignVariableTypes] && node.Tok == token.VAR {
+			return varDeclTypeHints(info, q, tf, node)
 		}
 	}
 	return nil
 }
 
-// assignVariableTypeHints returns a type hint for each named (non-"_")
-// identifier on the left-hand side of a ":=" short variable declaration.
-func assignVariableTypeHints(info *types.Info, pkg *types.Package, tf *token.File, assign *ast.AssignStmt) []Hint {
+// varDeclTypeHints returns a type hint for each name of decl, a var
+// declaration, whose type is not written.
+func varDeclTypeHints(info *types.Info, q types.Qualifier, tf *token.File, decl *ast.GenDecl) []Hint {
 	var hints []Hint
-	for _, lhs := range assign.Lhs {
-		if h, ok := variableTypeHint(info, pkg, tf, lhs, AssignVariableTypes); ok {
-			hints = append(hints, h)
+	for _, spec := range decl.Specs {
+		vs, ok := spec.(*ast.ValueSpec)
+		if !ok || vs.Type != nil {
+			continue
+		}
+		for _, name := range vs.Names {
+			hints = append(hints, variableTypeHints(info, q, tf, AssignVariableTypes, name)...)
 		}
 	}
 	return hints
 }
 
-// rangeVariableTypeHints returns a type hint for a "for k, v := range x"
-// statement's key and/or value variable.
-func rangeVariableTypeHints(info *types.Info, pkg *types.Package, tf *token.File, rng *ast.RangeStmt) []Hint {
+// variableTypeHints returns a hint of its type, tagged with kind, after each
+// of exprs that has one.
+func variableTypeHints(info *types.Info, q types.Qualifier, tf *token.File, kind HintKind, exprs ...ast.Expr) []Hint {
 	var hints []Hint
-	if h, ok := variableTypeHint(info, pkg, tf, rng.Key, RangeVariableTypes); ok {
-		hints = append(hints, h)
-	}
-	if h, ok := variableTypeHint(info, pkg, tf, rng.Value, RangeVariableTypes); ok {
-		hints = append(hints, h)
+	for _, e := range exprs {
+		if e == nil {
+			continue
+		}
+		t := info.TypeOf(e)
+		if t == nil {
+			continue
+		}
+		hints = append(hints, Hint{
+			Offset:      tf.Offset(e.End()),
+			Label:       types.TypeString(t, q),
+			Kind:        kind,
+			Render:      RenderType,
+			PaddingLeft: true,
+		})
 	}
 	return hints
 }
 
-// variableTypeHint returns a ": T" hint placed right after e, tagged with
-// kind, for e's resolved type. It returns ok=false for a nil or "_"
-// expression (the blank identifier has no useful type to annotate) or one
-// whose type cannot be resolved.
-func variableTypeHint(info *types.Info, pkg *types.Package, tf *token.File, e ast.Expr, kind HintKind) (Hint, bool) {
-	if e == nil {
-		return Hint{}, false
-	}
-	if id, ok := e.(*ast.Ident); ok && id.Name == "_" {
-		return Hint{}, false
-	}
-	t := info.TypeOf(e)
-	if t == nil {
-		return Hint{}, false
-	}
-	return Hint{
-		Offset: tf.Offset(e.End()),
-		Label:  ": " + types.TypeString(t, qualifier(pkg)),
-		Kind:   kind,
-		Render: RenderType,
-	}, true
-}
-
 // callExprHints returns call's enabled parameterNames and
 // functionTypeParameters hints.
-func callExprHints(info *types.Info, pkg *types.Package, tf *token.File, call *ast.CallExpr, enabled map[HintKind]bool) []Hint {
+func callExprHints(info *types.Info, q types.Qualifier, tf *token.File, call *ast.CallExpr, enabled map[HintKind]bool) []Hint {
 	var hints []Hint
 	if enabled[ParameterNames] {
 		hints = append(hints, parameterNameHints(info, tf, call)...)
 	}
 	if enabled[FunctionTypeParameters] {
-		if h, ok := funcTypeParamHint(info, pkg, tf, call); ok {
+		if h, ok := funcTypeParamHint(info, q, tf, call); ok {
 			hints = append(hints, h)
 		}
 	}
@@ -227,7 +256,7 @@ func parameterNameHints(info *types.Info, tf *token.File, call *ast.CallExpr) []
 		}
 		label := param.Name()
 		if sig.Variadic() && i == params.Len()-1 {
-			label += "..."
+			label += ellipsis
 		}
 		hints = append(hints, Hint{
 			Offset:       tf.Offset(arg.Pos()),
@@ -240,31 +269,36 @@ func parameterNameHints(info *types.Info, tf *token.File, call *ast.CallExpr) []
 	return hints
 }
 
-// funcTypeParamHint returns a "[T, ...]" hint after call's function name,
-// for a generic function call whose type arguments were inferred rather
-// than written explicitly.
-func funcTypeParamHint(info *types.Info, pkg *types.Package, tf *token.File, call *ast.CallExpr) (Hint, bool) {
-	var id *ast.Ident
-	switch fun := call.Fun.(type) {
-	case *ast.Ident:
-		id = fun
-	case *ast.SelectorExpr:
-		id = fun.Sel
+// funcTypeParamHint returns a hint of the type arguments of a generic call
+// that are inferred rather than written: "[T, U]" after the function's name,
+// or ", U" after those written.
+func funcTypeParamHint(info *types.Info, q types.Qualifier, tf *token.File, call *ast.CallExpr) (Hint, bool) {
+	fun, written := call.Fun, []ast.Expr(nil)
+	switch f := call.Fun.(type) {
+	case *ast.IndexExpr:
+		fun, written = f.X, []ast.Expr{f.Index}
+	case *ast.IndexListExpr:
+		fun, written = f.X, f.Indices
 	}
+	id := calleeIdent(fun)
 	if id == nil {
 		return Hint{}, false
 	}
 	inst, ok := info.Instances[id]
-	if !ok || inst.TypeArgs == nil || inst.TypeArgs.Len() == 0 {
+	if !ok || inst.TypeArgs == nil || inst.TypeArgs.Len() <= len(written) {
 		return Hint{}, false
 	}
-	args := make([]string, inst.TypeArgs.Len())
-	for i := range args {
-		args[i] = types.TypeString(inst.TypeArgs.At(i), qualifier(pkg))
+	args := make([]string, 0, inst.TypeArgs.Len()-len(written))
+	for i := len(written); i < inst.TypeArgs.Len(); i++ {
+		args = append(args, types.TypeString(inst.TypeArgs.At(i), q))
+	}
+	at, label := id.End(), "["+strings.Join(args, ", ")+"]"
+	if len(written) > 0 {
+		at, label = written[len(written)-1].End(), ", "+strings.Join(args, ", ")
 	}
 	return Hint{
-		Offset: tf.Offset(id.End()),
-		Label:  "[" + strings.Join(args, ", ") + "]",
+		Offset: tf.Offset(at),
+		Label:  label,
 		Kind:   FunctionTypeParameters,
 		Render: RenderType,
 	}, true
@@ -272,13 +306,13 @@ func funcTypeParamHint(info *types.Info, pkg *types.Package, tf *token.File, cal
 
 // compositeLitHints returns lit's enabled compositeLiteralFields and
 // compositeLiteralTypes hints.
-func compositeLitHints(info *types.Info, pkg *types.Package, tf *token.File, lit *ast.CompositeLit, enabled map[HintKind]bool) []Hint {
+func compositeLitHints(info *types.Info, q types.Qualifier, tf *token.File, lit *ast.CompositeLit, enabled map[HintKind]bool) []Hint {
 	var hints []Hint
 	if enabled[CompositeLiteralFields] {
 		hints = append(hints, compositeLiteralFieldHints(info, tf, lit)...)
 	}
 	if enabled[CompositeLiteralTypes] {
-		if h, ok := compositeLiteralTypeHint(info, pkg, tf, lit); ok {
+		if h, ok := compositeLiteralTypeHint(info, q, tf, lit); ok {
 			hints = append(hints, h)
 		}
 	}
@@ -286,8 +320,8 @@ func compositeLitHints(info *types.Info, pkg *types.Package, tf *token.File, lit
 }
 
 // compositeLiteralFieldHints returns a "fieldName:" hint before each
-// unkeyed element of a struct composite literal. A literal that already
-// names its fields (key: value) needs no hint.
+// unkeyed element of a struct composite literal, and before a key naming a
+// promoted field the embedded fields that lead to it.
 func compositeLiteralFieldHints(info *types.Info, tf *token.File, lit *ast.CompositeLit) []Hint {
 	strct, ok := structOf(info.TypeOf(lit))
 	if !ok {
@@ -295,21 +329,58 @@ func compositeLiteralFieldHints(info *types.Info, tf *token.File, lit *ast.Compo
 	}
 	var hints []Hint
 	for i, elt := range lit.Elts {
-		if _, keyed := elt.(*ast.KeyValueExpr); keyed {
-			continue
+		var label string
+		unkeyed := false
+		if kv, keyed := elt.(*ast.KeyValueExpr); keyed {
+			label = embeddedPath(info, strct, kv.Key)
+		} else if i < strct.NumFields() {
+			label, unkeyed = strct.Field(i).Name()+":", true
 		}
-		if i >= strct.NumFields() {
-			break
+		if label == "" {
+			continue
 		}
 		hints = append(hints, Hint{
 			Offset:       tf.Offset(elt.Pos()),
-			Label:        strct.Field(i).Name() + ":",
+			Label:        label,
 			Kind:         CompositeLiteralFields,
 			Render:       RenderParameter,
-			PaddingRight: true,
+			PaddingRight: unkeyed,
 		})
 	}
+	// Keyed and unkeyed elements cannot be mixed, so accepting one hint
+	// accepts them all.
+	inserts := make([]HintInsert, len(hints))
+	for i := range hints {
+		inserts[i] = HintInsert{Offset: hints[i].Offset, Text: hints[i].Label}
+	}
+	for i := range hints {
+		hints[i].Inserts = inserts
+	}
 	return hints
+}
+
+// embeddedPath returns "A.B." for a key naming a field promoted through the
+// embedded fields A and B of strct, "" for any other.
+func embeddedPath(info *types.Info, strct *types.Struct, key ast.Expr) string {
+	id, ok := key.(*ast.Ident)
+	if !ok {
+		return ""
+	}
+	field := info.Uses[id]
+	if field == nil {
+		return ""
+	}
+	_, index, _ := types.LookupFieldOrMethod(strct, true, field.Pkg(), id.Name)
+	var path strings.Builder
+	for i := 0; i+1 < len(index); i++ {
+		embedded := strct.Field(index[i])
+		path.WriteString(embedded.Name())
+		path.WriteByte('.')
+		if strct, ok = structOf(embedded.Type()); !ok {
+			return ""
+		}
+	}
+	return path.String()
 }
 
 // structOf returns t's underlying *types.Struct, unwrapping a single level
@@ -328,7 +399,7 @@ func structOf(t types.Type) (*types.Struct, bool) {
 // compositeLiteralTypeHint returns a type-name hint at lit's opening brace,
 // for a composite literal whose type is elided because it is implied by
 // context (e.g. an element of a []Point or []*Point literal).
-func compositeLiteralTypeHint(info *types.Info, pkg *types.Package, tf *token.File, lit *ast.CompositeLit) (Hint, bool) {
+func compositeLiteralTypeHint(info *types.Info, q types.Qualifier, tf *token.File, lit *ast.CompositeLit) (Hint, bool) {
 	if lit.Type != nil {
 		return Hint{}, false
 	}
@@ -343,7 +414,7 @@ func compositeLiteralTypeHint(info *types.Info, pkg *types.Package, tf *token.Fi
 	}
 	return Hint{
 		Offset: tf.Offset(lit.Lbrace),
-		Label:  prefix + types.TypeString(t, qualifier(pkg)),
+		Label:  prefix + types.TypeString(t, q),
 		Kind:   CompositeLiteralTypes,
 		Render: RenderType,
 	}, true
