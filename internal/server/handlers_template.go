@@ -182,7 +182,7 @@ func (s *Server) answerTemplate(ctx context.Context, method, path string, text [
 	case protocol.MethodTextDocumentSemanticTokensFull, protocol.MethodTextDocumentSemanticTokensRange:
 		return &protocol.SemanticTokens{Data: templateTokens(text)}, nil
 	case protocol.MethodTextDocumentDocumentSymbol:
-		return templateSymbols(text), nil
+		return s.documentSymbolResult(uri.File(path), templateSymbols(text)), nil
 	}
 	var p protocol.ReferenceParams
 	if err := protocol.Unmarshal(params, &p); err != nil {

@@ -449,13 +449,31 @@ func (s *Server) handleDocumentSymbol(_ context.Context, params json.RawMessage)
 	}
 	out := make(protocol.DocumentSymbolSlice, 0, len(syms))
 	positions := overlay.NewUTF16PositionConverter(text)
-	for _, sym := range syms {
-		if ds, ok := toDocumentSymbol(positions, sym); ok {
+	for i := range syms {
+		if ds, ok := toDocumentSymbol(positions, &syms[i]); ok {
 			out = append(out, ds)
 		}
 	}
-	s.answers.store(path, answerDocumentSymbols, &keptAnswer{from: from, result: out, size: documentSymbolBytes * symbolCount(out)}, s.overlay.IsOpen)
-	return out, nil
+	result := s.documentSymbolResult(p.TextDocument.URI, out)
+	s.answers.store(path, answerDocumentSymbols, &keptAnswer{from: from, result: result, size: documentSymbolBytes * symbolCount(out)}, s.overlay.IsOpen)
+	return result, nil
+}
+
+// documentSymbolResult is syms as the client takes them: as they are, or, as
+// gopls answers a client that declares no support for the hierarchy, the
+// top-level ones as a flat list.
+func (s *Server) documentSymbolResult(doc uri.URI, syms protocol.DocumentSymbolSlice) protocol.DocumentSymbolResult {
+	if !s.primary().flatSymbols.Load() {
+		return syms
+	}
+	flat := make(protocol.SymbolInformationSlice, len(syms))
+	for i := range syms {
+		flat[i] = protocol.SymbolInformation{
+			BaseSymbolInformation: protocol.BaseSymbolInformation{Name: syms[i].Name, Kind: syms[i].Kind},
+			Location:              protocol.Location{URI: doc, Range: syms[i].Range},
+		}
+	}
+	return flat
 }
 
 // documentSymbolBytes is about what one kept document symbol holds.
@@ -470,22 +488,31 @@ func symbolCount(syms []protocol.DocumentSymbol) int {
 	return n
 }
 
-func toDocumentSymbol(positions *overlay.UTF16PositionConverter, sym langfeat.Symbol) (protocol.DocumentSymbol, bool) {
+func toDocumentSymbol(positions *overlay.UTF16PositionConverter, sym *langfeat.Symbol) (protocol.DocumentSymbol, bool) {
 	rng, ok := positions.Range(sym.Range.StartOffset, sym.Range.EndOffset)
 	if !ok {
 		return protocol.DocumentSymbol{}, false
 	}
+	selection, ok := positions.Range(sym.Selection.StartOffset, sym.Selection.EndOffset)
+	if !ok {
+		return protocol.DocumentSymbol{}, false
+	}
+	var detail *string
+	if sym.Detail != "" {
+		detail = &sym.Detail
+	}
 	children := make([]protocol.DocumentSymbol, 0, len(sym.Children))
-	for _, c := range sym.Children {
-		if cds, ok := toDocumentSymbol(positions, c); ok {
+	for i := range sym.Children {
+		if cds, ok := toDocumentSymbol(positions, &sym.Children[i]); ok {
 			children = append(children, cds)
 		}
 	}
 	return protocol.DocumentSymbol{
 		Name:           sym.Name,
+		Detail:         detail,
 		Kind:           documentSymbolKind(sym.Kind),
 		Range:          rng,
-		SelectionRange: rng,
+		SelectionRange: selection,
 		Children:       children,
 	}, true
 }

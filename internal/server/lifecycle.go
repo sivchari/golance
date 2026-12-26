@@ -76,6 +76,7 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 	s.semanticTokensRefreshSupport.Store(clientSupportsSemanticTokensRefresh(&p))
 	s.codeLensRefreshSupport.Store(clientSupportsCodeLensRefresh(&p))
 	s.actionClient.Store(codeActionClientFrom(&p))
+	s.flatSymbols.Store(!clientOutlines(&p))
 	s.foldLinesOnly.Store(clientFoldsLinesOnly(&p))
 	root, err := rootFromInitializeParams(&p, params)
 	if err != nil {
@@ -278,6 +279,13 @@ func clientSupportsConfigurationRegistration(p *protocol.InitializeParams) bool 
 	}
 	dr := p.Capabilities.Workspace.DidChangeConfiguration.DynamicRegistration
 	return dr != nil && *dr
+}
+
+// clientOutlines reports whether p's client takes document symbols with
+// their children.
+func clientOutlines(p *protocol.InitializeParams) bool {
+	td := p.Capabilities.TextDocument
+	return td != nil && td.DocumentSymbol != nil && isTrue(td.DocumentSymbol.HierarchicalDocumentSymbolSupport)
 }
 
 // clientFoldsLinesOnly reports whether p's client capabilities declare

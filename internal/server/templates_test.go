@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,7 +44,8 @@ func TestTemplates_DiagnosticsAndCrossFileFeatures(t *testing.T) {
 		{protocol.MethodTextDocumentReferences, []string{string(uri.File(row)), string(uri.File(page))}},
 		{protocol.MethodTextDocumentHover, []string{`template row\n(add definition)`}},
 		{protocol.MethodTextDocumentDocumentHighlight, []string{`"kind":2`}},
-		{protocol.MethodTextDocumentDocumentSymbol, []string{`"name":"Items"`, `"detail":"Package(use)"`}},
+		// This client declares no hierarchy of symbols, so it gets locations.
+		{protocol.MethodTextDocumentDocumentSymbol, []string{`"name":"Items"`, `"location":`}},
 		{protocol.MethodTextDocumentSemanticTokensFull, []string{`"data":[0,0,16,15,0,1,2,20,15,0,1,0,7,15,0]`}},
 	}
 	for _, tt := range tests {
@@ -53,6 +55,11 @@ func TestTemplates_DiagnosticsAndCrossFileFeatures(t *testing.T) {
 				t.Errorf("%s = %s, want %s", tt.method, raw, want)
 			}
 		}
+	}
+	if syms := templateSymbols([]byte(pageTemplate)); !slices.ContainsFunc(syms, func(sym protocol.DocumentSymbol) bool {
+		return sym.Name == "row" && sym.Detail != nil && *sym.Detail == "Package(use)"
+	}) {
+		t.Errorf("templateSymbols = %+v, want row with the detail Package(use)", syms)
 	}
 
 	c.change(page, 2, pageTemplate+"{{.It")

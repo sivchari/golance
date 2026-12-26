@@ -341,6 +341,9 @@ type Server struct {
 	calleeWait   time.Duration                    // how long listing code actions waits for another package
 	browse       browseFiles                      // documents written for the editor to show, removed by Stop
 	actionClient atomic.Pointer[codeActionClient] // what the client takes back from a code action, set at initialize
+	// flatSymbols is set at initialize if the client takes no hierarchy of
+	// document symbols.
+	flatSymbols atomic.Bool
 	// foldLinesOnly is set at initialize, before any answer is kept, if the
 	// client folds whole lines only.
 	foldLinesOnly atomic.Bool
