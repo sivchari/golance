@@ -65,7 +65,7 @@ func TestDeclarations_MemberOfUnimportedPackage(t *testing.T) {
 	uses := usesByName(file, info)
 
 	var opened int
-	declarations := typecheck.NewDeclarations(pkg, info, nil, func() types.ImporterFrom {
+	declarations := typecheck.NewDeclarations(pkg, nil, func() types.ImporterFrom {
 		opened++
 		return typecheck.NewImporter(fset, nil, src, cache)
 	})
@@ -82,10 +82,9 @@ func TestDeclarations_MemberOfUnimportedPackage(t *testing.T) {
 
 	copied := info.Uses[uses["Name"]]
 	var wg sync.WaitGroup
-	var declared types.Object
-	var recorded *types.Info
+	var declared, concurrent types.Object
 	wg.Go(func() { declared = declarations.Object(copied) })
-	wg.Go(func() { recorded = declarations.Info() })
+	wg.Go(func() { concurrent = declarations.Object(copied) })
 	wg.Wait()
 
 	lib, err := typecheck.NewImporter(fset, nil, src, cache).Import(libPath)
@@ -103,16 +102,10 @@ func TestDeclarations_MemberOfUnimportedPackage(t *testing.T) {
 	if declared != want {
 		t.Errorf("Object(Name) = %p, want the field lib declares %p", declared, want)
 	}
-	if got := recorded.Uses[uses["Name"]]; got != want {
-		t.Errorf("Info().Uses[Name] = %p, want %p", got, want)
-	}
-	if got := recorded.Uses[uses["Own"]]; got != info.Uses[uses["Own"]] {
-		t.Errorf("Info().Uses[Own] = %v, want what the check recorded", got)
+	if concurrent != declared {
+		t.Errorf("Object(Name) answered %p and %p when asked twice at once", declared, concurrent)
 	}
 	if info.Uses[uses["Name"]] != copied {
 		t.Error("the info the package was checked into was written to")
-	}
-	if again := declarations.Info(); again != recorded {
-		t.Error("Info() was built twice")
 	}
 }

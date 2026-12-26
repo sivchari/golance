@@ -138,16 +138,6 @@ func (cp *CheckedPackage) Declared(obj types.Object) types.Object {
 	return cp.declared.Object(obj)
 }
 
-// DeclaredInfo is Info with every use recorded as Declared answers for it, for
-// a caller that looks the uses of an object up. The first call walks all uses
-// of the package.
-func (cp *CheckedPackage) DeclaredInfo() *types.Info {
-	if cp.declared == nil {
-		return cp.info
-	}
-	return cp.declared.Info()
-}
-
 // TypeErrors returns the errors go/types reported in files without a syntax
 // error, those Diagnostics reports, in its order. The caller must not modify
 // them.

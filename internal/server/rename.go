@@ -227,7 +227,7 @@ func (s *Server) renameChecked(ctx context.Context, u uri.URI, pos protocol.Posi
 	}
 	checked := &rename.Checked{
 		Dir: cf.cp.Dir(), Fset: cf.cp.FileSet(), Files: cf.cp.Files(),
-		Package: cf.cp.Package(), Info: cf.cp.DeclaredInfo(), Content: cf.cp.FileText,
+		Package: cf.cp.Package(), Info: cf.cp.Info(), Content: cf.cp.FileText,
 	}
 	direct, ok := rename.FromChecked(s.renameSource(ctx, ws, nil), checked, rename.Position{File: cf.path, Offset: cf.offset}, newName)
 	return computedRename{edits: direct.Edits, content: direct.Content}, ok
