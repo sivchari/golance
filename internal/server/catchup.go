@@ -68,13 +68,12 @@ func (l *indexLag) behind() <-chan struct{} {
 	return l.done
 }
 
-// repairedResolver is resolverOrWarn for a query whose answer would silently
+// repairedResolver is awaitResolver for a query whose answer would silently
 // lack what the index has yet to record: it gives a repair under way
 // s.repairWait to finish.
 func (s *Server) repairedResolver(ctx context.Context) (*xref.Resolver, bool) {
-	resolver, ok := s.resolverOrWarn(ctx)
-	// Without an index there is nothing to repair: a cold build is not
-	// waited for.
+	resolver, ok := s.awaitResolver(ctx)
+	// Without an index there is nothing to repair.
 	behind := s.indexLag.behind()
 	if !ok || behind == nil || s.repairWait <= 0 {
 		return resolver, ok

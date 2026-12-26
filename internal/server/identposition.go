@@ -9,9 +9,17 @@ import (
 	"go.lsp.dev/uri"
 )
 
-// identifierAt is checkedFile for a query about the word at pos.
+// identifierAt is checkedFile for a query about the word at pos that needs its
+// types: while the check lacks imports an index being built will give, it
+// waits for them.
 func (s *Server) identifierAt(ctx context.Context, u uri.URI, pos protocol.Position) checkedFileResult {
-	cf := s.checkedFile(ctx, u, pos)
+	var cf checkedFileResult
+	if err := s.untilKnown(ctx, func() (unknown bool) {
+		cf = s.checkedFile(ctx, u, pos)
+		return cf.ok && cf.cp.Partial()
+	}); err != nil {
+		return checkedFileResult{path: cf.path}
+	}
 	if cf.ok {
 		cf.offset = ontoWord(cf.text, cf.offset)
 	}

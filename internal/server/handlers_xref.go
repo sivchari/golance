@@ -29,19 +29,12 @@ import (
 )
 
 // resolverOrWarn returns the current facts-index Resolver, or ok=false if
-// the indexer subprocess has not completed a build yet. On the first such
-// call it logs the reason to the client once via window/logMessage (not
-// showMessage: the index building is routine, not a failure, and some
-// clients render showMessage as a blocking modal — see logMessage's doc);
-// later calls stay silent so a burst of queries during index build does not
-// spam the log. handleDefinition is the one caller that still answers an
-// ok=false result via its own fallback chain (definitionFallback, which
-// serves useful results without the index at all) rather than an error;
-// every other cross-reference handler
-// (references/implementation/workspaceSymbol/rename) answers with
-// indexUnavailableError instead of an ordinary empty result — see its own
-// doc for why an empty result is not safe here even though $/progress (see
-// relayIndexProgress) also tells the user a build is under way.
+// there is none now. On the first such call it logs the reason to the client
+// once via window/logMessage (not showMessage: the index building is routine,
+// not a failure, and some clients render showMessage as a blocking modal — see
+// logMessage's doc); later calls stay silent so a burst of queries during
+// index build does not spam the log. It suits an answer that does without the
+// index meanwhile; one that cannot asks awaitResolver.
 //
 // It first waits for an existing index being opened, giving up, with
 // ok=false, once ctx is done.
@@ -52,7 +45,7 @@ func (s *Server) resolverOrWarn(ctx context.Context) (*xref.Resolver, bool) {
 	idx := s.idx.Load()
 	if idx == nil {
 		if s.indexBuildingWarned.CompareAndSwap(false, true) {
-			s.logMessage("golance: the workspace index is still building; cross-reference results are unavailable until it completes")
+			s.logMessage("golance: the workspace index is still building; cross-reference queries wait until it completes")
 		}
 		return nil, false
 	}
@@ -60,25 +53,18 @@ func (s *Server) resolverOrWarn(ctx context.Context) (*xref.Resolver, bool) {
 }
 
 // indexUnavailableError is the LSP error references/implementation/
-// workspaceSymbol/rename answer with while resolverOrWarn reports ok=false,
-// instead of an ordinary empty result: an automated client (e.g. an AI
-// coding agent) cannot otherwise tell "0 matches because the index has not
-// finished building yet" apart from a genuine "0 matches, this symbol is
-// really unused" — a real field report traced exactly that misread back to
-// an empty references result returned during index build. Blocking the
-// request instead, the way gopls generally waits for its own snapshot to
-// become ready, is not acceptable here since a cold-start build can take
-// minutes; LSPErrorCodesRequestFailed (a request that was syntactically
-// fine but cannot currently be answered) makes the two states
-// machine-distinguishable without making the client wait.
+// workspaceSymbol/rename answer with when there is no index and none to wait
+// for, instead of an ordinary empty result: an automated client (e.g. an AI
+// coding agent) cannot otherwise tell "0 matches for want of an index" apart
+// from a genuine "0 matches, this symbol is really unused". A build under way
+// is not such a case: those requests wait for it (awaitIndex).
 //
-// The message itself distinguishes a build genuinely in flight from one
-// that already failed (s.indexFailedWarned — set only when a build attempt
-// finished leaving no index open at all, see warnIndexUnavailable's
-// callers): claiming "still building" in the failed case would be
-// inaccurate and mislead a caller into thinking a retry will eventually
-// succeed on its own. feature names the specific request kind (e.g.
-// "references") for the message.
+// The message itself distinguishes a build that failed (s.indexFailedWarned —
+// set only when a build attempt finished leaving no index open at all, see
+// warnIndexUnavailable's callers) or ended without an index from one not yet
+// finished: claiming "still building" of the former would mislead a caller
+// into thinking a retry will eventually succeed on its own. feature names the
+// specific request kind (e.g. "references") for the message.
 //
 // A failed initial workspace load (s.wsLoadErr, see failWorkspaceLoad) takes
 // precedence over both: no index build is even attempted without a loaded
@@ -97,6 +83,9 @@ func (s *Server) indexUnavailableError(ctx context.Context, feature string) erro
 	}
 	if s.indexFailedWarned.Load() {
 		return rpc.NewError(int32(protocol.LSPErrorCodesRequestFailed), fmt.Sprintf("golance: the workspace index failed to build; %s is unavailable until the next successful build", feature))
+	}
+	if s.indexGivenUp.Load() {
+		return rpc.NewError(int32(protocol.LSPErrorCodesRequestFailed), fmt.Sprintf("golance: the workspace has no index; %s is unavailable until the next successful build", feature))
 	}
 	return rpc.NewError(int32(protocol.LSPErrorCodesRequestFailed), fmt.Sprintf("golance: the workspace index is still building; %s is unavailable until it completes", feature))
 }
@@ -670,6 +659,9 @@ func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (
 	var p protocol.ReferenceParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
+	}
+	if locs, ok := s.coldReferences(ctx, p.TextDocument.URI, p.Position, p.Context.IncludeDeclaration); ok {
+		return s.toLSPLocations(ctx, locs), nil
 	}
 	resolver, ok := s.repairedResolver(ctx)
 	if !ok {

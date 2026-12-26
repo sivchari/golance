@@ -57,10 +57,11 @@ func (s *Server) installSnapshot(root string, snap *graph.Snapshot) (switched bo
 	s.idxMu.Lock()
 	defer s.idxMu.Unlock()
 	s.configSwitching.Store(false)
-	s.dropIndexLocked()
-	// An index is about to be built for the new configuration.
+	// An index is about to be built for the new configuration. Begun before the
+	// old one is dropped, so that no query finds neither.
 	s.indexGivenUp.Store(false)
 	s.indexBuild.begin()
+	s.dropIndexLocked()
 	s.setWorkspace(root, snap)
 	return true
 }
@@ -90,6 +91,8 @@ func (s *Server) dropIndexLocked() {
 func (s *Server) buildIndex(ctx context.Context, root string) {
 	s.idxMu.Lock()
 	defer s.idxMu.Unlock()
+	// Whether this one is built from nothing is not known yet.
+	s.buildingCold.Store(false)
 	if s.idx.Load() != nil {
 		s.warmOpen.release()
 		s.indexBuild.release()
@@ -100,7 +103,9 @@ func (s *Server) buildIndex(ctx context.Context, root string) {
 		return
 	}
 	// A build takes too long to hold queries for.
+	s.buildingCold.Store(true)
 	s.warmOpen.release()
+	s.buildOpenClosures(ctx)
 	s.buildIndexLocked(ctx, root, false)
 }
 

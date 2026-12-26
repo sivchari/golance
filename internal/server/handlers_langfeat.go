@@ -284,14 +284,12 @@ func (s *Server) hoverContent(ctx context.Context, cp *check.CheckedPackage, inf
 
 // crossPackageDoc resolves the doc comment for the object identified by
 // (pkgPath, objPath) declared OUTSIDE the queried package: through the
-// workspace facts index if pkgPath is a root (workspace) package (see
-// xref.Resolver.SymbolDoc — the only source with recorded facts for one),
-// otherwise through ws.depProvider (internal/depcheck), which parses a
-// standard library/module dependency's own real source with comments —
-// gopls's own hover content for a dependency symbol (see depcheck.Provider.
-// DocAt's doc). Shared by handleHover and handleCompletionResolve
-// (completionDoc), the two consumers that show a cross-package object's doc
-// comment.
+// workspace facts index if pkgPath is a root (workspace) package and there is
+// one, otherwise through ws.depProvider (internal/depcheck), which parses the
+// package's own source with comments — gopls's own hover content for a
+// dependency symbol (see depcheck.Provider.DocAt's doc). Shared by
+// handleHover and handleCompletionResolve (completionDoc), the two consumers
+// that show a cross-package object's doc comment.
 func (s *Server) crossPackageDoc(ctx context.Context, pkgPath, objPath string) string {
 	ws := s.workspace()
 	if ws == nil {
@@ -299,11 +297,9 @@ func (s *Server) crossPackageDoc(ctx context.Context, pkgPath, objPath string) s
 	}
 	if pkg, ok := ws.snap.Packages[pkgPath]; ok && pkg.Root {
 		if resolver, ok := s.resolverOrWarn(ctx); ok {
-			if doc, ok := resolver.SymbolDoc(ctx, pkgPath, objPath); ok {
-				return doc
-			}
+			doc, _ := resolver.SymbolDoc(ctx, pkgPath, objPath)
+			return doc
 		}
-		return ""
 	}
 	doc, err := ws.depProvider.DocAt(ctx, pkgPath, objPath)
 	if err != nil {
