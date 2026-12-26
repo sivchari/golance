@@ -3,9 +3,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -38,6 +40,29 @@ func (w testLogWriter) Write(p []byte) (int, error) {
 
 func newTestLogger(t testing.TB) *log.Logger {
 	return log.New(testLogWriter{t}, "", 0)
+}
+
+// serveOpen serves rpcServer's output to out for the rest of the test. Its
+// input stays open, since a connection that has ended starts nothing in the
+// background.
+func serveOpen(t testing.TB, rpcServer *rpc.Server, out io.Writer) {
+	t.Helper()
+	pr, pw := io.Pipe()
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_ = rpcServer.Serve(context.Background(), pr, out)
+	}()
+	t.Cleanup(func() {
+		_ = pw.Close()
+		<-served
+	})
+	// Returns once Serve has read it, by when out is installed, so that what
+	// the test sends afterwards does not race with that.
+	const ignored = `{"jsonrpc":"2.0","method":"$/setTrace"}`
+	if _, err := fmt.Fprintf(pw, "Content-Length: %d\r\n\r\n%s", len(ignored), ignored); err != nil {
+		t.Fatalf("write to the server: %v", err)
+	}
 }
 
 // newTestServer builds a Server wired over testdata/module, with its

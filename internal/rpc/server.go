@@ -71,6 +71,11 @@ type Server struct {
 	// closing the connection.
 	wg sync.WaitGroup
 
+	// drainMu makes Go's check of draining and its wg.Add one step: an Add
+	// from zero must not run beside drain's Wait.
+	drainMu  sync.Mutex
+	draining bool
+
 	// ctx is the session-lifetime context: a child of the ctx passed to
 	// Serve, canceled when Serve returns for any reason. An atomic.Pointer,
 	// not a plain field, so Context/Go are safe to call from any goroutine
@@ -308,6 +313,10 @@ func (s *Server) endSession(cancel context.CancelFunc) {
 // abandoning a wedged handler here trades a clean wait for guaranteed
 // forward progress instead of orphaning the whole process indefinitely.
 func (s *Server) drain() {
+	s.drainMu.Lock()
+	s.draining = true
+	s.drainMu.Unlock()
+
 	done := make(chan struct{})
 	go func() {
 		s.wg.Wait()
@@ -355,7 +364,17 @@ func (s *Server) Context() context.Context {
 // the whole process down instead of just this one piece of background
 // work. wg.Done still runs either way, so a panicking fn cannot wedge
 // Serve's shutdown-time drain.
-func (s *Server) Go(fn func(ctx context.Context)) {
+//
+// Go reports whether it started fn. Once Serve has begun to drain it starts
+// nothing, whoever asks: a timer, a watcher or a handler still running. A
+// caller that has recorded fn as under way, or has others waiting for it, must
+// then undo that.
+func (s *Server) Go(fn func(ctx context.Context)) (started bool) {
+	s.drainMu.Lock()
+	defer s.drainMu.Unlock()
+	if s.draining {
+		return false
+	}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -366,6 +385,7 @@ func (s *Server) Go(fn func(ctx context.Context)) {
 		}()
 		fn(s.Context())
 	}()
+	return true
 }
 
 func (s *Server) dispatchRequest(ctx context.Context, m *message) {

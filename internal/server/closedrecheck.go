@@ -40,6 +40,7 @@ type closedRecheck struct {
 	cancel context.CancelFunc
 	// scheduled counts the requests; finished is the latest one carried out.
 	scheduled, finished int
+	stopped             bool
 	// done holds the packages checked against the unsaved content sig
 	// identifies, so that a cancellation that changes neither loses nothing.
 	sig  [sha256.Size]byte
@@ -62,19 +63,50 @@ func (s *Server) scheduleClosedRecheck() {
 	c := &s.closedRecheck
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.stopped {
+		return
+	}
+	c.dropLocked()
+	ctx, cancel := context.WithCancel(s.context())
+	c.cancel = cancel
+	c.scheduled++
+	request := c.scheduled
+	c.timer = time.AfterFunc(cmp.Or(c.delay, closedRecheckDelay), func() {
+		if !s.spawn(func(context.Context) { s.recheckClosed(ctx, request) }) {
+			c.finish(request)
+		}
+	})
+}
+
+// stopClosedRecheck drops the recheck waiting or running and schedules no more.
+func (s *Server) stopClosedRecheck() {
+	c := &s.closedRecheck
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stopped = true
+	c.dropLocked()
+	c.finished = c.scheduled
+}
+
+// dropLocked cancels the latest request, waiting or running.
+func (c *closedRecheck) dropLocked() {
 	if c.cancel != nil {
 		c.cancel()
 	}
 	if c.timer != nil {
 		c.timer.Stop()
 	}
-	ctx, cancel := context.WithCancel(s.context())
-	c.cancel = cancel
-	c.scheduled++
-	request := c.scheduled
-	c.timer = time.AfterFunc(cmp.Or(c.delay, closedRecheckDelay), func() {
-		s.spawn(func(context.Context) { s.recheckClosed(ctx, request) })
-	})
+}
+
+// finish records that nothing more is to come of request, unless a later one
+// has replaced it.
+func (c *closedRecheck) finish(request int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.scheduled == request {
+		c.finished = request
+		c.cancel()
+	}
 }
 
 // invalidateClosedRecheck is scheduleClosedRecheck for a change to what the
@@ -96,12 +128,7 @@ func (s *Server) recheckClosed(ctx context.Context, request int) {
 	c.run.Lock()
 	defer c.run.Unlock()
 	s.recheckPass(ctx)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.scheduled == request {
-		c.finished = request
-		c.cancel()
-	}
+	c.finish(request)
 }
 
 // recheckPass checks what is left to check of what the unsaved content

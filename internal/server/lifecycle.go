@@ -96,7 +96,7 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 	// own ctx, which internal/rpc.Server cancels the moment this handler
 	// returns (see dispatchRequest) — and tracked by Serve's wg so shutdown
 	// waits (briefly) for it instead of leaving it orphaned.
-	s.rpc.Go(func(ctx context.Context) { s.loadWorkspaceAsync(ctx, root) })
+	s.loadInBackground(root)
 
 	// Opportunistic, never blocking this request: remove any session-private
 	// index files (see privateIndexDBFile) a crashed prior session left
@@ -107,6 +107,15 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 		Capabilities: s.capabilities(),
 		ServerInfo:   protocol.ServerInfo{Name: "golance", Version: protocol.NewOptional(Version)},
 	}, nil
+}
+
+// loadInBackground loads root's workspace in the background. Where that cannot
+// start, it releases those waiting for the workspace, who would otherwise wait
+// until their requests end.
+func (s *Server) loadInBackground(root string) {
+	if !s.spawn(func(ctx context.Context) { s.loadWorkspaceAsync(ctx, root) }) {
+		s.releaseWorkspaceWaiters()
+	}
 }
 
 // loadWorkspaceAsync runs handleInitialize's own former synchronous body:
