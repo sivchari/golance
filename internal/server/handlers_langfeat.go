@@ -668,6 +668,8 @@ func inlayHintToLSP(pos protocol.Position, h *langfeat.Hint) protocol.InlayHint 
 
 func boolPtr(b bool) *bool { return &b }
 
+// handleFormatting answers textDocument/formatting with gofmt's layout and, as
+// gopls, no change of imports.
 func (s *Server) handleFormatting(_ context.Context, params json.RawMessage) (any, error) {
 	var p protocol.DocumentFormattingParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
@@ -678,14 +680,14 @@ func (s *Server) handleFormatting(_ context.Context, params json.RawMessage) (an
 	if err != nil {
 		return nil, err
 	}
-	formatted, err := langfeat.OrganizeImports(path, text)
+	formatted, err := langfeat.Format(text)
 	if err != nil {
 		// A file with syntax errors cannot be formatted; report no edits
 		// rather than failing the request. Logged (not just discarded) so
 		// an unexpectedly persistent failure is still visible in server
 		// logs rather than silently indistinguishable from "nothing to
 		// format."
-		s.logger.Printf("server: organize imports for %s: %v", path, err)
+		s.logger.Printf("server: format %s: %v", path, err)
 		return []protocol.TextEdit{}, nil
 	}
 	if bytes.Equal(text, formatted) {

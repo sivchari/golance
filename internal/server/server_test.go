@@ -577,7 +577,7 @@ func TestHandleFormatting(t *testing.T) {
 // internal/golang/format.go, computeTextEdits) -- diffs the formatted
 // output against the source and returns edits confined to the changed
 // lines, not a single edit replacing the whole file, while still producing
-// gofmt/goimports output when applied.
+// gofmt output when applied.
 func TestHandleFormatting_MinimalEdits(t *testing.T) {
 	s, snap, _ := newTestServer(t)
 	file := snap.Packages["example.com/servermod/greet"].GoFiles[0]
@@ -613,12 +613,12 @@ func TestHandleFormatting_MinimalEdits(t *testing.T) {
 		t.Fatalf("handleFormatting: result = %#v, want a non-empty []protocol.TextEdit", result)
 	}
 
-	want, err := langfeat.OrganizeImports(file, []byte(unformatted))
+	want, err := langfeat.Format([]byte(unformatted))
 	if err != nil {
-		t.Fatalf("OrganizeImports: %v", err)
+		t.Fatalf("Format: %v", err)
 	}
 	if got := applyTextEdits(t, []byte(unformatted), edits); got != string(want) {
-		t.Fatalf("applying handleFormatting's edits = %q, want gofmt/goimports output %q", got, want)
+		t.Fatalf("applying handleFormatting's edits = %q, want gofmt output %q", got, want)
 	}
 
 	unformattedLines := strings.Count(unformatted, "\n") + 1
@@ -750,4 +750,22 @@ func containsStr(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// Formatting changes layout only, as in gopls: imports are for the organize
+// imports action.
+func TestHandleFormatting_LeavesImports(t *testing.T) {
+	const source = "package p\n\nimport \"os\"\n\nfunc F()  { strings.Repeat(\"a\", 2) }\n"
+	s, root := newActionServer(t, map[string]string{"p/p.go": source}, codeActionClient{})
+	result, err := s.handleFormatting(context.Background(), mustMarshal(t, &protocol.DocumentFormattingParams{
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(filepath.Join(root, "p", "p.go"))},
+	}))
+	edits, ok := result.([]protocol.TextEdit)
+	if err != nil || !ok {
+		t.Fatalf("handleFormatting = %#v, %v, want edits", result, err)
+	}
+	want := strings.Replace(source, "F()  {", "F() {", 1)
+	if got := applyTextEdits(t, []byte(source), edits); got != want {
+		t.Errorf("formatted = %q, want %q", got, want)
+	}
 }
