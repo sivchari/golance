@@ -231,7 +231,13 @@ func Refactorings(q *ActionQuery) ([]Refactoring, error) {
 	if err != nil {
 		return nil, err
 	}
-	if ast.IsGenerated(file) || hasSyntaxErrors(q.File, text) {
+	// The check parsed the file already; only a package it did not read has
+	// to be parsed again to tell.
+	broken, known := q.Package.SyntaxError(q.File)
+	if !known {
+		broken = hasSyntaxErrors(q.File, text)
+	}
+	if ast.IsGenerated(file) || broken {
 		return nil, nil
 	}
 	path := enclosingPath(file, start, end)

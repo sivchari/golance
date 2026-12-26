@@ -391,10 +391,11 @@ type Engine struct {
 	baseEpoch uint64
 
 	// edited counts the units whose background worker owes the result of an
-	// edit; idle is closed while it is zero. depSlots bounds how many
-	// dependency rechecks run at once. See awaitEdited.
+	// edit; idle is closed while it is zero, since settled. depSlots bounds how
+	// many dependency rechecks run at once. See awaitEdited.
 	edited   int
 	idle     chan struct{}
+	settled  time.Time
 	depSlots chan struct{}
 
 	// fcMu guards fc, the per-file disk-content cache backing readFile, and

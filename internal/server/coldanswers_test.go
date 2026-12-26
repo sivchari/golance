@@ -3,7 +3,10 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +26,7 @@ package dep
 // T is a value.
 type T struct{ N int }
 
-// New returns a T.
+// New returns a [T].
 func New(size int) T { return T{N: size} }
 `
 
@@ -47,22 +50,47 @@ type box struct{ inner dep.T }
 // arriving anyway.
 const coldGrace = time.Second
 
-// coldFixture is a Server whose index is still being built: nothing can be
-// had of the imports of main.go.
+// coldFixture is a Server without its index yet: either one is being built,
+// and the imports of main.go come from their sources, or an existing one is
+// still being opened, and they cannot be had.
 type coldFixture struct {
 	s         *Server
 	root      string
 	main, dep string
+	building  bool
 }
 
+// coldStates are the ways a server can be without its index.
+var coldStates = []struct {
+	name    string
+	fixture func(*testing.T) coldFixture
+}{
+	{"index being opened", newOpeningFixture},
+	{"index being built", newColdFixture},
+}
+
+// newColdFixture is in a cold build.
 func newColdFixture(t *testing.T) coldFixture {
+	t.Helper()
+	return newIndexlessFixture(t, true)
+}
+
+// newOpeningFixture waits for an index that another session holds, or that is
+// cloned from a sibling checkout.
+func newOpeningFixture(t *testing.T) coldFixture {
+	t.Helper()
+	return newIndexlessFixture(t, false)
+}
+
+func newIndexlessFixture(t *testing.T, building bool) coldFixture {
 	t.Helper()
 	root := t.TempDir()
 	writeModuleFile(t, root, "go.mod", "module example.com/cold\n\ngo 1.26\n")
 	f := coldFixture{
-		root: root,
-		dep:  writeModuleFile(t, root, "dep/dep.go", coldDep),
-		main: writeModuleFile(t, root, "main.go", coldMain),
+		root:     root,
+		building: building,
+		dep:      writeModuleFile(t, root, "dep/dep.go", coldDep),
+		main:     writeModuleFile(t, root, "main.go", coldMain),
 	}
 	snap, err := graph.Load(graph.Options{Dir: root}, "./...")
 	if err != nil {
@@ -70,12 +98,30 @@ func newColdFixture(t *testing.T) coldFixture {
 	}
 	f.s = newWorkspaceOnlyServerAt(t, root, snap)
 	openDoc(t, f.s, f.main, coldMain)
+	// As buildIndex does once it has found no index to open.
+	f.s.buildingCold.Store(building)
 	f.s.indexBuild.begin()
 	// The check every request starts from is done before any is timed.
-	if cf := f.s.checkedFile(t.Context(), uri.File(f.main), protocol.Position{}); !cf.ok || !cf.cp.Partial() {
-		t.Fatalf("checkedFile = ok %v, want a partial package", cf.ok)
+	if cf := f.s.checkedFile(t.Context(), uri.File(f.main), protocol.Position{}); !cf.ok || cf.cp.Partial() == building {
+		t.Fatalf("checkedFile = ok %v, want a package partial only with the index being opened", cf.ok)
 	}
 	return f
+}
+
+// expect is answer for a request that waits for the index if waits says so.
+// One answered during a cold build must also answer then as it does once the
+// index is open.
+func (f coldFixture) expect(t *testing.T, waits bool, request func(context.Context) (any, error)) any {
+	t.Helper()
+	if waits || !f.building {
+		return f.answer(t, waits, request)
+	}
+	early := f.answer(t, false, request)
+	f.open(t)
+	if after := f.answer(t, false, request); !reflect.DeepEqual(early, after) {
+		t.Errorf("answer while the index is built = %+v, want %+v as once it is open", early, after)
+	}
+	return early
 }
 
 // open builds the index and installs it, as the end of a cold build does.
@@ -180,61 +226,100 @@ func TestHandleHover_ColdBuild(t *testing.T) {
 		// The declaration is written from the source, its layout needs the type.
 		{name: "layout holding an import's type", before: "type ", text: "box", waits: true, want: "size=8"},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newColdFixture(t)
-			got := hoverResult(t, f.answer(t, tt.waits, f.hover(t, f.at(t, tt.before, tt.text))))
-			if !strings.Contains(got, tt.want) {
-				t.Errorf("hover = %q, want it to contain %q", got, tt.want)
-			}
-		})
+	// A cold build has every import from source, so nothing waits for it.
+	for _, state := range coldStates {
+		for _, tt := range tests {
+			t.Run(state.name+"/"+tt.name, func(t *testing.T) {
+				f := state.fixture(t)
+				got := hoverResult(t, f.expect(t, tt.waits && !f.building, f.hover(t, f.at(t, tt.before, tt.text))))
+				if !strings.Contains(got, tt.want) {
+					t.Errorf("hover = %q, want it to contain %q", got, tt.want)
+				}
+			})
+		}
 	}
 }
 
 // Nothing to hover is known without the index.
 func TestHandleHover_ColdBuildNothingThere(t *testing.T) {
-	f := newColdFixture(t)
-	if got := f.answer(t, false, f.hover(t, f.at(t, "", "func main"))); got != (*protocol.Hover)(nil) && got != nil {
-		t.Errorf("hover on a keyword = %+v, want nothing", got)
+	for _, state := range coldStates {
+		t.Run(state.name, func(t *testing.T) {
+			f := state.fixture(t)
+			if got := f.expect(t, false, f.hover(t, f.at(t, "", "func main"))); got != (*protocol.Hover)(nil) && got != nil {
+				t.Errorf("hover on a keyword = %+v, want nothing", got)
+			}
+		})
 	}
 }
 
+// A request canceled while it waits ends with its own error.
 func TestHandleHover_ColdBuildCanceled(t *testing.T) {
-	f := newColdFixture(t)
-	ctx, cancel := context.WithTimeout(t.Context(), coldGrace)
-	defer cancel()
-	got, err := f.hover(t, f.at(t, "\t", "v :="))(ctx)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("hover = %+v, %v; want the request's own error", got, err)
+	tests := []struct {
+		name    string
+		fixture func(*testing.T) coldFixture
+		request func(*testing.T, coldFixture) func(context.Context) (any, error)
+	}{
+		{"hover, index being opened", newOpeningFixture, func(t *testing.T, f coldFixture) func(context.Context) (any, error) {
+			return f.hover(t, f.at(t, "\t", "v :="))
+		}},
+		{"type definition in an import, index being built", newColdFixture, func(t *testing.T, f coldFixture) func(context.Context) (any, error) {
+			params := mustMarshal(t, &protocol.TypeDefinitionParams{TextDocumentPositionParams: f.at(t, "use(", "v.N)")})
+			return func(ctx context.Context) (any, error) { return f.s.handleTypeDefinition(ctx, params) }
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := tt.fixture(t)
+			ctx, cancel := context.WithTimeout(t.Context(), coldGrace)
+			defer cancel()
+			got, err := tt.request(t, f)(ctx)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("answer = %+v, %v; want the request's own error", got, err)
+			}
+		})
 	}
 }
 
 // A build that ends with no index lets the waiting answers check from source.
 func TestHandleHover_ColdBuildGivenUp(t *testing.T) {
-	f := newColdFixture(t)
-	request := f.hover(t, f.at(t, "\t", "v :="))
-	done := make(chan any, 1)
-	go func() {
-		got, err := request(t.Context())
-		if err != nil {
-			t.Errorf("hover: %v", err)
+	t.Run("index being opened", func(t *testing.T) {
+		f := newOpeningFixture(t)
+		request := f.hover(t, f.at(t, "\t", "v :="))
+		done := make(chan any, 1)
+		go func() {
+			got, err := request(t.Context())
+			if err != nil {
+				t.Errorf("hover: %v", err)
+			}
+			done <- got
+		}()
+		select {
+		case got := <-done:
+			t.Fatalf("answered %+v while the index was still being built", got)
+		case <-time.After(coldGrace):
 		}
-		done <- got
-	}()
-	select {
-	case got := <-done:
-		t.Fatalf("answered %+v while the index was still being built", got)
-	case <-time.After(coldGrace):
-	}
-	f.s.giveUpOnIndexIfMissing(t.Context())
-	select {
-	case got := <-done:
-		if text := hoverResult(t, got); !strings.Contains(text, "var v dep.T") {
-			t.Errorf("hover = %q, want it to contain %q", text, "var v dep.T")
+		f.s.giveUpOnIndexIfMissing(t.Context())
+		select {
+		case got := <-done:
+			if text := hoverResult(t, got); !strings.Contains(text, "var v dep.T") {
+				t.Errorf("hover = %q, want it to contain %q", text, "var v dep.T")
+			}
+		case <-time.After(patience):
+			t.Fatal("hover still waits after the build gave up")
 		}
-	case <-time.After(patience):
-		t.Fatal("hover still waits after the build gave up")
-	}
+	})
+	t.Run("index being built", func(t *testing.T) {
+		f := newColdFixture(t)
+		request := f.hover(t, f.at(t, "\t", "v :="))
+		early := hoverResult(t, f.answer(t, false, request))
+		if !strings.Contains(early, "var v dep.T") {
+			t.Errorf("hover = %q, want it to contain %q", early, "var v dep.T")
+		}
+		f.s.giveUpOnIndexIfMissing(t.Context())
+		if after := hoverResult(t, f.answer(t, false, request)); after != early {
+			t.Errorf("hover once the build gave up = %q, want %q as before", after, early)
+		}
+	})
 }
 
 func TestHandleSignatureHelp_ColdBuild(t *testing.T) {
@@ -247,21 +332,23 @@ func TestHandleSignatureHelp_ColdBuild(t *testing.T) {
 		{name: "signature of an import", before: "dep.New(", text: "1)", waits: true, want: "New(size int) dep.T"},
 		{name: "not in a call", before: "\t", text: "local :=", want: ""},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newColdFixture(t)
-			params := mustMarshal(t, &protocol.SignatureHelpParams{TextDocumentPositionParams: f.at(t, tt.before, tt.text)})
-			got := f.answer(t, tt.waits, func(ctx context.Context) (any, error) {
-				return f.s.handleSignatureHelp(ctx, params)
+	for _, state := range coldStates {
+		for _, tt := range tests {
+			t.Run(state.name+"/"+tt.name, func(t *testing.T) {
+				f := state.fixture(t)
+				params := mustMarshal(t, &protocol.SignatureHelpParams{TextDocumentPositionParams: f.at(t, tt.before, tt.text)})
+				got := f.expect(t, tt.waits && !f.building, func(ctx context.Context) (any, error) {
+					return f.s.handleSignatureHelp(ctx, params)
+				})
+				var label string
+				if help, ok := got.(*protocol.SignatureHelp); ok && help != nil && len(help.Signatures) > 0 {
+					label = help.Signatures[0].Label
+				}
+				if label != tt.want {
+					t.Errorf("signature = %q, want %q", label, tt.want)
+				}
 			})
-			var label string
-			if help, ok := got.(*protocol.SignatureHelp); ok && help != nil && len(help.Signatures) > 0 {
-				label = help.Signatures[0].Label
-			}
-			if label != tt.want {
-				t.Errorf("signature = %q, want %q", label, tt.want)
-			}
-		})
+		}
 	}
 }
 
@@ -276,66 +363,101 @@ func TestHandleCompletion_ColdBuild(t *testing.T) {
 		{name: "members of a type of an import", before: "use(v.", text: "N)", waits: true, label: "N", detail: "field N int"},
 		{name: "members of an import", before: "dep.", text: "New", waits: true, label: "New", detail: "func dep.New(size int) dep.T"},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newColdFixture(t)
-			params := mustMarshal(t, &protocol.CompletionParams{TextDocumentPositionParams: f.at(t, tt.before, tt.text)})
-			got := f.answer(t, tt.waits, func(ctx context.Context) (any, error) {
-				return f.s.handleCompletion(ctx, params)
+	for _, state := range coldStates {
+		for _, tt := range tests {
+			t.Run(state.name+"/"+tt.name, func(t *testing.T) {
+				f := state.fixture(t)
+				params := mustMarshal(t, &protocol.CompletionParams{TextDocumentPositionParams: f.at(t, tt.before, tt.text)})
+				got := f.expect(t, tt.waits && !f.building, func(ctx context.Context) (any, error) {
+					return f.s.handleCompletion(ctx, params)
+				})
+				var items protocol.CompletionItemSlice
+				switch result := got.(type) {
+				case protocol.CompletionItemSlice:
+					items = result
+				case *protocol.CompletionList:
+					items = result.Items
+				default:
+					t.Fatalf("completion = %T, want the candidates", got)
+				}
+				details := make(map[string]string, len(items))
+				for _, item := range items {
+					detail, _ := item.Detail.Get()
+					details[item.Label] = detail
+				}
+				if details[tt.label] != tt.detail {
+					t.Errorf("detail of %s = %q, want %q (candidates %v)", tt.label, details[tt.label], tt.detail, details)
+				}
 			})
-			var items protocol.CompletionItemSlice
-			switch result := got.(type) {
-			case protocol.CompletionItemSlice:
-				items = result
-			case *protocol.CompletionList:
-				items = result.Items
-			default:
-				t.Fatalf("completion = %T, want the candidates", got)
-			}
-			details := make(map[string]string, len(items))
-			for _, item := range items {
-				detail, _ := item.Detail.Get()
-				details[item.Label] = detail
-			}
-			if details[tt.label] != tt.detail {
-				t.Errorf("detail of %s = %q, want %q (candidates %v)", tt.label, details[tt.label], tt.detail, details)
-			}
-		})
+		}
 	}
 }
 
 // A hint of an unknown type is left out instead of holding the others back.
 func TestHandleInlayHint_ColdBuild(t *testing.T) {
-	f := newColdFixture(t)
-	end, _ := lineColForByteOffset([]byte(coldMain), len(coldMain))
-	params := mustMarshal(t, &protocol.InlayHintParams{
-		TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(f.main)},
-		Range:        protocol.Range{End: protocol.Position{Line: end - 1}},
-	})
-	hints := func() []string {
-		got := f.answer(t, false, func(ctx context.Context) (any, error) { return f.s.handleInlayHint(ctx, params) })
-		list, ok := got.([]protocol.InlayHint)
-		if !ok {
-			t.Fatalf("inlayHint = %T, want []protocol.InlayHint", got)
-		}
-		var labels []string
-		for _, h := range list {
-			label, ok := h.Label.(protocol.String)
+	check := func(t *testing.T, f coldFixture) {
+		end, _ := lineColForByteOffset([]byte(coldMain), len(coldMain))
+		params := mustMarshal(t, &protocol.InlayHintParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(f.main)},
+			Range:        protocol.Range{End: protocol.Position{Line: end - 1}},
+		})
+		hints := func() []string {
+			got := f.answer(t, false, func(ctx context.Context) (any, error) { return f.s.handleInlayHint(ctx, params) })
+			list, ok := got.([]protocol.InlayHint)
 			if !ok {
-				t.Fatalf("hint label = %T, want protocol.String", h.Label)
+				t.Fatalf("inlayHint = %T, want []protocol.InlayHint", got)
 			}
-			labels = append(labels, string(label))
+			var labels []string
+			for _, h := range list {
+				label, ok := h.Label.(protocol.String)
+				if !ok {
+					t.Fatalf("hint label = %T, want protocol.String", h.Label)
+				}
+				labels = append(labels, string(label))
+			}
+			return labels
 		}
-		return labels
-	}
 
-	cold := strings.Join(hints(), " ")
-	if want := "n: : int n:"; cold != want {
-		t.Errorf("hints while the index is built = %q, want %q", cold, want)
+		// A cold build has the import's types, so it leaves no hint out.
+		without := "n: : int n:"
+		if f.building {
+			without = ": dep.T size: n: : int n:"
+		}
+		if got := strings.Join(hints(), " "); got != without {
+			t.Errorf("hints without the index = %q, want %q", got, without)
+		}
+		f.open(t)
+		if want, got := ": dep.T size: n: : int n:", strings.Join(hints(), " "); got != want {
+			t.Errorf("hints once it is open = %q, want %q", got, want)
+		}
 	}
-	f.open(t)
-	if want, got := ": dep.T size: n: : int n:", strings.Join(hints(), " "); got != want {
-		t.Errorf("hints once it is open = %q, want %q", got, want)
+	for _, state := range coldStates {
+		t.Run(state.name, func(t *testing.T) { check(t, state.fixture(t)) })
+	}
+}
+
+// The documentation a completion candidate is resolved with, and the links in
+// it, come from the sources until the index has them.
+func TestHandleCompletionResolve_ColdBuild(t *testing.T) {
+	f := newColdFixture(t)
+	params := mustMarshal(t, &protocol.CompletionParams{TextDocumentPositionParams: f.at(t, "dep.", "New")})
+	listed := f.answer(t, false, func(ctx context.Context) (any, error) { return f.s.handleCompletionWithData(ctx, params) })
+	items, ok := listed.(protocol.CompletionItemSlice)
+	if list, isList := listed.(*protocol.CompletionList); isList {
+		items, ok = list.Items, true
+	}
+	i := slices.IndexFunc(items, func(item protocol.CompletionItem) bool { return item.Label == "New" })
+	if !ok || i < 0 {
+		t.Fatalf("completion = %+v, want New among them", listed)
+	}
+	item := mustMarshal(t, &items[i])
+	got := f.expect(t, false, func(ctx context.Context) (any, error) { return f.s.handleCompletionResolve(ctx, item) })
+	resolved, ok := got.(*protocol.CompletionItem)
+	if !ok {
+		t.Fatalf("resolve = %T, want *protocol.CompletionItem", got)
+	}
+	if doc := fmt.Sprintf("%+v", resolved.Documentation); !strings.Contains(doc, "New returns a") {
+		t.Errorf("documentation = %s, want the declaration's", doc)
 	}
 }
 
@@ -349,15 +471,18 @@ func TestHandleDefinition_ColdBuild(t *testing.T) {
 		{name: "symbol of an import", before: "dep.", text: "New", waits: true, inDep: true, line: 7},
 		{name: "field through an import", before: "use(v.", text: "N)", waits: true, inDep: true, line: 4},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newColdFixture(t)
-			params := mustMarshal(t, &protocol.DefinitionParams{TextDocumentPositionParams: f.at(t, tt.before, tt.text)})
-			got := f.answer(t, tt.waits, func(ctx context.Context) (any, error) {
-				return f.s.handleDefinition(ctx, params)
+	// A cold build has the imports' declarations, with their positions.
+	for _, state := range coldStates {
+		for _, tt := range tests {
+			t.Run(state.name+"/"+tt.name, func(t *testing.T) {
+				f := state.fixture(t)
+				params := mustMarshal(t, &protocol.DefinitionParams{TextDocumentPositionParams: f.at(t, tt.before, tt.text)})
+				got := f.expect(t, tt.waits && !f.building, func(ctx context.Context) (any, error) {
+					return f.s.handleDefinition(ctx, params)
+				})
+				f.wantLocation(t, got, tt.inDep, tt.line)
 			})
-			f.wantLocation(t, got, tt.inDep, tt.line)
-		})
+		}
 	}
 }
 
@@ -369,17 +494,19 @@ func TestHandleTypeDefinition_ColdBuild(t *testing.T) {
 		{name: "type of an import", before: "use(", text: "v.N)", waits: true},
 		{name: "qualified type", before: "dep.", text: "New", waits: true},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newColdFixture(t)
-			params := mustMarshal(t, &protocol.TypeDefinitionParams{TextDocumentPositionParams: f.at(t, tt.before, tt.text)})
-			got := f.answer(t, tt.waits, func(ctx context.Context) (any, error) {
-				return f.s.handleTypeDefinition(ctx, params)
+	for _, state := range coldStates {
+		for _, tt := range tests {
+			t.Run(state.name+"/"+tt.name, func(t *testing.T) {
+				f := state.fixture(t)
+				params := mustMarshal(t, &protocol.TypeDefinitionParams{TextDocumentPositionParams: f.at(t, tt.before, tt.text)})
+				got := f.expect(t, tt.waits, func(ctx context.Context) (any, error) {
+					return f.s.handleTypeDefinition(ctx, params)
+				})
+				if tt.name == "type of an import" {
+					f.wantLocation(t, got, true, 4)
+				}
 			})
-			if tt.name == "type of an import" {
-				f.wantLocation(t, got, true, 4)
-			}
-		})
+		}
 	}
 }
 

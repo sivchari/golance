@@ -207,6 +207,26 @@ func putIndexEntries(b []byte, off int, idx *PackageIndexEntries) int {
 	return off
 }
 
+// UnitFactsAndExport returns the facts and export data of b, as
+// EncodeUnitBlob produced it, without decoding the rest, which in a large
+// package is most of the blob. Both alias b.
+func UnitFactsAndExport(b []byte) (facts, export []byte, err error) {
+	off, factsLen, err := UnitFactsRange(b)
+	if err != nil {
+		return nil, nil, err
+	}
+	exportLen := int(binary.LittleEndian.Uint32(b[12:16]))
+	facts, off, err = takeBytes(b, off, factsLen)
+	if err != nil {
+		return nil, nil, fmt.Errorf("store: unit blob facts: %w", err)
+	}
+	export, _, err = takeBytes(b, off, exportLen)
+	if err != nil {
+		return nil, nil, fmt.Errorf("store: unit blob export: %w", err)
+	}
+	return facts, export, nil
+}
+
 // DecodeUnitBlob parses b as EncodeUnitBlob produced it. Facts, Export and
 // Report alias b (no copy); callers that need them to outlive b's own lifetime
 // (e.g. a []byte returned from [CAS.Get], safe to retain since it is a fresh

@@ -128,14 +128,14 @@ func (s *Server) sameFileCallHierarchyLocation(file string, r langfeat.Range) (p
 // uses for a named type), falling back to ws.depProvider for a standard
 // library or module dependency package otherwise.
 //
-// unavailable is true only when pkgPath names a root package and the facts
-// index has not finished building yet (resolverOrWarn's ok=false):
+// A root package's declaration waits for an index being built. unavailable is
+// true only when there is none to wait for (resolverOrWarn's ok=false):
 // dependencyFuncDeclaration always declines a root package regardless of
 // index readiness (see its own doc), so ok=false there does not by itself
 // mean "no declaration exists" -- see isRootPackage's doc for why this
 // distinction matters to every caller of this method.
 func (s *Server) crossPackageFuncLocation(ctx context.Context, pkgPath, objPath string) (loc protocol.Location, ok, unavailable bool) {
-	resolver, resolverOK := s.resolverOrWarn(ctx)
+	resolver, resolverOK := s.declaringResolver(ctx, pkgPath)
 	if resolverOK {
 		if loc, ok := resolver.TypeDeclaration(ctx, pkgPath, objPath); ok {
 			if pl, ok := s.correctResultLocation(loc); ok {

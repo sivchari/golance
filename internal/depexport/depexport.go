@@ -211,6 +211,11 @@ type Cache struct {
 
 	sf    singleflight.Group
 	slots chan struct{} // bounds concurrent package checks across all resolutions
+	// writers bounds the export data written before anything asks for it.
+	writers chan struct{}
+
+	pendingMu sync.Mutex
+	pending   map[uint64]buildResult // see setPending
 
 	stableMu sync.Mutex
 	stable   map[string]*node // see node.stable
@@ -257,6 +262,8 @@ func NewCache(cas *store.CAS, meta depcheck.MetadataSource, provider *depcheck.P
 		memoizeRun: opts.MemoizeForRun,
 		memo:       make(map[string]memoEntry),
 		slots:      make(chan struct{}, runtime.GOMAXPROCS(0)),
+		writers:    make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/2)),
+		pending:    make(map[uint64]buildResult),
 		stable:     make(map[string]*node),
 		local:      make(map[uint64][]byte),
 	}

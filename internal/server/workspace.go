@@ -91,6 +91,9 @@ type depCacheHolder struct {
 	// onReplace, if set, is called after cache has been replaced, with mu
 	// released. Set it before the holder is used.
 	onReplace func()
+	// cold, if set, resolves imports while an index build is under way. Set
+	// it before the holder is used.
+	cold *coldImports
 
 	mu    sync.Mutex
 	fset  *token.FileSet
@@ -146,7 +149,14 @@ var errColdGate = errors.New(coldGateMissMarker)
 type gatedImporter struct {
 	*typecheck.Importer
 	partial bool
+	// closure says that imports come from their sources, those of the
+	// workspace's packages too.
+	closure bool
 }
+
+// prefetchesRoots reports whether Prefetch is of use for the workspace's own
+// packages.
+func (g *gatedImporter) prefetchesRoots() bool { return g.closure }
 
 // Import implements types.Importer.
 func (g *gatedImporter) Import(path string) (*types.Package, error) { return g.ImportFrom(path, "", 0) }
@@ -208,6 +218,9 @@ func (d *depCacheHolder) importer() types.ImporterFrom {
 		replaced = true
 	}
 	if !ready && (d.gaveUp == nil || !d.gaveUp()) {
+		if closure := d.cold.current(); closure != nil {
+			return &gatedImporter{Importer: typecheck.NewImporter(d.fset, nil, closureSource{closure}, d.cache), closure: true}
+		}
 		if cold, ok := d.exports.(coldExportSource); ok {
 			return &gatedImporter{Importer: typecheck.NewImporter(d.fset, nil, coldGateSource{cold}, d.cache)}
 		}
@@ -233,6 +246,7 @@ func (d *depCacheHolder) reset() {
 	d.fset = token.NewFileSet()
 	d.cache = typecheck.NewCache()
 	d.mu.Unlock()
+	d.cold.drop()
 	d.notifyReplaced()
 }
 
@@ -295,6 +309,7 @@ func (d *depCacheHolder) invalidate(pkgPaths []string) {
 	d.cache = d.cache.Invalidate(pkgPaths)
 	replaced := d.cache != old
 	d.mu.Unlock()
+	d.cold.drop()
 	d.provider.Delete(pkgPaths...)
 	d.exportProvider.Delete(pkgPaths...)
 	if replaced {
@@ -753,6 +768,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 			return s.idx.Load() != nil
 		})
 		depCache.gaveUp = s.indexGivenUp.Load
+		depCache.cold = &coldImports{exports: depExports, building: s.answeringCold}
 		// rootExport resolves a ROOT package's already-persisted export data
 		// straight from the facts index (see its own doc): built once here,
 		// bound to graphSrc and to a closure reading s.idx live, so it stays
@@ -994,7 +1010,7 @@ func buildPkgNameIndex(snap *graph.Snapshot) map[string][]string {
 // a new snapshot — either the very first one (handleInitialize) or a later
 // reload/revalidation (revalidateGraph). Without this, a client that asked
 // for inlay hints or semantic tokens before this workspace snapshot existed
-// gets one empty answer (see handleInlayHint/semanticTokensForFile's
+// gets one empty answer (see handleInlayHint/semanticCheck's
 // ws == nil case) and, per the LSP spec, is not expected to re-request on
 // its own — it would otherwise show nothing until an unrelated recheck
 // happened to publish diagnostics and fire a refresh first.

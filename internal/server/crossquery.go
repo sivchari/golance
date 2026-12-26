@@ -58,6 +58,10 @@ func (s *Server) spanOf(ctx context.Context, resolver *xref.Resolver, path strin
 		return symbolSpan{}, false, err
 	}
 	span.sym = sym
+	// A module still being indexed would leave its uses out.
+	if err := s.awaitIndexes(ctx); err != nil {
+		return symbolSpan{}, false, err
+	}
 	sessions := s.sessions()
 	for _, other := range sessions {
 		if err := span.join(ctx, other, sym.PkgPath, dir); err != nil {
@@ -318,9 +322,12 @@ func sortedLocations(locs []xref.Location) []xref.Location {
 	return slices.Compact(locs)
 }
 
-// workspaceSymbols returns the symbols matching query of every session whose
-// index is ready, ok=false if none is.
+// workspaceSymbols returns the symbols matching query of every session that
+// has an index, waiting for those being built, ok=false if none has one.
 func (s *Server) workspaceSymbols(ctx context.Context, query string) (infos []xref.SymbolInfo, ok bool, err error) {
+	if err := s.awaitIndexes(ctx); err != nil {
+		return nil, false, nil //nolint:nilerr // the handler reports what ended ctx
+	}
 	if s.set == nil || s.set.single() {
 		resolver, ok := s.resolverOrWarn(ctx)
 		if !ok {
