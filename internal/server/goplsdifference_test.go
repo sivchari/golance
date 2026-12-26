@@ -6,6 +6,8 @@ package server
 
 import (
 	"context"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -187,6 +189,63 @@ func TestGoplsDifference_ImportAlias(t *testing.T) {
 	use := protocol.Range{Start: params.Position, End: protocol.Position{Line: params.Position.Line, Character: params.Position.Character + 3}}
 	if hover, ok := result.(*protocol.Hover); !ok || hover.Range == nil || *hover.Range != use {
 		t.Errorf("hover = %+v, want the range %+v", result, use)
+	}
+}
+
+const embeddedErrorMain = `package main
+
+type coded interface {
+	error
+	Code() int
+}
+
+type we struct{}
+
+func (*we) Error() string { return "" }
+
+func (*we) Code() int { return 0 }
+
+type plain interface{ Error() string }
+
+var (
+	_ coded = (*we)(nil)
+	_ plain = (*we)(nil)
+)
+
+func main() {}
+`
+
+// TestGoplsDifference_EmbeddedErrorImplementation covers implementation on the
+// Error method of a type satisfying an interface that embeds error. gopls
+// v0.24.0 fails the request ("stat : no such file or directory"), as
+// error.Error has no file to locate. golance lists the interface methods that
+// have one.
+func TestGoplsDifference_EmbeddedErrorImplementation(t *testing.T) {
+	root := t.TempDir()
+	writeModuleFile(t, root, "go.mod", "module example.com/p\n\ngo 1.26\n")
+	file := writeModuleFile(t, root, "main.go", embeddedErrorMain)
+	s := newTestServerAtRoot(t, root)
+	openDoc(t, s, file, embeddedErrorMain)
+
+	line, col := lineColForByteOffset([]byte(embeddedErrorMain), strings.Index(embeddedErrorMain, "Error() string { return"))
+	result, err := s.handleImplementation(context.Background(), mustMarshal(t, &protocol.ImplementationParams{
+		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
+			Position:     protocol.Position{Line: line - 1, Character: col - 1},
+		},
+	}))
+	if err != nil {
+		t.Fatalf("handleImplementation: %v", err)
+	}
+	var lines []uint32
+	for _, loc := range implementationResultLocations(t, result) {
+		if filepath.Base(loc.URI.FsPath()) == "main.go" {
+			lines = append(lines, loc.Range.Start.Line)
+		}
+	}
+	slices.Sort(lines)
+	if want := []uint32{13}; !slices.Equal(lines, want) {
+		t.Errorf("lines = %v, want %v", lines, want)
 	}
 }
 
