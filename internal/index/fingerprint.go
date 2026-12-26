@@ -1,0 +1,173 @@
+package index
+
+import (
+	"go/types"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// CanonicalSignature renders sig so that two signatures go/types considers
+// identical render identically, whichever type-check produced them:
+// parameter and result names are left out, aliases are resolved, byte, rune
+// and any are spelled as the types they alias, and every named type is
+// qualified by its full package path. The receiver is not part of the
+// rendering. A renderer of signatures from syntax alone must produce the same
+// text (see internal/depindex).
+func CanonicalSignature(sig *types.Signature) string {
+	var b strings.Builder
+	writeSignature(&b, sig)
+	return b.String()
+}
+
+func writeSignature(b *strings.Builder, sig *types.Signature) {
+	b.WriteByte('(')
+	params := sig.Params()
+	for i := range params.Len() {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		t := params.At(i).Type()
+		if sig.Variadic() && i == params.Len()-1 {
+			if s, ok := t.(*types.Slice); ok {
+				b.WriteString("...")
+				t = s.Elem()
+			}
+		}
+		writeType(b, t)
+	}
+	b.WriteString(")(")
+	results := sig.Results()
+	for i := range results.Len() {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		writeType(b, results.At(i).Type())
+	}
+	b.WriteByte(')')
+}
+
+func writeType(b *strings.Builder, t types.Type) {
+	switch t := types.Unalias(t).(type) {
+	case *types.Basic:
+		// byte and rune are distinct *types.Basic values named after the
+		// spelling, identical to uint8 and int32.
+		if t.Kind() == types.UnsafePointer {
+			b.WriteString("unsafe.Pointer")
+			return
+		}
+		b.WriteString(types.Typ[t.Kind()].Name())
+	case *types.Pointer:
+		b.WriteByte('*')
+		writeType(b, t.Elem())
+	case *types.Slice:
+		b.WriteString("[]")
+		writeType(b, t.Elem())
+	case *types.Array:
+		b.WriteByte('[')
+		b.WriteString(strconv.FormatInt(t.Len(), 10))
+		b.WriteByte(']')
+		writeType(b, t.Elem())
+	case *types.Map:
+		b.WriteString("map[")
+		writeType(b, t.Key())
+		b.WriteByte(']')
+		writeType(b, t.Elem())
+	case *types.Chan:
+		b.WriteString(chanPrefix(t.Dir()))
+		writeType(b, t.Elem())
+	case *types.Signature:
+		b.WriteString("func")
+		writeSignature(b, t)
+	case *types.Named:
+		writeNamed(b, t)
+	case *types.TypeParam:
+		b.WriteString(t.Obj().Name())
+	case *types.Struct:
+		writeStruct(b, t)
+	case *types.Interface:
+		writeInterface(b, t)
+	default:
+		b.WriteString(types.TypeString(t, fingerprintQualifier))
+	}
+}
+
+func chanPrefix(dir types.ChanDir) string {
+	switch dir {
+	case types.RecvOnly:
+		return "<-chan "
+	case types.SendOnly:
+		return "chan<- "
+	default:
+		return "chan "
+	}
+}
+
+func writeNamed(b *strings.Builder, t *types.Named) {
+	obj := t.Obj()
+	if pkg := obj.Pkg(); pkg != nil {
+		b.WriteString(pkg.Path())
+		b.WriteByte('.')
+	}
+	b.WriteString(obj.Name())
+	if args := t.TypeArgs(); args.Len() > 0 {
+		b.WriteByte('[')
+		for i := range args.Len() {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			writeType(b, args.At(i))
+		}
+		b.WriteByte(']')
+	}
+}
+
+func writeStruct(b *strings.Builder, t *types.Struct) {
+	b.WriteString("struct{")
+	for i := range t.NumFields() {
+		f := t.Field(i)
+		if i > 0 {
+			b.WriteByte(';')
+		}
+		if !f.Embedded() {
+			if !f.Exported() && f.Pkg() != nil {
+				b.WriteString(f.Pkg().Path())
+				b.WriteByte('.')
+			}
+			b.WriteString(f.Name())
+			b.WriteByte(' ')
+		}
+		writeType(b, f.Type())
+		if tag := t.Tag(i); tag != "" {
+			b.WriteByte(' ')
+			b.WriteString(strconv.Quote(tag))
+		}
+	}
+	b.WriteByte('}')
+}
+
+func writeInterface(b *strings.Builder, t *types.Interface) {
+	b.WriteString("interface{")
+	methods := make([]string, 0, t.NumMethods())
+	for m := range t.Methods() {
+		var mb strings.Builder
+		if !m.Exported() && m.Pkg() != nil {
+			mb.WriteString(m.Pkg().Path())
+			mb.WriteByte('.')
+		}
+		mb.WriteString(m.Name())
+		if sig, ok := m.Type().(*types.Signature); ok {
+			writeSignature(&mb, sig)
+		}
+		methods = append(methods, mb.String())
+	}
+	slices.Sort(methods)
+	b.WriteString(strings.Join(methods, ";"))
+	if !t.IsMethodSet() {
+		for e := range t.EmbeddedTypes() {
+			b.WriteByte('|')
+			b.WriteString(types.TypeString(e, fingerprintQualifier))
+		}
+	}
+	b.WriteByte('}')
+}
