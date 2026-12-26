@@ -149,7 +149,14 @@ var errColdGate = errors.New(coldGateMissMarker)
 type gatedImporter struct {
 	*typecheck.Importer
 	partial bool
+	// closure says that imports come from their sources, those of the
+	// workspace's packages too.
+	closure bool
 }
+
+// prefetchesRoots reports whether Prefetch is of use for the workspace's own
+// packages.
+func (g *gatedImporter) prefetchesRoots() bool { return g.closure }
 
 // Import implements types.Importer.
 func (g *gatedImporter) Import(path string) (*types.Package, error) { return g.ImportFrom(path, "", 0) }
@@ -212,7 +219,7 @@ func (d *depCacheHolder) importer() types.ImporterFrom {
 	}
 	if !ready && (d.gaveUp == nil || !d.gaveUp()) {
 		if closure := d.cold.current(); closure != nil {
-			return &gatedImporter{Importer: typecheck.NewImporter(d.fset, nil, closureSource{closure}, d.cache)}
+			return &gatedImporter{Importer: typecheck.NewImporter(d.fset, nil, closureSource{closure}, d.cache), closure: true}
 		}
 		if cold, ok := d.exports.(coldExportSource); ok {
 			return &gatedImporter{Importer: typecheck.NewImporter(d.fset, nil, coldGateSource{cold}, d.cache)}

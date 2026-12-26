@@ -68,6 +68,13 @@ func (s closureSource) ExportData(pkgPath string) ([]byte, bool, error) {
 	return data, ok, nil
 }
 
+// Prefetch builds pkgPaths' closures at once: a check asks for its imports one
+// at a time, and each alone would use few of the processors. It returns early
+// once ctx is done.
+func (s closureSource) Prefetch(ctx context.Context, pkgPaths []string) {
+	s.closure.Prefetch(ctx, pkgPaths)
+}
+
 // buildOpenClosures checks what the open files' packages import, ahead of an
 // index build: they have the processors to themselves this way, and the
 // indexer finds their dependencies already persisted.

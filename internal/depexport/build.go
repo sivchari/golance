@@ -57,15 +57,21 @@ func (c *Cache) Prefetch(ctx context.Context, pkgPaths []string) {
 // persisted and is read back from the CAS on demand, so a large closure does
 // not stay resident while it is built.
 type buildResult struct {
-	data     []byte
+	data []byte
+	// export, if set, writes the export data of a package checked from
+	// source, once, and returns it unless it persisted it. A dependent
+	// checked against the same decoded set does not call it.
+	export   func() ([]byte, error)
 	complete bool
 	err      error
 }
 
 type task struct {
-	n    *node
-	done chan struct{}
-	res  buildResult // valid once done is closed
+	n *node
+	// ready is closed once a dependent can be checked against the package,
+	// done once it and everything below it that is persisted has been.
+	ready, done chan struct{}
+	res         buildResult // valid once ready is closed
 }
 
 // builder schedules the packages of one resolution bottom-up: each runs once
@@ -74,6 +80,10 @@ type builder struct {
 	c      *Cache
 	tasks  map[*node]*task // only touched by the scheduling goroutine
 	budget int64           // maxSharedDecodedBytes
+	// lazy leaves the export data of a package never persisted unwritten
+	// until it is asked for: a Closure lives to be asked, and its checks take
+	// the packages as they are.
+	lazy bool
 
 	mu     sync.Mutex
 	shared *decoded
@@ -113,22 +123,53 @@ func (b *builder) schedule(ctx context.Context, n *node) *task {
 	if t, ok := b.tasks[n]; ok {
 		return t
 	}
-	t := &task{n: n, done: make(chan struct{})}
+	t := &task{n: n, ready: make(chan struct{}), done: make(chan struct{})}
 	b.tasks[n] = t
-	if res, ok := b.c.held(n); ok {
+	var deps map[string]*task
+	res, held := b.c.held(n)
+	if held {
 		t.res = res
-		close(t.done)
-		return t
-	}
-	deps := make(map[string]*task, len(n.deps))
-	for path, dep := range n.deps {
-		deps[path] = b.schedule(ctx, dep)
+		close(t.ready)
+		if res.export == nil {
+			close(t.done)
+			return t
+		}
+	} else {
+		deps = make(map[string]*task, len(n.deps))
+		for path, dep := range n.deps {
+			deps[path] = b.schedule(ctx, dep)
+		}
 	}
 	go func() {
 		defer close(t.done)
-		t.res = b.run(ctx, n, deps)
+		if !held {
+			t.res = b.run(ctx, n, deps)
+			close(t.ready)
+		}
+		if n.persist {
+			b.c.persist(ctx, t)
+		}
+		for _, d := range deps {
+			<-d.done
+		}
 	}()
 	return t
+}
+
+// persist writes t's export data, if that is still to be done. It takes none of
+// the checks' slots: those waiting for one are what the caller waits for.
+func (c *Cache) persist(ctx context.Context, t *task) {
+	if t.res.export == nil {
+		return
+	}
+	select {
+	case c.writers <- struct{}{}:
+	case <-ctx.Done():
+		return
+	}
+	defer func() { <-c.writers }()
+	// A failure reaches whoever asks for the data.
+	_, _ = t.res.export()
 }
 
 // run waits for deps and a free slot, then builds n. Concurrent resolutions
@@ -137,7 +178,7 @@ func (b *builder) run(ctx context.Context, n *node, deps map[string]*task) build
 	c := b.c
 	for _, d := range deps {
 		select {
-		case <-d.done:
+		case <-d.ready:
 		case <-ctx.Done():
 			return buildResult{err: ctx.Err()}
 		}
@@ -171,11 +212,16 @@ func (b *builder) run(ctx context.Context, n *node, deps map[string]*task) build
 	return res
 }
 
-// build type-checks n against its imports' export data and persists the
-// result when it is complete and n allows it. Every import is decoded into one
-// set, so package identity cannot split. A check with an incomplete or
-// unresolvable import has a set to itself, so that what stands in for the
-// missing part is not inherited by another.
+// build type-checks n against its imports' packages and arranges for the
+// result to be persisted when it is complete and n allows it. Every import is
+// taken from one set, checked from source or decoded, so package identity
+// cannot split. A check with an incomplete or unresolvable import has a set to
+// itself, so that what stands in for the missing part is not inherited by
+// another.
+//
+// A complete package joins its set as it is: its dependents there start
+// without waiting for its export data, which is written when something wants
+// it.
 func (b *builder) build(ctx context.Context, n *node, deps map[string]*task) (buildResult, error) {
 	c := b.c
 	if res, ok := c.held(n); ok {
@@ -203,6 +249,13 @@ func (b *builder) build(ctx context.Context, n *node, deps map[string]*task) (bu
 	if firstErr == "" {
 		firstErr = imp.failure
 	}
+	if firstErr == "" && !imp.incomplete {
+		if imp.shared {
+			// Without a place in the set, dependents decode it as any other.
+			imp.decoded.cache.Add(pkg)
+		}
+		return b.faultless(n, imp.decoded, pkg)
+	}
 	blob, err := encode(pkg, imp.decoded.fset, firstErr, func(blob []byte) error {
 		return typecheck.VerifyExport(blob, imp.decoded.fset, n.pkgPath, imp.decoded.cache)
 	})
@@ -211,21 +264,55 @@ func (b *builder) build(ctx context.Context, n *node, deps map[string]*task) (bu
 	}
 	// Incomplete results are correct for the caller at hand but may not be
 	// for the next one (see the package doc), so they are never persisted.
-	res := buildResult{data: blob, complete: firstErr == "" && !imp.incomplete}
-	if !res.complete {
-		e := c.memoize(n.pkgPath, memoEntry{data: blob, ok: true})
-		return buildResult{data: e.data, complete: e.complete}, nil
+	e := c.memoize(n.pkgPath, memoEntry{data: blob, ok: true})
+	return buildResult{data: e.data, complete: e.complete}, nil
+}
+
+// faultless is the result of pkg, n's package checked without a fault into set.
+// Its export data is written now unless something writes it later: b is lazy,
+// or the caller persists it.
+func (b *builder) faultless(n *node, set *decoded, pkg *types.Package) (buildResult, error) {
+	c := b.c
+	res := buildResult{complete: true, export: sync.OnceValues(func() ([]byte, error) {
+		return c.write(n, set, pkg)
+	})}
+	// Called within the flight, so that whoever comes after it finds the
+	// package, pending or written, instead of checking it again.
+	switch {
+	case n.persist:
+		c.setPending(n.key, res)
+	case !b.lazy:
+		blob, err := res.export()
+		if err != nil {
+			return buildResult{}, err
+		}
+		return buildResult{data: blob, complete: true}, nil
+	}
+	return res, nil
+}
+
+// write encodes pkg, n's package checked without a fault into set, and keeps
+// it: in the CAS, or, for a package never persisted, in memory. It returns the
+// data unless the CAS has it.
+func (c *Cache) write(n *node, set *decoded, pkg *types.Package) ([]byte, error) {
+	if n.persist {
+		defer c.setPending(n.key, buildResult{})
+	}
+	blob, err := encode(pkg, set.fset, "", func(blob []byte) error {
+		return typecheck.VerifyExport(blob, set.fset, n.pkgPath, set.cache)
+	})
+	if err != nil {
+		return nil, err
 	}
 	if !n.persist {
 		c.hold(n.key, blob)
-		return res, nil
+		return blob, nil
 	}
 	if err := c.cas.Put(n.key, blob); err != nil {
 		log.Printf("depexport: persist export data for %s: %v", n.pkgPath, err)
-		return res, nil
+		return blob, nil
 	}
-	res.data = nil
-	return res, nil
+	return nil, nil
 }
 
 // allComplete reports whether every task's export data is complete.
@@ -238,12 +325,30 @@ func allComplete(tasks map[string]*task) bool {
 	return true
 }
 
+// setPending records res, a package checked but not yet persisted under key, or,
+// given no export data to write, forgets it.
+func (c *Cache) setPending(key uint64, res buildResult) {
+	c.pendingMu.Lock()
+	defer c.pendingMu.Unlock()
+	if res.export == nil {
+		delete(c.pending, key)
+		return
+	}
+	c.pending[key] = res
+}
+
 // held returns n's export data if it has already been produced: persisted in
-// the CAS, or, for a package never persisted, still in memory. Both are
-// addressed by n.key, which covers everything the data depends on, so neither
-// can be stale.
+// the CAS, or about to be, or, for a package never persisted, still in memory.
+// All are addressed by n.key, which covers everything the data depends on, so
+// none can be stale.
 func (c *Cache) held(n *node) (buildResult, bool) {
 	if n.persist {
+		c.pendingMu.Lock()
+		res, ok := c.pending[n.key]
+		c.pendingMu.Unlock()
+		if ok {
+			return res, true
+		}
 		return buildResult{complete: true}, c.cas.Has(n.key)
 	}
 	c.localMu.Lock()
@@ -270,8 +375,15 @@ func (c *Cache) data(ctx context.Context, t *task) ([]byte, error) {
 	if t.res.err != nil {
 		return nil, t.res.err
 	}
-	if t.res.data != nil {
-		return t.res.data, nil
+	written := t.res.data
+	if t.res.export != nil {
+		var err error
+		if written, err = t.res.export(); err != nil {
+			return nil, err
+		}
+	}
+	if written != nil {
+		return written, nil
 	}
 	blob, ok, err := c.cas.Get(ctx, t.n.key)
 	if err != nil {
