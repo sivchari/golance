@@ -96,13 +96,20 @@ func (s *Server) parsedPackage(path string) (*check.CheckedPackage, []byte, bool
 
 // parsedSource is parsedPackage for text already read as path's content.
 func parsedSource(path string, text []byte) (*check.CheckedPackage, bool) {
-	fset := token.NewFileSet()
 	// A syntax error still yields a partial AST, which the check also uses.
-	f, _ := parser.ParseFile(fset, path, text, parser.ParseComments|parser.AllErrors|parser.SkipObjectResolution)
+	cp, _ := parseSource(path, text)
+	return cp, cp != nil
+}
+
+// parseSource is parsedSource with the syntax errors of text. The package is
+// nil if nothing of text parsed.
+func parseSource(path string, text []byte) (*check.CheckedPackage, error) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, path, text, parser.ParseComments|parser.AllErrors|parser.SkipObjectResolution)
 	if f == nil {
-		return nil, false
+		return nil, err
 	}
-	return check.FromSource("", filepath.Dir(path), fset, []*ast.File{f}, nil, nil, map[string][]byte{path: text}), true
+	return check.FromSource("", filepath.Dir(path), fset, []*ast.File{f}, nil, nil, map[string][]byte{path: text}), err
 }
 
 // checkedPackageFromDep adapts a depcheck.CheckedPackage — already

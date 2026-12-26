@@ -284,30 +284,49 @@ func (s *Server) handleFoldingRange(_ context.Context, params json.RawMessage) (
 	if kept, ok := s.answers.load(path, answerFoldingRanges, &from); ok {
 		return kept, nil
 	}
-	cp, ok := parsedSource(path, text)
-	if !ok {
-		return []protocol.FoldingRange{}, nil
+	cp, errs := parseSource(path, text)
+	// As gopls: a file that does not parse gets no ranges, since those of a
+	// partial syntax tree hide the wrong lines.
+	if cp == nil || errs != nil {
+		return []protocol.FoldingRange{}, nil //nolint:nilerr // the syntax errors are the answer: no ranges
 	}
-	frs, err := langfeat.FoldingRanges(cp, path)
+	var opts []langfeat.FoldingOption
+	if s.foldLinesOnly.Load() {
+		opts = append(opts, langfeat.LineFoldingOnly())
+	}
+	frs, err := langfeat.FoldingRanges(cp, path, opts...)
 	if err != nil {
 		s.logger.Printf("server: folding ranges %s: %v", path, err)
 		return []protocol.FoldingRange{}, nil
 	}
-	out := make([]protocol.FoldingRange, 0, len(frs))
-	positions := overlay.NewUTF16PositionConverter(text)
-	for _, fr := range frs {
-		rng, ok := positions.Range(fr.Range.StartOffset, fr.Range.EndOffset)
-		if !ok {
-			continue
-		}
-		out = append(out, protocol.FoldingRange{StartLine: rng.Start.Line, EndLine: rng.End.Line, Kind: foldingRangeKind(fr.Kind)})
-	}
+	out := foldingRanges(text, frs)
 	s.answers.store(path, answerFoldingRanges, &keptAnswer{from: from, result: out, size: foldingRangeBytes * len(out)}, s.overlay.IsOpen)
 	return out, nil
 }
 
+// foldingRanges converts frs, found in text, to the protocol's.
+func foldingRanges(text []byte, frs []langfeat.FoldingRangeInfo) []protocol.FoldingRange {
+	out := make([]protocol.FoldingRange, 0, len(frs))
+	// The characters the ranges point at, in one allocation.
+	chars := make([]uint32, 2*len(frs))
+	positions := overlay.NewUTF16PositionConverter(text)
+	for i, fr := range frs {
+		rng, ok := positions.Range(fr.Range.StartOffset, fr.Range.EndOffset)
+		if !ok {
+			continue
+		}
+		chars[2*i], chars[2*i+1] = rng.Start.Character, rng.End.Character
+		out = append(out, protocol.FoldingRange{
+			StartLine: rng.Start.Line, StartCharacter: &chars[2*i],
+			EndLine: rng.End.Line, EndCharacter: &chars[2*i+1],
+			Kind: foldingRangeKind(fr.Kind),
+		})
+	}
+	return out
+}
+
 // foldingRangeBytes is about what one kept folding range holds.
-const foldingRangeBytes = 64
+const foldingRangeBytes = 80
 
 func foldingRangeKind(k langfeat.FoldingKind) protocol.FoldingRangeKind {
 	switch k {

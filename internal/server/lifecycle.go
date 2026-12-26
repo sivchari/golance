@@ -76,6 +76,7 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 	s.semanticTokensRefreshSupport.Store(clientSupportsSemanticTokensRefresh(&p))
 	s.codeLensRefreshSupport.Store(clientSupportsCodeLensRefresh(&p))
 	s.actionClient.Store(codeActionClientFrom(&p))
+	s.foldLinesOnly.Store(clientFoldsLinesOnly(&p))
 	root, err := rootFromInitializeParams(&p, params)
 	if err != nil {
 		return nil, err
@@ -277,6 +278,13 @@ func clientSupportsConfigurationRegistration(p *protocol.InitializeParams) bool 
 	}
 	dr := p.Capabilities.Workspace.DidChangeConfiguration.DynamicRegistration
 	return dr != nil && *dr
+}
+
+// clientFoldsLinesOnly reports whether p's client capabilities declare
+// textDocument.foldingRange.lineFoldingOnly.
+func clientFoldsLinesOnly(p *protocol.InitializeParams) bool {
+	td := p.Capabilities.TextDocument
+	return td != nil && td.FoldingRange != nil && isTrue(td.FoldingRange.LineFoldingOnly)
 }
 
 // clientSupportsInlayHintRefresh reports whether p's client capabilities
