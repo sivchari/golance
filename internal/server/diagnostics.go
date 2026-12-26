@@ -125,8 +125,11 @@ func (s *Server) publishComplete(res *check.Result) {
 	// found for this exact content.
 	s.analyzers.publishMu.Lock()
 	defer s.analyzers.publishMu.Unlock()
-	if res.Pending {
-		// Analyzers would read the types the pending import leaves invalid.
+	// Analyzers would read the types a pending import leaves invalid. While
+	// the index is being built they would check the dependencies from source
+	// beside the closure, several hundred megabytes on a large module, for
+	// findings that are computed again once it is there.
+	if res.Pending || s.answeringCold() {
 		s.analyzers.superseded(res.PkgPath)
 	} else {
 		for file, found := range s.analyzers.checked(res, byFile) {
