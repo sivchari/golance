@@ -1176,6 +1176,7 @@ func (s *Server) recheckOpenFilesAfterIndexReady(ws *workspace) {
 	if len(dirs) == 0 {
 		return
 	}
+	ws.depCache.cold.drop()
 	s.analyzers.dependenciesChanged(dirs)
 	ws.engine.InvalidateDependency(dirs)
 }

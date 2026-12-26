@@ -91,6 +91,9 @@ type depCacheHolder struct {
 	// onReplace, if set, is called after cache has been replaced, with mu
 	// released. Set it before the holder is used.
 	onReplace func()
+	// cold, if set, resolves imports while an index build is under way. Set
+	// it before the holder is used.
+	cold *coldImports
 
 	mu    sync.Mutex
 	fset  *token.FileSet
@@ -208,6 +211,9 @@ func (d *depCacheHolder) importer() types.ImporterFrom {
 		replaced = true
 	}
 	if !ready && (d.gaveUp == nil || !d.gaveUp()) {
+		if closure := d.cold.current(); closure != nil {
+			return &gatedImporter{Importer: typecheck.NewImporter(d.fset, nil, closureSource{closure}, d.cache)}
+		}
 		if cold, ok := d.exports.(coldExportSource); ok {
 			return &gatedImporter{Importer: typecheck.NewImporter(d.fset, nil, coldGateSource{cold}, d.cache)}
 		}
@@ -233,6 +239,7 @@ func (d *depCacheHolder) reset() {
 	d.fset = token.NewFileSet()
 	d.cache = typecheck.NewCache()
 	d.mu.Unlock()
+	d.cold.drop()
 	d.notifyReplaced()
 }
 
@@ -295,6 +302,7 @@ func (d *depCacheHolder) invalidate(pkgPaths []string) {
 	d.cache = d.cache.Invalidate(pkgPaths)
 	replaced := d.cache != old
 	d.mu.Unlock()
+	d.cold.drop()
 	d.provider.Delete(pkgPaths...)
 	d.exportProvider.Delete(pkgPaths...)
 	if replaced {
@@ -753,6 +761,9 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 			return s.idx.Load() != nil
 		})
 		depCache.gaveUp = s.indexGivenUp.Load
+		if s.opts.AnswerWhileIndexing {
+			depCache.cold = &coldImports{exports: depExports, building: s.indexBuild.underWay}
+		}
 		// rootExport resolves a ROOT package's already-persisted export data
 		// straight from the facts index (see its own doc): built once here,
 		// bound to graphSrc and to a closure reading s.idx live, so it stays
