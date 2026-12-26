@@ -113,6 +113,38 @@ func askSwitchCases(_ *testing.T, cp *check.CheckedPackage, _ []byte, file strin
 // race detector, this fails when the request does not take turns with the
 // decoding.
 func TestRequestsWhileAPackageIsDecoded(t *testing.T) {
+	askEachWhileDecoding(t, func(exports *depexport.Cache) types.ImporterFrom {
+		return typecheck.NewImporter(token.NewFileSet(), nil, exports, typecheck.NewCache())
+	})
+}
+
+// The same holds while the dependencies come from a closure, as they do until
+// the index is built.
+func TestRequestsWhileAClosureFillsAPackage(t *testing.T) {
+	askEachWhileDecoding(t, func(exports *depexport.Cache) types.ImporterFrom {
+		return closureImports{exports.NewClosure(t.Context())}
+	})
+}
+
+// closureImports imports what a closure holds.
+type closureImports struct{ closure *depexport.Closure }
+
+func (c closureImports) Import(path string) (*types.Package, error) {
+	return c.ImportFrom(path, "", 0)
+}
+
+func (c closureImports) ImportFrom(path, _ string, _ types.ImportMode) (*types.Package, error) {
+	pkg, ok, err := c.closure.Package(path)
+	if err == nil && !ok {
+		err = fmt.Errorf("no package %s", path)
+	}
+	return pkg, err
+}
+
+// askEachWhileDecoding makes each request against checks whose imports come
+// from what newImporter returns.
+func askEachWhileDecoding(t *testing.T, newImporter func(*depexport.Cache) types.ImporterFrom) {
+	t.Helper()
 	files := decodeModule()
 	for _, tt := range []decodeRequest{
 		{name: "hover on a field", body: "var _ = mid.V.Na‸me", ask: askHover},
@@ -122,14 +154,14 @@ func TestRequestsWhileAPackageIsDecoded(t *testing.T) {
 		{name: "cases of a type switch", body: "func main() {\n\tswitch mid.S.(type) {‸\n\t}\n}", ask: askSwitchCases},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			askWhileDecoding(t, files, tt)
+			askWhileDecoding(t, files, tt, newImporter)
 		})
 	}
 }
 
 // askWhileDecoding repeats req for as long as the importer of its check
-// decodes the users of dep.
-func askWhileDecoding(t *testing.T, files map[string]string, req decodeRequest) {
+// imports the users of dep.
+func askWhileDecoding(t *testing.T, files map[string]string, req decodeRequest, newImporter func(*depexport.Cache) types.ImporterFrom) {
 	t.Helper()
 	text, offset, _, ok := unmark("package main\n\nimport \"example.com/m/mid\"\n\n" + req.body + "\n")
 	if !ok {
@@ -144,7 +176,7 @@ func askWhileDecoding(t *testing.T, files map[string]string, req decodeRequest) 
 	}
 	meta := depcheck.NewGraphMetadataSource(snap)
 	exports := depexport.NewCache(testCAS, meta, depcheck.NewProvider(meta, depcheck.Options{}), depexport.Options{})
-	importer := typecheck.NewImporter(token.NewFileSet(), nil, exports, typecheck.NewCache())
+	importer := newImporter(exports)
 	reader := overlay.New()
 	engine := check.New(check.NewGraphSource(snap, reader), reader, func(context.Context) types.ImporterFrom { return importer }, check.Options{})
 	t.Cleanup(engine.Stop)
