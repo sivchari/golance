@@ -62,10 +62,6 @@ type Options struct {
 	// the client process from initialize's processId no longer exists (see
 	// watchClientProcess). nil disables the check entirely.
 	ClientGone func()
-	// AnswerWhileIndexing answers for the open files while the index is being
-	// built, from declaration-only checks of their own import closures, instead
-	// of leaving what needs an import until the index is there.
-	AnswerWhileIndexing bool
 }
 
 // workspace bundles every value that depends on the current import graph

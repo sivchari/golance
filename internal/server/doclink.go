@@ -452,13 +452,16 @@ func (s *Server) declarationPosition(ctx context.Context, cp *check.CheckedPacka
 	}
 	pkgPath := obj.Pkg().Path()
 	objPath, pathErr := typecheck.ObjectPath(depcheck.OriginObject(obj))
+	// Without an index a package of the workspace is read from its source,
+	// as a dependency is.
 	if pkg, ok := ws.snap.Packages[pkgPath]; ok && pkg.Root {
-		resolver, ok := s.resolverOrWarn(ctx)
-		if !ok || resolver == nil || pathErr != nil {
-			return token.Position{}, false
+		if resolver, ok := s.resolverOrWarn(ctx); ok {
+			if pathErr != nil {
+				return token.Position{}, false
+			}
+			loc, ok := resolver.TypeDeclaration(ctx, pkgPath, string(objPath))
+			return token.Position{Filename: loc.File, Line: int(loc.Line), Column: int(loc.Col)}, ok
 		}
-		loc, ok := resolver.TypeDeclaration(ctx, pkgPath, string(objPath))
-		return token.Position{Filename: loc.File, Line: int(loc.Line), Column: int(loc.Col)}, ok
 	}
 	var (
 		id   *ast.Ident

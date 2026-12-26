@@ -761,9 +761,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 			return s.idx.Load() != nil
 		})
 		depCache.gaveUp = s.indexGivenUp.Load
-		if s.opts.AnswerWhileIndexing {
-			depCache.cold = &coldImports{exports: depExports, building: s.answeringCold}
-		}
+		depCache.cold = &coldImports{exports: depExports, building: s.answeringCold}
 		// rootExport resolves a ROOT package's already-persisted export data
 		// straight from the facts index (see its own doc): built once here,
 		// bound to graphSrc and to a closure reading s.idx live, so it stays

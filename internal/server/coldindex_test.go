@@ -174,24 +174,69 @@ func failIndexer(t *testing.T) {
 	indexerCommand = func(ctx context.Context, _ string) *exec.Cmd { return exec.CommandContext(ctx, "false") }
 }
 
+// beginColdBuild puts s where buildIndex does once it has found no index to
+// open.
+func beginColdBuild(s *Server) {
+	s.buildingCold.Store(true)
+	s.indexBuild.begin()
+}
+
+// publishedWithoutIndex checks what a check of app.go published before there
+// is an index. In a cold build the imports come from their sources, so that is
+// exactly its real type error, at app; with an existing index still being
+// opened they cannot be had, so it is nothing. Either way dot.go has no error
+// and syntax.go only syntax errors.
+func publishedWithoutIndex(t *testing.T, out *lockedBuffer, building bool, app, dot, syntax string) {
+	t.Helper()
+	awaitLoaded(t, "the syntax error", func() bool {
+		return containsMessage(lastPublication(out.publications(t)[syntax]), "expected ")
+	})
+	if building {
+		awaitLoaded(t, "the real type error", func() bool {
+			return containsMessage(lastPublication(out.publications(t)[app]), `"real"`)
+		})
+	}
+	got := out.publications(t)
+	for _, messages := range got[app] {
+		if !building || len(messages) != 1 || !strings.Contains(messages[0], `"real"`) {
+			t.Errorf("app.go was published without an index with %q", messages)
+		}
+	}
+	if len(lastPublication(got[dot])) != 0 {
+		t.Errorf("dot.go was published without an index with %q", got[dot])
+	}
+	if !onlySyntax(got[syntax]) {
+		t.Errorf("syntax.go = %q, want syntax errors only", got[syntax])
+	}
+}
+
 func TestColdIndex_PublishesNothingAMissingImportCanCause(t *testing.T) {
 	tests := []struct {
-		name string
+		name     string
+		building bool
 		// prepare runs before the file is opened; the function it returns
 		// ends the time without an index.
 		prepare func(t *testing.T, s *Server, root string, snap *graph.Snapshot) func()
 	}{
-		{"first build", func(t *testing.T, s *Server, root string, snap *graph.Snapshot) func() {
+		{"first build", true, func(t *testing.T, s *Server, root string, snap *graph.Snapshot) func() {
+			beginColdBuild(s)
 			return func() {
 				s.openIndexAfterBuild(context.Background(), buildColdIndex(t, root, snap), nil, "", 0)
 			}
 		}},
-		{"warm start", func(t *testing.T, s *Server, root string, snap *graph.Snapshot) func() {
+		{"another session's index", false, func(t *testing.T, s *Server, root string, snap *graph.Snapshot) func() {
+			s.indexBuild.begin()
+			return func() {
+				s.openIndexAfterBuild(context.Background(), buildColdIndex(t, root, snap), nil, "", 0)
+			}
+		}},
+		{"warm start", false, func(t *testing.T, s *Server, root string, snap *graph.Snapshot) func() {
 			buildColdIndex(t, root, snap)
 			return func() { s.buildIndex(context.Background(), root) }
 		}},
-		{"build fails for good", func(t *testing.T, s *Server, root string, _ *graph.Snapshot) func() {
+		{"build fails for good", true, func(t *testing.T, s *Server, root string, _ *graph.Snapshot) func() {
 			failIndexer(t)
+			beginColdBuild(s)
 			return func() { s.buildIndex(context.Background(), root) }
 		}},
 	}
@@ -206,13 +251,7 @@ func TestColdIndex_PublishesNothingAMissingImportCanCause(t *testing.T) {
 			openIndex := tt.prepare(t, s, root, snap)
 
 			openFromDisk(t, s, app)
-			awaitLoaded(t, "the syntax error", func() bool {
-				return containsMessage(lastPublication(out.publications(t)[syntax]), "expected ")
-			})
-			cold := out.publications(t)
-			if len(cold[app]) != 0 || len(cold[dot]) != 0 || !onlySyntax(cold[syntax]) {
-				t.Errorf("published without an index: app.go %q, dot.go %q, syntax.go %q; want syntax errors only", cold[app], cold[dot], cold[syntax])
-			}
+			publishedWithoutIndex(t, out, tt.building, app, dot, syntax)
 
 			openIndex()
 
@@ -266,7 +305,8 @@ func TestColdIndex_AfterAFailedBuildASaveReachesImporters(t *testing.T) {
 	})
 }
 
-// A module's session withholds the same errors while its own index builds.
+// A module's session publishes, while its own index builds, no error a missing
+// import causes, and the real one already.
 func TestColdIndex_ModuleSessionWithholdsUntilItsBuildEnds(t *testing.T) {
 	files := coldFiles("sub/app", coldAppFiles)
 	files["main.go"] = "package main\n\nfunc main() {}\n"
@@ -292,14 +332,15 @@ func TestColdIndex_ModuleSessionWithholdsUntilItsBuildEnds(t *testing.T) {
 		messages, _ := c.published(syntax)
 		return containsMessage(messages, "expected ")
 	})
-	if messages, ok := c.published(app); ok {
-		t.Errorf("app.go was published without an index: %q", messages)
-	}
+	// The build is still hanging: this comes from the imports' sources.
+	c.awaitDiagnostic(app, `"real"`)
+	while := len(c.history(app))
 
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatalf("release the indexer: %v", err)
 	}
-	c.awaitDiagnostic(app, `"real"`)
+	// The failed build has the open files checked again.
+	awaitLoaded(t, "the check after the build", func() bool { return len(c.history(app)) > while })
 	for _, messages := range c.history(app) {
 		if len(messages) != 1 {
 			t.Errorf("app.go was published with %q, want only the real type error", messages)
@@ -323,35 +364,56 @@ func TestColdIndex_PublishesNothingForPackagesNamedUnlikeTheirPath(t *testing.T)
 		"redisdep/go.mod":   "module example.com/go-redis/v9\n\ngo 1.26\n",
 		"redisdep/redis.go": "package redis\n\n// Client is a client.\ntype Client struct{}\n\n// NewClient returns one.\nfunc NewClient() Client { return Client{} }\n\n// Ping pings.\nfunc (Client) Ping() error { return nil }\n",
 	}
-	t.Setenv("HOME", t.TempDir())
-	root := writeModule(t, files)
-	s, snap, out := newPublishingServer(t, root)
-	app := filepath.Join(root, "app", "app.go")
-	two := filepath.Join(root, "two", "two.go")
+	for _, state := range coldStates {
+		t.Run(state.name, func(t *testing.T) {
+			building := state.name == "index being built"
+			t.Setenv("HOME", t.TempDir())
+			root := writeModule(t, files)
+			s, snap, out := newPublishingServer(t, root)
+			if building {
+				beginColdBuild(s)
+			} else {
+				s.indexBuild.begin()
+			}
+			app := filepath.Join(root, "app", "app.go")
+			two := filepath.Join(root, "two", "two.go")
 
-	// A package's syntax error shows that it has been checked.
-	for _, file := range []string{app, two} {
-		bad := filepath.Join(filepath.Dir(file), "bad.go")
-		openFromDisk(t, s, file)
-		awaitLoaded(t, "the syntax error of "+filepath.Base(file), func() bool {
-			return containsMessage(lastPublication(out.publications(t)[bad]), "expected ")
+			// A package's syntax error shows that it has been checked.
+			for _, file := range []string{app, two} {
+				bad := filepath.Join(filepath.Dir(file), "bad.go")
+				openFromDisk(t, s, file)
+				awaitLoaded(t, "the syntax error of "+filepath.Base(file), func() bool {
+					return containsMessage(lastPublication(out.publications(t)[bad]), "expected ")
+				})
+			}
+			if building {
+				awaitLoaded(t, "the real type error", func() bool {
+					return containsMessage(lastPublication(out.publications(t)[app]), `"real"`)
+				})
+			}
+			cold := out.publications(t)
+			for _, messages := range cold[app] {
+				if !building || len(messages) != 1 || !strings.Contains(messages[0], `"real"`) {
+					t.Errorf("app.go was published without an index with %q", messages)
+				}
+			}
+			if len(lastPublication(cold[two])) != 0 {
+				t.Errorf("two.go was published without an index with %q", cold[two])
+			}
+
+			s.openIndexAfterBuild(context.Background(), buildColdIndex(t, root, snap), nil, "", 0)
+
+			awaitLoaded(t, "the real type error", func() bool {
+				return containsMessage(lastPublication(out.publications(t)[app]), `"real"`)
+			})
+			done := out.publications(t)
+			if got := lastPublication(done[app]); len(got) != 1 {
+				t.Errorf("app.go = %q, want only the real type error", got)
+			}
+			if got := lastPublication(done[two]); len(got) != 0 {
+				t.Errorf("two.go = %q, want none", got)
+			}
+			assertNoConsequences(t, done)
 		})
 	}
-	if cold := out.publications(t); len(cold[app]) != 0 || len(cold[two]) != 0 {
-		t.Errorf("published without an index: app.go %q, two.go %q; want nothing", cold[app], cold[two])
-	}
-
-	s.openIndexAfterBuild(context.Background(), buildColdIndex(t, root, snap), nil, "", 0)
-
-	awaitLoaded(t, "the real type error", func() bool {
-		return containsMessage(lastPublication(out.publications(t)[app]), `"real"`)
-	})
-	done := out.publications(t)
-	if got := lastPublication(done[app]); len(got) != 1 {
-		t.Errorf("app.go = %q, want only the real type error", got)
-	}
-	if got := lastPublication(done[two]); len(got) != 0 {
-		t.Errorf("two.go = %q, want none", got)
-	}
-	assertNoConsequences(t, done)
 }

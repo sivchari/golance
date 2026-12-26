@@ -88,8 +88,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		MemLimit:      *memLimit,
 		Offline:       *offline,
 		WatchDebounce: time.Duration(*watchDebounceMS) * time.Millisecond,
-
-		AnswerWhileIndexing: true,
 	})
 
 	if serveErr != nil {

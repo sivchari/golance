@@ -91,6 +91,8 @@ func (s *Server) dropIndexLocked() {
 func (s *Server) buildIndex(ctx context.Context, root string) {
 	s.idxMu.Lock()
 	defer s.idxMu.Unlock()
+	// Whether this one is built from nothing is not known yet.
+	s.buildingCold.Store(false)
 	if s.idx.Load() != nil {
 		s.warmOpen.release()
 		s.indexBuild.release()

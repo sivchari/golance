@@ -68,11 +68,11 @@ type awaitFixture struct {
 	broken string
 }
 
-func newAwaitFixture(t *testing.T) awaitFixture {
+func newAwaitFixture(t *testing.T) *awaitFixture {
 	t.Helper()
 	root := t.TempDir()
 	writeModuleFile(t, root, "go.mod", "module example.com/await\n\ngo 1.26\n")
-	f := awaitFixture{coldFixture: coldFixture{
+	f := &awaitFixture{coldFixture: coldFixture{
 		root: root,
 		dep:  writeModuleFile(t, root, "dep/dep.go", awaitDep),
 		main: writeModuleFile(t, root, "main.go", awaitMain),
@@ -91,7 +91,7 @@ func newAwaitFixture(t *testing.T) awaitFixture {
 }
 
 // on returns the position in main.go of the occurrence-th identifier name.
-func (f awaitFixture) on(t *testing.T, name string, occurrence int) protocol.TextDocumentPositionParams {
+func (f *awaitFixture) on(t *testing.T, name string, occurrence int) protocol.TextDocumentPositionParams {
 	t.Helper()
 	return protocol.TextDocumentPositionParams{
 		TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(f.main)},
@@ -108,7 +108,7 @@ func requestOf(t *testing.T, handler func(context.Context, json.RawMessage) (any
 }
 
 // indexRequests are the requests only the index answers in full.
-func indexRequests(t *testing.T, f awaitFixture) map[string]serverRequest {
+func indexRequests(t *testing.T, f *awaitFixture) map[string]serverRequest {
 	t.Helper()
 	s := f.s
 	references := func(name string) serverRequest {
@@ -200,6 +200,14 @@ func TestRequests_DuringIndexBuild_WaitAndAnswerAsAfterwards(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), patience)
 	defer cancel()
 
+	// What the client asks first is answered at once, from the sources of
+	// what the file imports.
+	hover := requestOf(t, f.s.handleHover, &protocol.HoverParams{TextDocumentPositionParams: f.on(t, "New", 1)})
+	early, err := hover(ctx)
+	if err != nil || empty(early) {
+		t.Fatalf("hover without the index = %#v, %v, want the declaration", early, err)
+	}
+
 	type answer struct {
 		name  string
 		value any
@@ -219,6 +227,9 @@ func TestRequests_DuringIndexBuild_WaitAndAnswerAsAfterwards(t *testing.T) {
 	}
 	f.open(t)
 
+	if after, err := hover(ctx); err != nil || !reflect.DeepEqual(early, after) {
+		t.Errorf("hover once built = %#v, %v, want %#v as during the build", after, err, early)
+	}
 	during := make(map[string]any, len(requests))
 	for range requests {
 		a := <-answers
