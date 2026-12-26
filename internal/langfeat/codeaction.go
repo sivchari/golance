@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/ast/astutil"
+	"golang.org/x/tools/imports"
 )
 
 // ActionKind categorizes a CodeAction, independent of any LSP protocol
@@ -421,10 +422,22 @@ func importInsertEdit(file string, text []byte, pkgName, importPath string) (Edi
 	if err := format.Node(&buf, fset, astFile); err != nil {
 		return Edit{}, fmt.Errorf("langfeat: print %s: %w", file, err)
 	}
+	out := groupImports(file, buf.Bytes())
 	if header != nil {
-		return Edit{Range: Range{EndOffset: len(header)}, NewText: buf.String()}, nil
+		return Edit{Range: Range{EndOffset: len(header)}, NewText: string(out)}, nil
 	}
-	return organizeImportsEdit(text, buf.Bytes()), nil
+	return organizeImportsEdit(text, out), nil
+}
+
+// groupImports sets the standard library's imports of src apart from the
+// others, as goimports and gopls do, without adding or removing any. It
+// returns src itself if goimports cannot read it.
+func groupImports(file string, src []byte) []byte {
+	out, err := imports.Process(file, src, &imports.Options{FormatOnly: true, Comments: true, TabIndent: true, TabWidth: 8})
+	if err != nil {
+		return src
+	}
+	return out
 }
 
 // parseImports parses text up to the end of the line closing its last
