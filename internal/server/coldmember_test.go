@@ -30,6 +30,7 @@ func newAnsweringServerOver(t *testing.T, module map[string]string) (s *Server, 
 	s.buildingCold.Store(true)
 	s.setWorkspace(dir, snap)
 	stopWorkspaceEngineOnCleanup(t, s)
+	awaitServerPersisting(t, s)
 	s.indexBuild.begin()
 	t.Cleanup(s.indexBuild.release)
 	return s, paths

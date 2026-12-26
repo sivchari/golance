@@ -176,7 +176,9 @@ func failIndexer(t *testing.T) {
 
 // beginColdBuild puts s where buildIndex does once it has found no index to
 // open.
-func beginColdBuild(s *Server) {
+func beginColdBuild(t *testing.T, s *Server) {
+	t.Helper()
+	awaitServerPersisting(t, s)
 	s.buildingCold.Store(true)
 	s.indexBuild.begin()
 }
@@ -219,7 +221,7 @@ func TestColdIndex_PublishesNothingAMissingImportCanCause(t *testing.T) {
 		prepare func(t *testing.T, s *Server, root string, snap *graph.Snapshot) func()
 	}{
 		{"first build", true, func(t *testing.T, s *Server, root string, snap *graph.Snapshot) func() {
-			beginColdBuild(s)
+			beginColdBuild(t, s)
 			return func() {
 				s.openIndexAfterBuild(context.Background(), buildColdIndex(t, root, snap), nil, "", 0)
 			}
@@ -236,7 +238,7 @@ func TestColdIndex_PublishesNothingAMissingImportCanCause(t *testing.T) {
 		}},
 		{"build fails for good", true, func(t *testing.T, s *Server, root string, _ *graph.Snapshot) func() {
 			failIndexer(t)
-			beginColdBuild(s)
+			beginColdBuild(t, s)
 			return func() { s.buildIndex(context.Background(), root) }
 		}},
 	}
@@ -371,7 +373,7 @@ func TestColdIndex_PublishesNothingForPackagesNamedUnlikeTheirPath(t *testing.T)
 			root := writeModule(t, files)
 			s, snap, out := newPublishingServer(t, root)
 			if building {
-				beginColdBuild(s)
+				beginColdBuild(t, s)
 			} else {
 				s.indexBuild.begin()
 			}

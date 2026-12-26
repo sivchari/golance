@@ -200,4 +200,8 @@ func TestSession_NestedModule_ShowsClosedFiles(t *testing.T) {
 	c.open(filepath.Join(root, "test", "use.go"))
 
 	c.awaitDiagnostic(filepath.Join(root, "test", "closed", "closed.go"), "cannot use")
+	// Shutting down cancels the rechecks still under way, not their persisting.
+	for _, s := range c.s.sessions() {
+		awaitServerPersisting(t, s)
+	}
 }

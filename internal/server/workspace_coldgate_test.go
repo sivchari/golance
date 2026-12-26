@@ -40,6 +40,7 @@ func buildColdGateDepCache(t *testing.T, indexReady func() bool) (holder *depCac
 		t.Fatalf("OpenCAS: %v", err)
 	}
 	cache := depexport.NewCache(cas, meta, exportProvider, depexport.Options{})
+	awaitPersisting(t, cache, snap)
 	return newDepCacheHolder(cache, nil, nil, indexReady), exportProvider
 }
 

@@ -2,14 +2,17 @@ package server
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 
+	"github.com/sivchari/golance/internal/depexport"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/rpc"
 )
@@ -30,7 +33,27 @@ func newAnsweringServerNoIndex(t *testing.T) *Server {
 	s.buildingCold.Store(true)
 	s.setWorkspace(root, snap)
 	stopWorkspaceEngineOnCleanup(t, s)
+	awaitServerPersisting(t, s)
 	return s
+}
+
+// awaitServerPersisting is awaitPersisting for the workspace of s.
+func awaitServerPersisting(t *testing.T, s *Server) {
+	t.Helper()
+	ws := s.workspace()
+	awaitPersisting(t, ws.depCache.cold.exports, ws.snap)
+}
+
+// awaitPersisting keeps t from removing the CAS of exports while it is still
+// being written to. A closure hands out export data before persisting it, and a
+// canceled Prefetch returns before; neither gives the test anything to wait on,
+// but a new Prefetch returns once every dependency of snap is in the CAS,
+// whoever wrote it. It is called after the CAS directory is made, for its
+// cleanup to run first.
+func awaitPersisting(t *testing.T, exports *depexport.Cache, snap *graph.Snapshot) {
+	t.Helper()
+	paths := slices.Collect(maps.Keys(snap.Packages))
+	t.Cleanup(func() { exports.Prefetch(context.Background(), paths) })
 }
 
 // While the index is still being built, an open file is answered for from a
