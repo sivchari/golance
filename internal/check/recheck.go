@@ -180,10 +180,13 @@ func (e *Engine) importRules(pkgPath string, files []*ast.File) map[string]Impor
 func (e *Engine) typeCheck(ctx context.Context, key unitKey, cp *CheckedPackage, files []*ast.File, imp types.ImporterFrom, problems map[string]ImportProblem, goVersion string) {
 	pkg, info, typeErrs := e.checkUnit(key, cp.fset, files, cp.pkgPath, cancelable(ctx, guard(imp, problems, e.imports.Failed)),
 		typecheck.WithGoVersion(goVersion), typecheck.WithArch(e.opts.Arch))
-	if pkg != nil {
-		(&typecheck.PathEncoder{Declaring: e.opts.Declaring}).RecordDeclared(pkg, info, imp)
-	}
 	cp.pkg, cp.info = pkg, info
+	if pkg != nil {
+		// Resolved by the requests that need it, after the check's context has
+		// ended: nothing here may hold up the diagnostics.
+		cp.declared = typecheck.NewDeclarations(pkg, info, e.opts.Declaring,
+			func() types.ImporterFrom { return e.newImporter(context.Background()) })
+	}
 	cp.typeErrs, cp.notes, cp.pending = applyImportProblems(files, typeErrs, problems)
 	cp.partial = e.partial(imp, problems)
 	cp.builtAt = time.Now()

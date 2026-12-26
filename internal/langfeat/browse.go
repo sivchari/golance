@@ -79,6 +79,7 @@ func identTarget(cp *check.CheckedPackage, id *ast.Ident) (DocTarget, bool) {
 	if obj == nil {
 		obj = info.Defs[id]
 	}
+	obj = cp.Declared(obj)
 	switch name, imported := obj.(*types.PkgName); {
 	case imported:
 		p := name.Imported().Path()

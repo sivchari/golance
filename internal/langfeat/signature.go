@@ -42,7 +42,7 @@ func SignatureHelp(cp *check.CheckedPackage, file string, offset int, opts ...Ho
 	var obj types.Object
 	id := calleeIdent(call.Fun)
 	if id != nil {
-		obj = cp.Info().Uses[id]
+		obj = cp.Declared(cp.Info().Uses[id])
 	}
 	// A builtin's signature is recorded only for a call whose value is not
 	// constant, so its declaration is what describes it.

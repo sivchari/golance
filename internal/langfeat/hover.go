@@ -205,7 +205,7 @@ func (h *hoverer) resolve(path []ast.Node) (*HoverInfo, ast.Node) {
 		return h.packageClause(), id
 	}
 	if obj := h.cp.Info().ObjectOf(id); obj != nil {
-		return h.object(id, path, obj), id
+		return h.object(id, path, h.cp.Declared(obj)), id
 	}
 	if assert := typeSwitchVar(id, path); assert != nil {
 		return h.typeSwitchSymbol(id, path, assert), id

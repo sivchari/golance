@@ -51,7 +51,7 @@ func TypeDefinition(cp *check.CheckedPackage, file string, offset int) (*TypeDef
 	if id == nil {
 		return nil, nil
 	}
-	obj := cp.Info().ObjectOf(id)
+	obj := cp.Declared(cp.Info().ObjectOf(id))
 	if obj == nil {
 		return nil, nil
 	}

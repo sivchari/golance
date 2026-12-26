@@ -104,6 +104,9 @@ func interfaceCalls(cp *check.CheckedPackage, method *types.Func) []protocol.Loc
 		if !ok || fn.Id() != method.Id() {
 			continue
 		}
+		if fn, ok = cp.Declared(fn).(*types.Func); !ok {
+			continue
+		}
 		recv := fn.Signature().Recv()
 		if recv == nil {
 			continue

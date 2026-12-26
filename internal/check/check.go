@@ -160,8 +160,8 @@ type Options struct {
 	// Imports, if set, has a say in how imports resolve.
 	Imports *ImportHooks
 	// Declaring, if set, is typecheck.PathEncoder.Declaring, with which the
-	// members a check reaches through another package's type are recorded as
-	// their declaring packages' own (see typecheck.PathEncoder.RecordDeclared).
+	// members a checked package reaches through another package's type are
+	// traced to their declaring packages' own (see CheckedPackage.Declared).
 	Declaring func(from, filename string) string
 }
 
