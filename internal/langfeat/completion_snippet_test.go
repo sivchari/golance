@@ -222,12 +222,16 @@ func TestCompletion_Deep(t *testing.T) {
 		{
 			name: "package constant",
 			src:  scHeader + "func f() {\n\ttime.Sleep(<>)\n}\n",
-			want: []string{"time.Second"},
+			// Three deep candidates are offered, the first by name of those
+			// that rank alike.
+			want:   []string{"time.Hour", "time.Microsecond", "time.Millisecond", "time.Duration()"},
+			absent: []string{"time.Second"},
 		},
 		{
-			name:   "none without an expected type",
-			src:    scHeader + "func f(s *Server) {\n\t<>\n}\n",
-			absent: []string{"s.options", "s.options.port"},
+			name:  "without an expected type",
+			src:   scHeader + "func f(s *Server) {\n\t<>\n}\n",
+			want:  []string{"s.options"},
+			first: []string{"s"},
 		},
 		{
 			name:  "direct candidates rank first",

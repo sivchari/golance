@@ -31,6 +31,7 @@ func (c *completer) list() *CompletionList {
 		}
 		seen[item.Label] = true
 		item.SortText = fmt.Sprintf("%s%05d", rankInScope, len(out.Items))
+		item.Score = candidates[i].score
 		// Preselecting is only worth overriding a client's memory of past
 		// choices when the type says the candidate is wanted.
 		item.Preselect = len(out.Items) == 0 && candidates[i].typed
@@ -55,6 +56,9 @@ func (c *completer) format(cand *candidate) CompletionItem {
 	}
 	if item.Detail == "" {
 		item.Detail = c.detail(cand)
+		if cand.from != "" && cand.kind != KindPackage {
+			item.Detail = strings.TrimPrefix(item.Detail+" (from "+strconv.Quote(cand.from)+")", " ")
+		}
 	}
 	text := c.writeUse(cand, &item)
 	before, after := c.wrapping(cand, &item)
@@ -120,6 +124,18 @@ func (c *completer) writeUse(cand *candidate, item *CompletionItem) string {
 	}
 	if c.exp.wantType && c.opts.Snippets && isGenericType(cand.obj) && !c.followedByBracket() {
 		text, item.Snippet = escapeSnippet(text)+"[${1:}]", true
+	}
+	for _, op := range cand.fit.suffix {
+		switch {
+		case op == opSlice:
+			text += "[:]"
+		case c.opts.Snippets:
+			// Which element is for the user to fill in.
+			if !item.Snippet {
+				text, item.Snippet = escapeSnippet(text), true
+			}
+			text += "[${" + strconv.Itoa(strings.Count(text, "${")+1) + ":}]"
+		}
 	}
 	if cand.fit.spread {
 		text += ellipsis

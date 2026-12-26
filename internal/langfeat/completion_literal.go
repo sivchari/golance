@@ -45,6 +45,8 @@ func (c *completer) collectLiterals() {
 		return
 	}
 	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		c.addConversionLiteral(t, name, edits, address)
 	case *types.Struct:
 		c.addCompositeLiteral(t, name, edits, address)
 	case *types.Array, *types.Slice, *types.Map:
@@ -73,9 +75,9 @@ func (c *completer) literalMatch(t types.Type, name string) (filter string, scor
 	case *types.Slice:
 		filter = strings.TrimPrefix(name, "[]")
 	}
-	score = matchScore(c.prefix, filter)
+	score = c.match(filter)
 	if score == 0 {
-		filter, score = name, matchScore(c.prefix, name)
+		filter, score = name, c.match(name)
 	}
 	return filter, score
 }
@@ -90,7 +92,7 @@ func (c *completer) addCompositeLiteral(t types.Type, name string, edits []Edit,
 	}
 	cand := candidate{
 		label:  name + "{}",
-		kind:   KindType,
+		kind:   KindVar,
 		score:  literalScore * match,
 		typed:  true,
 		edits:  edits,
@@ -102,12 +104,26 @@ func (c *completer) addCompositeLiteral(t types.Type, name string, edits []Edit,
 	c.candidates = append(c.candidates, cand)
 }
 
+// addConversionLiteral offers "name()", a conversion to the basic type
+// expected. Neither an untyped one nor the address of one can be written.
+func (c *completer) addConversionLiteral(t types.Type, name string, edits []Edit, address bool) {
+	match := c.match(name)
+	if match == 0 || address || isUntypedType(t) {
+		return
+	}
+	cand := candidate{label: name + "()", kind: KindVar, detail: types.TypeString(t, nil), score: literalScore * match, typed: true, edits: edits, filter: name}
+	if c.opts.Snippets {
+		cand.insert, cand.snippet = escapeSnippet(name)+"(${1:})", true
+	}
+	c.candidates = append(c.candidates, cand)
+}
+
 func (c *completer) addMake(t types.Type, name string, edits []Edit) {
-	match := matchScore(c.prefix, builtinMake)
+	match := c.match(builtinMake)
 	if match == 0 {
 		return
 	}
-	cand := candidate{kind: KindFunc, score: literalScore * 0.9 * match, typed: true, edits: edits, filter: builtinMake}
+	cand := candidate{kind: KindFunc, score: literalScore * 0.99 * match, typed: true, edits: edits, filter: builtinMake}
 	if _, ok := t.Underlying().(*types.Slice); ok {
 		cand.label = "make(" + name + ", 0)"
 		if c.opts.Snippets {
@@ -120,7 +136,7 @@ func (c *completer) addMake(t types.Type, name string, edits []Edit) {
 }
 
 func (c *completer) addFuncLiteral(sig *types.Signature) {
-	match := matchScore(c.prefix, "func")
+	match := c.match("func")
 	if match == 0 {
 		return
 	}
@@ -128,7 +144,7 @@ func (c *completer) addFuncLiteral(sig *types.Signature) {
 	if !ok {
 		return
 	}
-	cand := candidate{label: text + " {}", kind: KindFunc, score: literalScore * match, typed: true, edits: edits, filter: "func"}
+	cand := candidate{label: text + " {}", kind: KindVar, score: literalScore * match, typed: true, edits: edits, filter: "func"}
 	if c.opts.Snippets {
 		cand.insert, cand.snippet = escapeSnippet(text)+" {${1:}}", true
 	}
@@ -241,53 +257,51 @@ func shortName(t types.Type) string {
 }
 
 // collectTypeLiteralNames adds, where an interface is expected, literals of
-// the visible struct types implementing it.
+// the package's struct types implementing it.
 func (c *completer) collectTypeLiteralNames() {
+	scope := c.pkg.Scope()
+	for _, name := range scope.Names() {
+		if tn, ok := scope.Lookup(name).(*types.TypeName); ok {
+			c.addImplementingLiteral(tn, "", nil)
+		}
+	}
+}
+
+// addImplementingLiteral adds a literal of the struct type tn, written after
+// qualifier, if an interface is expected that it implements. edits import
+// its package.
+func (c *completer) addImplementingLiteral(tn *types.TypeName, qualifier string, edits []Edit) {
 	t, referenced, ok := c.literalTarget()
-	if !ok || referenced || !types.IsInterface(t) {
+	if !ok || referenced {
 		return
 	}
 	iface, ok := t.Underlying().(*types.Interface)
 	if !ok || iface.Empty() {
 		return
 	}
-	scope := c.pkg.Scope()
-	for _, name := range scope.Names() {
-		match := matchScore(c.prefix, name)
-		if match == 0 {
-			continue
-		}
-		label, ok := implementingLiteral(scope.Lookup(name), iface)
-		if !ok {
-			continue
-		}
-		cand := candidate{label: label + "{}", kind: KindType, score: literalScore * 0.8 * match, typed: true, filter: name}
-		if c.opts.Snippets {
-			cand.insert, cand.snippet = label+"{${1:}}", true
-		}
-		c.candidates = append(c.candidates, cand)
-	}
-}
-
-// implementingLiteral returns how a literal of the struct type obj starts
-// where iface is expected, or ok=false if none satisfies it.
-func implementingLiteral(obj types.Object, iface *types.Interface) (string, bool) {
-	tn, ok := obj.(*types.TypeName)
-	if !ok {
-		return "", false
-	}
 	named, ok := types.Unalias(tn.Type()).(*types.Named)
 	if !ok || named.TypeParams().Len() > 0 {
-		return "", false
+		return
 	}
 	if _, ok := named.Underlying().(*types.Struct); !ok {
-		return "", false
+		return
 	}
+	name := qualifier + tn.Name()
+	match := c.match(name)
+	if match == 0 {
+		return
+	}
+	var amp string
 	switch {
 	case types.Implements(named, iface):
-		return tn.Name(), true
 	case types.Implements(types.NewPointer(named), iface):
-		return "&" + tn.Name(), true
+		amp = "&"
+	default:
+		return
 	}
-	return "", false
+	cand := candidate{label: amp + name + "{}", kind: KindVar, score: literalScore * match, typed: true, filter: name, edits: edits}
+	if c.opts.Snippets {
+		cand.insert, cand.snippet = amp+name+"{${1:}}", true
+	}
+	c.candidates = append(c.candidates, cand)
 }

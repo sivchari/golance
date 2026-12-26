@@ -67,6 +67,23 @@ func TestUnimported_SelectorUnresolvedPackage(t *testing.T) {
 	}
 }
 
+// A name before the dot is completed like any other, so a package may be
+// wanted there.
+func TestUnimported_NameBeforeDot(t *testing.T) {
+	reader := overlay.New()
+	cp, path := newCheckedPackage(t, reader, "unimported", "unimported.go")
+	text, err := reader.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	offset := mustIndex(t, text, "fmt.Sp") + len("fm")
+
+	got, ok := langfeat.Unimported(cp, text, path, offset)
+	if !ok || got.Selector != "" || got.Prefix != "fm" {
+		t.Errorf("Unimported() = %+v, %v, want {Prefix: fm}", got, ok)
+	}
+}
+
 func TestUnimported_SelectorAlreadyImported(t *testing.T) {
 	reader := overlay.New()
 	cp, path := newCheckedPackage(t, reader, "unimported", "unimported.go")

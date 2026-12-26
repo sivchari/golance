@@ -9,7 +9,7 @@ import (
 
 // keyword adds kw as a candidate if the typed text matches it.
 func (c *completer) keyword(score float64, kw string) {
-	if match := matchScore(c.prefix, kw); match > 0 {
+	if match := c.match(kw); match > 0 {
 		c.candidates = append(c.candidates, candidate{label: kw, kind: KindKeyword, score: score * match})
 	}
 }
@@ -40,19 +40,18 @@ func (c *completer) collectTopLevelKeywords() {
 // statement at its start.
 func (c *completer) collectKeywords() {
 	if c.exp.wantType {
-		if c.exp.constrainsTypes() {
+		if c.exp.typ != nil {
 			return
 		}
-		// Named types are wanted far more often than type literals, except
-		// where a type is being declared.
-		structScore, otherScore := stdScore*0.5, stdScore*0.6
+		// Declaring a type is mostly naming a struct or an interface.
+		structScore, otherScore := stdScore, highScore
 		if len(c.view.path) > 1 {
 			if _, ok := c.view.path[1].(*ast.TypeSpec); ok {
-				structScore, otherScore = stdScore*1.5, stdScore
+				structScore, otherScore = highScore, stdScore
 			}
 		}
 		c.addKeywords(structScore, "struct", "interface")
-		c.addKeywords(otherScore, "func", "map", "chan")
+		c.addKeywords(otherScore, "func", "chan", "map")
 		return
 	}
 	if !c.atStatementStart() {
@@ -89,7 +88,7 @@ func (c *completer) collectStatementKeywords() {
 		return
 	}
 	c.addKeywords(stdScore, "const", "defer", "for", "go", "goto", "if", "select", "switch", "type", "var")
-	if match := matchScore(c.prefix, "return"); match > 0 {
+	if match := c.match("return"); match > 0 {
 		cand := candidate{label: "return", kind: KindKeyword, score: stdScore * match}
 		if results, _ := c.enclosingResults(); len(results) > 0 && results[0].name == "" {
 			cand.insert = "return "
@@ -208,7 +207,7 @@ func (c *completer) collectFromLine() bool {
 		c.keyword(highScore, "else")
 		return true
 	case before == "" && opensSwitch(c.previousLine()):
-		c.addKeywords(caseScore, "case", "default")
+		c.addKeywords(highScore, "case", "default")
 		return true
 	case strings.HasPrefix(before, "for ") && (strings.HasSuffix(before, ":=") || strings.HasSuffix(before, " =")):
 		c.keyword(highScore, "range")

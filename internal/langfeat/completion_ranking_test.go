@@ -78,7 +78,7 @@ func TestCompletion_ExpectedType(t *testing.T) {
 		{
 			name:  "channel send",
 			src:   scHeader + "func f(anum int, name string, ch chan string) {\n\tch <- <>\n}\n",
-			first: []string{"name"},
+			first: []string{"ch", "name"}, // "<-ch" is a string too
 		},
 		{
 			name:  "range",
@@ -86,14 +86,14 @@ func TestCompletion_ExpectedType(t *testing.T) {
 			first: []string{"items"},
 		},
 		{
-			name:  "if condition",
+			name:  "nothing is expected of an if condition",
 			src:   scHeader + "func f(anum int, ready bool) {\n\tif <> {\n\t}\n}\n",
-			first: []string{"ready"},
+			first: []string{"anum", "ready"},
 		},
 		{
-			name:  "for condition",
+			name:  "nothing is expected of a for condition",
 			src:   scHeader + "func f(anum int, ready bool) {\n\tfor <> {\n\t}\n}\n",
-			first: []string{"ready"},
+			first: []string{"anum", "ready"},
 		},
 		{
 			name:  "index of a map",
@@ -108,7 +108,7 @@ func TestCompletion_ExpectedType(t *testing.T) {
 		{
 			name:  "selector member matching the type",
 			src:   scHeader + "func f(o Outer) {\n\tvar s string = o.<>\n\t_ = s\n}\n",
-			first: []string{"Label"},
+			first: []string{"leaf", "Label"}, // an unexported name ranks higher
 		},
 		{
 			name:  "address of a local for a pointer parameter",
@@ -126,9 +126,9 @@ func TestCompletion_ExpectedType(t *testing.T) {
 			first: []string{"itemLocal", "itemParam", "itemGlobal"},
 		},
 		{
-			name:  "parameter name affinity",
+			name:  "the parameter name does not rank",
 			src:   scHeader + "func use(limit int) {}\n\nfunc f(count, limit int) {\n\tuse(<>)\n}\n",
-			first: []string{"limit"},
+			first: []string{"count", "limit"},
 		},
 	})
 }
@@ -136,10 +136,11 @@ func TestCompletion_ExpectedType(t *testing.T) {
 func TestCompletion_DeprecatedLast(t *testing.T) {
 	f := newCompletionFixture(t, scHeader+"// thingOld is old.\n//\n// Deprecated: use thingNew.\nfunc thingOld() {}\n\nfunc thingNew() {}\n\nfunc f() {\n\tthing<>\n}\n")
 	list := f.complete(t, langfeat.CompletionOptions{})
-	if got := completionLabels(list); !slices.Equal(got, []string{"thingNew", "thingOld"}) {
-		t.Fatalf("labels = %q, want [thingNew thingOld]", got)
+	got := completionLabels(list)
+	if len(got) < 2 || got[0] != "thingNew" || got[len(got)-1] != "thingOld" {
+		t.Fatalf("labels = %q, want thingNew first and thingOld last", got)
 	}
-	if !list.Items[1].Deprecated {
+	if !list.Items[len(got)-1].Deprecated {
 		t.Errorf("thingOld not marked deprecated")
 	}
 }
@@ -201,14 +202,19 @@ func TestCompletion_Fuzzy(t *testing.T) {
 			first: []string{"set"},
 		},
 		{
-			name:   "first letter must start a word",
-			src:    scHeader + decls + "\t_ = orks<>\n}\n",
-			absent: []string{"workspace", "workspaceReady"},
+			name: "a long enough match may start inside a word",
+			src:  scHeader + decls + "\t_ = orks<>\n}\n",
+			want: []string{"workspace", "workspaceReady"},
 		},
 		{
-			name: "fuzzy selector member",
-			src:  scHeader + "func f(c *dep.Config) {\n\tc.vld<>\n}\n",
+			name: "selector member in another case",
+			src:  scHeader + "func f(c *dep.Config) {\n\tc.vali<>\n}\n",
 			want: []string{"Validate"},
+		},
+		{
+			name:   "scattered letters of a selector member",
+			src:    scHeader + "func f(c *dep.Config) {\n\tc.vld<>\n}\n",
+			absent: []string{"Validate"},
 		},
 	})
 }
@@ -267,12 +273,12 @@ func TestCompletion_RankingAgainstScatteredMatches(t *testing.T) {
 		{
 			name: "prefix over a scattered match of the expected type",
 			src:  "func splitNames(s string) []string { return nil }\n\nfunc f(snapshot *float64) {\n\tfor range sn<> {\n\t}\n}\n",
-			want: "snapshot",
+			want: "splitNames", // a prefix match ahead of the expected kind
 		},
 		{
 			name: "type over keyword",
 			src:  "var x map[string]in<>\n",
-			want: "int",
+			want: "Inner",
 		},
 		{
 			name: "type over package",

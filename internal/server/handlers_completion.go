@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
 
@@ -151,7 +150,7 @@ func (s *Server) handleCompletion(ctx context.Context, params json.RawMessage) (
 // p, nil where there is nothing to complete against. It fails only when ctx
 // ends.
 func (s *Server) completionCandidates(ctx context.Context, p *protocol.CompletionParams) (checkedFileResult, *langfeat.CompletionList, error) {
-	cf := s.checkedFileFrom(ctx, p.TextDocument.URI, p.Position, s.resolveRanked)
+	cf := s.checkedFileFrom(ctx, p.TextDocument.URI, p.Position, s.resolveFile)
 	if !cf.ok {
 		return cf, nil, nil
 	}
@@ -166,13 +165,6 @@ func (s *Server) completionCandidates(ctx context.Context, p *protocol.Completio
 		opts.Deprecated = s.deprecatedLookup(ctx, ws)
 	}
 	list, err := langfeat.CompletionWithOptions(ctx, cf.cp, cf.text, cf.path, cf.offset, opts)
-	if errors.Is(err, langfeat.ErrNeedsWholePackage) {
-		s.countWholeRetry(cf.path)
-		if cf = s.checkedFile(ctx, p.TextDocument.URI, p.Position); !cf.ok {
-			return cf, nil, nil
-		}
-		list, err = langfeat.CompletionWithOptions(ctx, cf.cp, cf.text, cf.path, cf.offset, opts)
-	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return cf, nil, ctx.Err()
@@ -193,6 +185,27 @@ func lacksTypes(cf checkedFileResult, items []langfeat.CompletionItem) bool {
 	return slices.ContainsFunc(items, func(it langfeat.CompletionItem) bool { return langfeat.MentionsUnknownType(it.Detail) })
 }
 
+// completionEdit returns what makes the edit of an item out of its text, or
+// nil if the ranges cannot be told. A client that takes one range gets the
+// whole identifier, as gopls gives it.
+func completionEdit(insert, replace protocol.Range, insertOK, replaceOK, insertReplace bool) func(string) protocol.CompletionItemTextEdit {
+	switch {
+	case replaceOK && insertReplace:
+		return func(text string) protocol.CompletionItemTextEdit {
+			return &protocol.InsertReplaceEdit{NewText: text, Insert: insert, Replace: replace}
+		}
+	case insertOK:
+		single := insert
+		if replaceOK {
+			single = replace
+		}
+		return func(text string) protocol.CompletionItemTextEdit {
+			return &protocol.TextEdit{Range: single, NewText: text}
+		}
+	}
+	return nil
+}
+
 // toProtocolCompletion converts items, whose text replaces list's ranges, to
 // the shape the client accepts.
 func (s *Server) toProtocolCompletion(text []byte, list *langfeat.CompletionList, items []langfeat.CompletionItem) []protocol.CompletionItem {
@@ -201,6 +214,7 @@ func (s *Server) toProtocolCompletion(text []byte, list *langfeat.CompletionList
 	replace, replaceOK := offsetRangeToLSP(text, list.Replace.StartOffset, list.Replace.EndOffset)
 	// LSP requires both ranges to lie on the cursor's line.
 	replaceOK = replaceOK && insertOK && replace.Start.Line == insert.End.Line
+	edit := completionEdit(insert, replace, insertOK, replaceOK, client.insertReplace)
 
 	out := make([]protocol.CompletionItem, len(items))
 	for i := range items {
@@ -216,11 +230,8 @@ func (s *Server) toProtocolCompletion(text []byte, list *langfeat.CompletionList
 		if newText == "" {
 			newText = it.Label
 		}
-		switch {
-		case replaceOK && client.insertReplace:
-			item.TextEdit = &protocol.InsertReplaceEdit{NewText: newText, Insert: insert, Replace: replace}
-		case insertOK:
-			item.TextEdit = &protocol.TextEdit{Range: insert, NewText: newText}
+		if edit != nil {
+			item.TextEdit = edit(newText)
 		}
 		if it.Snippet {
 			item.InsertTextFormat = protocol.InsertTextFormatSnippet

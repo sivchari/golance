@@ -1,129 +1,231 @@
 package langfeat
 
 import (
+	"go/token"
 	"go/types"
 	"slices"
 )
 
-// Fit weights: how directly a candidate yields the expected type.
+// Fit weights: gopls lowers the score of a candidate that has to be
+// converted, or that only fits because its constant has no type yet.
 const (
 	fitDirect   = 1.0
-	fitAddress  = 0.9
-	fitDeref    = 0.8
 	fitUntyped  = 0.75
-	fitCompared = 0.9 // a local about to be compared in a condition
-	fitNil      = 0.5
-	fitConverts = 0.45
+	fitFarConst = 0.5 // an untyped constant reached through a package
+	fitConverts = 0.5
 )
+
+// maxDerivations bounds how many operators, calls and indexes in a row may
+// turn a candidate into the expected type.
+const maxDerivations = 3
 
 // fit describes how a candidate's value satisfies the expectation.
 type fit struct {
 	weight float64 // 0 if it does not
-	prefix string  // operator the value needs, "&" or "*"
-	call   bool    // the candidate must be called
-	spread bool    // the value needs "..." after it
+	// prefix holds the operators the value needs before it, and suffix what
+	// follows its name, or the call of it.
+	prefix string
+	suffix []suffixOp
+	call   bool // the candidate must be called
+	spread bool // the value needs "..." after it
 	conv   types.Type
+	// short marks a call returning another number of values than are
+	// assigned.
+	short bool
 }
 
+// suffixOp takes an element or a slice of a candidate's value.
+type suffixOp uint8
+
+const (
+	opIndex suffixOp = iota // "[i]"
+	opSlice                 // "[:]"
+)
+
 // fitValue reports how the value of obj, of type t, satisfies the
-// expectation. addressable says whether "&" may be applied to it.
-func (c *completer) fitValue(obj types.Object, t types.Type, addressable bool) fit {
-	switch o := obj.(type) {
+// expectation, as it is or once an operator, a call or an index is applied.
+// addressable says whether "&" may be applied to it, and far that it is
+// reached through a package.
+func (c *completer) fitValue(obj types.Object, t types.Type, addressable, far bool) fit {
+	switch obj.(type) {
 	case *types.Builtin:
-		return c.fitBuiltin(o.Name())
+		return fit{}
 	case *types.Nil:
 		if c.exp.typ != nil && len(c.exp.mods) == 0 && nillable(c.exp.typ) {
-			return fit{weight: fitNil}
+			return fit{weight: fitDirect}
 		}
 		return fit{}
 	}
 	if t == nil || !validType(t) {
 		return fit{}
 	}
+	if f := c.derive(obj, t, addressable, far, maxDerivations); f.weight > 0 {
+		return f
+	}
+	return c.fitResults(obj, t)
+}
+
+// fitResults rates a call returning other than one result against the values
+// wanted of it.
+func (c *completer) fitResults(obj types.Object, t types.Type) fit {
+	sig, ok := t.Underlying().(*types.Signature)
+	want := len(c.exp.assignees)
+	if !ok || want == 0 || sig.Results().Len() == 1 || !c.callable(obj, sig) {
+		return fit{}
+	}
+	if n := sig.Results().Len(); n != want && (!c.exp.variadicAssignees || n < want-1) {
+		return fit{short: true}
+	}
+	if c.resultsFit(sig) {
+		return fit{weight: fitDirect, call: true}
+	}
+	return fit{}
+}
+
+// derive compares a value of type t with the expectation, and then what can
+// be made of it in at most left steps. The first that fits wins.
+func (c *completer) derive(obj types.Object, t types.Type, addressable, far bool, left int) fit {
 	if value := c.applyMods(t, addressable); value != nil {
-		if f := c.fitDirectly(obj, value); f.weight > 0 {
+		if f := c.fitDirectly(obj, value, far); f.weight > 0 {
+			// "go" and "defer" take a call of what is a function.
+			f.call = f.call || c.exp.call && isFuncType(value)
 			return f
 		}
 	}
-	if f := c.fitCall(obj, t); f.weight > 0 {
+	if left == 0 {
+		return fit{}
+	}
+	next := deriver(func(t types.Type, addressable bool) fit {
+		return c.derive(obj, t, addressable, far, left-1)
+	})
+	if f := c.deriveStep(obj, t, next); f.weight > 0 {
 		return f
 	}
-	if f := c.fitIndirectly(t, addressable); f.weight > 0 {
-		return f
-	}
-	if v, ok := obj.(*types.Var); ok && c.exp.condition && c.isLocal(v) {
-		return fit{weight: fitCompared}
+	if addressable {
+		return next.prefixed(types.NewPointer(t), "&")
 	}
 	return fit{}
 }
 
-// fitCall reports whether calling a value of type t yields what is expected.
-func (c *completer) fitCall(obj types.Object, t types.Type) fit {
-	sig, ok := t.Underlying().(*types.Signature)
-	if !ok || !c.callable(obj, sig) {
-		return fit{}
-	}
-	if len(c.exp.assignees) > 1 {
-		if c.resultsFit(sig, c.exp.assignees) {
-			return fit{weight: fitDirect, call: true}
+// deriveStep returns the fit of what one call, element or dereference of a
+// value of type t gives, as next finds it. A step applies to the name before
+// those found for its result, and what cannot be written that way without
+// parentheses is left out.
+func (c *completer) deriveStep(obj types.Object, t types.Type, next deriver) fit {
+	switch u := t.Underlying().(type) {
+	case *types.Signature:
+		if u.Results().Len() == 1 && c.callable(obj, u) {
+			if f := next(u.Results().At(0).Type(), false); f.weight > 0 && !f.call {
+				f.call = true
+				return f
+			}
 		}
+	case *types.Array:
+		if f := next.element(u.Elem(), true, opIndex); f.weight > 0 {
+			return f
+		}
+		return next.element(types.NewSlice(u.Elem()), false, opSlice)
+	case *types.Slice:
+		return next.element(u.Elem(), true, opIndex)
+	case *types.Map:
+		return next.element(u.Elem(), false, opIndex)
+	case *types.Pointer:
+		return next.prefixed(u.Elem(), "*")
+	case *types.Chan:
+		if u.Dir() != types.SendOnly {
+			return next.prefixed(u.Elem(), "<-")
+		}
+	}
+	return fit{}
+}
+
+// deriver finds how a value of a type, addressable or not, has the expected
+// one.
+type deriver func(t types.Type, addressable bool) fit
+
+// element is what next finds for an element of type t, reached by op.
+func (next deriver) element(t types.Type, addressable bool, op suffixOp) fit {
+	f := next(t, addressable)
+	if f.weight == 0 || f.call {
 		return fit{}
 	}
-	if sig.Results().Len() != 1 {
-		return fit{}
-	}
-	value := c.applyMods(sig.Results().At(0).Type(), false)
-	if value == nil {
-		return fit{}
-	}
-	f := c.fitDirectly(obj, value)
-	f.call = f.weight > 0
+	f.suffix = append([]suffixOp{op}, f.suffix...)
 	return f
 }
 
-// fitIndirectly reports whether a value of type t yields what is expected
-// once addressed, dereferenced or converted.
-func (c *completer) fitIndirectly(t types.Type, addressable bool) fit {
-	want := c.exp.typ
-	if len(c.exp.mods) > 0 || !c.exp.hasType() {
+// prefixed is what next finds for the type t that op gives, if that is
+// written before a name alone.
+func (next deriver) prefixed(t types.Type, op string) fit {
+	f := next(t, false)
+	if f.weight == 0 || f.call || len(f.suffix) > 0 {
 		return fit{}
 	}
-	if !types.IsInterface(want) {
-		if addressable && c.assignable(types.NewPointer(t), want) {
-			return fit{weight: fitAddress, prefix: "&"}
-		}
-		if ptr, ok := t.Underlying().(*types.Pointer); ok && c.assignable(ptr.Elem(), want) {
-			return fit{weight: fitDeref, prefix: "*"}
-		}
+	f.prefix += op
+	return f
+}
+
+func isFuncType(t types.Type) bool {
+	_, ok := t.Underlying().(*types.Signature)
+	return ok
+}
+
+// fitDirectly compares a value of type t with the expectation, without
+// calling, addressing or indexing it.
+func (c *completer) fitDirectly(obj types.Object, t types.Type, far bool) fit {
+	e := &c.exp
+	if e.convertTo != nil && types.ConvertibleTo(t, e.convertTo) {
+		return fit{weight: fitDirect}
 	}
-	if convertibleBasics(t, want) {
-		return fit{weight: fitConverts, conv: want}
+	if !e.hasType() {
+		// Nothing in particular is wanted: what the operators before the
+		// cursor apply to fits, and so does what has the wanted shape.
+		if len(e.mods) > 0 || e.kinds != 0 && kindsOf(t)&e.kinds != 0 {
+			return fit{weight: fitDirect}
+		}
+		return fit{}
+	}
+	switch {
+	case c.assignable(t, e.typ):
+		return fit{weight: assignedWeight(obj, t, e.typ, far)}
+	case e.variadic && c.assignable(t, types.NewSlice(e.typ)):
+		return fit{weight: fitDirect, spread: true}
+	case !far && c.convertible(t, e.typ):
+		return fit{weight: fitConverts, conv: e.typ}
 	}
 	return fit{}
 }
 
-// fitDirectly compares a value of type t with the expectation, without
-// calling, addressing or converting it.
-func (c *completer) fitDirectly(obj types.Object, t types.Type) fit {
-	e := &c.exp
+// assignedWeight is the weight of obj, assignable as a value of type t to
+// want: a constant with no type yet ranks below one that has it.
+func assignedWeight(obj types.Object, t, want types.Type, far bool) float64 {
 	switch {
-	case e.kinds != 0 && kindsOf(t)&e.kinds != 0,
-		e.convertTo != nil && types.ConvertibleTo(t, e.convertTo):
-		return fit{weight: fitDirect}
-	case !e.hasType():
-		// A channel to receive from fits whatever it carries.
-		if e.typ == nil && slices.Contains(e.mods, modReceive) {
-			return fit{weight: fitDirect}
-		}
-	case c.assignable(t, e.typ):
-		if isUntypedType(t) && !types.Identical(t, e.typ) && obj != nil && obj.Parent() != types.Universe {
-			return fit{weight: fitUntyped}
-		}
-		return fit{weight: fitDirect}
-	case e.variadic && c.assignable(t, types.NewSlice(e.typ)):
-		return fit{weight: fitDirect, spread: true}
+	case !isUntypedType(t) || types.Identical(t, want) || obj == nil || obj.Parent() == types.Universe:
+		return fitDirect
+	case far:
+		return fitFarConst
 	}
-	return fit{}
+	return fitUntyped
+}
+
+// convertible reports whether converting a value of type t to want is worth
+// offering.
+func (c *completer) convertible(t, want types.Type) bool {
+	if len(c.exp.free) > 0 || isFuncType(t) {
+		return false
+	}
+	if _, isParam := types.Unalias(t).(*types.TypeParam); isParam {
+		return false
+	}
+	// An integer converts to the string of one rune, rarely what is meant.
+	if isBasicOf(t, types.IsInteger) && isBasicOf(want, types.IsString) {
+		return false
+	}
+	return types.ConvertibleTo(t, want)
+}
+
+func isBasicOf(t types.Type, info types.BasicInfo) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&info != 0
 }
 
 // applyMods returns the type the expression has once the operators before
@@ -162,14 +264,20 @@ func (c *completer) callable(obj types.Object, sig *types.Signature) bool {
 	return sig.Params().Len() == 0
 }
 
-// resultsFit reports whether sig's results can be assigned to assignees. A
-// nil assignee takes any type: the number of results still has to match,
-// which is all a ":=" of new names says.
-func (c *completer) resultsFit(sig *types.Signature, assignees []types.Type) bool {
-	if sig.Results().Len() != len(assignees) {
-		return false
-	}
-	for i, want := range assignees {
+// resultsFit reports whether sig's results can be assigned to the assignees,
+// the last of which takes all that are left if it is variadic. A nil assignee
+// takes any type: the number of results still has to match, which is all a
+// ":=" of new names says.
+func (c *completer) resultsFit(sig *types.Signature) bool {
+	assignees := c.exp.assignees
+	last := len(assignees) - 1
+	for i := range sig.Results().Len() {
+		want := assignees[min(i, last)]
+		if c.exp.variadicAssignees && i >= last {
+			if slice, ok := want.(*types.Slice); ok {
+				want = slice.Elem()
+			}
+		}
 		if want == nil || !validType(want) {
 			continue
 		}
@@ -219,30 +327,6 @@ func untypedAssignable(t, want types.Type) (ok, decided bool) {
 		accepts = types.IsNumeric
 	}
 	return w.Info()&accepts != 0, true
-}
-
-// fitBuiltin reports how a call of the builtin name satisfies the
-// expectation.
-func (c *completer) fitBuiltin(name string) fit {
-	e := &c.exp
-	if !e.hasType() || len(e.mods) > 0 {
-		return fit{}
-	}
-	ok := false
-	switch under := e.typ.Underlying().(type) {
-	case *types.Basic:
-		ok = (name == builtinLen || name == builtinCap) && under.Info()&types.IsInteger != 0
-	case *types.Slice:
-		ok = name == builtinAppend || name == builtinMake
-	case *types.Map, *types.Chan:
-		ok = name == builtinMake
-	case *types.Pointer:
-		ok = name == builtinNew
-	}
-	if !ok {
-		return fit{}
-	}
-	return fit{weight: fitConverts, call: true}
 }
 
 // fitType reports whether naming the type t satisfies a type position, and
@@ -302,15 +386,38 @@ func nillable(t types.Type) bool {
 
 // kindsOf returns the shapes of t's underlying type.
 func kindsOf(t types.Type) typeKind {
+	k := shapeOf(t)
+	if types.Implements(t, errorInterface) {
+		k |= kindError
+	}
+	if types.Implements(t, stringerInterface) {
+		k |= kindStringer
+	}
+	return k
+}
+
+var (
+	errorInterface, _ = types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
+	stringerInterface = types.NewInterfaceType([]*types.Func{
+		types.NewFunc(token.NoPos, nil, "String", types.NewSignatureType(nil, nil, nil, nil,
+			types.NewTuple(types.NewVar(token.NoPos, nil, "", types.Typ[types.String])), false)),
+	}, nil).Complete()
+)
+
+// shapeOf returns the shapes of t's underlying type.
+func shapeOf(t types.Type) typeKind {
 	switch u := t.Underlying().(type) {
 	case *types.Slice:
-		return kindSlice
+		return kindSlice | bytesKind(u.Elem())
 	case *types.Array:
-		return kindArray
+		return kindArray | bytesKind(u.Elem())
 	case *types.Pointer:
 		if _, ok := u.Elem().Underlying().(*types.Array); ok {
-			return kindArray
+			return kindPointer | kindArray
 		}
+		return kindPointer
+	case *types.Interface:
+		return kindInterface
 	case *types.Map:
 		return kindMap
 	case *types.Chan:
@@ -322,6 +429,13 @@ func kindsOf(t types.Type) typeKind {
 		return kindFunc
 	case *types.Basic:
 		return basicKinds(u.Info())
+	}
+	return 0
+}
+
+func bytesKind(elem types.Type) typeKind {
+	if types.Identical(elem, types.Typ[types.Byte]) {
+		return kindBytes
 	}
 	return 0
 }
@@ -349,21 +463,11 @@ func basicKinds(info types.BasicInfo) typeKind {
 	if info&types.IsComplex != 0 {
 		k |= kindComplex
 	}
+	if info&types.IsFloat != 0 {
+		k |= kindFloat
+	}
+	if info&types.IsBoolean != 0 {
+		k |= kindBool
+	}
 	return k
-}
-
-// convertibleBasics reports whether a conversion from t to want is one worth
-// offering: between numeric types, or between string types.
-func convertibleBasics(t, want types.Type) bool {
-	from, ok := t.Underlying().(*types.Basic)
-	if !ok || from.Info()&types.IsUntyped != 0 {
-		return false
-	}
-	to, ok := want.Underlying().(*types.Basic)
-	if !ok {
-		return false
-	}
-	numeric := from.Info()&types.IsNumeric != 0 && to.Info()&types.IsNumeric != 0
-	str := from.Info()&types.IsString != 0 && to.Info()&types.IsString != 0
-	return (numeric || str) && types.ConvertibleTo(t, want)
 }

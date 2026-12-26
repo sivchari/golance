@@ -47,7 +47,10 @@ type completer struct {
 	imports map[string]string // import path to its name in this file, "" for dot imports
 	exp     expectation
 
+	matcher    *fuzzyMatcher // of prefix, built on first use
 	candidates []candidate
+	// roots are the candidates whose members the deep search looks into.
+	roots      []deepRoot
 	incomplete bool
 	unimported bool
 	deprecated map[token.Pos]bool // this package's, built on first use
@@ -505,7 +508,7 @@ func (c *completer) collectPackageName() {
 		names = append(names, c.pkg.Name()+"_test")
 	}
 	for _, name := range names {
-		if score := matchScore(c.prefix, name); score > 0 {
+		if score := c.match(name); score > 0 {
 			c.candidates = append(c.candidates, candidate{label: name, kind: KindPackage, score: score})
 		}
 	}

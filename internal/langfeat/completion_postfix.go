@@ -36,7 +36,7 @@ type postfix struct {
 // snippet text. imports are the standard library packages text refers to.
 func (p *postfix) add(name, detail, text string, imports ...string) {
 	c := p.c
-	match := matchScore(c.prefix, name)
+	match := c.match(name)
 	if match == 0 {
 		return
 	}
@@ -52,7 +52,7 @@ func (p *postfix) add(name, detail, text string, imports ...string) {
 		edits = append(edits, edit)
 	}
 	c.candidates = append(c.candidates, candidate{
-		label: name + "!", kind: KindSnippet, score: stdScore * 0.5 * match,
+		label: name + "!", kind: KindSnippet, score: lowScore * match,
 		insert: text, snippet: true, filter: name, detail: detail, edits: edits,
 	})
 }
