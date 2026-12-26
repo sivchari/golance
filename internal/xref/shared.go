@@ -8,8 +8,10 @@ package xref
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/sivchari/golance/internal/index"
+	"github.com/sivchari/golance/internal/sigmatch"
 	"github.com/sivchari/golance/internal/store"
 )
 
@@ -127,7 +129,7 @@ func (r *Resolver) EmbeddedFields(ctx context.Context, uses []Location) ([]Symbo
 func (r *Resolver) MethodSetOf(ctx context.Context, sym Symbol) (MethodSet, bool, error) {
 	key := candidateKey{PkgHash: sym.PkgHash, TypeSymbolIDHash: sym.IDHash}
 	if sym.Kind == index.KindMethod {
-		receiver, _, ok, err := r.methodReceiverKey(ctx, resolvedSymbol{PkgHash: sym.PkgHash, IDHash: sym.IDHash, Kind: sym.Kind, Name: sym.Name})
+		receiver, ok, err := r.methodReceiverKey(ctx, resolvedSymbol{PkgHash: sym.PkgHash, IDHash: sym.IDHash, Kind: sym.Kind, Name: sym.Name})
 		if err != nil || !ok {
 			return MethodSet{}, false, err
 		}
@@ -138,7 +140,10 @@ func (r *Resolver) MethodSetOf(ctx context.Context, sym Symbol) (MethodSet, bool
 		return MethodSet{}, false, err
 	}
 	entries, err := r.ownMethodEntries(ctx, key.PkgHash, key.TypeSymbolIDHash)
-	if err != nil || len(entries) == 0 || entriesAllGeneric(entries) {
+	// A signature mentioning type parameters is compared through its text,
+	// which only the index it was recorded in holds.
+	generic := func(e store.MethodSymbolEntry) bool { return sigmatch.Generic(e.Entry.Fingerprint) }
+	if err != nil || len(entries) == 0 || slices.ContainsFunc(entries, generic) {
 		return MethodSet{}, false, err
 	}
 	return MethodSet{isInterface: typ.Kind == index.KindInterface, entries: entries}, true, nil
@@ -166,8 +171,11 @@ func (r *Resolver) Counterparts(ctx context.Context, set MethodSet) ([]Counterpa
 	for key, byName := range candidates {
 		var methods map[string]Symbol
 		if set.isInterface {
-			methods = r.implementerMethods(byName, names, want)
-		} else if methods, err = r.satisfiedMethods(ctx, key, want); err != nil {
+			methods, err = r.implementerMethods(ctx, byName, names, want)
+		} else {
+			methods, err = r.satisfiedMethods(ctx, key, want)
+		}
+		if err != nil {
 			return nil, err
 		}
 		if len(methods) == 0 {
@@ -186,9 +194,10 @@ func (r *Resolver) Counterparts(ctx context.Context, set MethodSet) ([]Counterpa
 
 // implementerMethods returns a candidate type's methods matching the wanted
 // interface's names and fingerprints, nil if it does not implement it.
-func (r *Resolver) implementerMethods(byName map[string][]store.MethodEntry, names []string, want map[string]uint64) map[string]Symbol {
-	if !fingerprintsConfirm(byName, names, want) {
-		return nil
+func (r *Resolver) implementerMethods(ctx context.Context, byName map[string][]store.MethodEntry, names []string, want map[string]uint64) (map[string]Symbol, error) {
+	confirmed, err := r.fingerprintsConfirm(ctx, byName, names, want)
+	if err != nil || !confirmed {
+		return nil, err
 	}
 	methods := make(map[string]Symbol, len(names))
 	for _, name := range names {
@@ -196,7 +205,7 @@ func (r *Resolver) implementerMethods(byName map[string][]store.MethodEntry, nam
 			methods[name] = r.methodSymbol(name, byName[name][0])
 		}
 	}
-	return methods
+	return methods, nil
 }
 
 // satisfiedMethods returns the methods of the interface key names if have, a

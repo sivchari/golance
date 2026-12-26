@@ -314,6 +314,10 @@ func (h *hoverer) object(id *ast.Ident, path []ast.Node, obj types.Object) *Hove
 	}
 
 	decl, declared := h.declaration(obj)
+	// No documentation page has what only a test file declares.
+	if declared && strings.HasSuffix(decl.Fset.Position(decl.Pos).Filename, "_test.go") {
+		info.Link = Link{}
+	}
 	info.Signature, info.Brief = h.signature(id, obj, decl, declared)
 	if through := h.throughNote(id, path); through != "" {
 		info.Signature += " // " + through
@@ -336,16 +340,22 @@ func (h *hoverer) object(id *ast.Ident, path []ast.Node, obj types.Object) *Hove
 		p, _ := astutil.PathEnclosingInterval(decl.File, decl.Pos, decl.Pos)
 		info.Doc = declarationDoc(decl.Fset, decl.File, p, decl.Pos)
 	}
-	if obj.Pkg() != h.cp.Package() {
-		// OriginObject normalizes a field or method reached through an
-		// instantiated generic type to its declaration, which alone has an
-		// objectpath.
-		if objPath, err := typecheck.ObjectPath(depcheck.OriginObject(obj)); err == nil {
-			info.PkgPath, info.ObjPath = obj.Pkg().Path(), string(objPath)
-			info.Declared = declared
-		}
-	}
+	h.locate(info, obj, declared)
 	return info
+}
+
+// locate records where obj, declared outside the checked package, is found.
+func (h *hoverer) locate(info *HoverInfo, obj types.Object, declared bool) {
+	if obj.Pkg() == h.cp.Package() {
+		return
+	}
+	// OriginObject normalizes a field or method reached through an
+	// instantiated generic type to its declaration, which alone has an
+	// objectpath.
+	if objPath, err := typecheck.ObjectPath(depcheck.OriginObject(obj)); err == nil {
+		info.PkgPath, info.ObjPath = obj.Pkg().Path(), string(objPath)
+		info.Declared = declared
+	}
 }
 
 // declaration returns the source declaring obj.

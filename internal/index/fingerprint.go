@@ -5,15 +5,18 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sivchari/golance/internal/sigmatch"
 )
 
 // CanonicalSignature renders sig so that two signatures go/types considers
 // identical render identically, whichever type-check produced them:
 // parameter and result names are left out, aliases are resolved, byte, rune
-// and any are spelled as the types they alias, and every named type is
-// qualified by its full package path. The receiver is not part of the
-// rendering. A renderer of signatures from syntax alone must produce the same
-// text (see internal/depindex).
+// and any are spelled as the types they alias, every named type is qualified
+// by its full package path, and a type parameter is its index (see
+// internal/sigmatch.Param). The receiver is not part of the rendering. A
+// renderer of signatures from syntax alone must produce the same text (see
+// internal/depindex).
 func CanonicalSignature(sig *types.Signature) string {
 	var b strings.Builder
 	writeSignature(&b, sig)
@@ -82,7 +85,7 @@ func writeType(b *strings.Builder, t types.Type) {
 	case *types.Named:
 		writeNamed(b, t)
 	case *types.TypeParam:
-		b.WriteString(t.Obj().Name())
+		b.WriteString(sigmatch.Param(t.Index()))
 	case *types.Struct:
 		writeStruct(b, t)
 	case *types.Interface:

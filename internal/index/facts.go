@@ -6,9 +6,11 @@ import (
 	"go/token"
 	"go/types"
 	"math"
+	"slices"
 	"sort"
 
 	"github.com/sivchari/golance/internal/depcheck"
+	"github.com/sivchari/golance/internal/sigmatch"
 	"github.com/sivchari/golance/internal/store"
 	"github.com/sivchari/golance/internal/typecheck"
 )
@@ -67,7 +69,19 @@ func extractFacts(fset *token.FileSet, pkgHash uint64, tpkg *types.Package, info
 
 	addDefs(fset, pkgHash, tpkg, info, fileIdx, docs, enc, b, &idx)
 	addRefs(fset, info, fileIdx, storedFiles, enc, b, &idx)
+	idx.SymStrs = distinct(idx.SymStrs)
 	return idx
+}
+
+// distinct drops the repeats among entries, in place: every type with a
+// method of one signature records its text.
+func distinct(entries []store.SymStrEntry) []store.SymStrEntry {
+	seen := make(map[store.SymStrEntry]bool, len(entries))
+	return slices.DeleteFunc(entries, func(e store.SymStrEntry) bool {
+		repeated := seen[e]
+		seen[e] = true
+		return repeated
+	})
 }
 
 // defEntry pairs a defining identifier with the object it declares, sorted
@@ -223,28 +237,33 @@ func addRef(fset *token.FileSet, fileIdx map[string]uint32, storedFiles []string
 // exported package-scope objects, so a candidate like this used to be
 // silently dropped by the old decode-then-types.Implements confirmation no
 // matter how genuinely it implemented the interface).
-//
-// named's own type parameters (if any) leave every entry's Fingerprint at
-// its zero value instead: a still-generic (uninstantiated) receiver's
-// method signature can reference its own type parameter as a bare,
-// package-unqualified identifier (e.g. "T"), which is not canonically
-// comparable against another type's fingerprint the way a fully-qualified
-// signature is — internal/xref treats Fingerprint == 0 as "not
-// fingerprinted, must fall back to decoding this candidate instead",
-// exactly the pre-fix confirmation path, unaffected for this (rare, already
-// working) case.
 func registerMethodSet(idx *store.PackageIndexEntries, pkgHash, typeIDHash uint64, named *types.Named, enc *typecheck.PathEncoder, fset *token.FileSet) {
-	generic := named.TypeParams().Len() > 0
 	ms := types.NewMethodSet(types.NewPointer(named))
 	for i := 0; i < ms.Len(); i++ {
 		fn, ok := ms.At(i).Obj().(*types.Func)
 		if !ok {
 			continue
 		}
-		idx.Methods = append(idx.Methods, store.MethodSymbolEntry{
-			Name:  fn.Name(),
-			Entry: methodEntrySelf(pkgHash, typeIDHash, fn, generic, enc, fset),
-		})
+		addMethod(idx, pkgHash, typeIDHash, fn, enc, fset)
+	}
+}
+
+// addMethod records fn as a method of the type identified by (pkgHash,
+// typeIDHash). The SymbolID of one promoted from another package is recorded
+// too: that package may be a dependency, whose facts nothing else records and
+// whose method internal/xref then finds by name. So is the signature's text,
+// under its fingerprint: matching one that mentions type parameters needs
+// both sides'.
+func addMethod(idx *store.PackageIndexEntries, pkgHash, typeIDHash uint64, fn *types.Func, enc *typecheck.PathEncoder, fset *token.FileSet) {
+	e, sid := methodEntrySelf(pkgHash, typeIDHash, fn, enc, fset)
+	if sig, ok := fn.Type().(*types.Signature); ok {
+		text := CanonicalSignature(sig)
+		e.Fingerprint = sigmatch.Fingerprint(text)
+		idx.SymStrs = append(idx.SymStrs, store.SymStrEntry{IDHash: e.Fingerprint, SymbolID: text})
+	}
+	idx.Methods = append(idx.Methods, store.MethodSymbolEntry{Name: fn.Name(), Entry: e})
+	if sid != "" && e.MethodPkgHash != pkgHash {
+		idx.SymStrs = append(idx.SymStrs, store.SymStrEntry{IDHash: e.MethodIDHash, SymbolID: sid})
 	}
 }
 
@@ -255,20 +274,14 @@ func registerMethodSet(idx *store.PackageIndexEntries, pkgHash, typeIDHash uint6
 // looking up each candidate's [store.Symbol.Kind]: this lets both directions
 // of an implementation query (interface -> implementers, concrete type ->
 // interfaces it satisfies) share the same name-based first pass. See
-// registerMethodSet's doc for methodEntrySelf/Fingerprint/the generic
-// exclusion, applied identically here for an interface's own methods.
+// registerMethodSet's doc for what each entry records.
 func registerInterfaceMethodSet(idx *store.PackageIndexEntries, pkgHash, typeIDHash uint64, named *types.Named, enc *typecheck.PathEncoder, fset *token.FileSet) {
 	iface, ok := named.Underlying().(*types.Interface)
 	if !ok {
 		return
 	}
-	generic := named.TypeParams().Len() > 0
 	for i := 0; i < iface.NumMethods(); i++ {
-		fn := iface.Method(i)
-		idx.Methods = append(idx.Methods, store.MethodSymbolEntry{
-			Name:  fn.Name(),
-			Entry: methodEntrySelf(pkgHash, typeIDHash, fn, generic, enc, fset),
-		})
+		addMethod(idx, pkgHash, typeIDHash, iface.Method(i), enc, fset)
 	}
 }
 
@@ -277,8 +290,8 @@ func registerInterfaceMethodSet(idx *store.PackageIndexEntries, pkgHash, typeIDH
 // same deterministic computation addDef uses for fn's own definition,
 // applied here too since a method is itself a definition info.Defs walks
 // separately — see symbolID's doc for why this always lands on the same
-// IDHash addDef already recorded for fn) plus, unless generic, its
-// canonical signature fingerprint.
+// IDHash addDef already recorded for fn). It also returns that SymbolID,
+// empty if fn has no package.
 //
 // fn.Pkg() is nil for a method belonging to the predeclared universe scope
 // (concretely: error's Error method, reached whenever an indexed interface
@@ -293,24 +306,21 @@ func registerInterfaceMethodSet(idx *store.PackageIndexEntries, pkgHash, typeIDH
 // still recorded by the caller under idx.Methods regardless, so the
 // candidate-intersection first pass (finding implementers of an
 // error-embedding interface) is unaffected — see registerMethodSet/
-// registerInterfaceMethodSet's callers. The Fingerprint is unaffected too:
-// it is computed from fn's signature alone (no package involved for
-// Error() string) and remains valid for confirming a real implementer.
-func methodEntrySelf(pkgHash, typeIDHash uint64, fn *types.Func, generic bool, enc *typecheck.PathEncoder, fset *token.FileSet) store.MethodEntry {
-	e := store.MethodEntry{
+// registerInterfaceMethodSet's callers. The fingerprint addMethod adds is
+// unaffected too: it is computed from fn's signature alone (no package
+// involved for Error() string) and remains valid for confirming a real
+// implementer.
+func methodEntrySelf(pkgHash, typeIDHash uint64, fn *types.Func, enc *typecheck.PathEncoder, fset *token.FileSet) (e store.MethodEntry, sid string) {
+	e = store.MethodEntry{
 		PkgHash:          pkgHash,
 		TypeSymbolIDHash: typeIDHash,
 	}
 	if pkg := fn.Pkg(); pkg != nil {
+		sid = symbolID(fn, enc, fset)
 		e.MethodPkgHash = store.Hash(pkg.Path())
-		e.MethodIDHash = store.Hash(symbolID(fn, enc, fset))
+		e.MethodIDHash = store.Hash(sid)
 	}
-	if !generic {
-		if sig, ok := fn.Type().(*types.Signature); ok {
-			e.Fingerprint = MethodFingerprint(sig)
-		}
-	}
-	return e
+	return e, sid
 }
 
 // fingerprintQualifier renders every package — including a signature's own
@@ -324,14 +334,11 @@ func fingerprintQualifier(p *types.Package) string {
 	return p.Path()
 }
 
-// MethodFingerprint returns a hash of sig's CanonicalSignature, for
-// [store.MethodEntry.Fingerprint]: equal for the signatures Go considers
-// identical when comparing method sets. Exported for internal/xref, which
-// computes the same fingerprint for a queried interface's own (already
-// decoded, live) methods to compare against a candidate's index-recorded
-// one.
+// MethodFingerprint returns the [store.MethodEntry.Fingerprint] of sig: equal
+// for the signatures Go considers identical when comparing method sets, and
+// marked when sig mentions type parameters (see [sigmatch.Generic]).
 func MethodFingerprint(sig *types.Signature) uint64 {
-	return store.Hash(CanonicalSignature(sig))
+	return sigmatch.Fingerprint(CanonicalSignature(sig))
 }
 
 // isSkippedObject reports whether obj denotes something facts extraction
@@ -352,6 +359,10 @@ func isSkippedObject(obj types.Object) bool {
 // defining package). Objects unreachable from their package scope (e.g.
 // function-local variables) fall back to a position-based path.
 //
+// A field is first replaced by [typecheck.PathEncoder.CanonicalField]'s
+// answer, without which one field of a dependency could get the paths of two
+// types defined from one struct.
+//
 // obj is normalized through [depcheck.OriginObject] first: a field or
 // method reached through an INSTANTIATED generic type (e.g.
 // connect.Request[T].Msg, or a method call on Box[Concrete]) is a
@@ -371,6 +382,9 @@ func isSkippedObject(obj types.Object) bool {
 // common case).
 func symbolID(obj types.Object, enc *typecheck.PathEncoder, fset *token.FileSet) string {
 	obj = depcheck.OriginObject(obj)
+	if v, ok := obj.(*types.Var); ok && v.IsField() {
+		obj = enc.CanonicalField(v, fset)
+	}
 	pkgPath := obj.Pkg().Path()
 	if path, err := enc.For(obj); err == nil {
 		return store.BuildSymbolID(pkgPath, string(path))

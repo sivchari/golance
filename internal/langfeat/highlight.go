@@ -38,16 +38,20 @@ type Highlight struct {
 // operands sharing a position, and the statements belonging to the same
 // loop, switch, select or function as a control-flow keyword. It returns
 // (nil, nil) if nothing at offset has anything to highlight.
-func DocumentHighlight(cp *check.CheckedPackage, file string, offset int) ([]Highlight, error) {
+func DocumentHighlight(cp *check.CheckedPackage, file string, offset int, opts ...HighlightOption) ([]Highlight, error) {
 	astFile, pos, tf, err := locate(cp, file, offset)
 	if err != nil {
 		return nil, err
 	}
 	h := &highlighter{
 		info: cp.Info(),
+		pkg:  cp.Package(),
 		file: astFile,
 		tf:   tf,
 		seen: make(map[Range]HighlightKind),
+	}
+	for _, opt := range opts {
+		opt(h)
 	}
 	h.run(highlightPath(astFile, pos), pos)
 	if len(h.seen) == 0 {
@@ -93,9 +97,20 @@ func highlightPath(file *ast.File, pos token.Pos) []ast.Node {
 // highlighter collects the ranges one DocumentHighlight query reports.
 type highlighter struct {
 	info *types.Info
+	pkg  *types.Package
 	file *ast.File
 	tf   *token.File
 	seen map[Range]HighlightKind
+	find func(obj types.Object) (Declaration, bool)
+}
+
+// HighlightOption configures a DocumentHighlight query.
+type HighlightOption func(*highlighter)
+
+// WithFieldDeclarations supplies the source declaring a field of another
+// package, by which two objects of one field are recognized.
+func WithFieldDeclarations(find func(obj types.Object) (Declaration, bool)) HighlightOption {
+	return func(h *highlighter) { h.find = find }
 }
 
 // add records [start, end); the first kind recorded for a range wins.
@@ -191,12 +206,53 @@ type occurrences struct {
 	h    *highlighter
 	name string
 	obj  types.Object
+	same map[types.Object]bool // what denotes answered for other objects
 }
 
 func (o *occurrences) mark(n *ast.Ident, kind HighlightKind) {
-	if n.Name == o.name && o.h.info.ObjectOf(n) == o.obj {
+	if n.Name == o.name && o.denotes(o.h.info.ObjectOf(n)) {
 		o.h.node(n, kind)
 	}
+}
+
+// denotes reports whether obj is the object searched for.
+func (o *occurrences) denotes(obj types.Object) bool {
+	if obj == o.obj {
+		return true
+	}
+	same, known := o.same[obj]
+	if !known {
+		same = o.h.sameImportedField(obj, o.obj)
+		if o.same == nil {
+			o.same = make(map[types.Object]bool)
+		}
+		o.same[obj] = same
+	}
+	return same
+}
+
+// sameImportedField reports whether a and b are one field of another package.
+//
+// The export data of a package naming a type defined from another writes that
+// type's struct out again, so one field can be several objects. Their structs
+// are then identical; so are those of two declarations written alike, which
+// only the source tells apart.
+func (h *highlighter) sameImportedField(a, b types.Object) bool {
+	x, ok := a.(*types.Var)
+	if !ok || h.find == nil || !x.IsField() || x.Pkg() == h.pkg {
+		return false
+	}
+	y, ok := b.(*types.Var)
+	if !ok || !y.IsField() || x.Pkg() != y.Pkg() || x.Name() != y.Name() {
+		return false
+	}
+	ox, oy := fieldOwner(x.Origin()), fieldOwner(y.Origin())
+	if ox == nil || oy == nil || !types.Identical(ox.Type().Underlying(), oy.Type().Underlying()) {
+		return false
+	}
+	dx, okx := h.find(x.Origin())
+	dy, oky := h.find(y.Origin())
+	return okx && oky && dx.Fset.Position(dx.Pos) == dy.Fset.Position(dy.Pos)
 }
 
 // written marks the identifier an assignment to e stores into.

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sivchari/golance/internal/sigmatch"
 )
 
 // Spellings used more than once below.
@@ -111,8 +113,9 @@ func chanPrefix(dir ast.ChanDir) string {
 }
 
 func (s *fileScope) renderIdent(b *strings.Builder, name string) bool {
-	if slices.Contains(s.params, name) {
-		return false
+	if i := slices.Index(s.params, name); i >= 0 {
+		b.WriteString(sigmatch.Param(i))
+		return true
 	}
 	if s.pkg.types[name] != nil {
 		b.WriteString(refMark + s.pkg.path + "." + name + refMark)

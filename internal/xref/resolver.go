@@ -110,6 +110,8 @@ type Resolver struct {
 	// successfully decodes (see typecheck.Cache's doc) -- does not turn
 	// into one log line per query.
 	decodeFailureLogged sync.Map // pkgPath (string) -> struct{}
+
+	liveSignatures sync.Map // fingerprint (uint64) -> canonical text; see liveFingerprint
 }
 
 // Option configures optional Resolver behavior beyond New's required
@@ -598,7 +600,7 @@ func (r *Resolver) exportCacheResetCount() int64 {
 
 // confirmRunCount returns the number of times implementingTypesConfirm/
 // embeddingInterfacesConfirm/implementedInterfacesConfirm/
-// interfacesSatisfiedByMethodConfirm have actually executed (a memo miss),
+// interfacesSatisfiedByMethodByKeyConfirm have actually executed (a memo miss),
 // as opposed to being served from implementation.go's own memo wrappers.
 // Test-observability hook, mirroring typecheck.Cache.Decodes' role: asserts
 // that a repeat Implementation/References query reuses a prior

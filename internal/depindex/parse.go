@@ -183,36 +183,46 @@ func (s *fileScope) typeDecls(decl *ast.GenDecl) {
 	}
 }
 
+// structMembers records the fields and embedded types of t, a struct.
+func (s *fileScope) structMembers(t *rawType, e *ast.StructType) {
+	for _, f := range e.Fields.List {
+		if len(f.Names) == 0 {
+			if ref, ok := s.typeName(f.Type); ok {
+				t.embeds = append(t.embeds, ref)
+			}
+			continue
+		}
+		for _, n := range f.Names {
+			t.fields = append(t.fields, n.Name)
+		}
+	}
+}
+
+// interfaceMembers records the methods and embedded types of t, an interface.
+func (s *fileScope) interfaceMembers(t *rawType, e *ast.InterfaceType) {
+	t.iface = true
+	for _, f := range e.Methods.List {
+		ft, isMethod := f.Type.(*ast.FuncType)
+		if !isMethod || len(f.Names) == 0 {
+			if ref, ok := s.typeName(f.Type); ok {
+				t.embeds = append(t.embeds, ref)
+			}
+			continue
+		}
+		for _, n := range f.Names {
+			t.methods = append(t.methods, s.rawMethod(n, ft))
+		}
+	}
+}
+
 // declaredType records what expr, the right side of t's declaration, says
 // about t's method set.
 func (s *fileScope) declaredType(t *rawType, expr ast.Expr) {
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.StructType:
-		for _, f := range e.Fields.List {
-			if len(f.Names) == 0 {
-				if ref, ok := s.typeName(f.Type); ok {
-					t.embeds = append(t.embeds, ref)
-				}
-				continue
-			}
-			for _, n := range f.Names {
-				t.fields = append(t.fields, n.Name)
-			}
-		}
+		s.structMembers(t, e)
 	case *ast.InterfaceType:
-		t.iface = true
-		for _, f := range e.Methods.List {
-			ft, isMethod := f.Type.(*ast.FuncType)
-			if !isMethod || len(f.Names) == 0 {
-				if ref, ok := s.typeName(f.Type); ok {
-					t.embeds = append(t.embeds, ref)
-				}
-				continue
-			}
-			for _, n := range f.Names {
-				t.methods = append(t.methods, s.rawMethod(n, ft))
-			}
-		}
+		s.interfaceMembers(t, e)
 	default:
 		if ref, ok := s.typeName(e); ok {
 			t.named = &ref
@@ -221,7 +231,8 @@ func (s *fileScope) declaredType(t *rawType, expr ast.Expr) {
 	}
 	if t.alias {
 		var b strings.Builder
-		t.aliasRaw = !s.render(&b, expr)
+		// A generic alias' parameters are not those of a signature naming it.
+		t.aliasRaw = !s.render(&b, expr) || len(s.params) > 0
 		t.aliasSig = b.String()
 	}
 }
