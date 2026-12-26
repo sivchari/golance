@@ -98,7 +98,7 @@ type depCacheHolder struct {
 	mu    sync.Mutex
 	fset  *token.FileSet
 	cache *typecheck.Cache
-	// fromClosure says that cache may hold what was decoded from a closure.
+	// fromClosure says that a check has been handed a closure.
 	fromClosure bool
 }
 
