@@ -463,40 +463,57 @@ func positionBefore(a, b protocol.Position) bool {
 	return a.Character < b.Character
 }
 
-// handleDocumentLink answers textDocument/documentLink: each import spec
-// links to either a local workspace file or a pkg.go.dev page.
+// handleDocumentLink answers textDocument/documentLink: each import path
+// links to either a local workspace file or a pkg.go.dev page, unless
+// GOPRIVATE covers it, and the URLs of strings and comments to themselves.
 func (s *Server) handleDocumentLink(_ context.Context, params json.RawMessage) (any, error) {
 	var p protocol.DocumentLinkParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
 	path := p.TextDocument.URI.FsPath()
-	ws := s.workspace()
-	if ws == nil {
-		return []protocol.DocumentLink{}, nil
-	}
 	cp, text, ok := s.parsedPackage(path)
 	if !ok {
 		return []protocol.DocumentLink{}, nil
 	}
-	links, err := langfeat.ImportLinks(cp, path)
+	imports, err := langfeat.ImportLinks(cp, path)
 	if err != nil {
 		s.logger.Printf("server: document links %s: %v", path, err)
 		return []protocol.DocumentLink{}, nil
 	}
-	out := make([]protocol.DocumentLink, 0, len(links))
-	for _, l := range links {
-		rng, ok := offsetRangeToLSP(text, l.Range.StartOffset, l.Range.EndOffset)
+	urls, err := langfeat.URLLinks(cp, path)
+	if err != nil {
+		s.logger.Printf("server: document links %s: %v", path, err)
+		return []protocol.DocumentLink{}, nil
+	}
+	conv := overlay.NewUTF16PositionConverter(text)
+	out := make([]protocol.DocumentLink, 0, len(imports)+len(urls))
+	add := func(r langfeat.Range, target uri.URI) {
+		start, ok := conv.Position(r.StartOffset)
 		if !ok {
-			s.logger.Printf("server: document link %s: range [%d,%d) outside current buffer", path, l.Range.StartOffset, l.Range.EndOffset)
-			continue
+			return
 		}
-		target, ok := documentLinkTarget(ws, l.PkgPath)
+		end, ok := conv.Position(r.EndOffset)
 		if !ok {
-			s.logger.Printf("server: document link %s: no link target for import %q", path, l.PkgPath)
-			continue
+			return
 		}
-		out = append(out, protocol.DocumentLink{Range: rng, Target: &target})
+		out = append(out, protocol.DocumentLink{
+			Range:  protocol.Range{Start: start, End: end},
+			Target: &target,
+		})
+	}
+	if ws := s.workspace(); ws != nil {
+		for _, l := range imports {
+			if s.isPrivate(l.PkgPath) {
+				continue
+			}
+			if target, ok := documentLinkTarget(ws, l.PkgPath); ok {
+				add(l.Range, target)
+			}
+		}
+	}
+	for _, l := range urls {
+		add(l.Range, uri.URI(l.Target))
 	}
 	return out, nil
 }
@@ -523,7 +540,7 @@ func documentLinkTarget(ws *workspace, pkgPath string) (uri.URI, bool) {
 		}
 		return uri.File(pkg.GoFiles[0]), true
 	}
-	return uri.URI("https://pkg.go.dev/" + pkgPath), true
+	return uri.URI("https://pkg.go.dev/" + versionedPath(pkgPath, filepath.ToSlash(pkg.Dir))), true
 }
 
 // handleCompletionWithData wraps handleCompletion, embedding a

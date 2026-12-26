@@ -34,7 +34,8 @@ func TestImportLinks(t *testing.T) {
 	if !ok {
 		t.Fatalf("ImportLinks = %+v, want an entry for the typedefdep import", got)
 	}
-	wantOffset := mustIndex(t, text, `"example.com/langfeatmod/typedefdep"`)
+	// The link is the path between the quotes, as gopls has it.
+	wantOffset := mustIndex(t, text, `"example.com/langfeatmod/typedefdep"`) + 1
 	if remote.Range.StartOffset != wantOffset {
 		t.Errorf("typedefdep link StartOffset = %d, want %d", remote.Range.StartOffset, wantOffset)
 	}
