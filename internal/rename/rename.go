@@ -626,13 +626,17 @@ func (a *Analysis) targets(x *index, seeds []Position) (targets, error) {
 	if err != nil {
 		return targets{}, err
 	}
-	concrete := false
+	var concrete, abstract bool
 	for i := range refs {
 		if fn, ok := refs[i].obj.(*types.Func); ok && fn.Signature().Recv() != nil {
 			_, isInterface := interfaceMethod(fn)
 			concrete = concrete || !isInterface
+			abstract = abstract || isInterface
 		}
 	}
+	// A concrete method seeded along with an interface method is one another
+	// session reached from it, not the one asked for.
+	concrete = concrete && !abstract
 	c := &follower{a: a, x: x, links: l, concrete: concrete, keys: make(map[objectKey]bool), missing: make(map[string]bool)}
 	for i := range refs {
 		if err := c.follow(refs[i].key, nil); err != nil {

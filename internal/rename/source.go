@@ -173,6 +173,11 @@ func (w *workspace) read(path string) *dirPackage {
 	meta := w.src.Snapshot.Packages[path]
 	p := &dirPackage{path: path, name: meta.Name, dir: meta.Dir, meta: meta}
 	p.files = readDir(w.src, w.seed, meta, w.open[meta.Dir])
+	// The tests of a package owned only for another module's sake may import
+	// what this session never loads; the session it is root in reads them.
+	if !meta.Root {
+		p.files = slices.DeleteFunc(p.files, (*sourceFile).isTest)
+	}
 	if p.name == "" {
 		p.name = guessName(p.files)
 	}

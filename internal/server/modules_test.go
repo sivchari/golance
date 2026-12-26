@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -378,6 +379,47 @@ func TestSession_NestedModule_RenameCoversLoadedModules(t *testing.T) {
 			files, _ = c.renameFiles(root, params, "Salute")
 			return slices.Equal(files, want)
 		})
+	}
+}
+
+// The tests of a root package that the nested module depends on may import
+// what that module never loads: the rename reads them in the root's session.
+func TestSession_NestedModule_RenamePastTestOnlyImports(t *testing.T) {
+	files := maps.Clone(nestedModules)
+	maps.Copy(files, map[string]string{
+		"client/client.go":     "package client\n\nimport \"example.com/root/lib\"\n\nfunc Say() string { return lib.Greet(\"c\") }\n",
+		"client/in_test.go":    "package client\n\nimport (\n\t\"testing\"\n\n\t\"example.com/root/lib\"\n\t\"example.com/root/testutil\"\n)\n\nfunc TestSay(t *testing.T) { testutil.Check(t, lib.Greet(Say())) }\n",
+		"testutil/testutil.go": "package testutil\n\nimport (\n\t\"testing\"\n\n\t\"example.com/root/lib\"\n)\n\nfunc Check(t *testing.T, got string) { t.Log(lib.Greet(got)) }\n",
+		"test/client.go":       "package test\n\nimport \"example.com/root/client\"\n\nvar _ = client.Say\n",
+	})
+	c, root := startModules(t, files, []string{".", "test"}, []string{"."})
+	use := filepath.Join(root, "test", "use.go")
+	c.open(use)
+	c.awaitClean(use)
+	lib := filepath.Join(root, "lib", "lib.go")
+	c.open(lib)
+
+	tests := []struct {
+		name, at, symbol string
+		want             []string
+	}{
+		{"a function", "func ", "Greet", []string{
+			"client/client.go", "client/in_test.go", "lib/lib.go", "main.go", "test/framework/framework.go",
+			"test/use.go", "testutil/testutil.go",
+		}},
+		// A method can be used without being named, so every package is read.
+		{"an interface method", "\t", "Hello", []string{"lib/lib.go", "test/framework/framework.go", "test/use.go"}},
+	}
+	for _, tt := range tests {
+		var got []string
+		var message string
+		awaitLoaded(t, "an answer to renaming "+tt.name, func() bool {
+			got, message = c.renameFiles(root, positionParams(t, lib, tt.at, tt.symbol), "Salute")
+			return slices.Equal(got, tt.want) || strings.Contains(message, "has errors")
+		})
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("renaming %s edits %v, want %v (%s)", tt.name, got, tt.want, message)
+		}
 	}
 }
 
