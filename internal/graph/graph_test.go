@@ -134,6 +134,19 @@ func TestLoad_TestOnlyImports(t *testing.T) {
 	}
 }
 
+// TestLoad_TestMainDependencies checks that a package only the generated test
+// main imports is not part of the graph, as it is not of gopls's: no source
+// can import it, and its types would answer implementation queries.
+func TestLoad_TestMainDependencies(t *testing.T) {
+	snap := loadTestdata(t)
+
+	for _, path := range []string{"testing/internal/testdeps", "internal/fuzz"} {
+		if _, ok := snap.Package(path); ok {
+			t.Errorf("Package(%q) is in the graph, want only the test main to import it", path)
+		}
+	}
+}
+
 // TestLoad_ExternalTestPackage checks that b's external "_test" test
 // package ("example.com/simple/b_test", declared in b/b_test.go) gets its
 // own canonical, non-Root graph node distinct from b's, with its own real

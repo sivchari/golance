@@ -244,6 +244,11 @@ func Load(opts Options, patterns ...string) (*Snapshot, error) {
 
 	var all []*packages.Package
 	packages.Visit(roots, func(p *packages.Package) bool {
+		// Nothing a test main alone imports is part of the graph; the rest
+		// of its imports are reached from the packages under test.
+		if isSyntheticTestBinary(p) {
+			return false
+		}
 		all = append(all, p)
 		return true
 	}, nil)
@@ -519,10 +524,10 @@ func extraImports(base, testImports []string) []string {
 // points at a go-build cache artifact rather than a source file; keeping it
 // out of the canonical map avoids exactly the Dir collision that would
 // otherwise corrupt internal/check.GraphSource's directory-keyed fallback
-// lookup for q itself. Its own dependencies (flag, os/exec, ...) are still
-// visited and gain ordinary canonical entries like any other plain package
-// — gopls's own metadata graph does not prune those either (Q1) — only
-// this one non-importable node is excluded.
+// lookup for q itself. Its imports are not followed either, as gopls does
+// not: a package only it reaches (testing/internal/testdeps, internal/fuzz)
+// can be imported by no source, and its types would answer implementation
+// queries.
 func isSyntheticTestBinary(p *packages.Package) bool {
 	return p.Name == "main" && strings.HasSuffix(p.PkgPath, ".test")
 }

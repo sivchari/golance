@@ -73,7 +73,10 @@ import (
 //
 // v9: the toolchain of the load is recorded, without which a cache was served
 // with the standard library of a toolchain no longer in use.
-const cacheVersion = 9
+//
+// v10: packages only a generated test main imports are no longer part of the
+// graph, which an older cache still holds.
+const cacheVersion = 10
 
 // diskCache is the on-disk JSON envelope for a persisted Snapshot. Patterns
 // and BuildFlags are folded into the cache key: LoadCache refuses to serve
