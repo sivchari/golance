@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/scanner"
 	"go/token"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ast/astutil"
@@ -235,36 +236,41 @@ func lacksCondition(header string) bool {
 }
 
 // openBrackets returns the closers for the parentheses and square brackets
-// opened in before and closed neither there nor in after.
+// opened in before and closed neither there nor in after. It returns none if
+// after leaves one of its own open: the statement goes on in later lines,
+// which close them.
 func openBrackets(before, after string) string {
-	var stack []byte
-	scan := func(s string) {
+	// own holds what after opens, open what before did.
+	var open, own []byte
+	for i, s := range [2]string{before, after} {
 		var sc scanner.Scanner
 		fset := token.NewFileSet()
 		sc.Init(fset.AddFile("", fset.Base(), len(s)), []byte(s), nil, 0)
-		for {
-			_, tok, _ := sc.Scan()
+		stack := &open
+		if i == 1 {
+			stack = &own
+		}
+		for _, tok, _ := sc.Scan(); tok != token.EOF; _, tok, _ = sc.Scan() {
 			switch tok {
-			case token.EOF:
-				return
 			case token.LPAREN:
-				stack = append(stack, ')')
+				*stack = append(*stack, ')')
 			case token.LBRACK:
-				stack = append(stack, ']')
+				*stack = append(*stack, ']')
 			case token.RPAREN, token.RBRACK:
-				if len(stack) > 0 {
-					stack = stack[:len(stack)-1]
+				switch {
+				case len(*stack) > 0:
+					*stack = (*stack)[:len(*stack)-1]
+				case len(open) > 0:
+					open = open[:len(open)-1]
 				}
 			}
 		}
 	}
-	scan(before)
-	scan(after)
-	out := make([]byte, len(stack))
-	for i, b := range stack {
-		out[len(stack)-1-i] = b
+	if len(own) > 0 {
+		return ""
 	}
-	return string(out)
+	slices.Reverse(open)
+	return string(open)
 }
 
 // tokenAt returns the kind of the token of text containing the byte at

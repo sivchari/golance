@@ -287,6 +287,12 @@ func TestCompletion_DeepTies(t *testing.T) {
 			absent: []string{"zzv.Aa"},
 		},
 		{
+			name:   "nothing is appended on the left of an append over several lines",
+			src:    scHeader + "var zzTypes []int\n\nfunc init() {\n\tzz<>Types = append(zzTypes,\n\t\t1,\n\t)\n}\n",
+			want:   []string{"zzTypes"},
+			absent: []string{"zzTypes = append(zzTypes, )"},
+		},
+		{
 			name: "a make is found by its type",
 			src:  scHeader + "func f() {\n\tvar m map[string]int = in<>\n\t_ = m\n}\n",
 			want: []string{"make(map[string]int)"},
