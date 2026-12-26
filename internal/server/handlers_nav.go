@@ -76,21 +76,28 @@ func (s *Server) typeDefinition(ctx context.Context, p *protocol.TypeDefinitionP
 	if !cf.ok {
 		return protocol.LocationSlice(nil), false, nil
 	}
-	info, err := langfeat.TypeDefinition(cf.cp, cf.path, cf.offset)
+	infos, err := langfeat.TypeDefinitions(cf.cp, cf.path, cf.offset)
 	if err != nil {
 		s.logger.Printf("server: type definition %s: %v", cf.path, err)
 		return protocol.LocationSlice(nil), false, nil
 	}
-	if info == nil {
+	if len(infos) == 0 {
 		return protocol.LocationSlice(nil), cf.cp.Partial() && langfeat.OnIdentifier(cf.cp, cf.path, cf.offset), nil
 	}
-	result, err = s.typeDefinitionAt(ctx, info)
-	// The one error is that only the index can answer.
-	return result, err != nil, err
+	var all protocol.LocationSlice
+	for i := range infos {
+		locs, err := s.typeDefinitionAt(ctx, &infos[i])
+		if err != nil {
+			// The one error is that only the index can answer.
+			return nil, true, err
+		}
+		all = append(all, locs...)
+	}
+	return all, false, nil
 }
 
 // typeDefinitionAt returns the location of the declaration info describes.
-func (s *Server) typeDefinitionAt(ctx context.Context, info *langfeat.TypeDefInfo) (any, error) {
+func (s *Server) typeDefinitionAt(ctx context.Context, info *langfeat.TypeDefInfo) (protocol.LocationSlice, error) {
 	if info.SameFile != "" {
 		return s.typeDefinitionSameFile(info)
 	}
@@ -105,7 +112,7 @@ func (s *Server) typeDefinitionAt(ctx context.Context, info *langfeat.TypeDefInf
 // error or int) into an LSP location in builtin.go, reusing
 // builtinDefLocation -- the same conversion handleDefinition's own
 // builtinDefinition fallback uses (handlers_xref.go).
-func (s *Server) typeDefinitionBuiltin(info *langfeat.BuiltinDefInfo) (any, error) {
+func (s *Server) typeDefinitionBuiltin(info *langfeat.BuiltinDefInfo) (protocol.LocationSlice, error) {
 	loc, ok := builtinDefLocation(s.logger, info)
 	if !ok {
 		return protocol.LocationSlice(nil), nil
@@ -119,7 +126,7 @@ func (s *Server) typeDefinitionBuiltin(info *langfeat.BuiltinDefInfo) (any, erro
 
 // typeDefinitionSameFile converts a same-package TypeDefInfo (byte offsets
 // against info.SameFile's own current buffer) into an LSP location.
-func (s *Server) typeDefinitionSameFile(info *langfeat.TypeDefInfo) (any, error) {
+func (s *Server) typeDefinitionSameFile(info *langfeat.TypeDefInfo) (protocol.LocationSlice, error) {
 	text, err := s.overlay.ReadFile(info.SameFile)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
@@ -150,7 +157,7 @@ func (s *Server) typeDefinitionSameFile(info *langfeat.TypeDefInfo) (any, error)
 // doc), so without this distinction such a target would silently look
 // identical to one that genuinely has no declaration — PR #30's regression
 // recurring in this handler's own cross-package chain.
-func (s *Server) typeDefinitionCrossPackage(ctx context.Context, info *langfeat.TypeDefInfo) (any, error) {
+func (s *Server) typeDefinitionCrossPackage(ctx context.Context, info *langfeat.TypeDefInfo) (protocol.LocationSlice, error) {
 	resolver, resolverOK := s.declaringResolver(ctx, info.PkgPath)
 	if resolverOK {
 		if loc, ok := resolver.TypeDeclaration(ctx, info.PkgPath, info.ObjPath); ok {
