@@ -671,6 +671,9 @@ func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
+	if locs, ok := s.coldReferences(ctx, p.TextDocument.URI, p.Position, p.Context.IncludeDeclaration); ok {
+		return s.toLSPLocations(ctx, locs), nil
+	}
 	resolver, ok := s.repairedResolver(ctx)
 	if !ok {
 		if locs, ok := s.packageNameReferencesFallback(ctx, p.TextDocument.URI, p.Position, p.Context.IncludeDeclaration); ok {
