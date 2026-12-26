@@ -1,12 +1,15 @@
 package langfeat
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -28,6 +31,8 @@ const (
 	KindConst
 	KindType
 	KindPackage
+	KindKeyword
+	KindSnippet
 )
 
 // CompletionItem is one completion candidate.
@@ -37,47 +42,105 @@ type CompletionItem struct {
 	Detail   string
 	SortText string
 	// AdditionalTextEdits are edits applied alongside accepting this item,
-	// disjoint from wherever the client inserts Label itself — currently
-	// only ever the import-block insertion an unimported-package candidate
-	// needs (see UnimportedPackageItems/UnimportedMemberItems). nil for
-	// every other candidate.
+	// disjoint from the range the item's own text is inserted at: import
+	// insertions, an operator placed before a selector's base, or the
+	// removal of a postfix completion's receiver.
 	AdditionalTextEdits []Edit
+	// InsertText replaces the list's Insert (or Replace) range when the
+	// item is accepted; empty means Label.
+	InsertText string
+	// FilterText is what a client should match the typed text against;
+	// empty means Label.
+	FilterText string
+	// Snippet reports whether InsertText is in LSP snippet syntax.
+	Snippet    bool
+	Preselect  bool
+	Deprecated bool
+}
+
+// CompletionOptions selects what CompletionWithOptions offers. The zero
+// value yields plain-text items.
+type CompletionOptions struct {
+	// Snippets allows InsertText in snippet syntax: call arguments,
+	// postfix completions and statement completions.
+	Snippets bool
+	// Placeholders names each call argument in a call snippet.
+	Placeholders bool
+	// Postfix offers postfix snippets such as "xs.append!"; it has no
+	// effect without Snippets.
+	Postfix bool
+	// DeepBudget bounds the search for "a.b.c" candidates. Zero selects
+	// the default and a negative value disables the search.
+	DeepBudget time.Duration
+	// MaxItems caps the number of items returned; zero selects the
+	// default.
+	MaxItems int
+	// ImportPaths lists the importable packages, for completion inside an
+	// import spec. nil offers nothing there.
+	ImportPaths func() []string
+	// Deprecated reports whether obj, declared outside the package being
+	// edited, is documented as deprecated.
+	Deprecated func(obj types.Object) bool
+}
+
+// CompletionList is CompletionWithOptions' result.
+type CompletionList struct {
+	Items []CompletionItem
+	// Insert is the typed part of the identifier at the cursor, and
+	// Replace the whole identifier: the two ranges an accepted item's
+	// InsertText can replace.
+	Insert  Range
+	Replace Range
+	// IsIncomplete reports that candidates were left out, so a client
+	// must ask again as the user keeps typing instead of filtering.
+	IsIncomplete bool
+	// Unimported reports that candidates from packages not yet imported
+	// apply at this position (see Unimported).
+	Unimported bool
 }
 
 // Completion returns completion candidates for the cursor at offset (a
 // byte offset from the start of file) against text, which must be the same
-// content cp was checked against (see check.CheckedPackage.FileText) — it
-// finds the identifier prefix being typed there, then resolves the
-// surrounding context (selector, package member, or lexical scope) against
-// cp's already-checked types.
-//
-// A dangling selector ("x." with nothing typed after the dot yet) usually
-// still resolves: parser.AllErrors keeps the SelectorExpr in the partial
-// AST, and go/types still records x's static type even though the
-// selection itself is invalid. If x's type genuinely cannot be resolved
-// (e.g. x itself sits inside a still-more-broken expression), Completion
-// falls back to lexical scope candidates instead — recovering that case
-// too would need a per-expression types.CheckExpr scratch check, a known
-// v0.1 limitation (see TODO below).
+// content cp was checked against (see check.CheckedPackage.FileText), as
+// plain-text items.
 func Completion(cp *check.CheckedPackage, text []byte, file string, offset int) ([]CompletionItem, error) {
-	// text and offset are expected to already agree (the caller should have
-	// derived offset from this same text), but clamp defensively anyway:
-	// this is a public entry point, and text[prefixStart:offset] below must
-	// never run out of bounds even against a stale offset.
-	offset = min(max(offset, 0), len(text))
-	prefixStart := scanIdentBack(text, offset)
-	prefix := string(text[prefixStart:offset])
-
-	astFile, ctxPos, _, err := locate(cp, file, prefixStart)
+	list, err := CompletionWithOptions(context.Background(), cp, text, file, offset, CompletionOptions{})
 	if err != nil {
 		return nil, err
 	}
-	path, _ := astutil.PathEnclosingInterval(astFile, ctxPos, ctxPos)
+	return list.Items, nil
+}
 
-	if sel := enclosingSelector(path); sel != nil {
-		return selectorCompletions(cp, sel, prefix), nil
+// ErrNeedsWholePackage is returned by CompletionWithOptions for a file check
+// (see check.CheckedPackage.FileOnly) that cannot rank the candidates as the
+// check of the whole package would.
+var ErrNeedsWholePackage = errors.New("langfeat: needs the check of the whole package")
+
+// CompletionWithOptions is Completion with client-dependent behavior and
+// cancellation: it returns ctx's error if ctx ends before the candidates
+// are collected.
+//
+// The syntax around the cursor is read from a repaired copy of the
+// enclosing declaration, so that half-typed code still has a usable shape,
+// while types come from cp. A selector whose base cannot be resolved yields
+// no items: whether it names a package not yet imported is Unimported's
+// question, which needs the workspace graph this package never reads.
+func CompletionWithOptions(ctx context.Context, cp *check.CheckedPackage, text []byte, file string, offset int, opts CompletionOptions) (*CompletionList, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	return lexicalCompletions(cp, ctxPos, prefix), nil
+	c, err := newCompleter(ctx, cp, text, file, offset, opts)
+	if err != nil {
+		return nil, err
+	}
+	c.collect()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !c.canRank() {
+		return nil, ErrNeedsWholePackage
+	}
+	return c.list(), nil
 }
 
 // MergeUnimported concatenates candidates (typically resolved from the
@@ -174,13 +237,12 @@ func UnimportedPackageItems(file string, text []byte, prefix string, candidates 
 
 // UnimportedMemberItems returns candidate's exported member
 // CompletionItems (shape 2: "pkg.Prefix" where pkg names candidate but is
-// not yet imported), matching prefix — reusing the same
-// packageMemberItems/kindForObject machinery selectorCompletions uses for
-// an already-imported package, so Kind/Detail formatting is identical.
-// Every returned item carries the same AdditionalTextEdits importing
-// candidate's path; pkg is candidate's already-decoded *types.Package (the
-// caller resolves this from export data — see internal/typecheck — since
-// Unimported itself never reads the graph).
+// not yet imported), matching prefix, with the same Kind/Detail formatting
+// as an already-imported package's members. Every returned item carries the
+// same AdditionalTextEdits importing candidate's path; pkg is candidate's
+// already-decoded *types.Package (the caller resolves this from export
+// data — see internal/typecheck — since Unimported itself never reads the
+// graph).
 func UnimportedMemberItems(file string, text []byte, prefix string, candidate UnimportedPackageCandidate, pkg *types.Package) []CompletionItem {
 	edit, err := importInsertEdit(file, text, candidate.Name, candidate.ImportPath)
 	if err != nil {
@@ -191,6 +253,28 @@ func UnimportedMemberItems(file string, text []byte, prefix string, candidate Un
 		items[i].AdditionalTextEdits = []Edit{edit}
 	}
 	return filterAndRankBase(items, prefix, rankUnimported, rankUnimportedFuzzy)
+}
+
+// SnippetUnimportedCalls turns the function items of UnimportedMemberItems
+// for pkg into call snippets, the way an imported package's functions are
+// completed, where opts and the text after the cursor allow it.
+func SnippetUnimportedCalls(items []CompletionItem, pkg *types.Package, text []byte, offset int, opts CompletionOptions) {
+	if !opts.Snippets {
+		return
+	}
+	c := &completer{pkg: pkg, text: text, identEnd: scanIdentForward(text, offset), opts: opts}
+	if c.followedByParen() {
+		return
+	}
+	c.imports = map[string]string{}
+	for i := range items {
+		if fn, ok := pkg.Scope().Lookup(items[i].Label).(*types.Func); ok {
+			// The signature is written from outside pkg.
+			c.pkg = nil
+			items[i].InsertText, items[i].Snippet = c.callSnippet(&candidate{obj: fn}, fn.Name()), true
+			c.pkg = pkg
+		}
+	}
 }
 
 // enclosingSelector returns the nearest *ast.SelectorExpr in path, or nil
@@ -209,95 +293,21 @@ func enclosingSelector(path []ast.Node) *ast.SelectorExpr {
 // Unimported's shape-2 lookup (and ResolveCompletionDoc's identical
 // fallback in completiondoc.go) treats as a candidate unimported-package
 // qualifier instead, along with that identifier's own name. This is also
-// exactly the shape selectorCompletions itself cannot usefully complete
-// (see its own doc): sel.X failing to resolve at all — an undeclared
+// exactly the shape completion itself offers nothing for: an undeclared
 // identifier, or one whose own initializer never type-checked far enough to
-// record anything for it — leaves nothing in cp's type information to base
+// record anything for it, leaves nothing in cp's type information to base
 // member candidates on.
 func unresolvedSelectorBase(cp *check.CheckedPackage, sel *ast.SelectorExpr) (name string, ok bool) {
 	id, ok := sel.X.(*ast.Ident)
 	if !ok {
 		return "", false
 	}
-	if _, ok := cp.Info().ObjectOf(id).(*types.PkgName); ok {
-		return "", false // already imported; ordinary selectorCompletions handles it
-	}
-	if cp.Info().TypeOf(sel.X) != nil {
-		return "", false // resolves to a value (possibly Typ[Invalid]); ordinary member completion handles it
+	// An identifier naming nothing has no object; whether go/types also
+	// records Typ[Invalid] for it differs between Go releases.
+	if cp.Info().ObjectOf(id) != nil {
+		return "", false // an imported package or a value; ordinary member completion handles it
 	}
 	return id.Name, true
-}
-
-// selectorCompletions handles "x.<prefix>" completion: package member
-// completion if x names an imported package, otherwise x's method set
-// (value and pointer receivers) plus its struct fields. It returns nil for
-// unresolvedSelectorBase's shape (x itself failed to resolve to anything) —
-// this package never reads the workspace graph (see Completion's own doc),
-// so it cannot itself tell whether x names some other, not-yet-imported
-// package; the server layer's own Unimported/unresolvedSelectorBase-driven
-// fallback is what actually answers that case (compared directly against
-// gopls's own identical "guess this is an unimported package" completion
-// for a broken selector base — see completion_test.go).
-func selectorCompletions(cp *check.CheckedPackage, sel *ast.SelectorExpr, prefix string) []CompletionItem {
-	if id, ok := sel.X.(*ast.Ident); ok {
-		if pn, ok := cp.Info().ObjectOf(id).(*types.PkgName); ok {
-			return filterAndRank(packageMemberItems(pn.Imported()), prefix)
-		}
-	}
-
-	xType := cp.Info().TypeOf(sel.X)
-	if xType == nil {
-		return nil
-	}
-	return filterAndRank(memberItems(cp.Package(), xType), prefix)
-}
-
-// memberItems collects t's method set (value and pointer receivers) and,
-// if t is (or points to) a struct, its immediate fields. pkg is the
-// package being edited, used to qualify a member's type only when it comes
-// from a different package.
-func memberItems(pkg *types.Package, t types.Type) []CompletionItem {
-	seen := make(map[string]bool)
-	var items []CompletionItem
-	addMethod := func(sel *types.Selection) {
-		obj := sel.Obj()
-		if seen[obj.Name()] {
-			return
-		}
-		seen[obj.Name()] = true
-		items = append(items, CompletionItem{
-			Label:  obj.Name(),
-			Kind:   KindMethod,
-			Detail: types.ObjectString(obj, qualifier(pkg)),
-		})
-	}
-
-	ms := types.NewMethodSet(t)
-	for i := range ms.Len() {
-		addMethod(ms.At(i))
-	}
-	if _, isPtr := t.(*types.Pointer); !isPtr {
-		pms := types.NewMethodSet(types.NewPointer(t))
-		for i := range pms.Len() {
-			addMethod(pms.At(i))
-		}
-	}
-
-	if st := underlyingStruct(t); st != nil {
-		for i := range st.NumFields() {
-			f := st.Field(i)
-			if seen[f.Name()] {
-				continue
-			}
-			seen[f.Name()] = true
-			items = append(items, CompletionItem{
-				Label:  f.Name(),
-				Kind:   KindField,
-				Detail: types.ObjectString(f, qualifier(pkg)),
-			})
-		}
-	}
-	return items
 }
 
 // underlyingStruct returns t's underlying *types.Struct, unwrapping a
@@ -329,34 +339,6 @@ func packageMemberItems(pkg *types.Package) []CompletionItem {
 	return items
 }
 
-// lexicalCompletions returns every symbol visible at pos: the innermost
-// block scope enclosing pos, walked outward through its enclosing scopes
-// (function, package, and finally the Universe scope of predeclared
-// identifiers).
-func lexicalCompletions(cp *check.CheckedPackage, pos token.Pos, prefix string) []CompletionItem {
-	scope := cp.Package().Scope().Innermost(pos)
-	if scope == nil {
-		scope = cp.Package().Scope()
-	}
-	seen := make(map[string]bool)
-	var items []CompletionItem
-	for s := scope; s != nil; s = s.Parent() {
-		for _, name := range s.Names() {
-			if seen[name] {
-				continue
-			}
-			seen[name] = true
-			obj := s.Lookup(name)
-			items = append(items, CompletionItem{
-				Label:  name,
-				Kind:   kindForObject(obj),
-				Detail: types.ObjectString(obj, qualifier(cp.Package())),
-			})
-		}
-	}
-	return filterAndRank(items, prefix)
-}
-
 // kindForObject maps a types.Object to its CompletionKind.
 func kindForObject(obj types.Object) CompletionKind {
 	switch o := obj.(type) {
@@ -365,12 +347,14 @@ func kindForObject(obj types.Object) CompletionKind {
 			return KindMethod
 		}
 		return KindFunc
+	case *types.Builtin:
+		return KindFunc
 	case *types.Var:
 		if o.IsField() {
 			return KindField
 		}
 		return KindVar
-	case *types.Const:
+	case *types.Const, *types.Nil, *types.Label:
 		return KindConst
 	case *types.TypeName:
 		return KindType
@@ -381,30 +365,20 @@ func kindForObject(obj types.Object) CompletionKind {
 	}
 }
 
-// Rank prefixes filterAndRankBase's SortText values sort by: in-scope
-// candidates (rankExact/rankFuzzy) always precede unimported ones
-// (rankUnimported), matching gopls's unimportedScore, which always scores
-// below any in-scope candidate — see UnimportedPackageItems/
-// UnimportedMemberItems.
+// Rank prefixes SortText values sort by: in-scope candidates
+// (rankInScope) always precede unimported ones, matching gopls's
+// unimportedScore, which always scores below any in-scope candidate — see
+// UnimportedPackageItems/UnimportedMemberItems.
 const (
-	rankExact           = "0"
-	rankFuzzy           = "1"
+	rankInScope         = "0"
 	rankUnimported      = "2"
 	rankUnimportedFuzzy = "3"
 )
 
-// filterAndRank keeps only items whose Label matches prefix (case-sensitive
-// prefix match ranked above case-insensitive), sets each survivor's
-// SortText accordingly, and returns them sorted by rank then label.
-func filterAndRank(items []CompletionItem, prefix string) []CompletionItem {
-	return filterAndRankBase(items, prefix, rankExact, rankFuzzy)
-}
-
-// filterAndRankBase is filterAndRank generalized over the rank prefixes
-// used for an exact-prefix versus a case-insensitive match, so
-// UnimportedPackageItems/UnimportedMemberItems can rank their own matches
-// below every in-scope item (see the rank* constants) while reusing the
-// same matching logic.
+// filterAndRankBase keeps only items whose Label starts with prefix, sets
+// each survivor's SortText from exactBase (case-sensitive match) or
+// fuzzyBase (case-insensitive match), and returns them sorted by rank then
+// label.
 func filterAndRankBase(items []CompletionItem, prefix, exactBase, fuzzyBase string) []CompletionItem {
 	lowerPrefix := strings.ToLower(prefix)
 	out := make([]CompletionItem, 0, len(items))
@@ -441,6 +415,25 @@ func scanIdentBack(text []byte, offset int) int {
 	return i
 }
 
+// scanIdentForward returns the byte offset just past the identifier
+// starting at offset in text, or offset itself if none starts there.
+func scanIdentForward(text []byte, offset int) int {
+	i := min(max(offset, 0), len(text))
+	for i < len(text) {
+		r, size := utf8.DecodeRune(text[i:])
+		if !isIdentRune(r) {
+			break
+		}
+		i += size
+	}
+	return i
+}
+
 func isIdentRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
+}
+
+// posAt returns the token.Pos for offset in tf, clamped to tf's bounds.
+func posAt(tf *token.File, offset int) token.Pos {
+	return tf.Pos(min(max(offset, 0), tf.Size()))
 }

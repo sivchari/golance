@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 
 	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/index"
 	"github.com/sivchari/golance/internal/store"
 	"github.com/sivchari/golance/internal/typecheck"
 )
@@ -33,13 +34,6 @@ type SymbolInfo struct {
 	Kind      uint8  // one of the index.Kind* constants recorded in the facts blob
 	Container string // defining package's import path
 	Location  Location
-}
-
-// Edit is a single-line text replacement, in the same byte-column
-// coordinate system as Location.
-type Edit struct {
-	Line, Col, EndCol uint32
-	NewText           string
 }
 
 // Resolver answers cross-reference queries over db's per-root index, cas's
@@ -73,6 +67,13 @@ type Resolver struct {
 	exportCacheResets int64 // exportCache's own reset count; see exportCacheResetCount
 
 	units *unitCache
+	// methods serves ownMethodEntries, which units cannot: it keeps no Index.
+	methods methodCache
+
+	// deps and methodSets reach the packages the facts index does not cover;
+	// either may be nil (see WithDependencies and WithMethodSets).
+	deps       Dependencies
+	methodSets MethodSets
 
 	// implementingTypesMemo/embeddingInterfacesMemo/implementedInterfacesMemo/
 	// interfacesSatisfiedByMethodMemo memoize Implementation/References' own
@@ -109,6 +110,8 @@ type Resolver struct {
 	// successfully decodes (see typecheck.Cache's doc) -- does not turn
 	// into one log line per query.
 	decodeFailureLogged sync.Map // pkgPath (string) -> struct{}
+
+	liveSignatures sync.Map // fingerprint (uint64) -> canonical text; see liveFingerprint
 }
 
 // Option configures optional Resolver behavior beyond New's required
@@ -248,12 +251,21 @@ func New(db *store.DB, cas *store.CAS, snap *graph.Snapshot, relative bool, opts
 // which is what r.units is keyed by (see its doc) — cheap relative to the
 // os.ReadFile plus decode a cache hit then goes on to skip.
 func (r *Resolver) unitBlob(ctx context.Context, pkgHash uint64) (store.UnitBlob, error) {
+	pin, pinned := ctx.Value(exportCachePinKey{}).(exportCachePin)
+	if pinned && ctx.Err() == nil {
+		if u, ok := r.pinnedBlob(pin, pkgHash); ok {
+			return u, nil
+		}
+	}
 	ptr, err := r.db.GetUnit(ctx, pkgHash)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return store.UnitBlob{}, fmt.Errorf("xref: no facts recorded for %s: %w", r.pkgPathForHash(pkgHash), store.ErrNotFound)
 		}
 		return store.UnitBlob{}, err
+	}
+	if pinned {
+		pin.blobKeys.Store(pkgHash, ptr.BlobKey)
 	}
 	if u, ok := r.units.get(ptr.BlobKey); ok {
 		return u, nil
@@ -264,6 +276,17 @@ func (r *Resolver) unitBlob(ctx context.Context, pkgHash uint64) (store.UnitBlob
 	}
 	r.units.put(ptr.BlobKey, &u)
 	return u, nil
+}
+
+// pinnedBlob returns the blob pin's query already resolved pkgHash to, if it
+// is still cached.
+func (r *Resolver) pinnedBlob(pin exportCachePin, pkgHash uint64) (store.UnitBlob, bool) {
+	loaded, _ := pin.blobKeys.Load(pkgHash)
+	key, ok := loaded.(uint64)
+	if !ok {
+		return store.UnitBlob{}, false
+	}
+	return r.units.get(key)
 }
 
 // decodeUnitBlob fetches and decodes blobKey's blob straight from r.cas,
@@ -313,6 +336,11 @@ type resolvedSymbol struct {
 // instead of matching message text.
 var ErrNoSymbolAt = errors.New("xref: no symbol at this position")
 
+// ErrNotRecorded reports that the facts of the package declaring what is
+// referred to have nothing about it, as for a dependency that was not
+// indexed.
+var ErrNotRecorded = errors.New("xref: target not recorded in its package's facts")
+
 // resolveAt resolves the symbol at (file, line, col): a reference there
 // resolves to what it points to; a definition there resolves to itself.
 func (r *Resolver) resolveAt(ctx context.Context, file string, line, col uint32) (resolvedSymbol, error) {
@@ -351,6 +379,34 @@ func (r *Resolver) resolveAt(ctx context.Context, file string, line, col uint32)
 	return resolvedSymbol{}, fmt.Errorf("xref: no symbol at %s:%d:%d: %w", file, line, col, ErrNoSymbolAt)
 }
 
+// fieldDefinedAt returns the struct field declared at (file, line, col). It
+// matters for an embedded field, whose identifier is also a reference to the
+// type, which resolveAt prefers.
+func (r *Resolver) fieldDefinedAt(ctx context.Context, file string, line, col uint32) (resolvedSymbol, bool) {
+	pkgPath, ok := r.pkgPathForFile(file)
+	if !ok {
+		return resolvedSymbol{}, false
+	}
+	pkgHash := store.Hash(pkgPath)
+	u, err := r.unitBlob(ctx, pkgHash)
+	if err != nil {
+		return resolvedSymbol{}, false
+	}
+	v, err := store.NewView(u.Facts)
+	if err != nil {
+		return resolvedSymbol{}, false
+	}
+	fileIdx, ok := r.fileIndexOf(v, file)
+	if !ok {
+		return resolvedSymbol{}, false
+	}
+	s, ok := symbolAtPosition(v, fileIdx, line, col)
+	if !ok || s.Kind() != index.KindField {
+		return resolvedSymbol{}, false
+	}
+	return resolvedSymbol{PkgHash: pkgHash, IDHash: s.IDHash(), Kind: s.Kind(), Name: s.Name()}, true
+}
+
 // resolveRefTarget looks up ref's target symbol's kind and name from its
 // defining package's facts. When the defining package itself has no facts
 // recorded — always the case for a standard-library or module dependency
@@ -365,8 +421,8 @@ func (r *Resolver) resolveAt(ctx context.Context, file string, line, col uint32)
 // this case (Kind's zero, KindFunc, is never index.KindMethod, so
 // References' corresponding-method lookup is safely skipped for a target
 // whose real kind is unknown here — see References' own doc). A caller
-// that specifically needs the target's own name or declaration (Definition,
-// Rename) still fails for such a target exactly as before, since it must
+// that specifically needs the target's own name or declaration (Definition)
+// still fails for such a target exactly as before, since it must
 // call symbolByHash again for (PkgHash, IDHash) to get that.
 func (r *Resolver) resolveRefTarget(ctx context.Context, ref store.Ref) (resolvedSymbol, error) {
 	name, kind, _, err := r.symbolByHash(ctx, ref.ToPkgHash(), ref.ToSymbolIDHash())
@@ -454,6 +510,10 @@ const defaultExportCacheBytes = 256 << 20
 type exportCachePin struct {
 	fset  *token.FileSet
 	cache *typecheck.Cache
+	// blobKeys holds the facts blob of each package the query has read, by
+	// package hash: a query reads a package's facts once per candidate and
+	// method name, and looking its unit up allocates each time.
+	blobKeys *sync.Map
 }
 
 // exportCachePinKey is the context key pinExportCache/exportCacheFor use.
@@ -474,7 +534,7 @@ func (r *Resolver) pinExportCache(ctx context.Context) context.Context {
 		return ctx
 	}
 	fset, cache := r.exportCache()
-	return context.WithValue(ctx, exportCachePinKey{}, exportCachePin{fset: fset, cache: cache})
+	return context.WithValue(ctx, exportCachePinKey{}, exportCachePin{fset: fset, cache: cache, blobKeys: new(sync.Map)})
 }
 
 // exportCacheFor returns ctx's pinned (fset, cache) pair (see
@@ -524,7 +584,7 @@ func (r *Resolver) exportCacheResetCount() int64 {
 
 // confirmRunCount returns the number of times implementingTypesConfirm/
 // embeddingInterfacesConfirm/implementedInterfacesConfirm/
-// interfacesSatisfiedByMethodConfirm have actually executed (a memo miss),
+// interfacesSatisfiedByMethodByKeyConfirm have actually executed (a memo miss),
 // as opposed to being served from implementation.go's own memo wrappers.
 // Test-observability hook, mirroring typecheck.Cache.Decodes' role: asserts
 // that a repeat Implementation/References query reuses a prior
@@ -599,17 +659,14 @@ func (r *Resolver) ownMethodEntries(ctx context.Context, pkgHash, typeIDHash uin
 		}
 		return nil, err
 	}
+	if entries, ok := r.methods.get(ptr.BlobKey, typeIDHash); ok {
+		return entries, nil
+	}
 	u, err := r.decodeUnitBlob(ctx, pkgHash, ptr.BlobKey)
 	if err != nil {
 		return nil, err
 	}
-	var out []store.MethodSymbolEntry
-	for _, m := range u.Index.Methods {
-		if m.Entry.TypeSymbolIDHash == typeIDHash {
-			out = append(out, m)
-		}
-	}
-	return out, nil
+	return r.methods.put(ptr.BlobKey, u.Index.Methods)[typeIDHash], nil
 }
 
 // SetLogger installs l as r's diagnostic logger for implementation-query
@@ -667,10 +724,10 @@ func (r *Resolver) logDecodeFailureOnce(pkgPath string, err error) {
 // Server.reindex, this method's production caller, passes only the hops
 // index.Reindex actually reprocessed ([index.Stats.Changed]) — not an
 // exhaustive reverse-dependency closure. typecheck.Cache.Invalidate covers
-// the rest itself: it also drops any complete cache entry that still
-// embeds one of pkgPaths (e.g. via an embedded interface or struct field)
-// and every incomplete placeholder, so a caller here need not enumerate
-// dependents the way an in-place per-path delete would have required.
+// the rest itself: it also drops every cache entry that refers to one of
+// pkgPaths, directly or through another dropped entry, so a caller here need
+// not enumerate dependents the way an in-place per-path delete would have
+// required.
 //
 // r.units needs no equivalent treatment here: it is keyed by BlobKey, the
 // CAS content address a reindex necessarily changes (see unitCache's doc),

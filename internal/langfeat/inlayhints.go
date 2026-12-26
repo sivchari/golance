@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"sort"
 	"strings"
 
@@ -98,6 +99,11 @@ func InlayHints(cp *check.CheckedPackage, file string, startOffset, endOffset in
 		hints = append(hints, hintsForNode(info, pkg, tf, n, enabled)...)
 		return true
 	})
+	// A type missing for now is not worth a hint; the client asks again once
+	// the package is checked in full.
+	if cp.Partial() {
+		hints = slices.DeleteFunc(hints, func(h Hint) bool { return MentionsUnknownType(h.Label) })
+	}
 	sort.Slice(hints, func(i, j int) bool { return hints[i].Offset < hints[j].Offset })
 	return hints, nil
 }
@@ -227,7 +233,7 @@ func parameterNameHints(info *types.Info, tf *token.File, call *ast.CallExpr) []
 		}
 		label := param.Name()
 		if sig.Variadic() && i == params.Len()-1 {
-			label += "..."
+			label += ellipsis
 		}
 		hints = append(hints, Hint{
 			Offset:       tf.Offset(arg.Pos()),
