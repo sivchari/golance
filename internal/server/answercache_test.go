@@ -13,6 +13,15 @@ import (
 	"go.lsp.dev/uri"
 )
 
+// endOf returns the position after the last line of text.
+func endOf(text string) protocol.Position {
+	var end protocol.Position
+	for range strings.Lines(text) {
+		end.Line++
+	}
+	return end
+}
+
 // An answer over unchanged content is the one computed before, one over
 // changed content is computed again, and closing the document forgets both.
 func TestServer_AnswerCache_KeptUntilTheContentChanges(t *testing.T) {
@@ -27,11 +36,7 @@ func TestServer_AnswerCache_KeptUntilTheContentChanges(t *testing.T) {
 
 	document := protocol.TextDocumentIdentifier{URI: uri.File(path)}
 	wholeFile := func() any {
-		var end protocol.Position
-		for range strings.Lines(text) {
-			end.Line++
-		}
-		return &protocol.InlayHintParams{TextDocument: document, Range: protocol.Range{End: end}}
+		return &protocol.InlayHintParams{TextDocument: document, Range: protocol.Range{End: endOf(text)}}
 	}
 	fixed := func(params any) func() any { return func() any { return params } }
 	requests := []struct {
