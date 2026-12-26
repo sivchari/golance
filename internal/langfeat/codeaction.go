@@ -8,6 +8,7 @@ import (
 	"go/parser"
 	"go/token"
 	"path"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ast/astutil"
@@ -401,13 +402,14 @@ func addImportAction(file string, text []byte, offset int, name string, c Import
 // deletes it right back out, which is correct for source.organizeImports
 // but wrong here.
 func importInsertEdit(file string, text []byte, pkgName, importPath string) (Edit, error) {
-	// Code being typed, such as "slices." with nothing after the dot, often
-	// does not parse; the imports ahead of it still do, and are then all
-	// that is rewritten.
-	var header []byte
-	astFile, fset, err := parseSource(file, text)
+	// Only the imports are read and written: the rest is not this edit's
+	// business, often does not parse while being typed, and is too much to
+	// print again for every package offered.
+	header, astFile, fset, err := parseImports(file, text)
 	if err != nil {
-		if header, astFile, fset, err = parseImports(file, text); err != nil {
+		// A comment opening beside the last import leaves no such part.
+		header = text
+		if astFile, fset, err = parseSource(file, text); err != nil {
 			return Edit{}, fmt.Errorf("langfeat: parse %s for import insertion: %w", file, err)
 		}
 	}
@@ -422,10 +424,7 @@ func importInsertEdit(file string, text []byte, pkgName, importPath string) (Edi
 	if err := format.Node(&buf, fset, astFile); err != nil {
 		return Edit{}, fmt.Errorf("langfeat: print %s: %w", file, err)
 	}
-	out := groupImports(file, buf.Bytes())
-	if header != nil {
-		return Edit{Range: Range{EndOffset: len(header)}, NewText: string(out)}, nil
-	}
+	out := append(slices.Clip(groupImports(file, buf.Bytes())), text[len(header):]...)
 	return organizeImportsEdit(text, out), nil
 }
 
