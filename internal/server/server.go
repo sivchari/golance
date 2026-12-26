@@ -590,11 +590,12 @@ func (s *Server) Stop() {
 }
 
 // closeDocumentsAndAnalyzers removes the documents written for the editor and
-// ends s's analyses.
+// ends s's analyses and its recheck of closed files.
 func (s *Server) closeDocumentsAndAnalyzers() {
 	if err := s.browse.close(); err != nil {
 		s.logger.Printf("server: remove the document directory: %v", err)
 	}
+	s.stopClosedRecheck()
 	s.analyzers.close()
 	s.imports.close()
 }
@@ -610,6 +611,15 @@ type workspaceLoadError struct {
 	err  error
 }
 
+// releaseWorkspaceWaiters lets every current and future waitWorkspace caller
+// go, with whatever workspace there is.
+func (s *Server) releaseWorkspaceWaiters() {
+	// nil for a Server built as a literal rather than by New.
+	if s.wsReady != nil {
+		s.wsReadyOnce.Do(func() { close(s.wsReady) })
+	}
+}
+
 // failWorkspaceLoad records that loading root's import graph failed with err,
 // releases every current and future waitWorkspace caller (which then sees a
 // nil workspace right away instead of waiting out its request timeout),
@@ -622,11 +632,7 @@ type workspaceLoadError struct {
 // failure.
 func (s *Server) failWorkspaceLoad(root string, err error) {
 	s.wsLoadErr.Store(&workspaceLoadError{root: root, err: err})
-	// s.wsReady is nil for a Server built as a bare &Server{...} literal
-	// rather than through New; see setWorkspace's identical guard.
-	if s.wsReady != nil {
-		s.wsReadyOnce.Do(func() { close(s.wsReady) })
-	}
+	s.releaseWorkspaceWaiters()
 	what := "workspace packages"
 	if s.key.root != "" {
 		what = "module " + s.key.root

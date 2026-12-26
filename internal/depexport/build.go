@@ -15,10 +15,10 @@ import (
 
 const unsafePath = "unsafe"
 
-// maxDecodedBytes is the export data a decode state may have decoded before
-// it is dropped rather than reused. A larger budget saves decoding CPU and
-// keeps that much more resident per parallel check.
-const maxDecodedBytes = 8 << 20
+// maxSharedDecodedBytes is the export data decoded into one shared set before
+// checks start another. A larger budget saves decoding CPU and keeps that much
+// more resident.
+const maxSharedDecodedBytes = 32 << 20
 
 // maxLocalBytes bounds the in-memory export data of packages that are never
 // persisted (workspace packages); past it, the whole set is dropped.
@@ -71,44 +71,40 @@ type task struct {
 // builder schedules the packages of one resolution bottom-up: each runs once
 // all of its imports have their export data.
 type builder struct {
-	c     *Cache
-	tasks map[*node]*task // only touched by the scheduling goroutine
+	c      *Cache
+	tasks  map[*node]*task // only touched by the scheduling goroutine
+	budget int64           // maxSharedDecodedBytes
 
-	mu   sync.Mutex
-	idle []*decoded
+	mu     sync.Mutex
+	shared *decoded
 }
 
-// decoded is the dependency packages some checks of one resolution have
-// decoded. One check at a time uses it, and the next reuses it, so a package
-// imported throughout a closure is not decoded once per importer. It never
+// decoded is a set of decoded dependency packages, holding one instance of each
+// path. The checks of one resolution share it, so a package imported throughout
+// a closure is decoded and held once, not once per check running. It never
 // outlives its builder: only there does a path mean one version of a package.
 type decoded struct {
 	fset  *token.FileSet
 	cache *typecheck.Cache
 }
 
-func (b *builder) takeDecoded() *decoded {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if n := len(b.idle); n > 0 {
-		d := b.idle[n-1]
-		b.idle = b.idle[:n-1]
-		return d
-	}
+func newDecoded() *decoded {
 	return &decoded{fset: token.NewFileSet(), cache: typecheck.NewCache()}
 }
 
-func (b *builder) putDecoded(d *decoded) {
-	if d.cache.Bytes() > maxDecodedBytes {
-		return
-	}
+// share returns the set for a check starting now. The set only ever holds
+// complete export data: see build.
+func (b *builder) share() *decoded {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.idle = append(b.idle, d)
+	if b.shared == nil || b.shared.cache.Bytes() > b.budget {
+		b.shared = newDecoded()
+	}
+	return b.shared
 }
 
 func (c *Cache) newBuilder() *builder {
-	return &builder{c: c, tasks: make(map[*node]*task)}
+	return &builder{c: c, tasks: make(map[*node]*task), budget: maxSharedDecodedBytes}
 }
 
 // schedule returns n's task, starting it (and, first, its imports' tasks)
@@ -176,9 +172,10 @@ func (b *builder) run(ctx context.Context, n *node, deps map[string]*task) build
 }
 
 // build type-checks n against its imports' export data and persists the
-// result when it is complete and n allows it. Every import is decoded into
-// one map, used by this check alone while it runs, so package identity cannot
-// split.
+// result when it is complete and n allows it. Every import is decoded into one
+// set, so package identity cannot split. A check with an incomplete or
+// unresolvable import has a set to itself, so that what stands in for the
+// missing part is not inherited by another.
 func (b *builder) build(ctx context.Context, n *node, deps map[string]*task) (buildResult, error) {
 	c := b.c
 	if res, ok := c.held(n); ok {
@@ -189,23 +186,28 @@ func (b *builder) build(ctx context.Context, n *node, deps map[string]*task) (bu
 	if e, known := c.memoized(n.pkgPath); known && e.ok {
 		return buildResult{data: e.data, complete: e.complete}, nil
 	}
-	d := b.takeDecoded()
-	imp := &depImporter{c: c, ctx: ctx, decoded: d, deps: deps}
-	pkg, firstErr, err := c.provider.CheckDecls(ctx, n.pkgPath, d.fset, imp, n.readFile)
+	imp := &depImporter{c: c, ctx: ctx, deps: deps}
+	if allComplete(deps) {
+		imp.decoded, imp.shared = b.share(), true
+	} else {
+		imp.decoded = newDecoded()
+	}
+	pkg, firstErr, err := c.provider.CheckDecls(ctx, n.pkgPath, imp.decoded.fset, imp, n.readFile)
+	if err == nil && imp.needsOwnSet {
+		imp = &depImporter{c: c, ctx: ctx, deps: deps, decoded: newDecoded()}
+		pkg, firstErr, err = c.provider.CheckDecls(ctx, n.pkgPath, imp.decoded.fset, imp, n.readFile)
+	}
 	if err != nil {
 		return buildResult{}, fmt.Errorf("depexport: check %s: %w", n.pkgPath, err)
 	}
 	if firstErr == "" {
 		firstErr = imp.failure
 	}
-	blob, err := encode(pkg, d.fset, firstErr)
+	blob, err := encode(pkg, imp.decoded.fset, firstErr, func(blob []byte) error {
+		return typecheck.VerifyExport(blob, imp.decoded.fset, n.pkgPath, imp.decoded.cache)
+	})
 	if err != nil {
 		return buildResult{}, err
-	}
-	if !imp.incomplete {
-		// A degraded import may have left placeholders behind, which a
-		// later check must not inherit.
-		b.putDecoded(d)
 	}
 	// Incomplete results are correct for the caller at hand but may not be
 	// for the next one (see the package doc), so they are never persisted.
@@ -224,6 +226,16 @@ func (b *builder) build(ctx context.Context, n *node, deps map[string]*task) (bu
 	}
 	res.data = nil
 	return res, nil
+}
+
+// allComplete reports whether every task's export data is complete.
+func allComplete(tasks map[string]*task) bool {
+	for _, t := range tasks {
+		if !t.res.complete {
+			return false
+		}
+	}
+	return true
 }
 
 // held returns n's export data if it has already been produced: persisted in
@@ -278,6 +290,10 @@ type depImporter struct {
 	ctx     context.Context
 	decoded *decoded
 	deps    map[string]*task
+	// shared says that other checks use decoded, which then takes no
+	// stand-in; needsOwnSet that this check asked for one.
+	shared      bool
+	needsOwnSet bool
 
 	incomplete bool   // some import was itself incomplete or unresolvable
 	failure    string // the first unresolvable import, "" if none
@@ -322,6 +338,10 @@ func (imp *depImporter) ImportFrom(path, _ string, _ types.ImportMode) (*types.P
 // decode map as every real import, so a dependency's export data that also
 // references path resolves to this very instance.
 func (imp *depImporter) placeholder(path string, cause error) (*types.Package, error) {
+	if imp.shared {
+		imp.needsOwnSet = true
+		return nil, fmt.Errorf("depexport: no export data for %s: %w", path, cause)
+	}
 	imp.incomplete = true
 	if imp.failure == "" {
 		imp.failure = fmt.Sprintf("could not resolve import %q: %v", path, cause)

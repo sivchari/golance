@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -850,17 +849,8 @@ func newNotifyCaptureServer(t *testing.T) (*Server, *bytes.Buffer) {
 	}
 
 	var out bytes.Buffer
-	pr, pw := io.Pipe()
 	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-	done := make(chan struct{})
-	go func() {
-		_ = rpcServer.Serve(context.Background(), pr, &out)
-		close(done)
-	}()
-	if err := pw.Close(); err != nil {
-		t.Fatalf("close pipe writer: %v", err)
-	}
-	<-done
+	serveOpen(t, rpcServer, &out)
 
 	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 	s.setWorkspace(root, snap)
@@ -1171,17 +1161,8 @@ func TestRepairIndexPackagesLocked_ReportsFailureViaLogMessage(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	pr, pw := io.Pipe()
 	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-	done := make(chan struct{})
-	go func() {
-		_ = rpcServer.Serve(context.Background(), pr, &out)
-		close(done)
-	}()
-	if err := pw.Close(); err != nil {
-		t.Fatalf("close pipe writer: %v", err)
-	}
-	<-done
+	serveOpen(t, rpcServer, &out)
 
 	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 	s.setWorkspace(dir, fullSnap)

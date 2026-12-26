@@ -575,7 +575,8 @@ func TestHandleDidSave_ReindexNeverOrphanedByShutdown(t *testing.T) {
 				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
 				Text:         &textStr,
 			})
-			_ = pw.Close() // EOF: Serve should wind down once the notification (and its tracked reindex) is drained
+			synctest.Wait() // for the handler: a draining server starts no reindex
+			_ = pw.Close()  // EOF: Serve should wind down once the notification (and its tracked reindex) is drained
 		}()
 
 		select {
@@ -687,18 +688,8 @@ func TestHandleDidSave_ReindexedOnceIndexBecomesAvailable(t *testing.T) {
 // handleDidClose republishes an empty diagnostics list for it.
 func TestHandleDidClose_ClearsOwnedDiagnostics(t *testing.T) {
 	var out bytes.Buffer
-	pr, pw := io.Pipe()
 	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-
-	done := make(chan struct{})
-	go func() {
-		_ = rpcServer.Serve(context.Background(), pr, &out)
-		close(done)
-	}()
-	if err := pw.Close(); err != nil {
-		t.Fatalf("close pipe writer: %v", err)
-	}
-	<-done
+	serveOpen(t, rpcServer, &out)
 
 	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 	file := filepath.Join(t.TempDir(), "a.go")
@@ -740,18 +731,8 @@ func TestHandleDidClose_ClearsOwnedDiagnostics(t *testing.T) {
 // manufacture a spurious empty-diagnostics publish for every close.
 func TestHandleDidClose_NoDiagnosticsIsNoOp(t *testing.T) {
 	var out bytes.Buffer
-	pr, pw := io.Pipe()
 	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-
-	done := make(chan struct{})
-	go func() {
-		_ = rpcServer.Serve(context.Background(), pr, &out)
-		close(done)
-	}()
-	if err := pw.Close(); err != nil {
-		t.Fatalf("close pipe writer: %v", err)
-	}
-	<-done
+	serveOpen(t, rpcServer, &out)
 
 	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 	file := filepath.Join(t.TempDir(), "a.go")
