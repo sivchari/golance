@@ -16,8 +16,8 @@ import (
 // pool: like hover and completion, each operates on a single already-open
 // document, not a workspace-wide query.
 func (s *Server) registerSemanticHandlers() {
-	s.rpc.Handle(protocol.MethodTextDocumentSemanticTokensFull, rpc.Interactive, s.handleSemanticTokensFull)
-	s.rpc.Handle(protocol.MethodTextDocumentSemanticTokensRange, rpc.Interactive, s.handleSemanticTokensRange)
+	s.rpc.Handle(protocol.MethodTextDocumentSemanticTokensFull, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentSemanticTokensFull, (*Server).handleSemanticTokensFull))
+	s.rpc.Handle(protocol.MethodTextDocumentSemanticTokensRange, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentSemanticTokensRange, (*Server).handleSemanticTokensRange))
 }
 
 // semanticTokensForFile resolves u's file to its classified semantic
@@ -40,7 +40,7 @@ func (s *Server) semanticTokensForFile(ctx context.Context, u uri.URI) ([]langfe
 	if ws == nil {
 		return nil, nil
 	}
-	cp, err := s.resolveCheckedPackage(ctx, ws, path)
+	cp, err := s.resolveFile(ctx, ws, path)
 	if err != nil {
 		s.logger.Printf("server: checked package for %s: %v", path, err)
 		return nil, nil

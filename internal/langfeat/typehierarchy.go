@@ -4,8 +4,8 @@ import (
 	"go/types"
 
 	"github.com/sivchari/golance/internal/check"
+	"github.com/sivchari/golance/internal/typecheck"
 	"golang.org/x/tools/go/ast/astutil"
-	"golang.org/x/tools/go/types/objectpath"
 )
 
 // TypeHierarchyPrepareInfo is the result of a prepareTypeHierarchy query:
@@ -70,7 +70,7 @@ func TypeHierarchyPrepare(cp *check.CheckedPackage, file string, offset int) (*T
 		}, nil
 	}
 
-	objPath, err := objectpath.For(tn)
+	objPath, err := typecheck.ObjectPath(tn)
 	if err == nil {
 		return &TypeHierarchyPrepareInfo{
 			Name: tn.Name(), IsInterface: isInterface, PkgPath: tn.Pkg().Path(),

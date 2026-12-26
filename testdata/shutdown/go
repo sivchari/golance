@@ -1,0 +1,16 @@
+#!/bin/sh
+# A go command for TestE2E_ShutdownLeavesNoProcess: it passes through to the
+# real one, except where GOLANCE_TEST_HOLD says to hang with a child of its own.
+hold=no
+case "$GOLANCE_TEST_HOLD" in
+server) [ -z "$GOLANCE_INDEXER" ] && [ "$1" = list ] && hold=yes ;;
+indexer) [ -n "$GOLANCE_INDEXER" ] && hold=yes ;;
+esac
+if [ "$hold" = yes ]; then
+	sleep 300 &
+	# This process, its child, and golance's process that started it.
+	echo "$$ $! $PPID" >>"$GOLANCE_TEST_PIDS"
+	wait
+	exit 1
+fi
+exec "$GOLANCE_TEST_REALGO" "$@"
