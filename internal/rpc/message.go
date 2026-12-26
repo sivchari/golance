@@ -20,6 +20,44 @@ type message struct {
 	Error   *wireError      `json:"error,omitempty"`
 }
 
+// encode returns m as JSON, with ID, Params and Result copied as they are.
+//
+// They are already JSON, from the client or from protocol.Marshal, and
+// json.Marshal would scan and rewrite them once more, which for the thousands
+// of locations of a common symbol takes longer than finding them.
+func (m *message) encode() ([]byte, error) {
+	// Only strings and m.Error still need encoding.
+	version, err := json.Marshal(m.JSONRPC)
+	if err != nil {
+		return nil, err
+	}
+	b := make([]byte, 0, len(m.ID)+len(m.Method)+len(m.Params)+len(m.Result)+128)
+	b = append(append(b, `{"jsonrpc":`...), version...)
+	raw := func(name string, value []byte) {
+		if len(value) > 0 {
+			b = append(append(append(append(b, `,"`...), name...), `":`...), value...)
+		}
+	}
+	raw("id", m.ID)
+	if m.Method != "" {
+		method, err := json.Marshal(m.Method)
+		if err != nil {
+			return nil, err
+		}
+		raw("method", method)
+	}
+	raw("params", m.Params)
+	raw("result", m.Result)
+	if m.Error != nil {
+		wire, err := json.Marshal(m.Error)
+		if err != nil {
+			return nil, err
+		}
+		raw("error", wire)
+	}
+	return append(b, '}'), nil
+}
+
 type wireError struct {
 	Code    int32           `json:"code"`
 	Message string          `json:"message"`

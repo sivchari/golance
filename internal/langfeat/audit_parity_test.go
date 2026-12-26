@@ -66,15 +66,14 @@ func childNames(syms []langfeat.Symbol) []string {
 // TestSemanticTokens_PackageLevelConst_MatchesGoplsStatic closes a
 // previously deferred gopls-parity gap: golance used to mark a
 // package-level const's semantic token with BOTH ModReadonly and
-// ModStatic (see semantic.go's staticModifiers, exercised here through
+// ModStatic (see semantic.go's objectModifiers, exercised here through
 // internal/langfeat/testdata/module/auditfeat/consts.go's LevelDebug).
 // `gopls semtok`, run against both this fixture and
 // testdata/module/symbols/symbols.go, tags a package-level CONST
 // (MaxWidgets) "definition readonly" only — never "static" — while a
 // package-level VAR (Count) gets "definition static" only, never
-// "readonly". staticModifiers now gates its ModStatic check on the object
-// NOT being a *types.Const (in addition to the existing TokenVariable/
-// package-level checks), matching gopls exactly; this test, and
+// "readonly". objectModifiers gives ModStatic to a
+// package-level *types.Var alone, matching gopls exactly; this test, and
 // internal/langfeat/semantic_test.go's renamed
 // TestSemanticTokens_ConstIsReadonlyNotStatic, were both updated together
 // with that fix — see audit-informational.md finding #11 for the original
@@ -93,9 +92,9 @@ func TestSemanticTokens_PackageLevelConst_MatchesGoplsStatic(t *testing.T) {
 	}
 
 	tok := definitionTokenAt(t, text, toks, "LevelDebug Level = iota", "LevelDebug")
-	want := langfeat.ModDefinition | langfeat.ModReadonly
+	want := langfeat.ModDefinition | langfeat.ModReadonly | langfeat.ModNumber
 	if tok.Modifiers != want {
-		t.Fatalf("LevelDebug modifiers = %#x, want %#x (definition|readonly, no static — matching gopls)", tok.Modifiers, want)
+		t.Fatalf("LevelDebug modifiers = %#x, want %#x (definition|readonly|number, no static — matching gopls)", tok.Modifiers, want)
 	}
 }
 

@@ -9,18 +9,27 @@ import (
 // UnitBlob is the immutable, content-addressed record for one package's
 // exact source version: its facts blob (see [Builder]/[View]) and export
 // data verbatim, plus everything a later revalidation pass needs without
-// re-type-checking anything — a per-file stat snapshot and the name/method/
-// SymbolID-string index entries this version contributes. It is stored
-// whole under one [CAS] key; see the package doc for what that key covers.
+// re-type-checking anything — a per-file stat snapshot, the name/method/
+// SymbolID-string index entries this version contributes, and what its check
+// found wrong. It is stored whole under one [CAS] key; see the package doc for
+// what that key covers.
 type UnitBlob struct {
 	Facts  []byte
 	Export []byte
 	Files  []FileStat
 	Index  PackageIndexEntries
+	// Report is what the check found wrong, encoded by the caller, or nil.
+	Report []byte
+	// APIHash is the caller's hash of what Export says apart from positions,
+	// zero when that is not known. It ends the blob and only if set, so that
+	// a blob without it reads as before.
+	APIHash uint64
 }
 
 const (
 	unitMagic = "GLUB"
+	// unitVersion is bumped to 4 for the trailing Report section.
+	//
 	// unitVersion is bumped to 3 for the reverse reference index's
 	// PostingEntry section (see EncodeUnitBlob's doc and schemaVersion's
 	// matching bump): a version-2 blob has no postings section at all, and
@@ -36,7 +45,7 @@ const (
 	// decodeMethodEntries now expects (and internal/index's
 	// factsSchemaVersion forces every CAS key to change so a fresh build
 	// never asks casHitOutcome to decode a stale version-1 blob at all).
-	unitVersion = 3
+	unitVersion = 4
 	// unitHeaderSize is EncodeUnitBlob's fixed-size header length (magic,
 	// version, reserved, factsLen, exportLen, fileCount, namesCount -- see
 	// its doc for the exact byte layout). Facts begins immediately after
@@ -76,8 +85,13 @@ func UnitFactsRange(header []byte) (offset, length int, err error) {
 //	methodsCount * { [4]nameLen [nameLen]name [8]pkgHash [8]typeSymbolIDHash [8]methodPkgHash [8]methodIDHash [8]fingerprint }
 //	symstrCount * { [8]idHash [4]symbolIDLen [symbolIDLen]symbolID }
 //	postingsCount * { [8]targetPkgHash [8]targetIDHash [4]pathLen [pathLen]path [4]line [4]col [4]endCol }
+//	[4]reportLen [reportLen]report
+//	[8]apiHash, if not zero
 func EncodeUnitBlob(u *UnitBlob) []byte {
-	size := 24 + 12 + len(u.Facts) + len(u.Export) // +12: methodsCount, symstrCount, postingsCount (see putIndexEntries)
+	size := 24 + 12 + len(u.Facts) + len(u.Export) + 4 + len(u.Report) // +12: methodsCount, symstrCount, postingsCount (see putIndexEntries)
+	if u.APIHash != 0 {
+		size += 8
+	}
 	for _, f := range u.Files {
 		size += 4 + len(f.Path) + 16
 	}
@@ -125,6 +139,13 @@ func EncodeUnitBlob(u *UnitBlob) []byte {
 		off += 8
 	}
 	off = putIndexEntries(b, off, &u.Index)
+	binary.LittleEndian.PutUint32(b[off:], u32len(len(u.Report)))
+	off += 4
+	off += copy(b[off:], u.Report)
+	if u.APIHash != 0 {
+		binary.LittleEndian.PutUint64(b[off:], u.APIHash)
+		off += 8
+	}
 	return b[:off]
 }
 
@@ -186,8 +207,28 @@ func putIndexEntries(b []byte, off int, idx *PackageIndexEntries) int {
 	return off
 }
 
-// DecodeUnitBlob parses b as EncodeUnitBlob produced it. Facts and Export
-// alias b (no copy); callers that need them to outlive b's own lifetime
+// UnitFactsAndExport returns the facts and export data of b, as
+// EncodeUnitBlob produced it, without decoding the rest, which in a large
+// package is most of the blob. Both alias b.
+func UnitFactsAndExport(b []byte) (facts, export []byte, err error) {
+	off, factsLen, err := UnitFactsRange(b)
+	if err != nil {
+		return nil, nil, err
+	}
+	exportLen := int(binary.LittleEndian.Uint32(b[12:16]))
+	facts, off, err = takeBytes(b, off, factsLen)
+	if err != nil {
+		return nil, nil, fmt.Errorf("store: unit blob facts: %w", err)
+	}
+	export, _, err = takeBytes(b, off, exportLen)
+	if err != nil {
+		return nil, nil, fmt.Errorf("store: unit blob export: %w", err)
+	}
+	return facts, export, nil
+}
+
+// DecodeUnitBlob parses b as EncodeUnitBlob produced it. Facts, Export and
+// Report alias b (no copy); callers that need them to outlive b's own lifetime
 // (e.g. a []byte returned from [CAS.Get], safe to retain since it is a fresh
 // os.ReadFile result, not a memory-mapped transaction view) may keep them as
 // is.
@@ -225,16 +266,33 @@ func DecodeUnitBlob(b []byte) (UnitBlob, error) {
 	if err != nil {
 		return UnitBlob{}, err
 	}
-	postings, _, err := decodePostingEntries(b, off)
+	postings, off, err := decodePostingEntries(b, off)
 	if err != nil {
 		return UnitBlob{}, err
 	}
+	reportLen, off, err := takeUint32(b, off)
+	if err != nil {
+		return UnitBlob{}, fmt.Errorf("store: unit blob report length: %w", err)
+	}
+	report, off, err := takeBytes(b, off, reportLen)
+	if err != nil {
+		return UnitBlob{}, fmt.Errorf("store: unit blob report: %w", err)
+	}
+	if len(report) == 0 {
+		report = nil
+	}
+	var apiHash uint64
+	if off+8 <= len(b) {
+		apiHash = binary.LittleEndian.Uint64(b[off:])
+	}
 
 	return UnitBlob{
-		Facts:  facts,
-		Export: export,
-		Files:  files,
-		Index:  PackageIndexEntries{Names: names, Methods: methods, SymStrs: symStrs, Postings: postings},
+		Facts:   facts,
+		Export:  export,
+		Files:   files,
+		Index:   PackageIndexEntries{Names: names, Methods: methods, SymStrs: symStrs, Postings: postings},
+		Report:  report,
+		APIHash: apiHash,
 	}, nil
 }
 

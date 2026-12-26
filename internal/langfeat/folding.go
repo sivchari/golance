@@ -1,9 +1,11 @@
 package langfeat
 
 import (
+	"cmp"
 	"go/ast"
 	"go/token"
-	"sort"
+	"slices"
+	"strings"
 
 	"github.com/sivchari/golance/internal/check"
 )
@@ -25,83 +27,117 @@ type FoldingRangeInfo struct {
 	Kind  FoldingKind
 }
 
-// FoldingRanges returns every foldable region in file: block statements
-// (func bodies, if/for/switch/select bodies, nested arbitrarily deeply),
-// struct/interface type bodies, import blocks, and multi-line comment
-// groups.
-func FoldingRanges(cp *check.CheckedPackage, file string) ([]FoldingRangeInfo, error) {
+// FoldingOption adjusts what FoldingRanges returns.
+type FoldingOption func(*folder)
+
+// LineFoldingOnly is for a client that can fold only whole lines: a bracketed
+// range then ends on the line before the closing bracket, which stays shown.
+func LineFoldingOnly() FoldingOption {
+	return func(f *folder) { f.linesOnly = true }
+}
+
+// folder collects the foldable regions of one file.
+type folder struct {
+	tf        *token.File
+	linesOnly bool
+	out       []FoldingRangeInfo
+}
+
+// FoldingRanges returns every foldable region in file, by gopls's rules: what
+// is between the braces or parentheses of blocks, composite literals, calls,
+// field lists and grouped declarations, the statements of case clauses, raw
+// string literals and comment groups, sorted by where each starts.
+func FoldingRanges(cp *check.CheckedPackage, file string, opts ...FoldingOption) ([]FoldingRangeInfo, error) {
 	astFile, tf, err := astFileByName(cp, file)
 	if err != nil {
 		return nil, err
 	}
 
-	var out []FoldingRangeInfo
-	out = append(out, importFoldingRanges(tf, astFile)...)
-	out = append(out, commentFoldingRanges(tf, astFile)...)
+	f := &folder{tf: tf}
+	for _, opt := range opts {
+		opt(f)
+	}
+	f.comments(astFile.Comments)
 	ast.Inspect(astFile, func(n ast.Node) bool {
-		if fr, ok := blockFoldingRange(tf, n); ok {
-			out = append(out, fr)
-		}
+		f.node(n)
 		return true
 	})
 
-	sort.Slice(out, func(i, j int) bool { return out[i].Range.StartOffset < out[j].Range.StartOffset })
-	return out, nil
+	slices.SortStableFunc(f.out, func(a, b FoldingRangeInfo) int {
+		return cmp.Compare(a.Range.StartOffset, b.Range.StartOffset)
+	})
+	return f.out, nil
 }
 
-// blockFoldingRange returns n's foldable range if n is a block statement or
-// a struct/interface type body spanning more than one line.
-func blockFoldingRange(tf *token.File, n ast.Node) (FoldingRangeInfo, bool) {
-	switch b := n.(type) {
+// node adds n's foldable range, if it has one.
+func (f *folder) node(n ast.Node) {
+	switch n := n.(type) {
 	case *ast.BlockStmt:
-		return spanningFoldingRange(tf, b.Lbrace, b.Rbrace, FoldRegion)
-	case *ast.StructType:
-		if b.Fields == nil {
-			return FoldingRangeInfo{}, false
+		f.bracketed(n.Lbrace, n.Rbrace, FoldRegion)
+	case *ast.CaseClause:
+		f.span(n.Colon+1, n.End(), FoldRegion)
+	case *ast.CommClause:
+		f.span(n.Colon+1, n.End(), FoldRegion)
+	case *ast.CallExpr:
+		f.bracketed(n.Lparen, n.Rparen, FoldRegion)
+	case *ast.FieldList:
+		f.bracketed(n.Opening, n.Closing, FoldRegion)
+	case *ast.CompositeLit:
+		f.bracketed(n.Lbrace, n.Rbrace, FoldRegion)
+	case *ast.GenDecl:
+		kind := FoldRegion
+		if n.Tok == token.IMPORT {
+			kind = FoldImports
 		}
-		return spanningFoldingRange(tf, b.Fields.Opening, b.Fields.Closing, FoldRegion)
-	case *ast.InterfaceType:
-		if b.Methods == nil {
-			return FoldingRangeInfo{}, false
+		f.bracketed(n.Lparen, n.Rparen, kind)
+	case *ast.BasicLit:
+		if n.Kind == token.STRING && strings.HasPrefix(n.Value, "`") {
+			f.span(n.Pos(), n.End(), FoldRegion)
 		}
-		return spanningFoldingRange(tf, b.Methods.Opening, b.Methods.Closing, FoldRegion)
 	}
-	return FoldingRangeInfo{}, false
 }
 
-// spanningFoldingRange returns a FoldingRangeInfo for [open, closePos] if
-// they fall on different lines (nothing to fold otherwise).
-func spanningFoldingRange(tf *token.File, open, closePos token.Pos, kind FoldingKind) (FoldingRangeInfo, bool) {
-	if !open.IsValid() || !closePos.IsValid() || tf.Line(open) == tf.Line(closePos) {
-		return FoldingRangeInfo{}, false
+// bracketed adds what the brackets at open and closing enclose.
+func (f *folder) bracketed(open, closing token.Pos, kind FoldingKind) {
+	if !open.IsValid() || !closing.IsValid() || open+1 == closing {
+		return
 	}
-	return FoldingRangeInfo{Range: rangeOf(tf, open, closePos), Kind: kind}, true
+	end := closing
+	if f.linesOnly {
+		// The end of the line before the closing bracket's.
+		end = f.tf.LineStart(f.tf.Line(closing)) - 1
+		if end <= open {
+			return
+		}
+	}
+	f.span(open+1, end, kind)
 }
 
-// importFoldingRanges returns one FoldingRangeInfo per parenthesized import
-// block in f.
-func importFoldingRanges(tf *token.File, f *ast.File) []FoldingRangeInfo {
-	var out []FoldingRangeInfo
-	for _, d := range f.Decls {
-		gd, ok := d.(*ast.GenDecl)
-		if !ok || gd.Tok != token.IMPORT {
+// span adds [start, end), unless there is nothing in it to hide.
+func (f *folder) span(start, end token.Pos, kind FoldingKind) {
+	if !start.IsValid() || !end.IsValid() || start == end {
+		return
+	}
+	if f.linesOnly && f.tf.Line(start) == f.tf.Line(end) {
+		return
+	}
+	// A broken file's positions can reach past it.
+	if int(end) > f.tf.Base()+f.tf.Size() {
+		return
+	}
+	f.out = append(f.out, FoldingRangeInfo{Range: rangeOf(f.tf, start, end), Kind: kind})
+}
+
+// comments adds one range for each comment group of several lines, from the
+// end of its first line.
+func (f *folder) comments(groups []*ast.CommentGroup) {
+	for _, group := range groups {
+		if f.tf.Line(group.Pos()) == f.tf.Line(group.End()) {
 			continue
 		}
-		if fr, ok := spanningFoldingRange(tf, gd.Lparen, gd.Rparen, FoldImports); ok {
-			out = append(out, fr)
-		}
+		first := group.List[0]
+		line, _, _ := strings.Cut(first.Text, "\n")
+		start := first.Pos() + token.Pos(len(line))
+		f.out = append(f.out, FoldingRangeInfo{Range: rangeOf(f.tf, start, group.End()), Kind: FoldComment})
 	}
-	return out
-}
-
-// commentFoldingRanges returns one FoldingRangeInfo per multi-line comment
-// group in f.
-func commentFoldingRanges(tf *token.File, f *ast.File) []FoldingRangeInfo {
-	var out []FoldingRangeInfo
-	for _, cg := range f.Comments {
-		if fr, ok := spanningFoldingRange(tf, cg.Pos(), cg.End(), FoldComment); ok {
-			out = append(out, fr)
-		}
-	}
-	return out
 }

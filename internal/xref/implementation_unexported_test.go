@@ -76,8 +76,7 @@ func NewDBer() DBer { return &db{} }
 // method the same way types.NewMethodSet always has, but the promoted
 // method's OWN SymbolID (methodEntrySelf's MethodPkgHash/MethodIDHash)
 // must resolve to the EMBEDDED type's declaration, not the embedder's —
-// see methodEntrySelf's doc and methodFuncSymbol's identical concern on the
-// decode-based side this mirrors. closeHelper, which declares Close
+// see methodEntrySelf's doc. closeHelper, which declares Close
 // directly, also genuinely implements Closer entirely on its own (any type
 // with a matching method does); both types are unexported, so the result
 // pins that the unexported-implementer fix finds BOTH -- the direct
@@ -181,17 +180,9 @@ func (Person) Greet() string { return "hi" }
 	wantLoc(t, locs, personFile, "Person")
 }
 
-// TestImplementation_GenericCandidateFallsBackToDecode covers the
-// documented generics exclusion (registerMethodSet's doc): a generic
-// receiver's method is never fingerprinted (Fingerprint stays 0, the
-// sentinel implementingTypes treats as "cannot confirm via fingerprint"),
-// so a generic candidate must still be found through the pre-fix
-// decode-and-types.Implements fallback, exactly as before this change —
-// proving the fallback path this fix keeps (rather than removes) still
-// works. The candidate is exported so decode can actually succeed; an
-// unexported generic candidate would be an entirely separate, unaddressed
-// gap (fingerprinting excluded AND decode impossible), out of scope here.
-func TestImplementation_GenericCandidateFallsBackToDecode(t *testing.T) {
+// TestImplementation_GenericCandidate checks that a generic type is found
+// implementing an interface.
+func TestImplementation_GenericCandidate(t *testing.T) {
 	dir := t.TempDir()
 	writeTestFile(t, dir, "go.mod", "module example.com/genericimpl\n\ngo 1.23\n")
 	writeTestFile(t, dir, "store/store.go", `package store
@@ -202,9 +193,7 @@ type Saver interface {
 `)
 	writeTestFile(t, dir, "store/box.go", `package store
 
-// Box's receiver is generic, so registerMethodSet leaves its Save entry
-// unfingerprinted (see its doc); confirming Box implements Saver must fall
-// back to decoding Box's export data and calling types.Implements.
+// Box's receiver is generic.
 type Box[T any] struct {
 	Value T
 }
@@ -222,26 +211,14 @@ func (b Box[T]) Save() error { return nil }
 		t.Fatalf("Implementation(Saver): %v", err)
 	}
 	if len(locs) != 1 {
-		t.Fatalf("Implementation(Saver) = %+v, want exactly 1 result (Box, via the decode fallback)", locs)
+		t.Fatalf("Implementation(Saver) = %+v, want exactly 1 result (Box)", locs)
 	}
 	wantLoc(t, locs, boxFile, "Box")
 }
 
-// TestImplementation_GenericInterfaceFallsBackToDecode is
-// TestImplementation_GenericCandidateFallsBackToDecode's interface-side
-// counterpart: a generic INTERFACE also leaves its own methods
-// unfingerprinted (registerInterfaceMethodSet's identical exclusion), so
-// implementingTypes' ifaceGeneric check must route every candidate through
-// the decode fallback too, rather than compare against an empty/zero
-// fingerprint map. Reset's signature deliberately never mentions
-// Container's type parameter T: go/types' own types.Implements already
-// cannot structurally match an uninstantiated generic interface's method
-// against a concrete candidate once T actually appears in that method's
-// signature (confirmed empirically -- a pre-existing go/types limitation,
-// unrelated to and unchanged by this fix, so not what this test is for);
-// a method that never depends on T is the case where the decode fallback
-// this fix retains for generics can still succeed.
-func TestImplementation_GenericInterfaceFallsBackToDecode(t *testing.T) {
+// TestImplementation_GenericInterface checks that a type is found
+// implementing a generic interface.
+func TestImplementation_GenericInterface(t *testing.T) {
 	dir := t.TempDir()
 	writeTestFile(t, dir, "go.mod", "module example.com/genericiface\n\ngo 1.23\n")
 	writeTestFile(t, dir, "container/container.go", `package container
@@ -269,7 +246,7 @@ func (b IntBox) Reset() { b.V = 0 }
 		t.Fatalf("Implementation(Container): %v", err)
 	}
 	if len(locs) != 1 {
-		t.Fatalf("Implementation(Container) = %+v, want exactly 1 result (IntBox, via the decode fallback)", locs)
+		t.Fatalf("Implementation(Container) = %+v, want exactly 1 result (IntBox)", locs)
 	}
 	wantLoc(t, locs, boxFile, "IntBox")
 }
@@ -277,16 +254,10 @@ func (b IntBox) Reset() { b.V = 0 }
 // TestImplementation_FingerprintMismatchExcludesUnexportedCandidate is the
 // fingerprint-soundness pin the fix's own test plan calls for: two
 // unexported candidates share a method NAME with the queried interface,
-// but only one shares its full SIGNATURE too. Both are unexported, so
-// neither can fall back to a successful decode -- this is exactly the
-// shape that would have made the pre-fix name-only-then-decode design
-// silently drop BOTH (the real bug), and would make an unsound
-// "same name always confirms" fingerprint design wrongly include BOTH. The
-// correct behavior is exactly one result: matching name AND signature
-// confirms via fingerprint with no decode needed at all; matching name
-// alone still correctly finds no confirmation (its mismatched fingerprint
-// forces the decode fallback, which then fails for an unexported type and
-// is skipped, never wrongly included).
+// but only one shares its full SIGNATURE too. Export data carries neither,
+// so decoding them would drop BOTH, and an unsound "same name always
+// confirms" fingerprint design would include BOTH. The correct behavior is
+// exactly one result, the one whose name AND signature match.
 func TestImplementation_FingerprintMismatchExcludesUnexportedCandidate(t *testing.T) {
 	dir := t.TempDir()
 	writeTestFile(t, dir, "go.mod", "module example.com/fpmismatch\n\ngo 1.23\n")
