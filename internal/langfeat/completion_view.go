@@ -187,6 +187,8 @@ func repairAt(text []byte, identStart, identEnd int) string {
 		if !strings.Contains(after, "(") {
 			return "()" + open
 		}
+	case word != "func" && strings.HasSuffix(after, "{"):
+		return "" // a literal goes on in later lines, which close the brackets
 	}
 	return open
 }

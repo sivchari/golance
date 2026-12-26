@@ -298,6 +298,12 @@ func TestCompletion_DeepTies(t *testing.T) {
 			first: []string{"zzBool"},
 		},
 		{
+			name:   "the type of a literal written over several lines in a call",
+			src:    scHeader + "func g(any) {}\n\nfunc f() {\n\tg(&dep.<>Config{\n\t\tName: \"\",\n\t})\n}\n",
+			want:   []string{"Config"},
+			absent: []string{"NewConfig"},
+		},
+		{
 			name: "a make is found by its type",
 			src:  scHeader + "func f() {\n\tvar m map[string]int = in<>\n\t_ = m\n}\n",
 			want: []string{"make(map[string]int)"},
