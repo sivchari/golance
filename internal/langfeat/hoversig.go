@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/tools/go/ast/astutil"
+
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // fileQualifier returns a qualifier spelling each package as file does: by
@@ -84,16 +86,16 @@ func (h *hoverer) signature(id *ast.Ident, obj types.Object, decl Declaration, d
 		if b.Len() > instantiationWidth {
 			sep = "\n// "
 		}
-		return b.String() + sep + types.TypeString(o.Type(), h.q), types.ObjectString(o, h.q)
+		return b.String() + sep + types.TypeString(o.Type(), h.q), typecheck.ObjectString(o, h.q)
 	case *types.TypeName:
 		return h.typeSignature(o, decl, declared)
 	}
-	return types.ObjectString(obj, h.q), ""
+	return typecheck.ObjectString(obj, h.q), ""
 }
 
 // constSignature adds a constant's value.
 func constSignature(c *types.Const, q types.Qualifier) string {
-	sig := types.ObjectString(c, q)
+	sig := typecheck.ObjectString(c, q)
 	value := c.Val().String()
 	if c.Val().Kind() == constant.Int {
 		value = c.Val().ExactString()
@@ -177,7 +179,7 @@ func funcSignature(fn *types.Func, q types.Qualifier) string {
 	sig := fn.Signature()
 	recv := sig.Recv()
 	if recv == nil {
-		return types.ObjectString(fn, q)
+		return typecheck.ObjectString(fn, q)
 	}
 	var b bytes.Buffer
 	b.WriteString("func (")
@@ -199,16 +201,16 @@ func funcSignature(fn *types.Func, q types.Qualifier) string {
 // and for an alias of a named type that type's too.
 func (h *hoverer) typeSignature(t *types.TypeName, decl Declaration, declared bool) (full, brief string) {
 	if _, param := types.Unalias(t.Type()).(*types.TypeParam); param && !t.IsAlias() {
-		return types.ObjectString(t, h.q), ""
+		return typecheck.ObjectString(t, h.q), ""
 	}
 	if declared {
 		full = typeSource(decl)
 	}
 	if t.IsAlias() {
 		if full == "" {
-			full = types.ObjectString(t, h.q)
+			full = typecheck.ObjectString(t, h.q)
 		}
-		brief = types.ObjectString(t, h.q)
+		brief = typecheck.ObjectString(t, h.q)
 		if named, ok := types.Unalias(t.Type()).(*types.Named); ok && named.Obj().Pkg() != nil {
 			if target := h.namedSource(named.Origin()); target != "" {
 				full += "\n\n" + target
@@ -218,7 +220,7 @@ func (h *hoverer) typeSignature(t *types.TypeName, decl Declaration, declared bo
 	}
 	named, ok := t.Type().(*types.Named)
 	if !ok {
-		return types.ObjectString(t, h.q), ""
+		return typecheck.ObjectString(t, h.q), ""
 	}
 	if full == "" {
 		full = h.writtenFromTypes(named)

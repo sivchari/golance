@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sivchari/golance/internal/check"
+	"github.com/sivchari/golance/internal/typecheck"
 	"golang.org/x/tools/go/ast/astutil"
 )
 
@@ -333,7 +334,7 @@ func packageMemberItems(pkg *types.Package) []CompletionItem {
 		items = append(items, CompletionItem{
 			Label:  name,
 			Kind:   kindForObject(obj),
-			Detail: types.ObjectString(obj, qualifier(pkg)),
+			Detail: typecheck.ObjectString(obj, qualifier(pkg)),
 		})
 	}
 	return items

@@ -10,6 +10,8 @@ import (
 	"go/types"
 	"slices"
 	"strings"
+
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // selected returns the nodes of type N enclosing the selection, innermost
@@ -344,6 +346,19 @@ func caseExprs(body *ast.BlockStmt) []ast.Expr {
 	return out
 }
 
+// packageObjects returns pkg's package-level objects in name order. pkg may be
+// one the check did not import itself, and still being filled.
+func packageObjects(pkg *types.Package) []types.Object {
+	var out []types.Object
+	typecheck.ReadScopes(func() {
+		scope := pkg.Scope()
+		for _, name := range scope.Names() {
+			out = append(out, scope.Lookup(name))
+		}
+	})
+	return out
+}
+
 // missingTypeCases spells each concrete type of the interface's package that
 // implements it and has no case yet.
 func (c *actionContext) missingTypeCases(imports *importSet, iface *types.Named, body *ast.BlockStmt) []string {
@@ -353,10 +368,9 @@ func (c *actionContext) missingTypeCases(imports *importSet, iface *types.Named,
 			existing = append(existing, tv.Type)
 		}
 	}
-	scope := iface.Obj().Pkg().Scope()
 	var out []string
-	for _, name := range scope.Names() {
-		obj, ok := scope.Lookup(name).(*types.TypeName)
+	for _, obj := range packageObjects(iface.Obj().Pkg()) {
+		obj, ok := obj.(*types.TypeName)
 		if !ok || obj.IsAlias() {
 			continue
 		}
@@ -393,10 +407,9 @@ func (c *actionContext) missingConstCases(imports *importSet, named *types.Named
 			covered[v.ExactString()] = true
 		}
 	}
-	scope := named.Obj().Pkg().Scope()
 	var found []*types.Const
-	for _, name := range scope.Names() {
-		k, ok := scope.Lookup(name).(*types.Const)
+	for _, obj := range packageObjects(named.Obj().Pkg()) {
+		k, ok := obj.(*types.Const)
 		if ok && k.Name() != "_" && (k.Exported() || k.Pkg().Path() == c.pkg.Path()) && types.Identical(k.Type(), named) {
 			found = append(found, k)
 		}
