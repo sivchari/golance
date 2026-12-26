@@ -76,21 +76,28 @@ func (s *Server) typeDefinition(ctx context.Context, p *protocol.TypeDefinitionP
 	if !cf.ok {
 		return protocol.LocationSlice(nil), false, nil
 	}
-	info, err := langfeat.TypeDefinition(cf.cp, cf.path, cf.offset)
+	infos, err := langfeat.TypeDefinitions(cf.cp, cf.path, cf.offset)
 	if err != nil {
 		s.logger.Printf("server: type definition %s: %v", cf.path, err)
 		return protocol.LocationSlice(nil), false, nil
 	}
-	if info == nil {
+	if len(infos) == 0 {
 		return protocol.LocationSlice(nil), cf.cp.Partial() && langfeat.OnIdentifier(cf.cp, cf.path, cf.offset), nil
 	}
-	result, err = s.typeDefinitionAt(ctx, info)
-	// The one error is that only the index can answer.
-	return result, err != nil, err
+	var all protocol.LocationSlice
+	for i := range infos {
+		locs, err := s.typeDefinitionAt(ctx, &infos[i])
+		if err != nil {
+			// The one error is that only the index can answer.
+			return nil, true, err
+		}
+		all = append(all, locs...)
+	}
+	return all, false, nil
 }
 
 // typeDefinitionAt returns the location of the declaration info describes.
-func (s *Server) typeDefinitionAt(ctx context.Context, info *langfeat.TypeDefInfo) (any, error) {
+func (s *Server) typeDefinitionAt(ctx context.Context, info *langfeat.TypeDefInfo) (protocol.LocationSlice, error) {
 	if info.SameFile != "" {
 		return s.typeDefinitionSameFile(info)
 	}
@@ -105,7 +112,7 @@ func (s *Server) typeDefinitionAt(ctx context.Context, info *langfeat.TypeDefInf
 // error or int) into an LSP location in builtin.go, reusing
 // builtinDefLocation -- the same conversion handleDefinition's own
 // builtinDefinition fallback uses (handlers_xref.go).
-func (s *Server) typeDefinitionBuiltin(info *langfeat.BuiltinDefInfo) (any, error) {
+func (s *Server) typeDefinitionBuiltin(info *langfeat.BuiltinDefInfo) (protocol.LocationSlice, error) {
 	loc, ok := builtinDefLocation(s.logger, info)
 	if !ok {
 		return protocol.LocationSlice(nil), nil
@@ -119,7 +126,7 @@ func (s *Server) typeDefinitionBuiltin(info *langfeat.BuiltinDefInfo) (any, erro
 
 // typeDefinitionSameFile converts a same-package TypeDefInfo (byte offsets
 // against info.SameFile's own current buffer) into an LSP location.
-func (s *Server) typeDefinitionSameFile(info *langfeat.TypeDefInfo) (any, error) {
+func (s *Server) typeDefinitionSameFile(info *langfeat.TypeDefInfo) (protocol.LocationSlice, error) {
 	text, err := s.overlay.ReadFile(info.SameFile)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
@@ -150,7 +157,7 @@ func (s *Server) typeDefinitionSameFile(info *langfeat.TypeDefInfo) (any, error)
 // doc), so without this distinction such a target would silently look
 // identical to one that genuinely has no declaration — PR #30's regression
 // recurring in this handler's own cross-package chain.
-func (s *Server) typeDefinitionCrossPackage(ctx context.Context, info *langfeat.TypeDefInfo) (any, error) {
+func (s *Server) typeDefinitionCrossPackage(ctx context.Context, info *langfeat.TypeDefInfo) (protocol.LocationSlice, error) {
 	resolver, resolverOK := s.declaringResolver(ctx, info.PkgPath)
 	if resolverOK {
 		if loc, ok := resolver.TypeDeclaration(ctx, info.PkgPath, info.ObjPath); ok {
@@ -284,30 +291,49 @@ func (s *Server) handleFoldingRange(_ context.Context, params json.RawMessage) (
 	if kept, ok := s.answers.load(path, answerFoldingRanges, &from); ok {
 		return kept, nil
 	}
-	cp, ok := parsedSource(path, text)
-	if !ok {
-		return []protocol.FoldingRange{}, nil
+	cp, errs := parseSource(path, text)
+	// As gopls: a file that does not parse gets no ranges, since those of a
+	// partial syntax tree hide the wrong lines.
+	if cp == nil || errs != nil {
+		return []protocol.FoldingRange{}, nil //nolint:nilerr // the syntax errors are the answer: no ranges
 	}
-	frs, err := langfeat.FoldingRanges(cp, path)
+	var opts []langfeat.FoldingOption
+	if s.primary().foldLinesOnly.Load() {
+		opts = append(opts, langfeat.LineFoldingOnly())
+	}
+	frs, err := langfeat.FoldingRanges(cp, path, opts...)
 	if err != nil {
 		s.logger.Printf("server: folding ranges %s: %v", path, err)
 		return []protocol.FoldingRange{}, nil
 	}
-	out := make([]protocol.FoldingRange, 0, len(frs))
-	positions := overlay.NewUTF16PositionConverter(text)
-	for _, fr := range frs {
-		rng, ok := positions.Range(fr.Range.StartOffset, fr.Range.EndOffset)
-		if !ok {
-			continue
-		}
-		out = append(out, protocol.FoldingRange{StartLine: rng.Start.Line, EndLine: rng.End.Line, Kind: foldingRangeKind(fr.Kind)})
-	}
+	out := foldingRanges(text, frs)
 	s.answers.store(path, answerFoldingRanges, &keptAnswer{from: from, result: out, size: foldingRangeBytes * len(out)}, s.overlay.IsOpen)
 	return out, nil
 }
 
+// foldingRanges converts frs, found in text, to the protocol's.
+func foldingRanges(text []byte, frs []langfeat.FoldingRangeInfo) []protocol.FoldingRange {
+	out := make([]protocol.FoldingRange, 0, len(frs))
+	// The characters the ranges point at, in one allocation.
+	chars := make([]uint32, 2*len(frs))
+	positions := overlay.NewUTF16PositionConverter(text)
+	for i, fr := range frs {
+		rng, ok := positions.Range(fr.Range.StartOffset, fr.Range.EndOffset)
+		if !ok {
+			continue
+		}
+		chars[2*i], chars[2*i+1] = rng.Start.Character, rng.End.Character
+		out = append(out, protocol.FoldingRange{
+			StartLine: rng.Start.Line, StartCharacter: &chars[2*i],
+			EndLine: rng.End.Line, EndCharacter: &chars[2*i+1],
+			Kind: foldingRangeKind(fr.Kind),
+		})
+	}
+	return out
+}
+
 // foldingRangeBytes is about what one kept folding range holds.
-const foldingRangeBytes = 64
+const foldingRangeBytes = 80
 
 func foldingRangeKind(k langfeat.FoldingKind) protocol.FoldingRangeKind {
 	switch k {
@@ -437,42 +463,75 @@ func positionBefore(a, b protocol.Position) bool {
 	return a.Character < b.Character
 }
 
-// handleDocumentLink answers textDocument/documentLink: each import spec
-// links to either a local workspace file or a pkg.go.dev page.
+// handleDocumentLink answers textDocument/documentLink: each import path
+// links to either a local workspace file or a pkg.go.dev page, unless
+// GOPRIVATE covers it, and the URLs of strings and comments to themselves.
 func (s *Server) handleDocumentLink(_ context.Context, params json.RawMessage) (any, error) {
 	var p protocol.DocumentLinkParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
 	path := p.TextDocument.URI.FsPath()
-	ws := s.workspace()
-	if ws == nil {
-		return []protocol.DocumentLink{}, nil
-	}
 	cp, text, ok := s.parsedPackage(path)
 	if !ok {
 		return []protocol.DocumentLink{}, nil
 	}
-	links, err := langfeat.ImportLinks(cp, path)
+	imports, err := langfeat.ImportLinks(cp, path)
 	if err != nil {
 		s.logger.Printf("server: document links %s: %v", path, err)
 		return []protocol.DocumentLink{}, nil
 	}
-	out := make([]protocol.DocumentLink, 0, len(links))
-	for _, l := range links {
-		rng, ok := offsetRangeToLSP(text, l.Range.StartOffset, l.Range.EndOffset)
-		if !ok {
-			s.logger.Printf("server: document link %s: range [%d,%d) outside current buffer", path, l.Range.StartOffset, l.Range.EndOffset)
-			continue
+	urls := s.urlLinks(cp, path, text)
+	out := make([]protocol.DocumentLink, 0, len(imports)+len(urls))
+	if ws := s.workspace(); ws != nil {
+		conv := overlay.NewUTF16PositionConverter(text)
+		for _, l := range imports {
+			if s.isPrivate(l.PkgPath) {
+				continue
+			}
+			if target, ok := documentLinkTarget(ws, l.PkgPath); ok {
+				out = appendDocumentLink(out, conv, l.Range, target)
+			}
 		}
-		target, ok := documentLinkTarget(ws, l.PkgPath)
-		if !ok {
-			s.logger.Printf("server: document link %s: no link target for import %q", path, l.PkgPath)
-			continue
-		}
-		out = append(out, protocol.DocumentLink{Range: rng, Target: &target})
 	}
-	return out, nil
+	return append(out, urls...), nil
+}
+
+// documentLinkBytes is about what one kept document link holds.
+const documentLinkBytes = 160
+
+// urlLinks returns the links of the URLs written in path, whose content is
+// text. Finding them is the costly part of the document links and depends on
+// the text alone, so they are kept. The result must not be changed.
+func (s *Server) urlLinks(cp *check.CheckedPackage, path string, text []byte) []protocol.DocumentLink {
+	from := answerSource{text: text}
+	if kept, ok := s.answers.load(path, answerURLLinks, &from); ok {
+		if out, ok := kept.([]protocol.DocumentLink); ok {
+			return out
+		}
+	}
+	urls, err := langfeat.URLLinks(cp, path)
+	if err != nil {
+		s.logger.Printf("server: document links %s: %v", path, err)
+		return nil
+	}
+	conv := overlay.NewUTF16PositionConverter(text)
+	out := make([]protocol.DocumentLink, 0, len(urls))
+	for _, l := range urls {
+		out = appendDocumentLink(out, conv, l.Range, uri.URI(l.Target))
+	}
+	s.answers.store(path, answerURLLinks, &keptAnswer{from: from, result: out, size: documentLinkBytes * len(out)}, s.overlay.IsOpen)
+	return out
+}
+
+// appendDocumentLink appends the link from r to target, unless r is not in
+// the text conv reads.
+func appendDocumentLink(out []protocol.DocumentLink, conv *overlay.UTF16PositionConverter, r langfeat.Range, target uri.URI) []protocol.DocumentLink {
+	rng, ok := conv.Range(r.StartOffset, r.EndOffset)
+	if !ok {
+		return out
+	}
+	return append(out, protocol.DocumentLink{Range: rng, Target: &target})
 }
 
 // documentLinkTarget resolves pkgPath to a link target: a local workspace
@@ -497,7 +556,7 @@ func documentLinkTarget(ws *workspace, pkgPath string) (uri.URI, bool) {
 		}
 		return uri.File(pkg.GoFiles[0]), true
 	}
-	return uri.URI("https://pkg.go.dev/" + pkgPath), true
+	return uri.URI("https://pkg.go.dev/" + versionedPath(pkgPath, filepath.ToSlash(pkg.Dir))), true
 }
 
 // handleCompletionWithData wraps handleCompletion, embedding a

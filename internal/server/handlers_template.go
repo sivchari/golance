@@ -180,9 +180,9 @@ func templateDiagnostics(text []byte) []modfeat.Diagnostic {
 func (s *Server) answerTemplate(ctx context.Context, method, path string, text []byte, params json.RawMessage) (any, error) {
 	switch method {
 	case protocol.MethodTextDocumentSemanticTokensFull, protocol.MethodTextDocumentSemanticTokensRange:
-		return &protocol.SemanticTokens{Data: templateTokens(text)}, nil
+		return &protocol.SemanticTokens{Data: s.encodeTokens(text, templateTokens(text))}, nil
 	case protocol.MethodTextDocumentDocumentSymbol:
-		return templateSymbols(text), nil
+		return s.documentSymbolResult(uri.File(path), templateSymbols(text)), nil
 	}
 	var p protocol.ReferenceParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
@@ -308,7 +308,7 @@ func templateCompletion(items []tmplfeat.Item) *protocol.CompletionList {
 
 // templateTokens marks every action as a macro, as gopls does. An action
 // spanning lines has a token per line, which every client accepts.
-func templateTokens(text []byte) []uint32 {
+func templateTokens(text []byte) []langfeat.Token {
 	var tokens []langfeat.Token
 	for _, a := range tmplfeat.Parse(text).Actions() {
 		for start := a.Start; start < a.End; {
@@ -322,5 +322,5 @@ func templateTokens(text []byte) []uint32 {
 			start = end + 1
 		}
 	}
-	return langfeat.Encode(text, tokens)
+	return tokens
 }

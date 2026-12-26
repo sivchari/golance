@@ -6,6 +6,8 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // typeKind is a set of underlying type shapes, expected where no single type
@@ -851,11 +853,14 @@ func (c *completer) minMaxExpectation(call *ast.CallExpr, j, i int) expectation 
 // constantsOf returns pkg's package-level constants of type t.
 func constantsOf(pkg *types.Package, t types.Type) []*types.Const {
 	var out []*types.Const
-	scope := pkg.Scope()
-	for _, name := range scope.Names() {
-		if k, ok := scope.Lookup(name).(*types.Const); ok && types.Identical(k.Type(), t) && k.Val().Kind() != constant.Unknown {
-			out = append(out, k)
+	// pkg may be one the check did not import itself, and still being filled.
+	typecheck.ReadScopes(func() {
+		scope := pkg.Scope()
+		for _, name := range scope.Names() {
+			if k, ok := scope.Lookup(name).(*types.Const); ok && types.Identical(k.Type(), t) && k.Val().Kind() != constant.Unknown {
+				out = append(out, k)
+			}
 		}
-	}
+	})
 	return out
 }

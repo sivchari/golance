@@ -6,6 +6,8 @@ import (
 	"go/types"
 	"strconv"
 	"strings"
+
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // ellipsis spreads a slice into variadic parameters.
@@ -54,7 +56,7 @@ func (c *completer) format(cand *candidate) CompletionItem {
 		return item
 	}
 	if item.Detail == "" {
-		item.Detail = types.ObjectString(cand.obj, c.qualifier)
+		item.Detail = typecheck.ObjectString(cand.obj, c.qualifier)
 	}
 	text := c.writeUse(cand, &item)
 	before, after := c.wrapping(cand, &item)

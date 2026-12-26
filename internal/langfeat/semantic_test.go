@@ -40,8 +40,8 @@ func semanticTokens(t *testing.T, pkgDir, file string) ([]langfeat.Token, []byte
 func TestSemanticTokens_PackageClause(t *testing.T) {
 	toks, text, _ := semanticTokens(t, "semantic", "semantic.go")
 	tok := tokenAt(t, toks, text, "semantic\n\nimport")
-	if tok.Kind != langfeat.TokenNamespace || tok.Modifiers != langfeat.ModDefinition {
-		t.Errorf("package clause ident = %+v, want Kind=TokenNamespace Modifiers=ModDefinition", tok)
+	if tok.Kind != langfeat.TokenNamespace || tok.Modifiers != 0 {
+		t.Errorf("package clause ident = %+v, want Kind=TokenNamespace Modifiers=0", tok)
 	}
 }
 
@@ -49,18 +49,18 @@ func TestSemanticTokens_InterfaceAndStruct(t *testing.T) {
 	toks, text, _ := semanticTokens(t, "semantic", "semantic.go")
 
 	shape := tokenAt(t, toks, text, "Shape interface")
-	if shape.Kind != langfeat.TokenInterface || shape.Modifiers != langfeat.ModDefinition {
-		t.Errorf("Shape = %+v, want Kind=TokenInterface Modifiers=ModDefinition", shape)
+	if shape.Kind != langfeat.TokenType || shape.Modifiers != langfeat.ModDefinition|langfeat.ModInterface {
+		t.Errorf("Shape = %+v, want Kind=TokenType Modifiers=definition|interface", shape)
 	}
 
 	rect := tokenAt(t, toks, text, "Rect struct")
-	if rect.Kind != langfeat.TokenStruct || rect.Modifiers != langfeat.ModDefinition {
-		t.Errorf("Rect = %+v, want Kind=TokenStruct Modifiers=ModDefinition", rect)
+	if rect.Kind != langfeat.TokenType || rect.Modifiers != langfeat.ModDefinition|langfeat.ModStruct {
+		t.Errorf("Rect = %+v, want Kind=TokenType Modifiers=definition|struct", rect)
 	}
 
 	width := tokenAt(t, toks, text, "Width, Height")
-	if width.Kind != langfeat.TokenProperty || width.Modifiers != langfeat.ModDefinition {
-		t.Errorf("Width field decl = %+v, want Kind=TokenProperty Modifiers=ModDefinition", width)
+	if width.Kind != langfeat.TokenProperty || width.Modifiers != langfeat.ModDefinition|langfeat.ModNumber {
+		t.Errorf("Width field decl = %+v, want Kind=TokenProperty Modifiers=definition|number", width)
 	}
 }
 
@@ -68,25 +68,25 @@ func TestSemanticTokens_MethodAndReceiver(t *testing.T) {
 	toks, text, _ := semanticTokens(t, "semantic", "semantic.go")
 
 	recv := tokenAt(t, toks, text, "r Rect) Area")
-	if recv.Kind != langfeat.TokenParameter || recv.Modifiers != langfeat.ModDefinition {
-		t.Errorf("receiver decl = %+v, want Kind=TokenParameter Modifiers=ModDefinition", recv)
+	if recv.Kind != langfeat.TokenParameter || recv.Modifiers != langfeat.ModDefinition|langfeat.ModStruct {
+		t.Errorf("receiver decl = %+v, want Kind=TokenParameter Modifiers=definition|struct", recv)
 	}
 
 	area := tokenAt(t, toks, text, "Area() float64")
-	if area.Kind != langfeat.TokenMethod || area.Modifiers != langfeat.ModDefinition {
-		t.Errorf("Area decl = %+v, want Kind=TokenMethod Modifiers=ModDefinition", area)
+	if area.Kind != langfeat.TokenMethod || area.Modifiers != langfeat.ModDefinition|langfeat.ModSignature {
+		t.Errorf("Area decl = %+v, want Kind=TokenMethod Modifiers=definition|signature", area)
 	}
 
 	// Inside the body, "r" refers back to the receiver (still a
 	// TokenParameter, same as its declaring occurrence) but this is a use,
 	// not the definition, so it carries no ModDefinition.
 	use := tokenAt(t, toks, text, "r.Width * r.Height")
-	if use.Kind != langfeat.TokenParameter || use.Modifiers != 0 {
-		t.Errorf("receiver use = %+v, want Kind=TokenParameter Modifiers=0", use)
+	if use.Kind != langfeat.TokenParameter || use.Modifiers != langfeat.ModStruct {
+		t.Errorf("receiver use = %+v, want Kind=TokenParameter Modifiers=struct", use)
 	}
 	field := tokenAt(t, toks, text, "Width * r.Height")
-	if field.Kind != langfeat.TokenProperty || field.Modifiers != 0 {
-		t.Errorf("Width field use = %+v, want Kind=TokenProperty Modifiers=0", field)
+	if field.Kind != langfeat.TokenProperty || field.Modifiers != langfeat.ModNumber {
+		t.Errorf("Width field use = %+v, want Kind=TokenProperty Modifiers=number", field)
 	}
 }
 
@@ -100,26 +100,26 @@ func TestSemanticTokens_MethodAndReceiver(t *testing.T) {
 func TestSemanticTokens_ConstIsReadonlyNotStatic(t *testing.T) {
 	toks, text, _ := semanticTokens(t, "semantic", "semantic.go")
 	tok := tokenAt(t, toks, text, "MaxShapes = 16")
-	want := langfeat.ModDefinition | langfeat.ModReadonly
+	want := langfeat.ModDefinition | langfeat.ModReadonly | langfeat.ModNumber
 	if tok.Kind != langfeat.TokenVariable || tok.Modifiers != want {
-		t.Errorf("MaxShapes = %+v, want Kind=TokenVariable Modifiers=%v (definition|readonly, no static)", tok, want)
+		t.Errorf("MaxShapes = %+v, want Kind=TokenVariable Modifiers=%v (definition|readonly|number, no static)", tok, want)
 	}
 }
 
 func TestSemanticTokens_PackageVarIsStaticNotReadonly(t *testing.T) {
 	toks, text, _ := semanticTokens(t, "semantic", "semantic.go")
 	tok := tokenAt(t, toks, text, "count int")
-	want := langfeat.ModDefinition | langfeat.ModStatic
+	want := langfeat.ModDefinition | langfeat.ModStatic | langfeat.ModNumber
 	if tok.Kind != langfeat.TokenVariable || tok.Modifiers != want {
-		t.Errorf("count = %+v, want Kind=TokenVariable Modifiers=%v (definition|static, no readonly)", tok, want)
+		t.Errorf("count = %+v, want Kind=TokenVariable Modifiers=%v (definition|static|number, no readonly)", tok, want)
 	}
 }
 
 func TestSemanticTokens_LocalVarIsNeitherStaticNorReadonly(t *testing.T) {
 	toks, text, _ := semanticTokens(t, "semantic", "semantic.go")
 	tok := tokenAt(t, toks, text, "msg := fmt.Sprintf")
-	if tok.Kind != langfeat.TokenVariable || tok.Modifiers != langfeat.ModDefinition {
-		t.Errorf("msg local var = %+v, want Kind=TokenVariable Modifiers=ModDefinition (no static, no readonly)", tok)
+	if tok.Kind != langfeat.TokenVariable || tok.Modifiers != langfeat.ModDefinition|langfeat.ModString {
+		t.Errorf("msg local var = %+v, want Kind=TokenVariable Modifiers=definition|string (no static, no readonly)", tok)
 	}
 }
 
@@ -131,8 +131,8 @@ func TestSemanticTokens_GenericTypeParameter(t *testing.T) {
 		t.Errorf("T decl = %+v, want Kind=TokenTypeParameter Modifiers=ModDefinition", decl)
 	}
 	anyTok := tokenAt(t, toks, text, "any](xs")
-	if anyTok.Kind != langfeat.TokenInterface || anyTok.Modifiers != langfeat.ModDefaultLibrary {
-		t.Errorf("any = %+v, want Kind=TokenInterface Modifiers=ModDefaultLibrary", anyTok)
+	if anyTok.Kind != langfeat.TokenType || anyTok.Modifiers != langfeat.ModDefaultLibrary|langfeat.ModInterface {
+		t.Errorf("any = %+v, want Kind=TokenType Modifiers=defaultLibrary|interface", anyTok)
 	}
 	use := tokenAt(t, toks, text, "T {\n\treturn")
 	if use.Kind != langfeat.TokenTypeParameter || use.Modifiers != 0 {
@@ -144,12 +144,12 @@ func TestSemanticTokens_StdlibPackageAndFunc(t *testing.T) {
 	toks, text, _ := semanticTokens(t, "semantic", "semantic.go")
 
 	pkg := tokenAt(t, toks, text, "fmt.Sprintf")
-	if pkg.Kind != langfeat.TokenNamespace || pkg.Modifiers != langfeat.ModDefaultLibrary {
-		t.Errorf("fmt = %+v, want Kind=TokenNamespace Modifiers=ModDefaultLibrary", pkg)
+	if pkg.Kind != langfeat.TokenNamespace || pkg.Modifiers != 0 {
+		t.Errorf("fmt = %+v, want Kind=TokenNamespace Modifiers=0: only predeclared names are defaultLibrary", pkg)
 	}
 	fn := tokenAt(t, toks, text, "Sprintf(\"rect")
-	if fn.Kind != langfeat.TokenFunction || fn.Modifiers != langfeat.ModDefaultLibrary {
-		t.Errorf("fmt.Sprintf = %+v, want Kind=TokenFunction Modifiers=ModDefaultLibrary", fn)
+	if fn.Kind != langfeat.TokenFunction || fn.Modifiers != langfeat.ModSignature {
+		t.Errorf("fmt.Sprintf = %+v, want Kind=TokenFunction Modifiers=signature", fn)
 	}
 }
 
@@ -164,21 +164,21 @@ func TestSemanticTokens_Builtin(t *testing.T) {
 func TestSemanticTokens_DeprecatedFunc(t *testing.T) {
 	toks, text, _ := semanticTokens(t, "semantic", "semantic.go")
 	tok := tokenAt(t, toks, text, "Describe(r Rect)")
-	want := langfeat.ModDefinition | langfeat.ModDeprecated
+	want := langfeat.ModDefinition | langfeat.ModSignature | langfeat.ModDeprecated
 	if tok.Kind != langfeat.TokenFunction || tok.Modifiers != want {
-		t.Errorf("Describe = %+v, want Kind=TokenFunction Modifiers=%v (definition|deprecated)", tok, want)
+		t.Errorf("Describe = %+v, want Kind=TokenFunction Modifiers=%v (definition|signature|deprecated)", tok, want)
 	}
 }
 
 func TestSemanticTokens_UnexportedFunc(t *testing.T) {
 	toks, text, _ := semanticTokens(t, "semantic", "semantic.go")
 	fn := tokenAt(t, toks, text, "lengthOf(s string)")
-	if fn.Kind != langfeat.TokenFunction || fn.Modifiers != langfeat.ModDefinition {
-		t.Errorf("lengthOf = %+v, want Kind=TokenFunction Modifiers=ModDefinition", fn)
+	if fn.Kind != langfeat.TokenFunction || fn.Modifiers != langfeat.ModDefinition|langfeat.ModSignature {
+		t.Errorf("lengthOf = %+v, want Kind=TokenFunction Modifiers=definition|signature", fn)
 	}
 	param := tokenAt(t, toks, text, "s string) int")
-	if param.Kind != langfeat.TokenParameter || param.Modifiers != langfeat.ModDefinition {
-		t.Errorf("lengthOf's s param = %+v, want Kind=TokenParameter Modifiers=ModDefinition", param)
+	if param.Kind != langfeat.TokenParameter || param.Modifiers != langfeat.ModDefinition|langfeat.ModString {
+		t.Errorf("lengthOf's s param = %+v, want Kind=TokenParameter Modifiers=definition|string", param)
 	}
 }
 
@@ -193,9 +193,9 @@ func TestSemanticTokens_LexicalKinds(t *testing.T) {
 	if cm.Kind != langfeat.TokenComment {
 		t.Errorf("doc comment = %+v, want Kind=TokenComment", cm)
 	}
-	str := tokenAt(t, toks, text, `"fmt"`)
+	str := tokenAt(t, toks, text, `"rect %gx%g"`[:6])
 	if str.Kind != langfeat.TokenString {
-		t.Errorf(`"fmt" import = %+v, want Kind=TokenString`, str)
+		t.Errorf("format string's text = %+v, want Kind=TokenString", str)
 	}
 	num := tokenAt(t, toks, text, "16")
 	if num.Kind != langfeat.TokenNumber {
@@ -256,7 +256,7 @@ func TestSemanticTokens_MultilineTokensAreOnePerLine(t *testing.T) {
 	for _, tok := range toks {
 		got = append(got, content[tok.Range.StartOffset:tok.Range.EndOffset])
 	}
-	want := []string{"package", "semantic", "/*", "first", "third", "*/", "var", "raw", "=", "`a", "\tb`"}
+	want := []string{"package", "semantic", "/*", "first", "third", "*/", "var", "raw", "`a", "\tb`"}
 	if !slices.Equal(got, want) {
 		t.Errorf("tokens = %q, want %q", got, want)
 	}
@@ -281,8 +281,8 @@ func TestSemanticTokens_TypeErrorFile(t *testing.T) {
 	if cm.Kind != langfeat.TokenComment {
 		t.Errorf("doc comment = %+v, want Kind=TokenComment", cm)
 	}
-	str := tokenAt(t, toks, text, `"strings"`)
-	if str.Kind != langfeat.TokenString {
-		t.Errorf(`"strings" import = %+v, want Kind=TokenString`, str)
+	name := tokenAt(t, toks, text, "strings\"\n")
+	if name.Kind != langfeat.TokenNamespace {
+		t.Errorf("name in the import path = %+v, want Kind=TokenNamespace", name)
 	}
 }

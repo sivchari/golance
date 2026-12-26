@@ -96,13 +96,20 @@ func (s *Server) parsedPackage(path string) (*check.CheckedPackage, []byte, bool
 
 // parsedSource is parsedPackage for text already read as path's content.
 func parsedSource(path string, text []byte) (*check.CheckedPackage, bool) {
-	fset := token.NewFileSet()
 	// A syntax error still yields a partial AST, which the check also uses.
-	f, _ := parser.ParseFile(fset, path, text, parser.ParseComments|parser.AllErrors|parser.SkipObjectResolution)
+	cp, _ := parseSource(path, text)
+	return cp, cp != nil
+}
+
+// parseSource is parsedSource with the syntax errors of text. The package is
+// nil if nothing of text parsed.
+func parseSource(path string, text []byte) (*check.CheckedPackage, error) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, path, text, parser.ParseComments|parser.AllErrors|parser.SkipObjectResolution)
 	if f == nil {
-		return nil, false
+		return nil, err
 	}
-	return check.FromSource("", filepath.Dir(path), fset, []*ast.File{f}, nil, nil, map[string][]byte{path: text}), true
+	return check.FromSource("", filepath.Dir(path), fset, []*ast.File{f}, nil, nil, map[string][]byte{path: text}), err
 }
 
 // checkedPackageFromDep adapts a depcheck.CheckedPackage — already
@@ -347,12 +354,9 @@ func (s *Server) handleSignatureHelp(ctx context.Context, params json.RawMessage
 	for i, ps := range info.Params {
 		sigParams[i] = protocol.ParameterInformation{Label: protocol.String(ps)}
 	}
-	activeParam := info.ActiveParam
-	if activeParam < 0 {
-		activeParam = 0
-	}
-	if activeParam > math.MaxUint32 {
-		activeParam = math.MaxUint32
+	var active protocol.Nullable[uint32]
+	if info.ActiveParam >= 0 {
+		active = protocol.NewNullable(uint32(min(info.ActiveParam, math.MaxUint32)))
 	}
 	// ActiveParameter is set both on the SignatureInformation (the
 	// spec-preferred location since 3.16.0) and here, on SignatureHelp
@@ -365,9 +369,9 @@ func (s *Server) handleSignatureHelp(ctx context.Context, params json.RawMessage
 			Label:           info.Label,
 			Documentation:   s.signatureDocumentation(info.Doc),
 			Parameters:      sigParams,
-			ActiveParameter: protocol.NewNullable(uint32(activeParam)),
+			ActiveParameter: active,
 		}},
-		ActiveParameter: protocol.NewNullable(uint32(activeParam)),
+		ActiveParameter: active,
 	}, nil
 }
 
@@ -378,7 +382,12 @@ func (s *Server) signature(ctx context.Context, p *protocol.SignatureHelpParams)
 	if !cf.ok {
 		return nil, false
 	}
-	info, err := langfeat.SignatureHelp(cf.cp, cf.path, cf.offset, langfeat.WithDeclarations(s.declarationFinder(ctx)))
+	opts := []langfeat.HoverOption{langfeat.WithDeclarations(s.declarationFinder(ctx))}
+	// Inside a string, help is for who asked for it or already sees it.
+	if p.Context.TriggerKind == protocol.SignatureHelpTriggerKindInvoked || p.Context.IsRetrigger {
+		opts = append(opts, langfeat.WithinString())
+	}
+	info, err := langfeat.SignatureHelp(cf.cp, cf.path, cf.offset, opts...)
 	if err != nil {
 		s.logger.Printf("server: signature help %s: %v", cf.path, err)
 		return nil, false
@@ -442,13 +451,31 @@ func (s *Server) handleDocumentSymbol(_ context.Context, params json.RawMessage)
 	}
 	out := make(protocol.DocumentSymbolSlice, 0, len(syms))
 	positions := overlay.NewUTF16PositionConverter(text)
-	for _, sym := range syms {
-		if ds, ok := toDocumentSymbol(positions, sym); ok {
+	for i := range syms {
+		if ds, ok := toDocumentSymbol(positions, &syms[i]); ok {
 			out = append(out, ds)
 		}
 	}
-	s.answers.store(path, answerDocumentSymbols, &keptAnswer{from: from, result: out, size: documentSymbolBytes * symbolCount(out)}, s.overlay.IsOpen)
-	return out, nil
+	result := s.documentSymbolResult(p.TextDocument.URI, out)
+	s.answers.store(path, answerDocumentSymbols, &keptAnswer{from: from, result: result, size: documentSymbolBytes * symbolCount(out)}, s.overlay.IsOpen)
+	return result, nil
+}
+
+// documentSymbolResult is syms as the client takes them: as they are, or, as
+// gopls answers a client that declares no support for the hierarchy, the
+// top-level ones as a flat list.
+func (s *Server) documentSymbolResult(doc uri.URI, syms protocol.DocumentSymbolSlice) protocol.DocumentSymbolResult {
+	if !s.primary().flatSymbols.Load() {
+		return syms
+	}
+	flat := make(protocol.SymbolInformationSlice, len(syms))
+	for i := range syms {
+		flat[i] = protocol.SymbolInformation{
+			BaseSymbolInformation: protocol.BaseSymbolInformation{Name: syms[i].Name, Kind: syms[i].Kind},
+			Location:              protocol.Location{URI: doc, Range: syms[i].Range},
+		}
+	}
+	return flat
 }
 
 // documentSymbolBytes is about what one kept document symbol holds.
@@ -463,22 +490,31 @@ func symbolCount(syms []protocol.DocumentSymbol) int {
 	return n
 }
 
-func toDocumentSymbol(positions *overlay.UTF16PositionConverter, sym langfeat.Symbol) (protocol.DocumentSymbol, bool) {
+func toDocumentSymbol(positions *overlay.UTF16PositionConverter, sym *langfeat.Symbol) (protocol.DocumentSymbol, bool) {
 	rng, ok := positions.Range(sym.Range.StartOffset, sym.Range.EndOffset)
 	if !ok {
 		return protocol.DocumentSymbol{}, false
 	}
+	selection, ok := positions.Range(sym.Selection.StartOffset, sym.Selection.EndOffset)
+	if !ok {
+		return protocol.DocumentSymbol{}, false
+	}
+	var detail *string
+	if sym.Detail != "" {
+		detail = &sym.Detail
+	}
 	children := make([]protocol.DocumentSymbol, 0, len(sym.Children))
-	for _, c := range sym.Children {
-		if cds, ok := toDocumentSymbol(positions, c); ok {
+	for i := range sym.Children {
+		if cds, ok := toDocumentSymbol(positions, &sym.Children[i]); ok {
 			children = append(children, cds)
 		}
 	}
 	return protocol.DocumentSymbol{
 		Name:           sym.Name,
+		Detail:         detail,
 		Kind:           documentSymbolKind(sym.Kind),
 		Range:          rng,
-		SelectionRange: rng,
+		SelectionRange: selection,
 		Children:       children,
 	}, true
 }
@@ -526,14 +562,7 @@ func (s *Server) handleInlayHint(ctx context.Context, params json.RawMessage) (a
 	if !ok {
 		return []protocol.InlayHint{}, nil
 	}
-	start, ok := byteOffsetForPosition(text, p.Range.Start)
-	if !ok {
-		return []protocol.InlayHint{}, nil
-	}
-	end, ok := byteOffsetForPosition(text, p.Range.End)
-	if !ok {
-		return []protocol.InlayHint{}, nil
-	}
+	start, end := clampedOffset(text, p.Range.Start), clampedOffset(text, p.Range.End)
 	// Taken before the settings are read: a change in between only makes the
 	// next request compute again.
 	from := answerSource{check: weak.Make(cp), start: start, end: end, hints: s.primary().hints.Load()}
@@ -553,25 +582,74 @@ func (s *Server) handleInlayHint(ctx context.Context, params json.RawMessage) (a
 	// difference between single-digit milliseconds and several hundred on a
 	// large file with many hints.
 	conv := overlay.NewUTF16PositionConverter(text)
-	for _, h := range hints {
+	// The hints of one composite literal share their edits.
+	edits := make(map[*langfeat.HintInsert][]protocol.TextEdit)
+	held := 0
+	for i := range hints {
+		h := &hints[i]
 		pos, ok := conv.Position(h.Offset)
 		if !ok {
 			continue
 		}
-		out = append(out, inlayHintToLSP(pos, h))
+		hint := inlayHintToLSP(pos, h)
+		if len(h.Inserts) > 0 {
+			first := &h.Inserts[0]
+			if edits[first] == nil {
+				edits[first] = hintEdits(conv, h.Inserts)
+				held += textEditBytes * len(edits[first])
+			}
+			hint.TextEdits = edits[first]
+		}
+		out = append(out, hint)
 	}
-	s.answers.store(path, answerInlayHints, &keptAnswer{from: from, result: out, size: inlayHintBytes * len(out)}, s.overlay.IsOpen)
+	held += inlayHintBytes * len(out)
+	s.answers.store(path, answerInlayHints, &keptAnswer{from: from, result: out, size: held}, s.overlay.IsOpen)
 	return out, nil
 }
 
-// inlayHintBytes is about what one kept inlay hint holds.
-const inlayHintBytes = 160
+// inlayHintBytes and textEditBytes are about what one kept inlay hint and one
+// of its edits hold.
+const (
+	inlayHintBytes = 160
+	textEditBytes  = 48
+)
+
+// clampedOffset is byteOffsetForPosition for a range, which may end past its
+// line or the document: that means the end of either.
+func clampedOffset(text []byte, pos protocol.Position) int {
+	if offset, ok := byteOffsetForPosition(text, pos); ok {
+		return offset
+	}
+	offset := 0
+	for range pos.Line {
+		n := bytes.IndexByte(text[offset:], '\n')
+		if n < 0 {
+			return len(text)
+		}
+		offset += n + 1
+	}
+	if n := bytes.IndexByte(text[offset:], '\n'); n >= 0 {
+		return offset + n
+	}
+	return len(text)
+}
+
+// hintEdits converts the insertions of a hint into text edits.
+func hintEdits(conv *overlay.UTF16PositionConverter, inserts []langfeat.HintInsert) []protocol.TextEdit {
+	out := make([]protocol.TextEdit, 0, len(inserts))
+	for _, in := range inserts {
+		if pos, ok := conv.Position(in.Offset); ok {
+			out = append(out, protocol.TextEdit{Range: protocol.Range{Start: pos, End: pos}, NewText: in.Text})
+		}
+	}
+	return out
+}
 
 // inlayHintToLSP builds the protocol.InlayHint for h at pos: its render
 // kind maps to protocol.InlayHintKind, and padding is set only where h
 // requests it (an unset *bool omits the field, which a client treats the
 // same as an explicit false).
-func inlayHintToLSP(pos protocol.Position, h langfeat.Hint) protocol.InlayHint {
+func inlayHintToLSP(pos protocol.Position, h *langfeat.Hint) protocol.InlayHint {
 	hint := protocol.InlayHint{Position: pos, Label: protocol.String(h.Label)}
 	switch h.Render {
 	case langfeat.RenderType:

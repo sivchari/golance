@@ -12,60 +12,91 @@ import (
 	"golang.org/x/tools/go/ast/astutil"
 )
 
-// SigInfo is the result of a SignatureHelp query: the called function's
-// signature, its parameters rendered individually, which one the cursor is
-// currently in, and the doc comment of what is called.
+// SigInfo is the result of a SignatureHelp query: a function's signature,
+// its parameters rendered individually, which one the cursor is in, and the
+// function's doc comment.
 type SigInfo struct {
-	Label       string
-	Params      []string
+	Label  string
+	Params []string
+	// ActiveParam is -1 where no parameter is to be marked.
 	ActiveParam int
 	Doc         string
 }
 
-// SignatureHelp resolves the call whose parentheses hold offset (a byte
-// offset from the start of file) to its signature and active parameter
-// index. It returns (nil, nil) if offset is not among the arguments of a
-// call to something with a signature, or is in a string literal or in a
-// function literal there. opts supply the source of a callee declared in
-// another package, from which its doc comment comes.
+// SignatureHelp describes, as gopls does, the function at offset (a byte
+// offset from the start of file): the one whose name offset is on, or else
+// the one whose call's parentheses hold it. It returns (nil, nil) if there is
+// none, or offset is in a function or composite literal among the arguments,
+// or in a string literal unless opts hold WithinString. opts also supply the
+// source of a function declared in another package, from which its doc
+// comment comes.
 func SignatureHelp(cp *check.CheckedPackage, file string, offset int, opts ...HoverOption) (*SigInfo, error) {
 	astFile, pos, _, err := locate(cp, file, offset)
 	if err != nil {
 		return nil, err
 	}
 	path, _ := astutil.PathEnclosingInterval(astFile, pos, pos)
-	call := enclosingCall(path, pos)
-	if call == nil {
+	h := newHoverer(cp, astFile, opts)
+	fun, call := signatureTarget(cp.Info(), path, pos, h.inString)
+	if fun == nil {
 		return nil, nil
 	}
-	h := newHoverer(cp, astFile, opts)
 	var obj types.Object
-	id := calleeIdent(call.Fun)
-	if id != nil {
-		obj = cp.Declared(cp.Info().Uses[id])
+	switch f := fun.(type) {
+	case *ast.Ident:
+		obj = cp.Info().ObjectOf(f)
+	case *ast.SelectorExpr:
+		obj = cp.Info().ObjectOf(f.Sel)
 	}
+	obj = cp.Declared(obj)
 	// A builtin's signature is recorded only for a call whose value is not
 	// constant, so its declaration is what describes it.
 	if builtin, ok := obj.(*types.Builtin); ok {
-		info := &SigInfo{ActiveParam: argIndex(call, pos)}
-		if !describeBuiltin(builtin, info) {
-			return nil, nil
-		}
-		return info, nil
+		return builtinSignature(builtin, call, pos), nil
 	}
-	sig, ok := cp.Info().TypeOf(call.Fun).(*types.Signature)
+	if cp.Info().Types[fun].IsType() {
+		return nil, nil // a conversion, not a call
+	}
+	t := cp.Info().TypeOf(fun)
+	if t == nil {
+		return nil, nil
+	}
+	sig, ok := t.Underlying().(*types.Signature)
 	if !ok {
 		return nil, nil
 	}
-	info := &SigInfo{ActiveParam: activeParamIndex(call, pos, sig)}
+	// The one method of a predeclared type has no declaration to read.
+	if method, ok := obj.(*types.Func); ok && method.Pkg() == nil {
+		return &SigInfo{Label: "Error() string", ActiveParam: -1, Doc: "Error returns the error message."}, nil
+	}
+	info := h.sigInfo(obj, sig)
+	info.ActiveParam = activeParamIndex(call, pos, sig)
+	return info, nil
+}
 
-	info.Params = make([]string, sig.Params().Len())
+// builtinSignature describes the predeclared or unsafe function obj, nil if
+// its declaration cannot be read.
+func builtinSignature(obj *types.Builtin, call *ast.CallExpr, pos token.Pos) *SigInfo {
+	info := &SigInfo{ActiveParam: -1}
+	if call != nil {
+		info.ActiveParam = argIndex(call, pos)
+	}
+	if !describeBuiltin(obj, info) {
+		return nil
+	}
+	return info
+}
+
+// sigInfo describes sig as that of obj, which is nil for a function no name
+// leads to.
+func (h *hoverer) sigInfo(obj types.Object, sig *types.Signature) *SigInfo {
+	info := &SigInfo{Params: make([]string, sig.Params().Len())}
 	for i := range sig.Params().Len() {
 		info.Params[i] = paramString(sig.Params().At(i), sig.Variadic() && i == sig.Params().Len()-1, h.q)
 	}
 	var label bytes.Buffer
-	if id != nil {
-		label.WriteString(id.Name)
+	if obj != nil {
+		label.WriteString(obj.Name())
 	} else {
 		label.WriteString("func")
 	}
@@ -76,7 +107,40 @@ func SignatureHelp(cp *check.CheckedPackage, file string, offset int, opts ...Ho
 			info.Doc = declarationDoc(decl.Fset, decl.File, declaringPath(decl), decl.Pos)
 		}
 	}
-	return info, nil
+	return info
+}
+
+// signatureTarget returns the function to describe at pos, which path leads
+// to, and the call it was found through: nil where pos is on the function's
+// name. fun is nil if there is no function to describe.
+func signatureTarget(info *types.Info, path []ast.Node, pos token.Pos, inString bool) (fun ast.Expr, call *ast.CallExpr) {
+	for i, n := range path {
+		switch n := n.(type) {
+		case *ast.Ident:
+			t := info.TypeOf(n)
+			if t == nil || info.Defs[n] != nil {
+				continue
+			}
+			if _, ok := t.Underlying().(*types.Signature); !ok {
+				continue
+			}
+			if sel, ok := path[i+1].(*ast.SelectorExpr); ok && sel.Sel == n {
+				return sel, nil
+			}
+			return n, nil
+		case *ast.CallExpr:
+			if pos >= n.Lparen && pos <= n.Rparen {
+				return n.Fun, n
+			}
+		case *ast.FuncLit, *ast.FuncType, *ast.CompositeLit:
+			return nil, nil
+		case *ast.BasicLit:
+			if n.Kind == token.STRING && !inString {
+				return nil, nil
+			}
+		}
+	}
+	return nil, nil
 }
 
 // paramString spells a parameter as a signature declares it.
@@ -144,39 +208,25 @@ func describeBuiltin(obj *types.Builtin, info *SigInfo) bool {
 		info.Label += " (" + strings.Join(results, ", ") + ")"
 	}
 	info.Doc = decl.Doc.Text()
-	info.ActiveParam = max(0, min(info.ActiveParam, len(info.Params)-1))
+	if info.ActiveParam >= 0 {
+		info.ActiveParam = min(info.ActiveParam, len(info.Params)-1)
+	}
 	return true
 }
 
-// enclosingCall returns the innermost call of path whose parentheses hold
-// pos, nil if a string or function literal comes first.
-func enclosingCall(path []ast.Node, pos token.Pos) *ast.CallExpr {
-	for _, n := range path {
-		switch n := n.(type) {
-		case *ast.CallExpr:
-			if pos >= n.Lparen && pos <= n.Rparen {
-				return n
-			}
-		case *ast.FuncLit, *ast.FuncType:
-			return nil
-		case *ast.BasicLit:
-			if n.Kind == token.STRING {
-				return nil
-			}
-		}
-	}
-	return nil
-}
-
 // activeParamIndex returns the index into sig.Params() that pos falls in,
-// among call's arguments. A variadic signature's index is capped at its last
-// (variadic) parameter.
+// among call's arguments, or -1 if pos is not among arguments of parameters.
+// A variadic signature's index is capped at its last (variadic) parameter.
 func activeParamIndex(call *ast.CallExpr, pos token.Pos, sig *types.Signature) int {
+	n := sig.Params().Len()
+	if call == nil || n == 0 || pos <= call.Lparen {
+		return -1
+	}
 	idx := argIndex(call, pos)
-	if n := sig.Params().Len(); sig.Variadic() && idx >= n {
+	if sig.Variadic() && idx >= n {
 		idx = n - 1
 	}
-	return max(idx, 0)
+	return idx
 }
 
 // argIndex returns the index of the first of call's arguments whose end is at

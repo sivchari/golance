@@ -148,13 +148,20 @@ func WithArch(goarch string) HoverOption {
 	}
 }
 
+// WithinString asks SignatureHelp for help inside a string literal too, which
+// a user who asked for it, or already sees it, wants.
+func WithinString() HoverOption {
+	return func(h *hoverer) { h.inString = true }
+}
+
 // hoverer answers one query against a file of a checked package.
 type hoverer struct {
-	cp    *check.CheckedPackage
-	file  *ast.File
-	q     types.Qualifier
-	sizes types.Sizes
-	find  func(obj types.Object) (Declaration, bool)
+	cp       *check.CheckedPackage
+	file     *ast.File
+	q        types.Qualifier
+	sizes    types.Sizes
+	find     func(obj types.Object) (Declaration, bool)
+	inString bool
 }
 
 func newHoverer(cp *check.CheckedPackage, file *ast.File, opts []HoverOption) *hoverer {
@@ -293,7 +300,7 @@ func (h *hoverer) typeSwitchSymbol(id *ast.Ident, path []ast.Node, assert *ast.T
 	}
 	v := types.NewVar(id.Pos(), h.cp.Package(), id.Name, typ)
 	return &HoverInfo{
-		Signature: types.ObjectString(v, h.q),
+		Signature: typecheck.ObjectString(v, h.q),
 		Doc:       declarationDoc(h.cp.FileSet(), h.file, path, id.Pos()),
 		Object:    v,
 	}
@@ -308,7 +315,7 @@ func (h *hoverer) object(id *ast.Ident, path []ast.Node, obj types.Object) *Hove
 		return info
 	}
 	if obj.Pkg() == nil || obj.Pkg() == types.Unsafe {
-		info.Signature = types.ObjectString(obj, h.q)
+		info.Signature = typecheck.ObjectString(obj, h.q)
 		hoverBuiltin(obj, info)
 		return info
 	}

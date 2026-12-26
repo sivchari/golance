@@ -24,6 +24,13 @@ func ReadScopes(read func()) {
 	read()
 }
 
+// ObjectString is [types.ObjectString], which looks obj up in its package's
+// scope, safe to call while packages are being decoded. qf must not decode.
+func ObjectString(obj types.Object, qf types.Qualifier) (s string) {
+	ReadScopes(func() { s = types.ObjectString(obj, qf) })
+	return s
+}
+
 // ObjectPath is [objectpath.For], safe to call while packages are being
 // decoded.
 func ObjectPath(obj types.Object) (objectpath.Path, error) {

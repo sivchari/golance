@@ -670,19 +670,9 @@ func (h *highlighter) targets(br *ast.BranchStmt, target types.Object, stmt ast.
 // call that looks like a printf wrapper: a variadic function whose last
 // fixed parameter is given as a string literal.
 func (h *highlighter) printf(call *ast.CallExpr, pos token.Pos) {
-	sig, ok := h.info.TypeOf(call.Fun).(*types.Signature)
-	if !ok || !sig.Variadic() {
-		return
+	if lit, first, ok := formatLiteral(h.info, call); ok {
+		h.formatPairs(call, formatOperands(lit, first), pos)
 	}
-	idx := sig.Params().Len() - 2
-	if idx < 0 || idx >= len(call.Args) {
-		return
-	}
-	lit, ok := call.Args[idx].(*ast.BasicLit)
-	if !ok || lit.Kind != token.STRING {
-		return
-	}
-	h.formatPairs(call, formatOperands(lit, idx+1), pos)
 }
 
 // formatPairs highlights the directives and arguments of call paired with

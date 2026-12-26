@@ -37,7 +37,7 @@
             src = self;
             subPackages = [ "cmd/golance" ];
             goSum = ./go.sum;
-            vendorHash = "sha256-PxVldbz1XS0oa7ylTsyQGrP31Y0d9n2Pwem5iI+BXQw=";
+            vendorHash = "sha256-Y8uRnZyn1O5M1XM1KDgUxk38WmR/ZDz3Er6VvU8GTIs=";
             env.CGO_ENABLED = "0";
 
             meta = {

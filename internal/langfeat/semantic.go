@@ -21,27 +21,24 @@ import (
 // SemanticTokensLegend.TokenTypes.
 type TokenKind uint32
 
-// Kinds a Token can have. This is the subset of LSP's predefined semantic
-// token types that has a meaningful Go counterpart — Go has no classes,
-// enums, or macros, so those LSP-defined types are omitted.
+// Kinds a Token can have, in gopls's order.
 const (
 	TokenNamespace TokenKind = iota
 	TokenType
-	TokenInterface
-	TokenStruct
 	TokenTypeParameter
 	TokenParameter
-	TokenVariable
 	TokenProperty
+	TokenVariable
 	TokenFunction
 	TokenMethod
+	// TokenMacro is a template action.
+	TokenMacro
 	TokenKeyword
 	TokenComment
 	TokenString
 	TokenNumber
 	TokenOperator
-	// TokenMacro is a template action.
-	TokenMacro
+	TokenLabel
 )
 
 // TokenKindNames are the LSP token type names for each TokenKind, in index
@@ -49,20 +46,19 @@ const (
 var TokenKindNames = []string{
 	"namespace",
 	"type",
-	"interface",
-	"struct",
 	"typeParameter",
 	"parameter",
-	"variable",
 	"property",
+	"variable",
 	"function",
 	"method",
+	"macro",
 	"keyword",
 	"comment",
 	"string",
 	"number",
 	"operator",
-	"macro",
+	"label",
 }
 
 // TokenModifier is a bitset of modifiers on a Token. Bit N corresponds to
@@ -70,37 +66,60 @@ var TokenKindNames = []string{
 // SemanticTokensLegend.TokenModifiers.
 type TokenModifier uint32
 
-// Modifiers a Token can carry.
+// Modifiers a Token can carry, in gopls's order, which has no deprecated.
 const (
-	// ModDeclaration marks a symbol's forward declaration: a func with no
-	// body (implemented elsewhere, e.g. in assembly).
-	ModDeclaration TokenModifier = 1 << iota
-	// ModDefinition marks the occurrence that introduces a symbol: the name
-	// in a type/func/var/const/field/parameter declaration.
-	ModDefinition
-	// ModReadonly marks a constant.
+	// ModDefinition marks the occurrence that introduces a symbol.
+	ModDefinition TokenModifier = 1 << iota
+	// ModReadonly marks a constant and nil.
 	ModReadonly
-	// ModStatic marks a package-level (as opposed to local) variable or
-	// constant.
+	// ModDefaultLibrary marks a predeclared identifier.
+	ModDefaultLibrary
+	// ModStatic marks a package-level variable.
 	ModStatic
+	// ModArray and those after it up to ModStruct name the type constructor
+	// of what a symbol's type is.
+	ModArray
+	ModBool
+	ModChan
+	// ModFormat marks a directive of a format string.
+	ModFormat
+	ModInterface
+	ModMap
+	ModNumber
+	ModPointer
+	ModSignature
+	ModSlice
+	ModString
+	ModStruct
+	// ModShadowing marks a definition hiding another of an outer scope.
+	ModShadowing
 	// ModDeprecated marks a symbol documented with a "Deprecated:" comment
 	// (https://go.dev/wiki/Deprecated), checkable only for symbols declared
 	// in the package being queried — see isDeprecated.
 	ModDeprecated
-	// ModDefaultLibrary marks a predeclared (universe-scope) identifier or
-	// one from the standard library.
-	ModDefaultLibrary
 )
 
 // TokenModifierNames are the LSP token modifier names for each
 // TokenModifier bit, in bit-index order.
 var TokenModifierNames = []string{
-	"declaration",
 	"definition",
 	"readonly",
-	"static",
-	"deprecated",
 	"defaultLibrary",
+	"static",
+	"array",
+	"bool",
+	"chan",
+	"format",
+	"interface",
+	"map",
+	"number",
+	"pointer",
+	"signature",
+	"slice",
+	"string",
+	"struct",
+	"shadowing",
+	"deprecated",
 }
 
 // Token is one classified span of source: a byte-offset Range tagged with
@@ -115,13 +134,10 @@ type Token struct {
 }
 
 // SemanticTokens classifies file's source into semantic Tokens, sorted by
-// Range.StartOffset: keywords, operators, comments, and string/number
-// literals from a lexical scan of text (independent of type-checking, so
-// these are returned even for a file with parse or type errors), plus
-// identifiers classified using cp's type information (package names,
-// types, interfaces, structs, type parameters, parameters, variables,
-// fields, functions, and methods). text must be exactly the content cp was
-// checked against.
+// Range.StartOffset, as gopls does: keywords, comments and literals come
+// from a lexical scan of text, so they are there for a file with parse or
+// type errors too, and identifiers from cp's type information. text must be
+// exactly the content cp was checked against.
 func SemanticTokens(cp *check.CheckedPackage, file string, text []byte) ([]Token, error) {
 	astFile, tf, err := astFileByName(cp, file)
 	if err != nil {
@@ -131,13 +147,14 @@ func SemanticTokens(cp *check.CheckedPackage, file string, text []byte) ([]Token
 		return nil, fmt.Errorf("langfeat: text length %d does not match %s size %d", len(text), tf.Name(), tf.Size())
 	}
 
+	v := newTokenVisitor(cp, astFile, tf, text)
+	ast.Inspect(astFile, v.visit)
 	// The walk of the syntax tree visits identifiers in source order unless
 	// the file is broken enough to confuse the parser about it.
-	idents := identTokens(cp, astFile, tf)
-	if !slices.IsSortedFunc(idents, compareStart) {
-		slices.SortFunc(idents, compareStart)
+	if !slices.IsSortedFunc(v.idents, compareStart) {
+		slices.SortFunc(v.idents, compareStart)
 	}
-	return mergeTokens(lexicalTokens(tf, text), idents, text), nil
+	return mergeTokens(v.lexicalTokens(), v.idents, text), nil
 }
 
 func compareStart(a, b Token) int { return cmp.Compare(a.Range.StartOffset, b.Range.StartOffset) }
@@ -158,15 +175,130 @@ func mergeTokens(a, b []Token, text []byte) []Token {
 	return out
 }
 
-// lexicalTokens scans tf's source text for keywords, operators, comments,
+// tokenVisitor classifies the tokens of one file.
+type tokenVisitor struct {
+	cp   *check.CheckedPackage
+	info *types.Info
+	file *ast.File
+	tf   *token.File
+	text []byte
+
+	stack  []ast.Node
+	idents []Token
+	// What the lexical scan cannot tell by itself, by offset: the operators
+	// of assignments, the import paths, and the format strings' parts.
+	assigns map[int]bool
+	paths   map[int]bool
+	formats map[int][]Token
+
+	mods    map[types.Object]TokenModifier
+	imports map[string]*types.PkgName
+}
+
+func newTokenVisitor(cp *check.CheckedPackage, file *ast.File, tf *token.File, text []byte) *tokenVisitor {
+	v := &tokenVisitor{
+		cp: cp, info: cp.Info(), file: file, tf: tf, text: text,
+		assigns: make(map[int]bool),
+		paths:   make(map[int]bool, len(file.Imports)),
+		mods:    make(map[types.Object]TokenModifier),
+	}
+	for _, spec := range file.Imports {
+		v.paths[v.offset(spec.Path.Pos())] = true
+	}
+	return v
+}
+
+func (v *tokenVisitor) offset(pos token.Pos) int { return int(pos) - v.tf.Base() }
+
+// add records the token of kind at the length bytes from pos.
+func (v *tokenVisitor) add(pos token.Pos, length int, kind TokenKind, mods TokenModifier) {
+	start := v.offset(pos)
+	if start < 0 || length <= 0 || start+length > len(v.text) {
+		return // a broken file's position
+	}
+	v.idents = append(v.idents, Token{Range: Range{StartOffset: start, EndOffset: start + length}, Kind: kind, Modifiers: mods})
+}
+
+func (v *tokenVisitor) visit(n ast.Node) bool {
+	if n == nil {
+		v.stack = v.stack[:len(v.stack)-1]
+		return true
+	}
+	switch n := n.(type) {
+	case *ast.Ident:
+		v.ident(n)
+	case *ast.ImportSpec:
+		v.importSpec(n)
+		return false
+	case *ast.CommentGroup:
+		return false // the lexical scan has them
+	case *ast.AssignStmt:
+		v.assigns[v.offset(n.TokPos)] = true
+	case *ast.CallExpr:
+		v.format(n)
+	}
+	v.stack = append(v.stack, n)
+	return true
+}
+
+// importSpec records the name an import goes by: the one written, or else
+// the package's name where its path spells it.
+func (v *tokenVisitor) importSpec(spec *ast.ImportSpec) {
+	if spec.Name != nil {
+		if name := spec.Name.Name; name != "_" && name != "." {
+			v.add(spec.Name.Pos(), len(name), TokenNamespace, 0)
+		}
+		return
+	}
+	pkg := v.info.PkgNameOf(spec)
+	if pkg == nil {
+		return
+	}
+	name := pkg.Imported().Name()
+	if at := strings.LastIndex(spec.Path.Value, name); at >= 0 {
+		v.add(spec.Path.Pos()+token.Pos(at), len(name), TokenNamespace, 0)
+	}
+}
+
+// format records the parts of call's format string: its directives, and the
+// text between them.
+func (v *tokenVisitor) format(call *ast.CallExpr) {
+	lit, first, ok := formatLiteral(v.info, call)
+	if !ok || !strings.Contains(lit.Value, "%") || strings.Contains(lit.Value, "\n") {
+		return
+	}
+	directives, ok := formatDirectives(lit, first)
+	if !ok {
+		return
+	}
+	at := v.offset(lit.Pos())
+	parts := make([]Token, 0, 2*len(directives)+1)
+	add := func(end int, mods TokenModifier) {
+		if end > at {
+			parts = append(parts, Token{Range: Range{StartOffset: at, EndOffset: end}, Kind: TokenString, Modifiers: mods})
+			at = end
+		}
+	}
+	for _, d := range directives {
+		add(v.offset(d.start), 0)
+		add(v.offset(d.end), ModFormat)
+	}
+	add(v.offset(lit.End()), 0)
+	if v.formats == nil {
+		v.formats = make(map[int][]Token)
+	}
+	v.formats[v.offset(lit.Pos())] = parts
+}
+
+// lexicalTokens scans the file's source for keywords, operators, comments,
 // and string/number literals, independent of whether the file parses or
 // type-checks.
-func lexicalTokens(tf *token.File, text []byte) []Token {
+func (v *tokenVisitor) lexicalTokens() []Token {
 	var s scanner.Scanner
-	s.Init(tf, text, func(token.Position, string) {}, scanner.ScanComments)
+	s.Init(v.tf, v.text, func(token.Position, string) {}, scanner.ScanComments)
 
 	// Go source has about a token every 8 bytes that is not an identifier.
-	toks := make([]Token, 0, len(text)/8)
+	toks := make([]Token, 0, len(v.text)/8)
 	for {
 		pos, tok, lit := s.Scan()
 		if tok == token.EOF {
@@ -176,8 +308,28 @@ func lexicalTokens(tf *token.File, text []byte) []Token {
 		if !ok {
 			continue
 		}
-		start := tf.Offset(pos)
-		toks = append(toks, Token{Range: Range{StartOffset: start, EndOffset: start + lexicalLen(tok, lit)}, Kind: kind})
+		start := v.tf.Offset(pos)
+		end := start + lexicalLen(tok, lit)
+		switch tok {
+		case token.COMMENT:
+			toks = v.comment(toks, start, end)
+			continue
+		case token.STRING:
+			if v.paths[start] {
+				continue
+			}
+			if parts, ok := v.formats[start]; ok {
+				toks = append(toks, parts...)
+				continue
+			}
+		case token.ASSIGN, token.DEFINE:
+			// The "=" of a declaration and the ":=" of a range clause are no
+			// operators to gopls.
+			if !v.assigns[start] {
+				continue
+			}
+		}
+		toks = append(toks, Token{Range: Range{StartOffset: start, EndOffset: end}, Kind: kind})
 	}
 	return toks
 }
@@ -190,9 +342,9 @@ func lexicalKind(tok token.Token) (TokenKind, bool) {
 	switch {
 	case tok == token.COMMENT:
 		return TokenComment, true
-	case tok == token.STRING || tok == token.CHAR:
+	case tok == token.STRING:
 		return TokenString, true
-	case tok == token.INT || tok == token.FLOAT || tok == token.IMAG:
+	case tok == token.INT || tok == token.FLOAT || tok == token.IMAG || tok == token.CHAR:
 		return TokenNumber, true
 	case tok.IsKeyword():
 		return TokenKeyword, true
@@ -257,188 +409,297 @@ func appendLines(dst []Token, t Token, text []byte) []Token {
 	return dst
 }
 
-// identTokens classifies every resolvable *ast.Ident in astFile using cp's
-// type information.
-func identTokens(cp *check.CheckedPackage, astFile *ast.File, tf *token.File) []Token {
-	paramObjs := collectParamObjects(cp, astFile)
-	bodyless := bodylessFuncIdents(astFile)
-	modCache := make(map[types.Object]TokenModifier)
-
-	var toks []Token
-	ast.Inspect(astFile, func(n ast.Node) bool {
-		id, ok := n.(*ast.Ident)
-		if !ok || id.Name == "_" {
-			return true
+// ident records the token of id, from what it refers to or, where the check
+// knows of nothing, from where it stands.
+func (v *tokenVisitor) ident(id *ast.Ident) {
+	if id == v.file.Name {
+		v.add(id.Pos(), len(id.Name), TokenNamespace, 0)
+		return
+	}
+	var mods TokenModifier
+	obj, defines := v.info.Defs[id]
+	if obj != nil {
+		mods = ModDefinition
+	} else {
+		obj = v.info.Uses[id]
+	}
+	var kind TokenKind
+	if obj != nil {
+		var ok bool
+		if kind, ok = objectKind(obj); !ok {
+			return
 		}
-		t, ok := classifyIdent(cp, astFile, id, paramObjs, bodyless, modCache)
-		if !ok {
-			return true
+		mods |= v.objectModifiers(obj, kind)
+	} else {
+		var ok bool
+		if kind, mods, ok = v.syntaxToken(id); !ok {
+			return
 		}
-		t.Range = rangeOf(tf, id.Pos(), id.End())
-		toks = append(toks, t)
-		return true
-	})
-	return toks
+	}
+	if defines && v.shadows(id) {
+		mods |= ModShadowing
+	}
+	v.add(id.Pos(), len(id.Name), kind, mods)
 }
 
-// classifyIdent resolves id to its Token, or ok=false if id does not
-// resolve to a kind SemanticTokens tracks (e.g. a goto label, the
-// predeclared nil identifier, or an identifier left unresolved by a type
-// error).
-func classifyIdent(cp *check.CheckedPackage, astFile *ast.File, id *ast.Ident, paramObjs map[types.Object]bool, bodyless map[*ast.Ident]bool, modCache map[types.Object]TokenModifier) (Token, bool) {
-	if id == astFile.Name {
-		return Token{Kind: TokenNamespace, Modifiers: ModDefinition}, true
-	}
-	obj := cp.Info().ObjectOf(id)
-	if obj == nil {
-		return Token{}, false
-	}
-	kind, ok := objectKind(obj, paramObjs)
-	if !ok {
-		return Token{}, false
-	}
-
-	mods, cached := modCache[obj]
-	if !cached {
-		mods = staticModifiers(cp, obj, kind)
-		modCache[obj] = mods
-	}
-	if def := cp.Info().Defs[id]; def != nil {
-		if bodyless[id] {
-			mods |= ModDeclaration
-		} else {
-			mods |= ModDefinition
-		}
-	}
-	return Token{Kind: kind, Modifiers: mods}, true
-}
-
-// objectKind maps obj to its TokenKind, or ok=false for an object kind
-// SemanticTokens does not classify (e.g. *types.Label or *types.Nil).
-func objectKind(obj types.Object, paramObjs map[types.Object]bool) (TokenKind, bool) {
+// objectKind maps obj to its TokenKind.
+func objectKind(obj types.Object) (TokenKind, bool) {
 	switch o := obj.(type) {
 	case *types.PkgName:
 		return TokenNamespace, true
 	case *types.TypeName:
-		return typeNameKind(o), true
+		if _, ok := types.Unalias(o.Type()).(*types.TypeParam); ok {
+			return TokenTypeParameter, true
+		}
+		return TokenType, true
 	case *types.Func:
-		return funcKind(o), true
+		if o.Signature().Recv() != nil {
+			return TokenMethod, true
+		}
+		return TokenFunction, true
 	case *types.Builtin:
 		return TokenFunction, true
-	case *types.Const:
+	case *types.Const, *types.Nil:
 		return TokenVariable, true
 	case *types.Var:
-		return varKind(o, paramObjs), true
+		switch o.Kind() {
+		case types.RecvVar, types.ParamVar:
+			return TokenParameter, true
+		case types.FieldVar:
+			return TokenProperty, true
+		}
+		return TokenVariable, true
+	case *types.Label:
+		return TokenLabel, true
 	default:
 		return 0, false
 	}
 }
 
-// typeNameKind classifies a *types.TypeName by its underlying type: a type
-// parameter, an interface (including "any" and "error"), a struct, or
-// TokenType as the fallback for every other named or basic type.
-func typeNameKind(o *types.TypeName) TokenKind {
-	if _, ok := o.Type().(*types.TypeParam); ok {
-		return TokenTypeParameter
+// objectModifiers returns the modifiers obj has wherever it occurs.
+func (v *tokenVisitor) objectModifiers(obj types.Object, kind TokenKind) TokenModifier {
+	if m, ok := v.mods[obj]; ok {
+		return m
 	}
-	switch o.Type().Underlying().(type) {
-	case *types.Interface:
-		return TokenInterface
-	case *types.Struct:
-		return TokenStruct
-	default:
-		return TokenType
-	}
-}
-
-// funcKind distinguishes a method (a *types.Func with a receiver) from a
-// plain function.
-func funcKind(o *types.Func) TokenKind {
-	if sig, ok := o.Type().(*types.Signature); ok && sig.Recv() != nil {
-		return TokenMethod
-	}
-	return TokenFunction
-}
-
-// varKind distinguishes a struct field, a function/method parameter (or
-// receiver, tracked the same way in paramObjs), and an ordinary variable.
-func varKind(o *types.Var, paramObjs map[types.Object]bool) TokenKind {
-	if o.IsField() {
-		return TokenProperty
-	}
-	if paramObjs[o] {
-		return TokenParameter
-	}
-	return TokenVariable
-}
-
-// collectParamObjects returns the set of *types.Var objects bound by a
-// function or method's receiver, parameters, or results anywhere in
-// astFile (including nested function literals), so every occurrence of
-// such a variable — not just its binding occurrence — classifies as
-// TokenParameter.
-func collectParamObjects(cp *check.CheckedPackage, astFile *ast.File) map[types.Object]bool {
-	objs := make(map[types.Object]bool)
-	addFields := func(fl *ast.FieldList) {
-		if fl == nil {
-			return
-		}
-		for _, f := range fl.List {
-			for _, name := range f.Names {
-				if obj := cp.Info().ObjectOf(name); obj != nil {
-					objs[obj] = true
-				}
-			}
-		}
-	}
-	ast.Inspect(astFile, func(n ast.Node) bool {
-		switch d := n.(type) {
-		case *ast.FuncDecl:
-			addFields(d.Recv)
-		case *ast.FuncType:
-			addFields(d.Params)
-			addFields(d.Results)
-		}
-		return true
-	})
-	return objs
-}
-
-// bodylessFuncIdents returns the set of *ast.FuncDecl.Name identifiers for
-// top-level funcs declared with no body (implemented elsewhere, e.g. in
-// assembly) — their defining occurrence gets ModDeclaration rather than
-// ModDefinition. Only *ast.FuncDecl can lack a body; a function literal's
-// body is mandatory Go syntax.
-func bodylessFuncIdents(astFile *ast.File) map[*ast.Ident]bool {
-	m := make(map[*ast.Ident]bool)
-	for _, d := range astFile.Decls {
-		if fd, ok := d.(*ast.FuncDecl); ok && fd.Body == nil {
-			m[fd.Name] = true
-		}
-	}
-	return m
-}
-
-// staticModifiers computes obj's position-independent modifiers: readonly,
-// static, deprecated, and defaultLibrary. These depend only on obj, not on
-// which of its occurrences is being classified, unlike ModDeclaration/
-// ModDefinition — so callers may cache the result per obj.
-func staticModifiers(cp *check.CheckedPackage, obj types.Object, kind TokenKind) TokenModifier {
 	var m TokenModifier
-	_, isConst := obj.(*types.Const)
-	if isConst {
-		m |= ModReadonly
-	}
-	if kind == TokenVariable && !isConst && isPackageLevel(obj) {
-		m |= ModStatic
-	}
-	if canBeDeprecated(kind, obj) && isDeprecated(cp, obj) {
-		m |= ModDeprecated
-	}
-	if isDefaultLibrary(obj) {
+	if obj.Pkg() == nil {
 		m |= ModDefaultLibrary
 	}
+	m |= typeModifiers(obj.Type())
+	switch o := obj.(type) {
+	case *types.Const, *types.Nil:
+		m |= ModReadonly
+	case *types.Var:
+		if o.Kind() == types.PackageVar {
+			m |= ModStatic
+		}
+	}
+	if canBeDeprecated(kind, obj) && isDeprecated(v.cp, obj) {
+		m |= ModDeprecated
+	}
+	v.mods[obj] = m
 	return m
+}
+
+// typeModifiers names the type constructor of t, none for a type parameter.
+func typeModifiers(t types.Type) TokenModifier {
+	if t == nil {
+		return 0
+	}
+	if _, ok := types.Unalias(t).(*types.TypeParam); ok {
+		return 0
+	}
+	switch t := t.Underlying().(type) {
+	case *types.Basic:
+		return basicModifier(t)
+	case *types.Interface:
+		return ModInterface
+	case *types.Struct:
+		return ModStruct
+	case *types.Signature:
+		return ModSignature
+	case *types.Pointer:
+		return ModPointer
+	case *types.Array:
+		return ModArray
+	case *types.Map:
+		return ModMap
+	case *types.Slice:
+		return ModSlice
+	case *types.Chan:
+		return ModChan
+	}
+	return 0
+}
+
+// basicModifier is typeModifiers for a basic type.
+func basicModifier(t *types.Basic) TokenModifier {
+	switch {
+	case t.Kind() == types.String:
+		return ModString
+	case t.Kind() == types.Bool:
+		return ModBool
+	case t.Kind() == types.UnsafePointer:
+		return ModPointer
+	case t.Info()&types.IsNumeric != 0:
+		return ModNumber
+	}
+	return 0
+}
+
+// syntaxToken classifies an identifier the check has no object for, "_" or
+// one a broken file leaves undeclared, by where it stands.
+func (v *tokenVisitor) syntaxToken(id *ast.Ident) (TokenKind, TokenModifier, bool) {
+	if len(v.stack) == 0 {
+		return 0, 0, false
+	}
+	// ancestor returns the parent of id for 0, its parent for 1, and so on.
+	ancestor := func(up int) ast.Node {
+		if up >= len(v.stack) {
+			return nil
+		}
+		return v.stack[len(v.stack)-1-up]
+	}
+	p := ancestor(0)
+	if kind, ok := operandKind(p, id); ok {
+		return kind, 0, true
+	}
+	if sel, ok := p.(*ast.SelectorExpr); ok {
+		if call, ok := ancestor(1).(*ast.CallExpr); ok && call.Fun == sel && sel.Sel == id {
+			return TokenFunction, 0, true
+		}
+		return TokenVariable, 0, true
+	}
+	if field, ok := p.(*ast.Field); ok {
+		_, ofInterface := ancestor(2).(*ast.InterfaceType)
+		kind, mods := fieldToken(field, id, ofInterface)
+		return kind, mods, true
+	}
+	return declaredToken(p, id)
+}
+
+// fieldToken is syntaxToken for a name of the field f or its type.
+func fieldToken(f *ast.Field, id *ast.Ident, ofInterface bool) (TokenKind, TokenModifier) {
+	switch {
+	case id == f.Type:
+		return TokenType, 0
+	case ofInterface:
+		return TokenMethod, ModDefinition
+	}
+	return TokenVariable, 0
+}
+
+// declaredToken is syntaxToken for id under a parent, p, that declares or
+// names something by it.
+func declaredToken(p ast.Node, id *ast.Ident) (TokenKind, TokenModifier, bool) {
+	defined := func(defines bool) TokenModifier {
+		if defines {
+			return ModDefinition
+		}
+		return 0
+	}
+	switch p := p.(type) {
+	case *ast.ValueSpec:
+		switch {
+		case slices.Contains(p.Names, id):
+			return TokenVariable, ModDefinition, true
+		case slices.Contains(p.Values, ast.Expr(id)):
+			return TokenVariable, 0, true
+		}
+		return TokenType, 0, true
+	case *ast.AssignStmt:
+		return TokenVariable, defined(p.Tok == token.DEFINE && slices.Contains(p.Lhs, ast.Expr(id))), true
+	case *ast.RangeStmt:
+		return TokenVariable, defined(p.Tok == token.DEFINE), true
+	case *ast.TypeSpec:
+		return TokenType, defined(id != p.Type), true
+	case *ast.LabeledStmt:
+		return TokenLabel, ModDefinition, true
+	case *ast.BranchStmt:
+		return TokenLabel, 0, true
+	case *ast.FuncDecl:
+		return TokenFunction, ModDefinition, true
+	}
+	return 0, 0, false
+}
+
+// operandKind is what id is where its parent, p, declares nothing by it.
+func operandKind(p ast.Node, id *ast.Ident) (TokenKind, bool) {
+	// typeAt picks the kind by whether id stands where the type is written.
+	typeAt := func(typ ast.Expr) (TokenKind, bool) {
+		if id == typ {
+			return TokenType, true
+		}
+		return TokenVariable, true
+	}
+	switch p := p.(type) {
+	case *ast.BinaryExpr, *ast.UnaryExpr, *ast.ParenExpr, *ast.StarExpr, *ast.IncDecStmt,
+		*ast.SliceExpr, *ast.ExprStmt, *ast.IndexExpr, *ast.IndexListExpr, *ast.ReturnStmt,
+		*ast.ChanType, *ast.SendStmt, *ast.ForStmt, *ast.IfStmt, *ast.KeyValueExpr,
+		*ast.SwitchStmt, *ast.CaseClause:
+		return TokenVariable, true
+	case *ast.Ellipsis, *ast.MapType:
+		return TokenType, true
+	case *ast.ArrayType:
+		if id == p.Len {
+			return TokenVariable, true
+		}
+		return TokenType, true
+	case *ast.CallExpr:
+		if id == p.Fun {
+			return TokenFunction, true
+		}
+		return TokenVariable, true
+	case *ast.TypeAssertExpr:
+		return typeAt(p.Type)
+	case *ast.CompositeLit:
+		return typeAt(p.Type)
+	}
+	return 0, false
+}
+
+// shadows reports whether the definition id hides a declaration of an outer
+// scope. A parameter of a func type without a body has no use to mislead.
+func (v *tokenVisitor) shadows(id *ast.Ident) bool {
+	obj := v.info.Defs[id]
+	if obj == nil {
+		return v.shadowsInSwitch(id)
+	}
+	scope := obj.Parent()
+	if scope == nil || scope.Parent() == nil {
+		return false
+	}
+	if _, outer := scope.Parent().LookupParent(id.Name, id.Pos()); outer == nil {
+		return false
+	}
+	for i := len(v.stack) - 1; i > 0; i-- {
+		if _, ok := v.stack[i].(*ast.FuncType); ok {
+			switch v.stack[i-1].(type) {
+			case *ast.FuncDecl, *ast.FuncLit:
+				return true
+			}
+			return false
+		}
+	}
+	return true
+}
+
+// shadowsInSwitch is shadows for the variable a type switch declares, which
+// has no object of its own.
+func (v *tokenVisitor) shadowsInSwitch(id *ast.Ident) bool {
+	for i := len(v.stack) - 1; i >= 0; i-- {
+		stmt, ok := v.stack[i].(*ast.TypeSwitchStmt)
+		if !ok {
+			continue
+		}
+		assign, ok := stmt.Assign.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) == 0 || assign.Lhs[0] != id || v.info.Scopes[stmt] == nil {
+			return false
+		}
+		_, outer := v.info.Scopes[stmt].LookupParent(id.Name, id.Pos())
+		return outer != nil
+	}
+	return false
 }
 
 // isPackageLevel reports whether obj is declared directly in its
@@ -449,14 +710,14 @@ func isPackageLevel(obj types.Object) bool {
 }
 
 // canBeDeprecated reports whether kind is a symbol kind that can carry its
-// own "Deprecated:" doc comment. Parameters, type parameters, and local
-// variables have no declaring node of their own for docForObject to
+// own "Deprecated:" doc comment. Parameters, type parameters, labels and
+// local variables have no declaring node of their own for docForObject to
 // search from — it would instead fall back to the doc comment of whatever
 // declaration enclosing them happens to have one (e.g. the func they are
 // declared in), misattributing that declaration's deprecation to them.
 func canBeDeprecated(kind TokenKind, obj types.Object) bool {
 	switch kind {
-	case TokenParameter, TokenTypeParameter:
+	case TokenParameter, TokenTypeParameter, TokenLabel:
 		return false
 	case TokenVariable:
 		return isPackageLevel(obj)
@@ -480,30 +741,26 @@ func isDeprecated(cp *check.CheckedPackage, obj types.Object) bool {
 	return strings.Contains(docForObject(cp, obj), marker)
 }
 
-// isDefaultLibrary reports whether obj is predeclared (obj.Pkg() == nil,
-// e.g. len, error, int) or belongs to a standard-library package. A
-// *types.PkgName is special-cased: its Pkg() is the *importing* package
-// (whatever file the import appears in), not the package it names, so the
-// package it names — reported by Imported() — is what must be checked.
-func isDefaultLibrary(obj types.Object) bool {
-	if pn, ok := obj.(*types.PkgName); ok {
-		return isStdlibPath(pn.Imported().Path())
-	}
-	pkg := obj.Pkg()
-	if pkg == nil {
-		return true
-	}
-	return isStdlibPath(pkg.Path())
+// TokenFilter is the token kinds and modifiers a client reads.
+type TokenFilter struct {
+	kinds     uint32 // bit N for the TokenKind N
+	modifiers TokenModifier
 }
 
-// isStdlibPath reports whether path looks like a standard-library import
-// path, using the same heuristic cmd/go documents for distinguishing a
-// module path (which must start with a domain name, and so always
-// contains a dot in its first element) from the standard library (whose
-// import paths never do).
-func isStdlibPath(path string) bool {
-	first, _, _ := strings.Cut(path, "/")
-	return !strings.Contains(first, ".")
+// NewTokenFilter makes a TokenFilter of the LSP names a client lists.
+func NewTokenFilter(kinds, modifiers []string) TokenFilter {
+	var f TokenFilter
+	for i, name := range TokenKindNames {
+		if slices.Contains(kinds, name) {
+			f.kinds |= 1 << i
+		}
+	}
+	for i, name := range TokenModifierNames {
+		if slices.Contains(modifiers, name) {
+			f.modifiers |= 1 << i
+		}
+	}
+	return f
 }
 
 // Encode converts tokens — which must be sorted by Range.StartOffset, with
@@ -515,13 +772,21 @@ func isStdlibPath(path string) bool {
 // the document for the first token), and character is counted in UTF-16
 // code units to match the LSP wire protocol's position encoding — text
 // must be the exact content the offsets in tokens were computed against.
-func Encode(text []byte, tokens []Token) []uint32 {
+// A filter leaves out the kinds and modifiers outside it.
+func Encode(text []byte, tokens []Token, filter ...TokenFilter) []uint32 {
+	kinds, modifiers := ^uint32(0), ^TokenModifier(0)
+	for _, f := range filter {
+		kinds, modifiers = f.kinds, f.modifiers
+	}
 	data := make([]uint32, 0, len(tokens)*5)
 	var prevLine, prevChar uint32
 	var line, char uint32
 	pos := 0
 
 	for _, t := range tokens {
+		if kinds&(1<<t.Kind) == 0 {
+			continue
+		}
 		line, char, _ = advanceTo(text, pos, line, char, t.Range.StartOffset)
 		length := utf16Length(text, t.Range.StartOffset, t.Range.EndOffset)
 
@@ -530,7 +795,7 @@ func Encode(text []byte, tokens []Token) []uint32 {
 		if deltaLine == 0 {
 			deltaChar = char - prevChar
 		}
-		data = append(data, deltaLine, deltaChar, length, uint32(t.Kind), uint32(t.Modifiers))
+		data = append(data, deltaLine, deltaChar, length, uint32(t.Kind), uint32(t.Modifiers&modifiers))
 		prevLine, prevChar = line, char
 
 		// Advance the cursor past the token itself without re-walking its
