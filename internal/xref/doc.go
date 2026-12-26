@@ -47,7 +47,7 @@
 // CANDIDATE it is confirmed against (implementingTypesConfirm/
 // implementingTypesConfirmByFacts, implementedInterfacesConfirm/
 // implementedInterfacesConfirmByKey, embeddingInterfacesConfirm/
-// embeddingInterfacesConfirmByFacts, confirmSubtypeCandidate,
+// embeddingInterfacesConfirmByFacts,
 // receiverSatisfiesCandidateInterface) have their
 // own facts-only path for exactly this reason: a target or candidate whose
 // own export data cannot decode no longer drops out of a query's result
