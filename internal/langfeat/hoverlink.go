@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sivchari/golance/internal/typecheck"
+	"golang.org/x/tools/go/ast/astutil"
 )
 
 // Link names a symbol's documentation page. The zero Link is no page: only an
@@ -29,7 +30,7 @@ func (h *hoverer) link(id *ast.Ident, path []ast.Node, obj types.Object) Link {
 	switch o := obj.(type) {
 	case *types.Var:
 		if o.IsField() {
-			return memberLink(o.Origin(), fieldOwner(o.Origin()), h.receiver(id, path))
+			return memberLink(o.Origin(), h.fieldWriter(o.Origin()), h.receiver(id, path))
 		}
 	case *types.Func:
 		if recv := o.Signature().Recv(); recv != nil {
@@ -97,9 +98,39 @@ func namedOf(t types.Type) *types.TypeName {
 	return nil
 }
 
-// fieldOwner returns the package-level type whose struct declares field,
-// preferring a defined type to an alias of a struct literal. A field of a
-// struct nested in another has no owner.
+// fieldWriter returns the package-level type whose declaration writes out the
+// struct declaring field, nil if there is none.
+//
+// The source says so where it can be read; fieldOwner's answer from the types
+// alone can be a type merely defined from the writer, whose struct the export
+// data of another package wrote out again.
+func (h *hoverer) fieldWriter(field *types.Var) *types.TypeName {
+	decl, ok := h.declaration(field)
+	if !ok || field.Pkg() == nil {
+		return fieldOwner(field)
+	}
+	path, _ := astutil.PathEnclosingInterval(decl.File, decl.Pos, decl.Pos)
+	for i, n := range path {
+		if _, ok := n.(*ast.StructType); !ok {
+			continue
+		}
+		// A package-level TypeSpec is under a GenDecl under the File.
+		if i+3 >= len(path) {
+			return nil
+		}
+		spec, ok := path[i+1].(*ast.TypeSpec)
+		if _, top := path[i+3].(*ast.File); !ok || !top {
+			return nil
+		}
+		var t *types.TypeName
+		typecheck.ReadScopes(func() { t, _ = field.Pkg().Scope().Lookup(spec.Name.Name).(*types.TypeName) })
+		return t
+	}
+	return nil
+}
+
+// fieldOwner returns the package-level type whose struct declares field. A
+// field of a struct nested in another has no owner.
 func fieldOwner(field *types.Var) *types.TypeName {
 	pkg := field.Pkg()
 	if pkg == nil {
@@ -112,26 +143,41 @@ func fieldOwner(field *types.Var) *types.TypeName {
 
 // declaringType is fieldOwner within pkg, which a decode may be writing into
 // unless the caller keeps them out.
+//
+// Types defined from another share its fields. The one writing the struct out
+// is the last to start before the field: positions of different files do not
+// overlap, so no other file's type comes between the two.
 func declaringType(pkg *types.Package, field *types.Var) *types.TypeName {
-	var alias *types.TypeName
+	var before, other *types.TypeName
 	for _, name := range pkg.Scope().Names() {
 		t, ok := pkg.Scope().Lookup(name).(*types.TypeName)
-		if !ok {
+		if !ok || !declaresField(t, field) {
 			continue
 		}
-		st, ok := t.Type().Underlying().(*types.Struct)
-		if !ok {
-			continue
-		}
-		for f := range st.Fields() {
-			if f.Origin() != field {
-				continue
+		if t.Pos() > field.Pos() {
+			if other == nil || other.IsAlias() {
+				other = t
 			}
-			if !t.IsAlias() {
-				return t
-			}
-			alias = t
+		} else if before == nil || t.Pos() > before.Pos() {
+			before = t
 		}
 	}
-	return alias
+	if before != nil {
+		return before
+	}
+	return other
+}
+
+// declaresField reports whether t is a struct type having field.
+func declaresField(t *types.TypeName, field *types.Var) bool {
+	st, ok := t.Type().Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	for f := range st.Fields() {
+		if f.Origin() == field {
+			return true
+		}
+	}
+	return false
 }

@@ -242,7 +242,8 @@ func (s *Server) handleDocumentHighlight(ctx context.Context, params json.RawMes
 	if !cf.ok {
 		return []protocol.DocumentHighlight{}, nil
 	}
-	hs, err := langfeat.DocumentHighlight(cf.cp, cf.path, cf.offset)
+	hs, err := langfeat.DocumentHighlight(cf.cp, cf.path, cf.offset,
+		langfeat.WithFieldDeclarations(s.declarationFinder(ctx)))
 	if err != nil {
 		s.logger.Printf("server: document highlight %s: %v", cf.path, err)
 		return []protocol.DocumentHighlight{}, nil

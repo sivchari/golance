@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+
+	"github.com/sivchari/golance/internal/sigmatch"
 )
 
 // maxAliasDepth bounds alias expansion, which invalid source could otherwise
@@ -20,7 +22,7 @@ type assembler struct {
 
 func assemble(raws []*rawPackage) *Index {
 	a := &assembler{
-		x:      &Index{idOf: make(map[string]uint32), named: make(map[typeRef]uint32)},
+		x:      &Index{idOf: make(map[string]uint32), named: make(map[typeRef]uint32), texts: make(map[uint64]string)},
 		pkgs:   make(map[string]*rawPackage, len(raws)),
 		fileOf: make(map[string]uint32),
 		declOf: make(map[position]uint32),
@@ -195,7 +197,7 @@ func (s *setBuilder) declared(pkgPath string, methods []rawMethod) {
 		var sig uint64
 		if !m.tricky {
 			if text, ok := s.a.expand(m.sig, 0); ok {
-				sig = hashSignature(text)
+				sig = s.a.signature(text)
 			}
 		}
 		s.level = append(s.level, entry{id: s.a.id(MethodID(pkgPath, m.name)), arity: m.arity, sig: sig, decl: s.a.decl(m.pos, m.name)})
@@ -205,7 +207,15 @@ func (s *setBuilder) declared(pkgPath string, methods []rawMethod) {
 // builtinError adds the predeclared error interface's method, which has no
 // declaration to point at.
 func (s *setBuilder) builtinError() {
-	s.level = append(s.level, entry{id: s.a.id("Error"), arity: Arity(0, 1, false), sig: hashSignature("()(string)"), decl: s.a.decl(position{}, "Error")})
+	s.level = append(s.level, entry{id: s.a.id("Error"), arity: Arity(0, 1, false), sig: s.a.signature("()(string)"), decl: s.a.decl(position{}, "Error")})
+}
+
+// signature returns the fingerprint of the canonical signature text, keeping
+// the text.
+func (a *assembler) signature(text string) uint64 {
+	fp := sigmatch.Fingerprint(text)
+	a.x.texts[fp] = text
+	return fp
 }
 
 // shadow records the field names of t, declared in pkgPath: they hide the

@@ -346,20 +346,28 @@ type methodSetQuery struct {
 	names   []string // the bare names, parallel to methods
 	iface   bool     // find implementations rather than implemented interfaces
 	method  string   // the queried method's name, empty for a query on a type
-	self    Location // the queried declaration, never its own result
+	self    Location // the queried declaration
+	selfPkg string   // the package declaring self
+	// universe marks a query on the predeclared error, which has no self.
+	universe bool
+}
+
+// leavesOut reports whether the declaration at loc, found through a type of
+// the package pkgPath, is not an answer: the queried declaration never
+// implements itself, except that a type of another package having the queried
+// method by embedding reports it, as gopls does.
+func (q *methodSetQuery) leavesOut(loc Location, pkgPath string) bool {
+	return loc == q.self && (q.method == "" || pkgPath == q.selfPkg)
 }
 
 // checkedQuery returns the query about named's method set as the type check
 // of its package sees it.
-func checkedQuery(named *types.Named) methodSetQuery {
+func (r *Resolver) checkedQuery(named *types.Named) methodSetQuery {
 	q := methodSetQuery{iface: types.IsInterface(named)}
 	var typ types.Type = named
 	if !q.iface {
 		typ = types.NewPointer(named)
 	}
-	// An instantiation's signatures are concrete; a generic type's mention
-	// its type parameters, which no other signature can be compared with.
-	generic := named.TypeParams().Len() > 0 && named.TypeArgs().Len() == 0
 	for sel := range types.NewMethodSet(typ).Methods() {
 		fn, ok := sel.Obj().(*types.Func)
 		if !ok || fn.Signature().TypeParams().Len() > 0 {
@@ -372,12 +380,13 @@ func checkedQuery(named *types.Named) methodSetQuery {
 		var sig uint64
 		// A type from an import the check could not load is invalid, and
 		// its signature matches any.
-		if text := index.CanonicalSignature(fn.Signature()); !generic && !strings.Contains(text, types.Typ[types.Invalid].Name()) {
-			sig = index.MethodFingerprint(fn.Signature())
+		text := index.CanonicalSignature(fn.Signature())
+		if !strings.Contains(text, types.Typ[types.Invalid].Name()) {
+			sig = r.liveFingerprint(fn.Signature())
 		}
 		s := fn.Signature()
 		arity := depindex.Arity(s.Params().Len(), s.Results().Len(), s.Variadic())
-		q.add(depindex.Method{ID: depindex.MethodID(pkgPath, fn.Name()), Signature: sig, Arity: arity}, fn.Name())
+		q.add(depindex.Method{ID: depindex.MethodID(pkgPath, fn.Name()), Signature: sig, Text: text, Arity: arity}, fn.Name())
 	}
 	return q
 }
@@ -395,7 +404,7 @@ func (q *methodSetQuery) add(m depindex.Method, name string) {
 func (r *Resolver) dependencyQuery(ctx context.Context, named *types.Named, typ types.Object) (methodSetQuery, error) {
 	var checked methodSetQuery
 	if named != nil {
-		checked = checkedQuery(named)
+		checked = r.checkedQuery(named)
 	}
 	if r.methodSets == nil {
 		return checked, nil
@@ -412,7 +421,7 @@ func (r *Resolver) dependencyQuery(ctx context.Context, named *types.Named, typ 
 	for _, m := range methods {
 		name := m.ID[strings.LastIndexByte(m.ID, '.')+1:]
 		if i := slices.Index(checked.names, name); i >= 0 && checked.methods[i].Signature != 0 {
-			m.Signature = checked.methods[i].Signature
+			m.Signature, m.Text = checked.methods[i].Signature, checked.methods[i].Text
 		}
 		q.add(m, name)
 	}
@@ -446,6 +455,9 @@ func (r *Resolver) dependencyImplementationsOf(ctx context.Context, dep *depende
 	// Only the declaration queried is left out: a query on an alias reports
 	// the type it names.
 	q.self, _ = r.declarationOf(dep.obj)
+	if pkg := dep.obj.Pkg(); pkg != nil {
+		q.selfPkg = pkg.Path()
+	}
 	if method != nil {
 		q.method = method.Name()
 	}
@@ -460,12 +472,44 @@ func (r *Resolver) dependencyImplementationsOf(ctx context.Context, dep *depende
 	if err != nil {
 		return nil, err
 	}
-	return finishImplementations(append(out, found...), q.self), nil
+	return finishImplementations(append(out, found...)), nil
 }
 
-// finishImplementations orders locs, without duplicates and without self.
-func finishImplementations(locs []Location, self Location) []Location {
-	locs = slices.DeleteFunc(dedupeLocations(locs), func(l Location) bool { return l == self })
+// ErrorImplementations is Implementation for the predeclared error, or, if
+// method is set, for its Error method, neither of which any package
+// declares: every type satisfying the interface, or their Error methods.
+func (r *Resolver) ErrorImplementations(ctx context.Context, method bool) ([]Location, error) {
+	ctx = r.pinExportCache(ctx)
+	iface, ok := types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
+	if !ok {
+		return nil, errors.New("xref: the predeclared error is not an interface")
+	}
+	fn := iface.Method(0)
+	s := fn.Signature()
+	q := methodSetQuery{iface: true, universe: true}
+	q.add(depindex.Method{
+		ID:        depindex.MethodID("", fn.Name()),
+		Signature: r.liveFingerprint(s),
+		Text:      index.CanonicalSignature(s),
+		Arity:     depindex.Arity(s.Params().Len(), s.Results().Len(), s.Variadic()),
+	}, fn.Name())
+	if method {
+		q.method = fn.Name()
+	}
+	out, err := r.workspaceMatches(ctx, &q)
+	if err != nil {
+		return nil, err
+	}
+	found, err := r.dependencyMatches(ctx, &q)
+	if err != nil {
+		return nil, err
+	}
+	return finishImplementations(append(out, found...)), nil
+}
+
+// finishImplementations orders locs, without duplicates.
+func finishImplementations(locs []Location) []Location {
+	locs = dedupeLocations(locs)
 	sortLocations(locs)
 	return locs
 }
@@ -487,7 +531,7 @@ func (r *Resolver) addDependencyMatches(ctx context.Context, target resolvedSymb
 	if len(found) == 0 {
 		return locs, nil
 	}
-	return finishImplementations(append(locs, found...), q.self), nil
+	return finishImplementations(append(locs, found...)), nil
 }
 
 // factsQuery builds the query about a workspace symbol from the facts index.
@@ -500,7 +544,7 @@ func (r *Resolver) factsQuery(ctx context.Context, target resolvedSymbol) (metho
 	case index.KindInterface:
 		q.iface = true
 	case index.KindMethod:
-		key, _, ok, err := r.methodReceiverKey(ctx, target)
+		key, ok, err := r.methodReceiverKey(ctx, target)
 		if err != nil || !ok {
 			return q, false, err
 		}
@@ -516,7 +560,7 @@ func (r *Resolver) factsQuery(ctx context.Context, target resolvedSymbol) (metho
 	if err != nil {
 		return q, false, ignoreNotFound(err)
 	}
-	q.self = self
+	q.self, q.selfPkg = self, r.pkgPathForHash(target.PkgHash)
 	entries, err := r.ownMethodEntries(ctx, typ.PkgHash, typ.TypeSymbolIDHash)
 	if err != nil {
 		return q, false, err
@@ -530,7 +574,11 @@ func (r *Resolver) factsQuery(ctx context.Context, target resolvedSymbol) (metho
 		} else if err := ignoreNotFound(err); err != nil {
 			return q, false, err
 		}
-		q.methods = append(q.methods, depindex.Method{ID: id, Signature: e.Entry.Fingerprint, Arity: arity})
+		text, err := r.signatureText(ctx, e.Entry.Fingerprint)
+		if err != nil {
+			return q, false, err
+		}
+		q.methods = append(q.methods, depindex.Method{ID: id, Signature: e.Entry.Fingerprint, Text: text, Arity: arity})
 		q.names = append(q.names, e.Name)
 	}
 	return q, len(q.methods) > 0, nil
@@ -573,7 +621,15 @@ func (r *Resolver) dependencyMatches(ctx context.Context, q *methodSetQuery) ([]
 				continue
 			}
 		}
-		out = append(out, Location{File: loc.File, Line: loc.Line, Col: loc.Col, EndCol: loc.EndCol})
+		// A method had by embedding error is declared nowhere, and the
+		// predeclared interface does not implement itself.
+		if loc.File == "" || m.Builtin && q.universe {
+			continue
+		}
+		found := Location{File: loc.File, Line: loc.Line, Col: loc.Col, EndCol: loc.EndCol}
+		if !q.leavesOut(found, m.PkgPath) {
+			out = append(out, found)
+		}
 	}
 	return out, nil
 }
@@ -595,16 +651,56 @@ func (r *Resolver) workspaceMatches(ctx context.Context, q *methodSetQuery) ([]L
 			}
 			pkgHash, idHash = sym.PkgHash, sym.IDHash
 		}
-		_, _, loc, err := r.symbolByHash(ctx, pkgHash, idHash)
+		loc, err := r.declarationOfSymbol(ctx, resolvedSymbol{PkgHash: pkgHash, IDHash: idHash, Name: q.method})
 		if err != nil {
 			if err := ignoreNotFound(err); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		out = append(out, loc)
+		if !q.leavesOut(loc, r.pkgPathForHash(key.PkgHash)) {
+			out = append(out, loc)
+		}
 	}
 	return out, nil
+}
+
+// declarationOfSymbol returns where sym is declared: in the facts, or, for a
+// method a workspace type has from a dependency, in the dependencies' method
+// sets. sym.Name is read only for the latter. A symbol neither holds is
+// errSymbolNotFound.
+func (r *Resolver) declarationOfSymbol(ctx context.Context, sym resolvedSymbol) (Location, error) {
+	_, _, loc, err := r.symbolByHash(ctx, sym.PkgHash, sym.IDHash)
+	if !errors.Is(err, errSymbolNotFound) {
+		return loc, err
+	}
+	pkgPath, dep := r.dependencyPath(sym.PkgHash)
+	if !dep || r.methodSets == nil {
+		return Location{}, errSymbolNotFound
+	}
+	ids, err := r.db.SymbolIDStrings(ctx, sym.IDHash)
+	if err != nil {
+		return Location{}, err
+	}
+	sets, err := r.methodSets.Get(ctx)
+	if err != nil {
+		return Location{}, fmt.Errorf("xref: index dependency method sets: %w", err)
+	}
+	for _, id := range ids {
+		p, path, ok := splitSymbolID(id)
+		if !ok || p != pkgPath {
+			continue
+		}
+		// A method's object path starts at a type that has it.
+		typeName, _, ok := strings.Cut(path, ".")
+		if !ok {
+			continue
+		}
+		if at, ok := sets.MethodLocation(pkgPath, typeName, depindex.MethodID(pkgPath, sym.Name)); ok {
+			return Location{File: at.File, Line: at.Line, Col: at.Col, EndCol: at.EndCol}, nil
+		}
+	}
+	return Location{}, errSymbolNotFound
 }
 
 // workspaceCandidates returns the workspace types that answer q, with their
@@ -630,7 +726,11 @@ func (r *Resolver) workspaceImplementers(ctx context.Context, q *methodSetQuery,
 			return nil, err
 		}
 		for key, byName := range found {
-			if implementsQuery(byName, want) {
+			ok, err := r.implementsQuery(ctx, byName, want)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
 				out[key] = byName
 			}
 		}
@@ -640,20 +740,39 @@ func (r *Resolver) workspaceImplementers(ctx context.Context, q *methodSetQuery,
 
 // implementsQuery reports whether byName, a candidate's entries per method
 // name, matches every method of want. A signature that is unknown on either
-// side (a generic method, or one an incomplete check left out) matches any,
-// and an unexported method is satisfied only by its own package's.
-func implementsQuery(byName map[string][]store.MethodEntry, want map[string]depindex.Method) bool {
+// side (one an incomplete check left out) matches any, and an unexported
+// method is satisfied only by its own package's.
+func (r *Resolver) implementsQuery(ctx context.Context, byName map[string][]store.MethodEntry, want map[string]depindex.Method) (bool, error) {
 	for name, w := range want {
 		pkgPath := strings.TrimSuffix(strings.TrimSuffix(w.ID, name), ".")
-		matches := func(e store.MethodEntry) bool {
-			sameSignature := w.Signature == 0 || e.Fingerprint == 0 || w.Signature == e.Fingerprint
-			return sameSignature && (pkgPath == "" || e.MethodPkgHash == store.Hash(pkgPath))
+		var found bool
+		for _, e := range byName[name] {
+			if pkgPath != "" && e.MethodPkgHash != store.Hash(pkgPath) {
+				continue
+			}
+			same, err := r.matchingSignature(ctx, w.Signature, e.Fingerprint)
+			if err != nil {
+				return false, err
+			}
+			if same {
+				found = true
+				break
+			}
 		}
-		if !slices.ContainsFunc(byName[name], matches) {
-			return false
+		if !found {
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
+}
+
+// matchingSignature is sameSignature where an unknown signature, 0, matches
+// any.
+func (r *Resolver) matchingSignature(ctx context.Context, a, b uint64) (bool, error) {
+	if a == 0 || b == 0 {
+		return true, nil
+	}
+	return r.sameSignature(ctx, a, b)
 }
 
 // workspaceImplemented returns the workspace interfaces whose method set is
@@ -694,9 +813,12 @@ func (r *Resolver) requiresOnly(ctx context.Context, key candidateKey, want map[
 	}
 	for _, m := range own {
 		w, ok := want[m.Name]
-		sameSignature := w.Signature == 0 || m.Entry.Fingerprint == 0 || w.Signature == m.Entry.Fingerprint
-		if !ok || !sameSignature || w.ID != depindex.MethodID(r.pkgPathForHash(m.Entry.MethodPkgHash), m.Name) {
+		if !ok || w.ID != depindex.MethodID(r.pkgPathForHash(m.Entry.MethodPkgHash), m.Name) {
 			return false, nil
+		}
+		same, err := r.matchingSignature(ctx, w.Signature, m.Entry.Fingerprint)
+		if err != nil || !same {
+			return false, err
 		}
 	}
 	return true, nil
@@ -704,23 +826,35 @@ func (r *Resolver) requiresOnly(ctx context.Context, key candidateKey, want map[
 
 // workspaceCounterparts returns the workspace methods that References on the
 // dependency method fn also covers: the implementations of an interface
-// method, or the interface methods a concrete one satisfies.
+// method and the narrower interfaces' methods, or the interface methods a
+// concrete one satisfies.
 func (r *Resolver) workspaceCounterparts(ctx context.Context, fn *types.Func) ([]resolvedSymbol, error) {
 	named := receiverNamed(fn)
 	if named == nil {
 		return nil, nil
 	}
-	q := checkedQuery(named)
+	q := r.checkedQuery(named)
 	q.method = fn.Name()
 	found, err := r.workspaceCandidates(ctx, &q)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]resolvedSymbol, 0, len(found))
-	for _, byName := range found {
-		if sym, ok := candidateMethodSymbol(byName, fn.Name()); ok {
-			out = append(out, sym)
+	add := func(candidates candidateOccurrences) {
+		for _, byName := range candidates {
+			if sym, ok := candidateMethodSymbol(byName, fn.Name()); ok {
+				out = append(out, sym)
+			}
 		}
+	}
+	add(found)
+	if q.iface {
+		q.iface = false
+		narrower, err := r.workspaceCandidates(ctx, &q)
+		if err != nil {
+			return nil, err
+		}
+		add(narrower)
 	}
 	return out, nil
 }

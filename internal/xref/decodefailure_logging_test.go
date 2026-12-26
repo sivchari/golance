@@ -26,11 +26,13 @@ type Repo interface {
 	Save() error
 }
 `)
+	// Broken's fingerprint does not match Repo's, so only the decode fallback
+	// can settle it.
 	writeTestFile(t, dir, "broken/broken.go", `package broken
 
-type Broken[T any] struct{}
+type Broken struct{}
 
-func (b Broken[T]) Save() error { return nil }
+func (b Broken) Save() int { return 0 }
 `)
 	writeTestFile(t, dir, "healthy/healthy.go", `package healthy
 
@@ -86,9 +88,9 @@ type Repo interface {
 `)
 	writeTestFile(t, dir, "broken/broken.go", `package broken
 
-type Broken[T any] struct{}
+type Broken struct{}
 
-func (b Broken[T]) Save() error { return nil }
+func (b Broken) Save() int { return 0 }
 `)
 
 	r, snap, db, cas := newResolverAndStoreForDir(t, dir)

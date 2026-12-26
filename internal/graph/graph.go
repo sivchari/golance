@@ -243,7 +243,7 @@ func Load(opts Options, patterns ...string) (*Snapshot, error) {
 	}
 
 	var all []*packages.Package
-	packages.Visit(roots, func(p *packages.Package) bool {
+	packages.Visit(withoutTestMains(roots), func(p *packages.Package) bool {
 		all = append(all, p)
 		return true
 	}, nil)
@@ -519,12 +519,33 @@ func extraImports(base, testImports []string) []string {
 // points at a go-build cache artifact rather than a source file; keeping it
 // out of the canonical map avoids exactly the Dir collision that would
 // otherwise corrupt internal/check.GraphSource's directory-keyed fallback
-// lookup for q itself. Its own dependencies (flag, os/exec, ...) are still
-// visited and gain ordinary canonical entries like any other plain package
-// — gopls's own metadata graph does not prune those either (Q1) — only
-// this one non-importable node is excluded.
+// lookup for q itself.
 func isSyntheticTestBinary(p *packages.Package) bool {
 	return p.Name == "main" && strings.HasSuffix(p.PkgPath, ".test")
+}
+
+// withoutTestMains returns roots with each test main replaced by those of its
+// imports that source can import too.
+//
+// The internal ones (testing/internal/testdeps, and internal/fuzz through it)
+// are left out as gopls leaves them out: no source can import them, and their
+// types would answer implementation queries. The others (testing) stay,
+// because a file build constraints exclude is checked against the graph even
+// when no other file imports them.
+func withoutTestMains(roots []*packages.Package) []*packages.Package {
+	out := make([]*packages.Package, 0, len(roots))
+	for _, p := range roots {
+		if !isSyntheticTestBinary(p) {
+			out = append(out, p)
+			continue
+		}
+		for _, path := range slices.Sorted(maps.Keys(p.Imports)) {
+			if !slices.Contains(strings.Split(path, "/"), "internal") {
+				out = append(out, p.Imports[path])
+			}
+		}
+	}
+	return out
 }
 
 // newSnapshot builds a Snapshot from a package map, computing the topo

@@ -11,7 +11,7 @@ import (
 // declaration must also include call sites reached through an
 // interface-typed value (recorded, by info.Selections, against the
 // interface method's own SymbolID -- not the concrete method's), exercising
-// interfacesSatisfiedByMethod for the first time.
+// interfacesSatisfiedByMethodByKey for the first time.
 func TestReferences_ConcreteMethodIncludesInterfaceTypedCallSite(t *testing.T) {
 	dir := t.TempDir()
 	writeTestFile(t, dir, "go.mod", "module example.com/refrev\n\ngo 1.23\n")
@@ -63,13 +63,13 @@ func CallConcrete() string {
 // two mechanisms this package already tests independently: the promoted-
 // method resolution TestReferences_InterfaceMethodIncludesPromotedConcreteCallSite
 // pins (a call through the EMBEDDING type resolves, via info.Selections, to
-// the EMBEDDED type's own method) and interfacesSatisfiedByMethod's new
+// the EMBEDDED type's own method) and interfacesSatisfiedByMethodByKey's new
 // reverse direction. Querying References on base.Base's own Say
 // declaration -- the only source position "Say" is actually declared at,
 // since Concrete never redeclares it -- must find both: Concrete's promoted
 // call site (already reachable via locationsFor's ordinary exact-SymbolID
 // match, since that ref is recorded against base.Base's Say) and the
-// interface-typed call site (only reachable via interfacesSatisfiedByMethod,
+// interface-typed call site (only reachable via interfacesSatisfiedByMethodByKey,
 // since base.Base itself -- not Concrete -- is what actually satisfies
 // Talker here).
 func TestReferences_ConcreteMethodIncludesPromotedInterfaceCallSite(t *testing.T) {
@@ -130,7 +130,7 @@ func CallConcrete() string {
 // TestReferences_ConcreteMethodExcludesUnsatisfiedSameNameInterface is the
 // precision counterpart of the two tests above: Loud shares Talker's method
 // NAME (Say) but not its signature, so Concrete -- which only ever declares
-// a parameterless Say -- does not satisfy Loud. interfacesSatisfiedByMethod
+// a parameterless Say -- does not satisfy Loud. interfacesSatisfiedByMethodByKey
 // must reject Loud at its types.Implements confirmation step despite Loud
 // surfacing as a same-name candidate from the [store.DB.LookupMethod]
 // posting list; a candidate call site through Loud must never leak into
@@ -207,14 +207,8 @@ func CallBlaster() string {
 }
 
 // TestCorrespondingMethodSymbols_GenericInterfaceCandidate is
-// interfacesSatisfiedByMethod's generic-candidate counterpart to
-// TestImplementation_GenericInterfaceFallsBackToDecode: Container's own
-// methods are left unfingerprinted (registerInterfaceMethodSet's generic
-// exclusion), so confirming IntBox satisfies it falls back to decoding
-// Container's export data and calling types.Implements, exactly as the
-// Implementation-query direction already does -- pinning that References'
-// new reverse direction shares that same fallback rather than needing (or
-// silently skipping) its own generic handling.
+// interfacesSatisfiedByMethodByKey's generic-candidate counterpart to
+// TestImplementation_GenericInterface.
 //
 // This drives correspondingMethodSymbols directly (rather than through a
 // call site via References) deliberately: matching a REFERENCE recorded at
@@ -264,7 +258,7 @@ func (b IntBox) Reset() { b.V = 0 }
 		t.Fatalf("correspondingMethodSymbols(IntBox.Reset): %v", err)
 	}
 	if len(syms) != 1 {
-		t.Fatalf("correspondingMethodSymbols(IntBox.Reset) = %+v, want exactly 1 (Container.Reset, via the decode fallback)", syms)
+		t.Fatalf("correspondingMethodSymbols(IntBox.Reset) = %+v, want exactly 1 (Container.Reset)", syms)
 	}
 
 	_, _, loc, err := r.symbolByHash(context.Background(), syms[0].PkgHash, syms[0].IDHash)

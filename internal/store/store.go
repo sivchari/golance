@@ -968,17 +968,14 @@ func (db *DB) LookupNamePrefix(ctx context.Context, prefix string) (map[string][
 //     no export data involved. These differ from PkgHash/TypeSymbolIDHash
 //     for a promoted method (one the receiver type gets via struct
 //     embedding): MethodPkgHash is then the EMBEDDED type's defining
-//     package, since that is where the method is actually declared (see
-//     internal/xref's methodFuncSymbol, whose decode-time computation this
-//     mirrors at index time instead).
+//     package, since that is where the method is actually declared.
 //   - Fingerprint is a hash of the method's canonical, fully-package-
 //     qualified signature (see internal/index's registerMethodSet/
 //     MethodFingerprint) — comparable across independently-indexed packages
-//     without decoding either side's export data. It is 0 for a method
-//     whose receiver has type parameters (a generic type is not indexed
-//     with a fingerprint at all; see registerMethodSet's doc), the sentinel
-//     internal/xref's confirmation step treats as "must fall back to
-//     decoding this candidate instead."
+//     without decoding either side's export data. A signature mentioning
+//     type parameters is marked as such in its fingerprint and matched
+//     through its text instead (see internal/sigmatch). 0 is an unknown
+//     signature.
 type MethodEntry struct {
 	PkgHash          uint64
 	TypeSymbolIDHash uint64

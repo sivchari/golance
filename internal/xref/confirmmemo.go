@@ -30,7 +30,7 @@ const confirmMemoCapacity = 4096
 // Mirrors unitCache's own list+map LRU shape (see its doc), parameterized
 // over key/value instead of duplicating that bookkeeping per confirmation
 // function -- implementingTypes, embeddingInterfaces, implementedInterfaces,
-// and interfacesSatisfiedByMethod each get their own confirmMemo instance
+// and interfacesSatisfiedByMethodByKey each get their own confirmMemo instance
 // (different K/V shapes, so different cache tables; see implementation.go's
 // wrappers) rather than sharing one map keyed by some encoded union type.
 type confirmMemo[K comparable, V any] struct {

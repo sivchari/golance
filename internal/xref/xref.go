@@ -70,11 +70,11 @@ func (r *Resolver) Definition(ctx context.Context, file string, line, col int) (
 // relationship (see correspondingMethodSymbols), in both directions:
 //
 //   - Interface method -> every workspace implementer's matching method
-//     (methodImplementationSymbols): a call through a concretely-typed
+//     (methodImplementationSymbolsByKey): a call through a concretely-typed
 //     value resolves to the concrete method's own SymbolID, not the
 //     interface method's.
 //   - Concrete method -> every workspace interface it satisfies that
-//     declares a method by this name (interfacesSatisfiedByMethod): a call
+//     declares a method by this name (interfacesSatisfiedByMethodByKey): a call
 //     through an interface-typed value resolves to the interface method's
 //     own SymbolID, not the concrete method's.
 //
@@ -87,7 +87,7 @@ func (r *Resolver) Definition(ctx context.Context, file string, line, col int) (
 // References treats as a reference to "the same" method. The concrete ->
 // interfaces direction used to be omitted here as too expensive (unioning
 // LookupMethod candidates across a concrete type's entire method set), but
-// interfacesSatisfiedByMethod bounds candidate gathering to a single
+// interfacesSatisfiedByMethodByKey bounds candidate gathering to a single
 // posting list -- this method's own name -- instead, removing that cost;
 // see its doc for the full reasoning. Declarations of those corresponding
 // methods are never added (includeDecl only ever controls target's own
