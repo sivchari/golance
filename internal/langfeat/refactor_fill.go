@@ -369,7 +369,7 @@ func (c *actionContext) missingTypeCases(imports *importSet, iface *types.Named,
 		}
 	}
 	var out []string
-	for _, obj := range packageObjects(iface.Obj().Pkg()) {
+	for _, obj := range packageObjects(c.cp.Complete(iface.Obj().Pkg())) {
 		obj, ok := obj.(*types.TypeName)
 		if !ok || obj.IsAlias() {
 			continue
@@ -408,7 +408,7 @@ func (c *actionContext) missingConstCases(imports *importSet, named *types.Named
 		}
 	}
 	var found []*types.Const
-	for _, obj := range packageObjects(named.Obj().Pkg()) {
+	for _, obj := range packageObjects(c.cp.Complete(named.Obj().Pkg())) {
 		k, ok := obj.(*types.Const)
 		if ok && k.Name() != "_" && (k.Exported() || k.Pkg().Path() == c.pkg.Path()) && types.Identical(k.Type(), named) {
 			found = append(found, k)
