@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sivchari/golance/internal/check"
@@ -89,10 +88,9 @@ func (s *Server) unimportedMembers(ctx context.Context, ws *workspace, cf checke
 	incomplete = l.std == nil
 
 	var importErrs []string
-	var found []string // the paths whose members matched
-	var groups [][]langfeat.CompletionItem
+	var groups [][]langfeat.CompletionItem // of the packages whose members matched
 	for i, c := range choices {
-		if len(found) > 0 && c.tier != choices[i-1].tier {
+		if len(groups) > 0 && c.tier != choices[i-1].tier {
 			// A longer prefix may match none of these and some of those.
 			incomplete = true
 			break
@@ -104,16 +102,9 @@ func (s *Server) unimportedMembers(ctx context.Context, ws *workspace, cf checke
 		incomplete = incomplete || pending
 		if len(members) > 0 {
 			groups = append(groups, members)
-			found = append(found, c.path)
 		}
 	}
-	for i, group := range groups {
-		// Members of packages sharing a name are told apart by their path.
-		if len(groups) > 1 {
-			for j := range group {
-				group[j].Detail += " (from " + strconv.Quote(found[i]) + ")"
-			}
-		}
+	for _, group := range groups {
 		items = append(items, group...)
 	}
 	// Logged only when nothing was found: one unusable package among several

@@ -358,10 +358,10 @@ func TestHandleCompletion_ColdBuild(t *testing.T) {
 		waits              bool
 		label, detail      string
 	}{
-		{name: "known candidates", before: "use(lo", text: "cal)", label: "local", detail: "var local int"},
-		{name: "candidate with a type of an import", before: "use(", text: "local)", waits: true, label: "v", detail: "var v dep.T"},
-		{name: "members of a type of an import", before: "use(v.", text: "N)", waits: true, label: "N", detail: "field N int"},
-		{name: "members of an import", before: "dep.", text: "New", waits: true, label: "New", detail: "func dep.New(size int) dep.T"},
+		{name: "known candidates", before: "use(lo", text: "cal)", label: "local", detail: "int"},
+		{name: "candidate with a type of an import", before: "use(", text: "local)", waits: true, label: "v", detail: "dep.T"},
+		{name: "members of a type of an import", before: "use(v.", text: "N)", waits: true, label: "N", detail: "int"},
+		{name: "members of an import", before: "dep.", text: "New", waits: true, label: "New", detail: "func(size int) dep.T"},
 	}
 	for _, state := range coldStates {
 		for _, tt := range tests {

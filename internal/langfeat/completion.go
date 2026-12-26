@@ -3,18 +3,17 @@ package langfeat
 import (
 	"context"
 	"errors"
-	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/sivchari/golance/internal/check"
-	"github.com/sivchari/golance/internal/typecheck"
 	"golang.org/x/tools/go/ast/astutil"
 )
 
@@ -30,10 +29,12 @@ const (
 	KindField
 	KindVar
 	KindConst
-	KindType
+	KindType // a named type that is neither a struct nor an interface
 	KindPackage
 	KindKeyword
 	KindSnippet
+	KindStruct
+	KindInterface
 )
 
 // CompletionItem is one completion candidate.
@@ -229,7 +230,7 @@ func UnimportedPackageItems(file string, text []byte, prefix string, candidates 
 		items = append(items, CompletionItem{
 			Label:               c.Name,
 			Kind:                KindPackage,
-			Detail:              fmt.Sprintf("package (from %q)", c.ImportPath),
+			Detail:              strconv.Quote(c.ImportPath),
 			AdditionalTextEdits: []Edit{edit},
 		})
 	}
@@ -331,13 +332,33 @@ func packageMemberItems(pkg *types.Package) []CompletionItem {
 		if !obj.Exported() {
 			continue
 		}
+		kind := kindForObject(obj)
+		if kind == KindStruct {
+			// A package read from its symbols does not tell a struct apart.
+			kind = KindType
+		}
 		items = append(items, CompletionItem{
 			Label:  name,
-			Kind:   kindForObject(obj),
-			Detail: typecheck.ObjectString(obj, qualifier(pkg)),
+			Kind:   kind,
+			Detail: unimportedDetail(kind, pkg.Path()),
 		})
 	}
 	return items
+}
+
+// unimportedDetail describes a member of a package not imported yet, whose
+// type the item does not spell out.
+func unimportedDetail(kind CompletionKind, importPath string) string {
+	word := "type"
+	switch kind {
+	case KindFunc:
+		word = "func"
+	case KindVar:
+		word = "var"
+	case KindConst:
+		word = "const"
+	}
+	return word + " (from " + strconv.Quote(importPath) + ")"
 }
 
 // kindForObject maps a types.Object to its CompletionKind.
@@ -355,9 +376,17 @@ func kindForObject(obj types.Object) CompletionKind {
 			return KindField
 		}
 		return KindVar
-	case *types.Const, *types.Nil, *types.Label:
+	case *types.Const, *types.Label:
 		return KindConst
+	case *types.Nil:
+		return KindVar
 	case *types.TypeName:
+		switch o.Type().Underlying().(type) {
+		case *types.Struct:
+			return KindStruct
+		case *types.Interface:
+			return KindInterface
+		}
 		return KindType
 	case *types.PkgName:
 		return KindPackage

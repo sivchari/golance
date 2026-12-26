@@ -8,6 +8,7 @@ import (
 	"path"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -455,7 +456,7 @@ func (c *completer) collectImportPaths() {
 			continue
 		}
 		if score := c.importScore(p); score > 0 {
-			c.candidates = append(c.candidates, candidate{label: p, kind: KindPackage, score: score, detail: "package"})
+			c.candidates = append(c.candidates, candidate{label: p, kind: KindPackage, score: score, detail: strconv.Quote(p)})
 		}
 	}
 }

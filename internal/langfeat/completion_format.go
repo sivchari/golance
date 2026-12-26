@@ -6,8 +6,6 @@ import (
 	"go/types"
 	"strconv"
 	"strings"
-
-	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // ellipsis spreads a slice into variadic parameters.
@@ -56,7 +54,7 @@ func (c *completer) format(cand *candidate) CompletionItem {
 		return item
 	}
 	if item.Detail == "" {
-		item.Detail = typecheck.ObjectString(cand.obj, c.qualifier)
+		item.Detail = c.detail(cand)
 	}
 	text := c.writeUse(cand, &item)
 	before, after := c.wrapping(cand, &item)
@@ -74,6 +72,43 @@ func (c *completer) format(cand *candidate) CompletionItem {
 		}
 	}
 	return item
+}
+
+// detail describes cand as gopls does: the type of its object rather than
+// its declaration, the signature of a call without type parameters, and only
+// the shape of a struct or an interface.
+func (c *completer) detail(cand *candidate) string {
+	obj := cand.obj
+	if _, ok := obj.(*types.Builtin); ok {
+		return builtinDetail(obj.Name())
+	}
+	if obj.Parent() == types.Universe {
+		return ""
+	}
+	switch o := obj.(type) {
+	case *types.PkgName:
+		return strconv.Quote(o.Imported().Path())
+	case *types.Label:
+		return "label"
+	case *types.TypeName:
+		switch u := o.Type().Underlying().(type) {
+		case *types.Struct:
+			return "struct{...}"
+		case *types.Interface:
+			return "interface{...}"
+		default:
+			return types.TypeString(u, c.qualifier)
+		}
+	case *types.Var:
+		if _, ok := o.Type().(*types.Struct); ok {
+			return "struct{...}"
+		}
+	}
+	t := obj.Type()
+	if sig, ok := t.Underlying().(*types.Signature); ok && cand.fit.call {
+		t = types.NewSignatureType(nil, nil, nil, sig.Params(), sig.Results(), sig.Variadic())
+	}
+	return strings.TrimPrefix(types.TypeString(t, c.qualifier), "untyped ")
 }
 
 // writeUse returns the text that uses cand: its name, with a call or type
