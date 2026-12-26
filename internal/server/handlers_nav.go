@@ -143,15 +143,15 @@ func (s *Server) typeDefinitionSameFile(info *langfeat.TypeDefInfo) (any, error)
 // early return (PR #30's report); this now mirrors definitionFallback's
 // identical resolver-then-depProvider chain for plain "Go to Definition".
 //
-// A root-package target the facts index cannot yet answer because it has
-// not finished building (resolverOrWarn's ok=false) is reported via
-// indexUnavailableError instead of an empty result, matching references/
-// implementation/rename: dependencyTypeDeclaration always declines a root
-// package too (see its own doc), so without this distinction such a target
-// would silently look identical to one that genuinely has no declaration —
-// PR #30's regression recurring in this handler's own cross-package chain.
+// A root-package target waits for an index being built. With none to wait for
+// (resolverOrWarn's ok=false), it is reported via indexUnavailableError instead
+// of an empty result, matching references/implementation/rename:
+// dependencyTypeDeclaration always declines a root package too (see its own
+// doc), so without this distinction such a target would silently look
+// identical to one that genuinely has no declaration — PR #30's regression
+// recurring in this handler's own cross-package chain.
 func (s *Server) typeDefinitionCrossPackage(ctx context.Context, info *langfeat.TypeDefInfo) (any, error) {
-	resolver, resolverOK := s.resolverOrWarn(ctx)
+	resolver, resolverOK := s.declaringResolver(ctx, info.PkgPath)
 	if resolverOK {
 		if loc, ok := resolver.TypeDeclaration(ctx, info.PkgPath, info.ObjPath); ok {
 			if pl, ok := s.correctResultLocation(loc); ok {

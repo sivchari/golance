@@ -704,6 +704,8 @@ func (s *Server) revalidateIndex(ctx context.Context, root string) {
 	}
 	s.indexLag.abandon()
 	refresh = nil // of the database about to be replaced
+	// Begun first, so that no query finds neither an index nor one coming.
+	s.indexBuild.begin()
 	s.dropIndexLocked()
 	// rebuild=true: unlike buildIndex's cold-start call (no warm-opened
 	// index existed to distrust), this branch is discarding one that was
@@ -1145,10 +1147,12 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 	s.indexBuildingWarned.Store(false)
 	s.indexFailedWarned.Store(false)
 	s.indexGivenUp.Store(false)
-	s.indexBuild.release()
 	s.logger.Printf("golance: workspace index is now ready")
 	s.indexDiags.verified.Store(true) // just built from disk
 	s.drainDirty(ctx, ws)
+	// After what was saved during the build is recorded, for the queries that
+	// waited to answer from it.
+	s.indexBuild.release()
 	s.publishIndexDiagnostics()
 	s.recheckOpenFilesAfterIndexReady(ws)
 	return false

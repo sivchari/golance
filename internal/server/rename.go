@@ -54,8 +54,8 @@ func (s *Server) handlePrepareRename(ctx context.Context, params json.RawMessage
 	if !ok {
 		return nil, nil
 	}
-	if _, ok := s.resolverOrWarn(ctx); !ok {
-		return nil, s.indexUnavailableError(ctx, "rename")
+	if err := s.awaitRenameIndex(ctx); err != nil {
+		return nil, err
 	}
 	obj, err := langfeat.ObjectAt(cf.cp, cf.path, cf.offset)
 	if err != nil {
@@ -69,6 +69,18 @@ func (s *Server) handlePrepareRename(ctx context.Context, params json.RawMessage
 		return nil, s.renameError(cf.path, err)
 	}
 	return &rng, nil
+}
+
+// awaitRenameIndex holds a rename until every module's uses can be told,
+// reporting why s's cannot.
+func (s *Server) awaitRenameIndex(ctx context.Context) error {
+	if err := s.awaitIndexes(ctx); err != nil {
+		return err
+	}
+	if _, ok := s.resolverOrWarn(ctx); !ok {
+		return s.indexUnavailableError(ctx, "rename")
+	}
+	return nil
 }
 
 // renameable reports why obj, named in file, cannot be renamed as far as its
@@ -114,8 +126,8 @@ func (s *Server) handleRename(ctx context.Context, params json.RawMessage) (any,
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	if _, ok := s.resolverOrWarn(ctx); !ok {
-		return nil, s.indexUnavailableError(ctx, "rename")
+	if err := s.awaitRenameIndex(ctx); err != nil {
+		return nil, err
 	}
 	path := p.TextDocument.URI.FsPath()
 	text, err := s.overlay.ReadFile(path)

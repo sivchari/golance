@@ -74,6 +74,9 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 	}
 	refactored := s.refactorActions(ctx, &p, only, sites)
 	if kindRequested(only, protocol.CodeActionKindQuickFix) {
+		if err := s.awaitImportCandidates(ctx, p.Context.Diagnostics); err != nil {
+			return nil, err
+		}
 		out = append(out, unrepeated(s.quickFixActions(path, text, p.Context.Diagnostics), refactored)...)
 		out = append(out, unrepeated(s.analyzers.actions(path, text, p.Context.Diagnostics), refactored)...)
 		out = append(out, s.fixActions(path, text, p.Range, s.importDiagnostics(path, text))...)
