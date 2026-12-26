@@ -354,17 +354,14 @@ func (c *completer) typeCasePosition(clause *ast.CaseClause, child ast.Node, i i
 }
 
 func (c *completer) unaryExpectation(n *ast.UnaryExpr, i int) expectation {
-	// "!" says nothing of its own: what is around it decides.
+	// Only "&" and "<-" say anything of their own: what is around the other
+	// operators decides.
 	e := c.expectation(i)
 	switch n.Op {
 	case token.AND:
 		e.mods = append([]typeMod{modReference}, e.mods...)
 	case token.ARROW:
 		e.mods = append([]typeMod{modReceive}, e.mods...)
-	default:
-		if e.typ == nil {
-			e.kinds |= kindNumeric
-		}
 	}
 	return e
 }

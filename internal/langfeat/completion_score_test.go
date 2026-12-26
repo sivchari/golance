@@ -293,6 +293,11 @@ func TestCompletion_DeepTies(t *testing.T) {
 			absent: []string{"zzTypes = append(zzTypes, )"},
 		},
 		{
+			name:  "nothing is expected under a not",
+			src:   scHeader + "func f(zzBool bool, zzCount int) {\n\t_ = zzCount == 0 || !zz<>\n}\n",
+			first: []string{"zzBool"},
+		},
+		{
 			name: "a make is found by its type",
 			src:  scHeader + "func f() {\n\tvar m map[string]int = in<>\n\t_ = m\n}\n",
 			want: []string{"make(map[string]int)"},
