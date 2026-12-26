@@ -16,7 +16,7 @@ func TestPublishDiagnostics_AnalyzesOnlyOnceTheIndexIsBuilt(t *testing.T) {
 		"app.go": "package app\n\n// Self returns x.\nfunc Self(x int) int {\n\tx = x\n\treturn x\n}\n",
 	}))
 	s, snap, out := newPublishingServer(t, root)
-	beginColdBuild(s)
+	beginColdBuild(t, s)
 	app := filepath.Join(root, "app", "app.go")
 	openFromDisk(t, s, app)
 	cp, err := s.workspace().engine.Get(t.Context(), app)

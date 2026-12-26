@@ -44,9 +44,19 @@ func TestRunUnexpectedArgs(t *testing.T) {
 	}
 }
 
+// isolateUserCache points os.UserCacheDir, under which a server opens its
+// caches, at an empty directory for the length of t.
+func isolateUserCache(t *testing.T) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	// os.UserCacheDir prefers it to HOME on Linux.
+	t.Setenv("XDG_CACHE_HOME", "")
+}
+
 func TestRunServesUntilEOF(t *testing.T) {
 	// No "initialize" sent: an empty client stream should make Serve
 	// return cleanly (EOF), and run should report exit code 0.
+	isolateUserCache(t)
 	var stdout, stderr bytes.Buffer
 	code := run(nil, strings.NewReader(""), &stdout, &stderr)
 	if code != 0 {
@@ -73,6 +83,7 @@ func (deadlineExceededReader) Read([]byte) (int, error) {
 // when the LSP client process itself has died (see server.Options.ClientGone
 // and internal/rpc.Server.Serve's read loop).
 func TestRun_DeadlineExceededExitsZero(t *testing.T) {
+	isolateUserCache(t)
 	var stdout, stderr bytes.Buffer
 	code := run(nil, deadlineExceededReader{}, &stdout, &stderr)
 	if code != 0 {
@@ -250,7 +261,7 @@ func writeTinyModule(t *testing.T) string {
 // instead of re-running `go list`, and that touching go.mod (making the
 // cache stale per graph.Stale) forces a fresh load again.
 func TestLoadGraph_ReusesCacheWhenNotStale(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserCache(t)
 	dir := writeTinyModule(t)
 	opts := graph.Options{Dir: dir}
 	patterns := []string{"./..."}
@@ -296,7 +307,7 @@ func TestLoadGraph_ReusesCacheWhenNotStale(t *testing.T) {
 // facts index under the configuration the server passes it, so that it covers
 // the files that configuration selects.
 func TestRunIndexer_UsesLoadConfig(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserCache(t)
 	dir := writeTinyModule(t)
 	tagged := filepath.Join(dir, "tagged")
 	if err := os.MkdirAll(tagged, 0o750); err != nil {
@@ -346,7 +357,7 @@ func TestRunIndexer_UsesLoadConfig(t *testing.T) {
 // The indexer hands the server what it finds wrong with each package as it
 // goes, beside its progress.
 func TestRunIndexer_Reports(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserCache(t)
 	dir := writeTinyModule(t)
 	if err := os.WriteFile(filepath.Join(dir, "broken.go"), []byte("package tiny\n\nvar W int = \"a\"\n"), 0o600); err != nil {
 		t.Fatalf("write: %v", err)
