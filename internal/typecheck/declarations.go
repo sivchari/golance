@@ -1,6 +1,7 @@
 package typecheck
 
 import (
+	"go/token"
 	"go/types"
 	"sync"
 )
@@ -45,6 +46,20 @@ func (d *Declarations) Object(obj types.Object) types.Object {
 	}
 	d.answered[obj] = declared
 	return declared
+}
+
+// Position returns the file and line export data records for obj, an object
+// of an imported package; it records no column. ok is false if obj is not one
+// pkg was checked against, or has no position.
+func (d *Declarations) Position(obj types.Object) (token.Position, bool) {
+	if obj == nil || obj.Pkg() == nil || obj.Pkg() == d.pkg || !obj.Pos().IsValid() {
+		return token.Position{}, false
+	}
+	dec, ok := d.importer().(decoder)
+	if !ok || dec.FileSet() == nil || !dec.Decoded(obj.Pkg()) {
+		return token.Position{}, false
+	}
+	return dec.FileSet().PositionFor(obj.Pos(), false), true
 }
 
 // resolve looks up the object declaring the member obj of another package.

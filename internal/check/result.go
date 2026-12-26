@@ -138,6 +138,15 @@ func (cp *CheckedPackage) Declared(obj types.Object) types.Object {
 	return cp.declared.Object(obj)
 }
 
+// ImportedPosition returns the file and line export data records for obj, an
+// object of an imported package. ok is false if it does not tell.
+func (cp *CheckedPackage) ImportedPosition(obj types.Object) (token.Position, bool) {
+	if cp.declared == nil {
+		return token.Position{}, false
+	}
+	return cp.declared.Position(obj)
+}
+
 // TypeErrors returns the errors go/types reported in files without a syntax
 // error, those Diagnostics reports, in its order. The caller must not modify
 // them.

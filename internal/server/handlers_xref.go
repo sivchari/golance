@@ -524,12 +524,16 @@ func (s *Server) dependencyDefinition(ctx context.Context, cf checkedFileResult)
 	return s.sourceDefinition(ctx, cf)
 }
 
-// sourceDefinition is dependencyDefinition by the declaration's package read
-// from source, which needs no index.
+// sourceDefinition is dependencyDefinition by the declaration's source, which
+// needs no facts of it: the position export data records where that does, and
+// a check of the package from source otherwise.
 func (s *Server) sourceDefinition(ctx context.Context, cf checkedFileResult) (xref.Location, bool) {
 	ws := s.workspace()
 	if ws == nil {
 		return xref.Location{}, false
+	}
+	if loc, ok := s.exportDataDefinition(ws, cf); ok {
+		return loc, true
 	}
 	phaseTimerFrom(ctx).enter("depcheck.Decl")
 	info, err := langfeat.DependencyDefinition(ctx, cf.cp, ws.depProvider, cf.path, cf.offset)
@@ -544,6 +548,37 @@ func (s *Server) sourceDefinition(ctx context.Context, cf checkedFileResult) (xr
 		s.logger.Printf("server: dependency definition %s: declaration source %s: %v", cf.path, info.Filename, err)
 		return xref.Location{}, false
 	}
+	return declarationLocation(info)
+}
+
+// exportDataDefinition is sourceDefinition answered without a check of the
+// package from source (see langfeat.RecordedDependencyDefinition). The check
+// still runs, behind the answer, for the requests about the symbol that tend to
+// follow, such as hover for its doc comment.
+func (s *Server) exportDataDefinition(ws *workspace, cf checkedFileResult) (xref.Location, bool) {
+	// Before an index is open, reaching for the importer may wait for it.
+	if s.idx.Load() == nil {
+		return xref.Location{}, false
+	}
+	info, ok := langfeat.RecordedDependencyDefinition(cf.cp, cf.path, cf.offset)
+	if !ok {
+		return xref.Location{}, false
+	}
+	// What is recorded of a package of the workspace may lag behind its files.
+	if pkg, found := ws.snap.Package(info.PkgPath); !found || pkg.Root {
+		return xref.Location{}, false
+	}
+	loc, ok := declarationLocation(info)
+	if !ok {
+		return xref.Location{}, false
+	}
+	// A failure is that of the request that needs the package to report.
+	s.spawn(func(ctx context.Context) { _, _ = ws.depProvider.Package(ctx, info.PkgPath) })
+	return loc, true
+}
+
+// declarationLocation is info as a location, if its numbers fit one.
+func declarationLocation(info *langfeat.DependencyDefinitionInfo) (xref.Location, bool) {
 	if info.Line <= 0 || int64(info.Line) > math.MaxUint32 ||
 		info.Col <= 0 || int64(info.Col) > math.MaxUint32 ||
 		info.EndCol <= 0 || int64(info.EndCol) > math.MaxUint32 {
