@@ -1,7 +1,6 @@
 package typecheck
 
 import (
-	"go/token"
 	"go/types"
 	"sync"
 
@@ -36,41 +35,29 @@ func ObjectPath(obj types.Object) (objectpath.Path, error) {
 // PathEncoder is an [objectpath.Encoder] safe to use while packages are being
 // decoded. The zero value is ready to use, by one goroutine at a time.
 type PathEncoder struct {
+	// Declaring, when set, returns the import path of the package holding the
+	// file filename among from and what it imports, "" if none does.
+	Declaring func(from, filename string) string
+	// Import, when set, returns the package of an import path decoded in full.
+	Import func(path string) (*types.Package, error)
+
 	enc objectpath.Encoder
 	// complete holds the packages seen decoded in full, which nothing writes
 	// into any more, so that their objects need no lock.
 	complete map[*types.Package]bool
-	fields   map[*types.Var]*types.Var // what CanonicalField answered
+	fields   map[*types.Var]*types.Var   // what CanonicalField answered
+	methods  map[*types.Func]*types.Func // what CanonicalMethod answered
 }
 
 // For is [objectpath.Encoder.For].
 func (e *PathEncoder) For(obj types.Object) (objectpath.Path, error) {
-	defer e.hold(obj.Pkg())()
+	pkg := obj.Pkg()
+	defer e.hold(pkg)()
+	if pkg != nil && !e.complete[pkg] {
+		// The Encoder would remember the names of a scope still being filled.
+		return objectpath.For(obj)
+	}
 	return e.enc.For(obj)
-}
-
-// CanonicalField returns the object standing for the field v whichever export
-// data v was decoded from, v itself if fset does not place it.
-//
-// Types defined from another share its struct's fields, but the export data of
-// a package naming one of them writes the struct out again, so one field can be
-// several objects, which objectpath names differently. The field of v's name,
-// declared at v's position, of the first type in scope order having one is
-// returned: the one objectpath names where the struct is shared.
-func (e *PathEncoder) CanonicalField(v *types.Var, fset *token.FileSet) *types.Var {
-	if canonical, ok := e.fields[v]; ok {
-		return canonical
-	}
-	if v.Pkg() == nil {
-		return v
-	}
-	defer e.hold(v.Pkg())()
-	canonical := firstDeclaring(v, fset)
-	if e.fields == nil {
-		e.fields = make(map[*types.Var]*types.Var)
-	}
-	e.fields[v] = canonical
-	return canonical
 }
 
 // hold keeps decodes from writing into pkg, if one still may, until release is
@@ -87,30 +74,4 @@ func (e *PathEncoder) hold(pkg *types.Package) (release func()) {
 		e.complete[pkg] = true
 	}
 	return scopes.Unlock
-}
-
-// firstDeclaring returns the field of v's name and position that the first
-// package-level struct type having one declares, v if there is none.
-func firstDeclaring(v *types.Var, fset *token.FileSet) *types.Var {
-	at := fset.Position(v.Pos())
-	if !at.IsValid() {
-		return v
-	}
-	scope := v.Pkg().Scope()
-	for _, name := range scope.Names() {
-		t, ok := scope.Lookup(name).(*types.TypeName)
-		if !ok || t.IsAlias() {
-			continue
-		}
-		st, ok := t.Type().Underlying().(*types.Struct)
-		if !ok {
-			continue
-		}
-		for f := range st.Fields() {
-			if f.Name() == v.Name() && fset.Position(f.Pos()) == at {
-				return f
-			}
-		}
-	}
-	return v
 }

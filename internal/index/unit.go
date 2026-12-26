@@ -159,7 +159,7 @@ func processUnit(ctx context.Context, fset *token.FileSet, imp *typecheck.Import
 	if err != nil {
 		return nil, false, false, err
 	}
-	settings := checkSettings{subject: subjectLoader(fset, snap, pkg, reader), arch: snap.BuildContext().GOARCH}
+	settings := checkSettings{subject: subjectLoader(fset, snap, pkg, reader), arch: snap.BuildContext().GOARCH, declaring: snap.DeclaringPath}
 	outcome, err = checkAndStoreOutcome(fset, imp, snap, cas, exp, keys, pkgHash, path, pkg, testFiles, effectiveFiles, settings, combined, ownHash, opts, src, root, trustStat)
 	if err != nil {
 		return nil, false, false, err
@@ -575,7 +575,13 @@ func checkOnePackage(fset *token.FileSet, imp *typecheck.Importer, pkgPath strin
 
 	pkgHash := store.Hash(pkgPath)
 	b := store.NewBuilder()
-	idx := extractFacts(fset, pkgHash, factsTpkg, factsInfo, factsFiles, factsFileList, b, root, relative)
+	enc := &typecheck.PathEncoder{Declaring: set.declaring, Import: func(path string) (*types.Package, error) {
+		if path == pkgPath {
+			return factsTpkg, nil
+		}
+		return imp.Import(path)
+	}}
+	idx := extractFacts(fset, pkgHash, factsTpkg, factsInfo, factsFiles, factsFileList, b, root, relative, enc)
 	factsBlob, err := b.Build()
 	if err != nil {
 		return checkResult{}, fmt.Errorf("index: build facts blob for %s: %w", pkgPath, err)

@@ -159,6 +159,10 @@ type Options struct {
 	Logf func(format string, args ...any)
 	// Imports, if set, has a say in how imports resolve.
 	Imports *ImportHooks
+	// Declaring, if set, is typecheck.PathEncoder.Declaring, with which the
+	// members a check reaches through another package's type are recorded as
+	// their declaring packages' own (see typecheck.PathEncoder.RecordDeclared).
+	Declaring func(from, filename string) string
 }
 
 // ImportHooks are what an Engine's caller says and hears of the imports of a
