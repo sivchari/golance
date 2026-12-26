@@ -108,28 +108,8 @@ func (c *completer) expects() bool {
 // settled reports whether no candidate adding depth selectors or more can
 // still be among the best.
 func (s *deepSearch) settled(depth int) bool {
-	return len(s.top) == maxDeepItems && s.top[maxDeepItems-1].score >= s.bound(depth)
-}
-
-// bound is the most a candidate adding depth selectors can score.
-func (s *deepSearch) bound(depth int) float64 {
-	return s.ceiling * (1 - float64(depth)*(selectorCost-unexportedRebate))
-}
-
-// beaten reports whether the candidate chain+name, adding depth selectors,
-// cannot be among the best whatever it turns out to be.
-func (s *deepSearch) beaten(depth int, chain, name string) bool {
-	if !s.settled(depth) {
-		return false
-	}
-	last := &s.top[maxDeepItems-1]
-	return last.score > s.bound(depth) || chain+name >= last.label
-}
-
-// ranksBefore reports whether a is offered before b: the higher score, or the
-// first by label of two that score alike.
-func ranksBefore(a, b *candidate) bool {
-	return a.score > b.score || a.score == b.score && a.label < b.label
+	bound := s.ceiling * (1 - float64(depth)*(selectorCost-unexportedRebate))
+	return len(s.top) == maxDeepItems && s.top[maxDeepItems-1].score >= bound
 }
 
 // expand rates the members of node, depth selectors from the cursor, and
@@ -174,7 +154,7 @@ func (s *deepSearch) visit(node *deepNode, obj types.Object, addressable bool, b
 	name := obj.Name()
 	// The typed text has to fit in what the chain did not already hold,
 	// which is cheap to tell before spelling the chain out.
-	if name == "_" || advance(c.prefix, node.matched, name) != len(c.prefix) || s.beaten(depth, node.chain, name) || slices.Contains(node.path, obj) {
+	if name == "_" || advance(c.prefix, node.matched, name) != len(c.prefix) || s.settled(depth) || slices.Contains(node.path, obj) {
 		return
 	}
 	cand := candidate{
@@ -185,7 +165,7 @@ func (s *deepSearch) visit(node *deepNode, obj types.Object, addressable bool, b
 		return
 	}
 	cand.score *= 1 - node.cost
-	if len(s.top) == maxDeepItems && !ranksBefore(&cand, &s.top[maxDeepItems-1]) {
+	if len(s.top) == maxDeepItems && cand.score <= s.top[maxDeepItems-1].score {
 		return
 	}
 	match := c.match(cand.label)
@@ -193,8 +173,9 @@ func (s *deepSearch) visit(node *deepNode, obj types.Object, addressable bool, b
 		return
 	}
 	cand.score *= match
+	// Of equal scores the one found first stays ahead, as gopls keeps it.
 	at := len(s.top)
-	for at > 0 && ranksBefore(&cand, &s.top[at-1]) {
+	for at > 0 && s.top[at-1].score < cand.score {
 		at--
 	}
 	s.top = slices.Insert(s.top, at, cand)

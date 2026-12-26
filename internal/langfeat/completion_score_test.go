@@ -254,10 +254,10 @@ func TestCompletion_TestFileSymbols(t *testing.T) {
 func TestCompletion_DeepTies(t *testing.T) {
 	runCompletionCases(t, []completionCase{
 		{
-			name:   "deep candidates scoring alike are kept by label",
+			name:   "deep candidates scoring alike are kept as found",
 			src:    scHeader + "type zzDeep struct{ Dd, Cc, Bb, Aa int }\n\nfunc f(zzv zzDeep) {\n\tvar n int = zzv<>\n\t_ = n\n}\n",
-			want:   []string{"zzv.Aa", "zzv.Bb", "zzv.Cc"},
-			absent: []string{"zzv.Dd"},
+			want:   []string{"zzv.Bb", "zzv.Cc", "zzv.Dd"},
+			absent: []string{"zzv.Aa"},
 		},
 		{
 			name: "a make is found by its type",
