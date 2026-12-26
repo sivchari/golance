@@ -1,0 +1,41 @@
+package server
+
+import (
+	"testing"
+
+	"github.com/sivchari/golance/internal/graph"
+)
+
+func TestUnimportedLookup_Relevance(t *testing.T) {
+	const gomod = "module example.com/app/v3\n\nrequire (\n\texample.com/direct v1.2.0\n\texample.com/newer/v2 v2.0.0\n\texample.com/far v0.1.0 // indirect\n)\n"
+	ws := &workspace{snap: &graph.Snapshot{Packages: map[string]*graph.Package{
+		"example.com/app/v3/pkg": {ImportPath: "example.com/app/v3/pkg", Root: true},
+	}}}
+	tests := []struct {
+		name  string
+		gomod string
+		path  string
+		want  float64
+	}{
+		{name: "standard library", gomod: gomod, path: "errors", want: 7},
+		{name: "of the workspace", gomod: gomod, path: "example.com/app/v3/pkg", want: 6.003},
+		{name: "required directly though unused", gomod: gomod, path: "example.com/direct/errgroup", want: 5},
+		{name: "a later major version", gomod: gomod, path: "example.com/newer/v2", want: 5.002},
+		{name: "required indirectly though used", gomod: gomod, path: "example.com/far/errdef", want: 4},
+		{name: "not required", gomod: gomod, path: "example.com/other", want: 4},
+		{name: "used, without a go.mod", path: "example.com/far/errdef", want: 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := &unimportedLookup{
+				ws:    ws,
+				std:   &stdIndex{has: map[string]bool{"errors": true}},
+				used:  map[string]bool{"example.com/far/errdef": true},
+				gomod: func() []byte { return []byte(tt.gomod) },
+			}
+			if got := l.relevance(tt.path); got != tt.want {
+				t.Errorf("relevance(%q) = %v, want %v", tt.path, got, tt.want)
+			}
+		})
+	}
+}

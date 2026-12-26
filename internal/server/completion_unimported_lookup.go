@@ -5,10 +5,14 @@ import (
 	"context"
 	"go/parser"
 	"go/token"
+	pathpkg "path"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/langfeat"
@@ -47,6 +51,9 @@ type unimportedLookup struct {
 	sibling  map[string]bool
 	used     map[string]bool
 	imported map[string]bool // by the file itself
+
+	gomod        func() []byte // the go.mod above the file, nil if unknown
+	requirements *requirements // of gomod, nil until one is asked for
 }
 
 // graphLookup returns a lookup over the import graph of ws alone.
@@ -79,6 +86,7 @@ func graphLookup(ws *workspace, cp *check.CheckedPackage) *unimportedLookup {
 func (s *Server) newUnimportedLookup(ctx context.Context, ws *workspace, cf checkedFileResult) *unimportedLookup {
 	l := graphLookup(ws, cf.cp)
 	l.s, l.ctx, l.cf = s, ctx, cf
+	l.gomod = func() []byte { return s.goModAbove(cf.cp.Dir()) }
 	if index, ok := s.stdIndexOf(ctx, ws, s.stdDeadline(stdIndexWait)); ok {
 		l.std = index
 	}
@@ -142,14 +150,95 @@ func (l *unimportedLookup) named(name string) []packageChoice {
 
 // packagesStartingWith returns the packages to offer for a bare name
 // starting with prefix, at most maxUnimportedPackages of them, and whether
-// there are more.
+// there are more. As gopls does, it takes those of the import graph before
+// the rest of the standard library, the most relevant first.
 func (l *unimportedLookup) packagesStartingWith(prefix string) (candidates []langfeat.UnimportedPackageCandidate, more bool) {
 	choices := l.startingWith(prefix)
 	more = len(choices) > maxUnimportedPackages
+	slices.SortStableFunc(choices, func(a, b packageChoice) int {
+		if a.inGraph != b.inGraph {
+			if a.inGraph {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(cmp.Compare(l.relevance(b.path), l.relevance(a.path)), cmp.Compare(a.path, b.path))
+	})
 	for _, c := range choices[:min(len(choices), maxUnimportedPackages)] {
-		candidates = append(candidates, langfeat.UnimportedPackageCandidate{Name: c.name, ImportPath: c.path})
+		candidates = append(candidates, langfeat.UnimportedPackageCandidate{Name: c.name, ImportPath: c.path, Relevance: l.relevance(c.path)})
 	}
 	return candidates, more
+}
+
+// relevance rates the package at path as goimports does: the standard
+// library above the workspace, that above what go.mod requires itself, that
+// above what it requires only indirectly, and a later major version of a
+// module above an earlier one.
+func (l *unimportedLookup) relevance(path string) float64 {
+	const standard, workspace, direct, indirect = 7, 6, 5, 4
+	if l.std != nil && l.std.has[path] {
+		return standard
+	}
+	if l.requirements == nil {
+		l.requirements = readRequirements(l.gomod)
+	}
+	if l.ws.snap != nil {
+		if pkg := l.ws.snap.Packages[path]; pkg != nil && pkg.Root {
+			return workspace + majorVersion(l.requirements.module)/1000
+		}
+	}
+	for m := path; m != "."; m = pathpkg.Dir(m) {
+		if only, ok := l.requirements.indirect[m]; ok {
+			if only {
+				return indirect + majorVersion(m)/1000
+			}
+			return direct + majorVersion(m)/1000
+		}
+	}
+	if first, _, _ := strings.Cut(path, "/"); !strings.Contains(first, ".") {
+		return standard
+	}
+	// Without a go.mod, what the workspace imports stands for what it requires.
+	if len(l.requirements.indirect) == 0 && l.used[path] {
+		return direct
+	}
+	return indirect
+}
+
+// requirements is what relevance takes from a go.mod.
+type requirements struct {
+	module   string
+	indirect map[string]bool // by required module path
+}
+
+// readRequirements parses the go.mod gomod returns, if it returns one.
+func readRequirements(gomod func() []byte) *requirements {
+	out := &requirements{indirect: map[string]bool{}}
+	if gomod == nil {
+		return out
+	}
+	f, err := modfile.ParseLax("go.mod", gomod(), nil)
+	if err != nil {
+		return out
+	}
+	if f.Module != nil {
+		out.module = f.Module.Mod.Path
+	}
+	for _, r := range f.Require {
+		out.indirect[r.Mod.Path] = r.Indirect
+	}
+	return out
+}
+
+// majorVersion returns the major version modulePath names, or 0 if it names
+// none.
+func majorVersion(modulePath string) float64 {
+	_, suffix, _ := module.SplitPathVersion(modulePath)
+	n, err := strconv.Atoi(strings.TrimLeft(suffix, "./v"))
+	if err != nil {
+		return 0
+	}
+	return float64(n)
 }
 
 // startingWith returns the importable packages whose name starts with

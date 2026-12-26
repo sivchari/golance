@@ -182,26 +182,30 @@ func (s *Server) packageDoc(pkgPath string) (text string, fset *token.FileSet, f
 // moduleLines describes the package of cp under a hover on its name, "" if
 // no go.mod is above it.
 func (s *Server) moduleLines(cp *check.CheckedPackage) string {
-	dir := cp.Dir()
+	mod, goVersion := moduleDirectives(string(s.goModAbove(cp.Dir())))
+	if mod == "" {
+		return ""
+	}
+	lines := " - Package path: " + cp.PkgPath() + "\n - Module: " + mod
+	if goVersion != "" {
+		lines += "\n - Language version: " + languageVersion(goVersion)
+	}
+	return lines
+}
+
+// goModAbove returns the content of the go.mod of dir or the nearest
+// directory above it, or nil if none has one.
+func (s *Server) goModAbove(dir string) []byte {
 	for {
 		data, err := s.overlay.ReadFile(filepath.Join(dir, "go.mod"))
-		if err != nil {
-			parent := filepath.Dir(dir)
-			if parent == dir {
-				return ""
-			}
-			dir = parent
-			continue
+		if err == nil {
+			return data
 		}
-		mod, goVersion := moduleDirectives(string(data))
-		if mod == "" {
-			return ""
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
 		}
-		lines := " - Package path: " + cp.PkgPath() + "\n - Module: " + mod
-		if goVersion != "" {
-			lines += "\n - Language version: " + languageVersion(goVersion)
-		}
-		return lines
+		dir = parent
 	}
 }
 
