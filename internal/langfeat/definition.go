@@ -9,8 +9,8 @@ import (
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
+	"github.com/sivchari/golance/internal/typecheck"
 	"golang.org/x/tools/go/ast/astutil"
-	"golang.org/x/tools/go/types/objectpath"
 )
 
 // ImportPathDefinition resolves offset (a byte offset from the start of
@@ -271,7 +271,7 @@ func DependencyDefinitionTarget(cp *check.CheckedPackage, file string, offset in
 	if err != nil || obj == nil {
 		return "", "", false
 	}
-	op, err := objectpath.For(depcheck.OriginObject(obj))
+	op, err := typecheck.ObjectPath(depcheck.OriginObject(obj))
 	if err != nil {
 		return "", "", false
 	}
