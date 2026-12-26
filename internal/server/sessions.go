@@ -16,9 +16,11 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -81,14 +83,24 @@ func (s *Server) acquireIndexSlot(ctx context.Context) (release func(), ok bool)
 	}
 }
 
-// indexerProcs returns the GOMAXPROCS of s's indexer subprocess, which
-// leaves a processor for the server itself. Another module's takes half, as it
-// may run beside the primary's.
+// maxIndexerProcs bounds the indexers' parallelism where the environment does
+// not set it: memory grows with the packages checked at once, and past this the
+// build gets no faster.
+const maxIndexerProcs = 7
+
+// indexerProcs returns the GOMAXPROCS of s's indexer subprocess: the one the
+// environment sets, or else what leaves a processor for the server itself, up
+// to maxIndexerProcs. Another module's takes half, as it may run beside the
+// primary's.
 func (s *Server) indexerProcs() int {
-	if s == s.primary() {
-		return max(1, runtime.NumCPU()-1)
+	procs, half := min(runtime.NumCPU()-1, maxIndexerProcs), min(runtime.NumCPU()/2, maxIndexerProcs/2)
+	if set, err := strconv.Atoi(os.Getenv("GOMAXPROCS")); err == nil && set > 0 {
+		procs, half = set, set/2
 	}
-	return max(1, runtime.NumCPU()/2)
+	if s != s.primary() {
+		procs = half
+	}
+	return max(1, procs)
 }
 
 // primary returns the session holding the connection's state.

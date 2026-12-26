@@ -24,7 +24,7 @@ import (
 // Options configures a Build run.
 type Options struct {
 	// Parallelism bounds the number of packages type-checked concurrently.
-	// Defaults to runtime.NumCPU()/2 (minimum 1).
+	// Defaults to runtime.NumCPU()/2, at most GOMAXPROCS (minimum 1).
 	Parallelism int
 	// BatchSize is the number of packages accumulated before a
 	// store.DB.PutUnitsBatch commit. Defaults to 50.
@@ -98,7 +98,7 @@ type Options struct {
 func (o *Options) withDefaults() Options {
 	d := *o
 	if d.Parallelism <= 0 {
-		d.Parallelism = max(1, runtime.NumCPU()/2)
+		d.Parallelism = max(1, min(runtime.NumCPU()/2, runtime.GOMAXPROCS(0)))
 	}
 	if d.BatchSize <= 0 {
 		d.BatchSize = 50
