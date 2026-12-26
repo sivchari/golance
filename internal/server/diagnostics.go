@@ -2,7 +2,8 @@ package server
 
 import (
 	"context"
-	"strings"
+	"maps"
+	"slices"
 	"time"
 
 	"go.lsp.dev/protocol"
@@ -26,6 +27,10 @@ const refreshSemanticTokensTimeout = 5 * time.Second
 // refreshInlayHintsTimeout's reasoning.
 const refreshCodeLensTimeout = 5 * time.Second
 
+// errorCodeURL precedes a type error's code to give the address of its
+// documentation, the one gopls links to.
+const errorCodeURL = "https://pkg.go.dev/golang.org/x/tools/internal/typesinternal#"
+
 // publishDiagnostics is registered as check.Options.OnResult: it converts a
 // recheck's diagnostics into textDocument/publishDiagnostics notifications,
 // one per file. Every open file res is authoritative for — res.Files, the
@@ -36,22 +41,122 @@ const refreshCodeLensTimeout = 5 * time.Second
 // a notification: files with diagnostics get them, and every other such
 // file gets an empty list — whether it previously had diagnostics that are
 // now gone, or it has never had any diagnostics at all — so the client can
-// tell a file is clean instead of hearing nothing. The one exception is a
-// file gated this round (see below): it gets no notification at all, since
-// this recheck never actually determined whether it is clean. A file that
-// is not open, or that this unit is not authoritative for, is never
-// notified: the latter matters now that two units can share res.Dir, so one
+// tell a file is clean instead of hearing nothing. A file that is not open,
+// or that this unit is not authoritative for, is sent an empty list only when
+// the client was shown errors the index had recorded for it:
+// the latter matters now that two units can share res.Dir, so one
 // publishing must not clear or otherwise speak for a file only the other
-// one checked.
+// one checked. A partial result is published by publishPartial instead.
 func (s *Server) publishDiagnostics(res *check.Result) {
-	byFile, gated := groupDiagsByFile(res.Diags, s.idx.Load() != nil)
+	switch {
+	case res.Subset:
+		// The unit's own result follows, and asks for the refreshes.
+		s.publishSubset(res)
+		return
+	// A package nothing is open in is the index's to speak for, once it can:
+	// what were sent from here the index would never withdraw.
+	case s.indexDiags.verified.Load() && !s.hasOpenGoFile(res.Dir):
+	case res.Partial:
+		s.publishPartial(res)
+	default:
+		s.publishComplete(res)
+	}
+	s.pushPullBasedRefreshes()
+}
+
+// publishSubset publishes the diagnostics of the files a result was computed
+// for ahead of their unit, leaving those of its other files as they are.
+func (s *Server) publishSubset(res *check.Result) {
+	byFile := groupDiagsByFile(res.Diags)
+
+	// An analysis of what was checked before must not publish over these.
+	s.analyzers.publishMu.Lock()
+	defer s.analyzers.publishMu.Unlock()
+	s.analyzers.superseded(res.PkgPath)
+
+	// Held until they are sent, as for a unit's own result, so that no reading
+	// of the index comes between.
+	s.indexDiags.mu.Lock()
+	defer s.indexDiags.mu.Unlock()
+	// A file closed since it was checked is the index's again, which would not
+	// take back what was sent for it here.
+	files := slices.DeleteFunc(slices.Clone(res.Files), func(file string) bool {
+		_, _, _, open := s.overlay.Get(uri.File(file))
+		return !open
+	})
+	found := make(map[string]bool, len(byFile))
+	for f := range byFile {
+		found[f] = true
+	}
+	// Those it shows clean are among files, which are all sent.
+	s.claimCheckedLocked(res.Dir, files, found)
+	s.updateSubsetFiles(res.PkgPath, files, byFile)
+
+	for _, file := range files {
+		s.notifyDiagnostics(file, byFile[file])
+	}
+}
+
+// updateSubsetFiles records in s.diagFiles[pkgPath] which of files now have
+// diagnostics, those in byFile.
+func (s *Server) updateSubsetFiles(pkgPath string, files []string, byFile map[string][]protocol.Diagnostic) {
+	s.diagMu.Lock()
+	defer s.diagMu.Unlock()
+
+	published := s.diagFiles[pkgPath]
+	if published == nil {
+		published = make(map[string]bool)
+		s.diagFiles[pkgPath] = published
+	}
+	for _, file := range files {
+		delete(s.syntaxOnly, file)
+		if byFile[file] == nil {
+			delete(published, file)
+		} else {
+			published[file] = true
+		}
+	}
+}
+
+func (s *Server) publishComplete(res *check.Result) {
+	byFile := groupDiagsByFile(res.Diags)
+
+	// Type errors go out at once, together with whatever analyzers already
+	// found for this exact content.
+	s.analyzers.publishMu.Lock()
+	defer s.analyzers.publishMu.Unlock()
+	// Analyzers would read the types a pending import leaves invalid. While
+	// the index is being built they would check the dependencies from source
+	// beside the closure, several hundred megabytes on a large module, for
+	// findings that are computed again once it is there.
+	if res.Pending || s.answeringCold() {
+		s.analyzers.superseded(res.PkgPath)
+	} else {
+		for file, found := range s.analyzers.checked(res, byFile) {
+			byFile[file] = mergeFindings(byFile[file], found)
+		}
+	}
 
 	owned := make(map[string]bool, len(res.Files))
 	for _, f := range res.Files {
 		owned[f] = true
 	}
+	s.addClosedClauseDiagnostics(res, byFile)
 
-	empty := s.updateDiagFiles(res.PkgPath, res.Dir, owned, byFile, gated)
+	s.indexDiags.mu.Lock()
+	defer s.indexDiags.mu.Unlock()
+
+	found := make(map[string]bool, len(byFile))
+	for f := range byFile {
+		found[f] = true
+	}
+	clean := s.claimCheckedLocked(res.Dir, res.Files, found)
+	empty := s.updateDiagFiles(res.PkgPath, res.Dir, owned, byFile)
+	for _, f := range clean {
+		if !slices.Contains(empty, f) {
+			empty = append(empty, f)
+		}
+	}
 
 	for _, file := range empty {
 		s.notifyDiagnostics(file, nil)
@@ -59,8 +164,56 @@ func (s *Server) publishDiagnostics(res *check.Result) {
 	for file, diags := range byFile {
 		s.notifyDiagnostics(file, diags)
 	}
+}
 
-	s.pushPullBasedRefreshes()
+// publishPartial publishes only the syntax errors of a check that was missing
+// dependencies: any type error may follow from that, in the importing file or
+// in another one of the package. A file without one is not spoken of, so what
+// was last published for it stays, unless those were syntax errors.
+//
+// The check that replaces it follows the opening of the index. A partial
+// result arriving after that, from a check overtaken by it, asks for one.
+func (s *Server) publishPartial(res *check.Result) {
+	var syntax []check.Diag
+	for _, d := range res.Diags {
+		if d.Source == check.SourceSyntax {
+			syntax = append(syntax, d)
+		}
+	}
+	byFile := groupDiagsByFile(syntax)
+
+	// An analysis of what was checked before must not publish over these.
+	s.analyzers.publishMu.Lock()
+	defer s.analyzers.publishMu.Unlock()
+	s.analyzers.superseded(res.PkgPath)
+
+	s.indexDiags.mu.Lock()
+	fixed := s.updateSyntaxFiles(res.PkgPath, res.Files, byFile)
+	s.markPublishedElsewhereLocked(fixed)
+	s.markPublishedElsewhereLocked(slices.Collect(maps.Keys(byFile)))
+
+	for _, file := range fixed {
+		s.notifyDiagnostics(file, nil)
+	}
+	for file, diags := range byFile {
+		s.notifyDiagnostics(file, diags)
+	}
+	s.indexDiags.mu.Unlock()
+
+	if s.gateLifted() {
+		// Not from here: OnResult must not call into the engine.
+		s.spawn(func(context.Context) {
+			if ws := s.workspace(); ws != nil {
+				ws.engine.InvalidateDependency([]string{res.Dir})
+			}
+		})
+	}
+}
+
+// gateLifted reports whether checks get all the dependencies there are: the
+// index is open, or none is coming.
+func (s *Server) gateLifted() bool {
+	return s.idx.Load() != nil || s.indexGivenUp.Load()
 }
 
 // pushPullBasedRefreshes tells a client that declared refreshSupport for a
@@ -71,8 +224,8 @@ func (s *Server) publishDiagnostics(res *check.Result) {
 // awaited here): publishDiagnostics, this method's only caller, must not
 // block for long, and Request itself blocks until the client responds.
 func (s *Server) pushPullBasedRefreshes() {
-	if s.inlayHintRefreshSupport.Load() {
-		s.rpc.Go(s.refreshInlayHints)
+	if s.primary().inlayHintRefreshSupport.Load() {
+		s.spawn(s.refreshInlayHints)
 	}
 	// A code lens computed off a since-fixed cold-gate import (e.g. a
 	// _test.go file's matchTestFunc signature check, see
@@ -80,53 +233,59 @@ func (s *Server) pushPullBasedRefreshes() {
 	// unprompted nudge: codeLens is pull-based too, and a client is not
 	// expected to re-request it on its own just because an unrelated
 	// recheck happened.
-	if s.codeLensRefreshSupport.Load() {
-		s.rpc.Go(s.refreshCodeLens)
+	if s.primary().codeLensRefreshSupport.Load() {
+		s.spawn(s.refreshCodeLens)
 	}
 }
 
-// groupDiagsByFile buckets diags by file into protocol.Diagnostic values,
-// dropping (and recording in gated) any diagnostic caused by
-// depCacheHolder.importer's cold-build gate while indexReady is false — see
-// coldGateSource's own doc: a miss there is routine and temporary while the
-// facts index has not finished its first build, not a genuine problem with
-// the file being checked, and recheckOpenFilesAfterIndexReady
-// (internal/server/indexer.go) gives every such file a fresh, accurate
-// recheck the moment the index IS ready. gated matters beyond simple
-// filtering because an import go/types could not resolve is never also
-// reported as unused — it never gets far enough to determine that — so
-// updateDiagFiles must not treat a file whose only diagnostic was gated as
-// genuinely clean.
-func groupDiagsByFile(diags []check.Diag, indexReady bool) (byFile map[string][]protocol.Diagnostic, gated map[string]bool) {
-	byFile = make(map[string][]protocol.Diagnostic)
-	gated = make(map[string]bool)
+// groupDiagsByFile buckets diags by file into protocol.Diagnostic values.
+func groupDiagsByFile(diags []check.Diag) map[string][]protocol.Diagnostic {
+	byFile := make(map[string][]protocol.Diagnostic)
 	for _, d := range diags {
-		if !indexReady && isColdGateImportDiag(d.Message) {
-			gated[d.File] = true
-			continue
-		}
-		byFile[d.File] = append(byFile[d.File], protocol.Diagnostic{
-			Range: protocol.Range{
-				Start: protocol.Position{Line: d.StartLine, Character: d.StartCol},
-				End:   protocol.Position{Line: d.EndLine, Character: d.EndCol},
+		byFile[d.File] = append(byFile[d.File], protocolDiagnostic(&d))
+	}
+	return byFile
+}
+
+// protocolDiagnostic converts a parse or type error to its LSP form.
+func protocolDiagnostic(d *check.Diag) protocol.Diagnostic {
+	out := protocol.Diagnostic{
+		Range: protocol.Range{
+			Start: protocol.Position{Line: d.StartLine, Character: d.StartCol},
+			End:   protocol.Position{Line: d.EndLine, Character: d.EndCol},
+		},
+		Severity: diagnosticSeverity(d.Severity),
+		Source:   protocol.NewOptional(d.Source),
+		Message:  protocol.String(d.Message),
+	}
+	if d.Code != "" {
+		out.Code = protocol.String(d.Code)
+		out.CodeDescription = protocol.CodeDescription{Href: uri.URI(errorCodeURL + d.Code)}
+	}
+	if d.Unnecessary {
+		out.Tags = protocol.NewDiagnosticTags(protocol.DiagnosticTagUnnecessary)
+	}
+	for _, r := range d.Related {
+		out.RelatedInformation = append(out.RelatedInformation, protocol.DiagnosticRelatedInformation{
+			Location: protocol.Location{
+				URI: uri.File(r.File),
+				Range: protocol.Range{
+					Start: protocol.Position{Line: r.StartLine, Character: r.StartCol},
+					End:   protocol.Position{Line: r.EndLine, Character: r.EndCol},
+				},
 			},
-			Severity: diagnosticSeverity(d.Severity),
-			Source:   protocol.NewOptional("golance"),
-			Message:  protocol.String(d.Message),
+			Message: r.Message,
 		})
 	}
-	return byFile, gated
+	return out
 }
 
 // updateDiagFiles reconciles s.diagFiles[pkgPath] (the set of files pkgPath
-// last published diagnostics for) against byFile and gated, and returns
-// every owned file that must now be published an empty diagnostics list:
-// one that had diagnostics before but has none now, or that is open and
-// owned but has never been published anything. A gated file is excluded
-// from both: this round is not authoritative for it (see groupDiagsByFile's
-// doc), so whatever s.diagFiles already says about it is carried forward
-// unchanged rather than being overwritten with a false "clean" answer.
-func (s *Server) updateDiagFiles(pkgPath, dir string, owned map[string]bool, byFile map[string][]protocol.Diagnostic, gated map[string]bool) []string {
+// last published diagnostics for) against byFile, and returns every owned
+// file that must now be published an empty diagnostics list: one that had
+// diagnostics before but has none now, or that is open and owned but has
+// never been published anything.
+func (s *Server) updateDiagFiles(pkgPath, dir string, owned map[string]bool, byFile map[string][]protocol.Diagnostic) []string {
 	s.diagMu.Lock()
 	defer s.diagMu.Unlock()
 
@@ -134,21 +293,18 @@ func (s *Server) updateDiagFiles(pkgPath, dir string, owned map[string]bool, byF
 	next := make(map[string]bool, len(byFile))
 	for file := range byFile {
 		next[file] = true
-	}
-	for file := range gated {
-		if prev[file] {
-			next[file] = true
-		}
+		delete(s.syntaxOnly, file)
 	}
 
 	var empty []string
 	for file := range prev {
-		if !next[file] && !gated[file] {
+		if !next[file] {
 			empty = append(empty, file)
+			delete(s.syntaxOnly, file)
 		}
 	}
 	for _, file := range s.overlay.OpenFilesInDir(dir) {
-		if !owned[file] || next[file] || prev[file] || gated[file] {
+		if !owned[file] || next[file] || prev[file] {
 			continue
 		}
 		empty = append(empty, file)
@@ -156,6 +312,36 @@ func (s *Server) updateDiagFiles(pkgPath, dir string, owned map[string]bool, byF
 
 	s.diagFiles[pkgPath] = next
 	return empty
+}
+
+// updateSyntaxFiles is updateDiagFiles for a partial result, whose byFile
+// holds syntax errors only. It returns those of files whose syntax errors,
+// published by an earlier partial result, are gone.
+func (s *Server) updateSyntaxFiles(pkgPath string, files []string, byFile map[string][]protocol.Diagnostic) []string {
+	s.diagMu.Lock()
+	defer s.diagMu.Unlock()
+
+	published := s.diagFiles[pkgPath]
+	if published == nil {
+		published = make(map[string]bool)
+		s.diagFiles[pkgPath] = published
+	}
+	if s.syntaxOnly == nil {
+		s.syntaxOnly = make(map[string]bool)
+	}
+	var fixed []string
+	for _, file := range files {
+		if byFile[file] == nil && s.syntaxOnly[file] {
+			delete(published, file)
+			delete(s.syntaxOnly, file)
+			fixed = append(fixed, file)
+		}
+	}
+	for file := range byFile {
+		published[file] = true
+		s.syntaxOnly[file] = true
+	}
+	return fixed
 }
 
 // refreshInlayHints sends workspace/inlayHint/refresh, asking the client to
@@ -194,7 +380,8 @@ func (s *Server) refreshCodeLens(ctx context.Context) {
 	}
 }
 
-func (s *Server) notifyDiagnostics(file string, diags []protocol.Diagnostic) {
+// sendDiagnostics publishes diags as the whole list of file.
+func (s *Server) sendDiagnostics(file string, diags []protocol.Diagnostic) {
 	params := &protocol.PublishDiagnosticsParams{
 		URI:         uri.File(file),
 		Diagnostics: diags,
@@ -219,23 +406,4 @@ func diagnosticSeverity(sev check.Severity) protocol.DiagnosticSeverity {
 		return protocol.DiagnosticSeverityWarning
 	}
 	return protocol.DiagnosticSeverityError
-}
-
-// isColdGateImportDiag reports whether msg is the "could not import ..."
-// diagnostic go/types produces (go/types/resolver.go: "could not import
-// %s (%s)") for an import depCacheHolder.importer's cold-build gate (see
-// coldGateSource's own doc) could not yet resolve -- as opposed to a
-// genuine syntax/type error in the file being checked. Matching is by
-// substring on coldGateMissMarker, embedded verbatim in
-// coldGateSource.ExportData's own error text: it is the only mechanism
-// available here, since go/types folds whatever ImportFrom returns down
-// to that one Msg string before this package ever sees it, discarding
-// both its Go type and the unexported Code (BrokenImport) go/types itself
-// records for the same failure internally but never exposes outside
-// go/types' own package (internal/types/errors, which this module cannot
-// import at all -- unlike the equally-unexported go116start/go116end
-// token.Pos fields typeErrorRange already reads via reflection, whose
-// type is plain and exported).
-func isColdGateImportDiag(msg string) bool {
-	return strings.Contains(msg, coldGateMissMarker)
 }

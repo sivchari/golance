@@ -73,7 +73,7 @@ func newCheckEngine(t *testing.T, reader overlay.FileReader) (*check.Engine, str
 	depFset := token.NewFileSet()
 	depCache := typecheck.NewCache()
 	depMeta := depcheck.NewGraphMetadataSource(snap)
-	depExp := depexport.NewCache(nil, depMeta, depcheck.NewProvider(depMeta, depcheck.Options{}), depexport.Options{})
+	depExp := depexport.NewCache(testCAS, depMeta, depcheck.NewProvider(depMeta, depcheck.Options{}), depexport.Options{})
 	imp := func(context.Context) types.ImporterFrom {
 		return typecheck.NewImporter(depFset, nil, depExp, depCache)
 	}
