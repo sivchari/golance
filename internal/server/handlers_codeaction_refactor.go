@@ -126,8 +126,20 @@ func (l *siteLookup) in(ctx context.Context, ws *workspace) (actionSite, bool) {
 func (s *Server) refactorings(ctx context.Context, site *actionSite, q *langfeat.ActionQuery, wait time.Duration) []langfeat.Refactoring {
 	q.Package, q.File, q.Context = site.cp, site.path, ctx
 	q.Workspace = &actionWorkspace{s: s, ws: site.ws, wait: wait}
-	q.ReadFile = s.overlay.ReadFile
-	q.GoVersion = analysis.ModuleGoVersion(filepath.Dir(site.path))
+	// The check has just been found current, so what it holds of a file is
+	// that file's content.
+	q.ReadFile = func(path string) ([]byte, error) {
+		if text, ok := site.cp.FileText(path); ok {
+			return text, nil
+		}
+		return s.overlay.ReadFile(path)
+	}
+	if pkg := site.cp.Package(); pkg != nil {
+		q.GoVersion = pkg.GoVersion()
+	}
+	if q.GoVersion == "" {
+		q.GoVersion = analysis.ModuleGoVersion(filepath.Dir(site.path))
+	}
 	out, err := s.planRefactorings(q)
 	if err != nil {
 		s.logger.Printf("server: code actions for %s: %v", site.path, err)

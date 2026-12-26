@@ -128,6 +128,9 @@ func (o *Options) withDefaults() Options {
 // benefit. This constant is the precise replacement: a real fact-extraction
 // change bumps it, a release that merely changes unrelated code does not.
 //
+// 4: fields and interface methods reached through a defined type are recorded
+// under their declaration's SymbolID (with factsSchemaVersion 10).
+//
 // 3: generic signatures are fingerprinted, and signature texts recorded
 // (with factsSchemaVersion 9).
 //
@@ -136,7 +139,7 @@ func (o *Options) withDefaults() Options {
 //
 // 1: directories holding only test files are indexed, and files build
 // constraints exclude are not.
-const factsRebuildEpoch = 3
+const factsRebuildEpoch = 4
 
 // DefaultToolchainFingerprint returns the fingerprint Build records (and
 // Revalidate/PackageChanged callers must compare against) when

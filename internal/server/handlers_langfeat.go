@@ -11,6 +11,7 @@ import (
 	"math"
 	"path/filepath"
 	"strings"
+	"weak"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -89,13 +90,19 @@ func (s *Server) parsedPackage(path string) (*check.CheckedPackage, []byte, bool
 	if err != nil {
 		return nil, nil, false
 	}
+	cp, ok := parsedSource(path, text)
+	return cp, text, ok
+}
+
+// parsedSource is parsedPackage for text already read as path's content.
+func parsedSource(path string, text []byte) (*check.CheckedPackage, bool) {
 	fset := token.NewFileSet()
 	// A syntax error still yields a partial AST, which the check also uses.
 	f, _ := parser.ParseFile(fset, path, text, parser.ParseComments|parser.AllErrors|parser.SkipObjectResolution)
 	if f == nil {
-		return nil, nil, false
+		return nil, false
 	}
-	return check.FromSource("", filepath.Dir(path), fset, []*ast.File{f}, nil, nil, map[string][]byte{path: text}), text, true
+	return check.FromSource("", filepath.Dir(path), fset, []*ast.File{f}, nil, nil, map[string][]byte{path: text}), true
 }
 
 // checkedPackageFromDep adapts a depcheck.CheckedPackage — already
@@ -416,7 +423,15 @@ func (s *Server) handleDocumentSymbol(_ context.Context, params json.RawMessage)
 		return nil, err
 	}
 	path := p.TextDocument.URI.FsPath()
-	cp, text, ok := s.parsedPackage(path)
+	text, err := s.overlay.ReadFile(path)
+	if err != nil {
+		return protocol.DocumentSymbolSlice(nil), nil //nolint:nilerr // a document that cannot be read has no symbols
+	}
+	from := answerSource{text: text}
+	if kept, ok := s.answers.load(path, answerDocumentSymbols, &from); ok {
+		return kept, nil
+	}
+	cp, ok := parsedSource(path, text)
 	if !ok {
 		return protocol.DocumentSymbolSlice(nil), nil
 	}
@@ -432,7 +447,20 @@ func (s *Server) handleDocumentSymbol(_ context.Context, params json.RawMessage)
 			out = append(out, ds)
 		}
 	}
+	s.answers.store(path, answerDocumentSymbols, &keptAnswer{from: from, result: out, size: documentSymbolBytes * symbolCount(out)}, s.overlay.IsOpen)
 	return out, nil
+}
+
+// documentSymbolBytes is about what one kept document symbol holds.
+const documentSymbolBytes = 160
+
+// symbolCount returns how many symbols syms holds, their children included.
+func symbolCount(syms []protocol.DocumentSymbol) int {
+	n := len(syms)
+	for i := range syms {
+		n += symbolCount(syms[i].Children)
+	}
+	return n
 }
 
 func toDocumentSymbol(positions *overlay.UTF16PositionConverter, sym langfeat.Symbol) (protocol.DocumentSymbol, bool) {
@@ -506,6 +534,12 @@ func (s *Server) handleInlayHint(ctx context.Context, params json.RawMessage) (a
 	if !ok {
 		return []protocol.InlayHint{}, nil
 	}
+	// Taken before the settings are read: a change in between only makes the
+	// next request compute again.
+	from := answerSource{check: weak.Make(cp), start: start, end: end, hints: s.primary().hints.Load()}
+	if kept, ok := s.answers.load(path, answerInlayHints, &from); ok {
+		return kept, nil
+	}
 	hints, err := langfeat.InlayHints(cp, path, start, end, s.hintsEnabled())
 	if err != nil {
 		s.logger.Printf("server: inlay hints %s: %v", path, err)
@@ -526,8 +560,12 @@ func (s *Server) handleInlayHint(ctx context.Context, params json.RawMessage) (a
 		}
 		out = append(out, inlayHintToLSP(pos, h))
 	}
+	s.answers.store(path, answerInlayHints, &keptAnswer{from: from, result: out, size: inlayHintBytes * len(out)}, s.overlay.IsOpen)
 	return out, nil
 }
+
+// inlayHintBytes is about what one kept inlay hint holds.
+const inlayHintBytes = 160
 
 // inlayHintToLSP builds the protocol.InlayHint for h at pos: its render
 // kind maps to protocol.InlayHintKind, and padding is set only where h

@@ -123,32 +123,11 @@ func (r *Resolver) Subtypes(ctx context.Context, file string, line, col int) ([]
 	return r.subtypesByFacts(ctx, target, entries)
 }
 
-// subtypesByFacts is Subtypes' facts-only path: the queried interface's own
-// export data is never decoded up front, only lazily and at most once, as
-// confirmSubtypeCandidate's own last-resort fallback for a candidate whose
-// fingerprint alone does not confirm.
+// subtypesByFacts is Subtypes' facts-only path: no export data is decoded.
 func (r *Resolver) subtypesByFacts(ctx context.Context, target resolvedSymbol, entries []store.MethodSymbolEntry) ([]TypeHierarchyItemInfo, error) {
 	key := candidateKey{PkgHash: target.PkgHash, TypeSymbolIDHash: target.IDHash}
 	names := methodSymbolEntryNames(entries)
-	ifaceFPs := make(map[string]uint64, len(entries))
-	for _, e := range entries {
-		if e.Entry.Fingerprint != 0 {
-			ifaceFPs[e.Name] = e.Entry.Fingerprint
-		}
-	}
-	pkgPath, ok := r.pkgPathByHash[target.PkgHash]
-	if !ok {
-		return nil, fmt.Errorf("xref: unknown defining package for hash %d", target.PkgHash)
-	}
-	resolveTargetIface := func() (*types.Interface, bool) {
-		named, ok := r.resolveNamedOK(ctx, pkgPath, target.Name)
-		if !ok {
-			return nil, false
-		}
-		iface, ok := named.Underlying().(*types.Interface)
-		return iface, ok
-	}
-
+	ifaceFPs := entryFingerprints(entries)
 	diag := newImplDiag(names)
 	candidates, err := r.candidatesByAllMethodsEitherKind(ctx, names, diag)
 	if err != nil {
@@ -160,7 +139,7 @@ func (r *Resolver) subtypesByFacts(ctx context.Context, target resolvedSymbol, e
 		if k == key {
 			continue // never report the queried interface as its own subtype
 		}
-		info, ok, err := r.confirmSubtypeCandidate(ctx, k, byName, resolveTargetIface, names, ifaceFPs, diag)
+		info, ok, err := r.confirmSubtypeCandidate(ctx, k, byName, names, ifaceFPs, diag)
 		if err != nil {
 			return nil, err
 		}
@@ -188,15 +167,9 @@ func (r *Resolver) interfaceFingerprints(iface *types.Interface) map[string]uint
 	return fps
 }
 
-// confirmSubtypeCandidate resolves and confirms one Subtypes candidate k:
-// via the fingerprint fast path first (fingerprintsConfirm, the same
-// index-only confirmation implementingTypes uses for "Go to
-// Implementations" -- see its own doc for the soundness argument and why an
-// unexported candidate is resolvable this way), falling back to a live
-// types.Implements decode when the fingerprints do not confirm.
-// resolveTargetIface decodes the queried interface itself, only for a
-// candidate that reaches the decode fallback.
-func (r *Resolver) confirmSubtypeCandidate(ctx context.Context, k candidateKey, byName map[string][]store.MethodEntry, resolveTargetIface func() (*types.Interface, bool), names []string, ifaceFPs map[string]uint64, diag *implDiag) (TypeHierarchyItemInfo, bool, error) {
+// confirmSubtypeCandidate resolves and confirms one Subtypes candidate k by
+// its fingerprints (see confirmByFingerprints).
+func (r *Resolver) confirmSubtypeCandidate(ctx context.Context, k candidateKey, byName map[string][]store.MethodEntry, names []string, ifaceFPs map[string]uint64, diag *implDiag) (TypeHierarchyItemInfo, bool, error) {
 	cname, ckind, loc, err := r.symbolByHash(ctx, k.PkgHash, k.TypeSymbolIDHash)
 	if err != nil {
 		if errors.Is(err, errSymbolNotFound) {
@@ -215,27 +188,7 @@ func (r *Resolver) confirmSubtypeCandidate(ctx context.Context, k candidateKey, 
 	if err != nil {
 		return TypeHierarchyItemInfo{}, false, err
 	}
-	if confirmed {
-		diag.survivors++
-		return TypeHierarchyItemInfo{Name: cname, PkgPath: cpath, IsInterface: isInterface, Location: loc}, true, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return TypeHierarchyItemInfo{}, false, err
-	}
-	iface, ok := resolveTargetIface()
-	if !ok {
-		// The queried interface itself cannot be decoded (unexported or
-		// _test.go-declared) and the fingerprints did not confirm: nothing
-		// else can.
-		diag.fingerprintMismatch++
-		return TypeHierarchyItemInfo{}, false, nil
-	}
-	cnamed, err := r.resolveNamed(ctx, cpath, cname)
-	if err != nil {
-		diag.skip(cpath, cname, err)
-		return TypeHierarchyItemInfo{}, false, nil
-	}
-	if !types.Implements(methodSetType(cnamed), iface) {
+	if !confirmed {
 		diag.fingerprintMismatch++
 		return TypeHierarchyItemInfo{}, false, nil
 	}
@@ -260,20 +213,6 @@ func (r *Resolver) typeHierarchyTarget(ctx context.Context, file string, line, c
 		return resolvedSymbol{}, fmt.Errorf("xref: type hierarchy query not supported for symbol kind %d", target.Kind)
 	}
 	return target, nil
-}
-
-// methodSetType returns the type to compute a method set over, or pass as
-// the "x" argument to types.Implements, for named: itself for an interface
-// (an interface's methods ARE its own declared set; wrapping it in a
-// types.Pointer would instead yield an EMPTY method set, since a
-// pointer-to-interface has no methods of its own in real Go), or *named for
-// a concrete type (whose pointer method set is a superset of its value
-// method set) -- the same rule gopls's own methodsets.EnsurePointer applies.
-func methodSetType(named *types.Named) types.Type {
-	if types.IsInterface(named) {
-		return named
-	}
-	return types.NewPointer(named)
 }
 
 // candidatesByAllMethodsEitherKind is candidatesByAllMethods' Subtypes

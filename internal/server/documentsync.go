@@ -334,6 +334,7 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	path := p.TextDocument.URI.FsPath()
 	unsavedContent := s.differsFromDisk(path)
 	s.overlay.DidClose(&p)
+	s.answers.drop(path)
 	if unsavedContent {
 		// The index may have been built from what is being discarded.
 		s.reindexPackageOf(path)

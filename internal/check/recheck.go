@@ -171,6 +171,9 @@ func (e *Engine) importRules(pkgPath string, files []*ast.File) map[string]Impor
 func (e *Engine) typeCheck(ctx context.Context, key unitKey, cp *CheckedPackage, files []*ast.File, imp types.ImporterFrom, problems map[string]ImportProblem, goVersion string) {
 	pkg, info, typeErrs := e.checkUnit(key, cp.fset, files, cp.pkgPath, cancelable(ctx, guard(imp, problems, e.imports.Failed)),
 		typecheck.WithGoVersion(goVersion), typecheck.WithArch(e.opts.Arch))
+	if pkg != nil {
+		(&typecheck.PathEncoder{Declaring: e.opts.Declaring}).RecordDeclared(pkg, info, imp)
+	}
 	cp.pkg, cp.info = pkg, info
 	cp.typeErrs, cp.notes, cp.pending = applyImportProblems(files, typeErrs, problems)
 	cp.partial = e.partial(imp, problems)

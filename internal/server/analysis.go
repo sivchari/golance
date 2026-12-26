@@ -368,7 +368,8 @@ func (a *analyzerScheduler) analyze(ctx context.Context, job analysisJob) (map[s
 		a.s.logger.Printf("server: %v", err)
 		return nil, false
 	}
-	diags, err := driver.AnalyzeStaged(ctx, a.packageOf(cp), a.enabled(), func(early []analysis.Diagnostic) {
+	enabled := a.enabled()
+	diags, err := driver.AnalyzeStaged(ctx, a.packageOf(cp), enabled, func(early []analysis.Diagnostic) {
 		a.record(job, findingsByFile(early), true)
 	})
 	if err != nil {
@@ -377,6 +378,7 @@ func (a *analyzerScheduler) analyze(ctx context.Context, job analysisJob) (map[s
 		}
 		return nil, false
 	}
+	a.fixed.analyzed(cp, enabled, diags)
 	return findingsByFile(diags), true
 }
 
@@ -635,6 +637,10 @@ func (a *analyzerScheduler) idle() bool {
 // actions returns the quick fixes analyzers suggested for diags, provided the
 // content they were computed for is still the current one.
 func (a *analyzerScheduler) actions(path string, text []byte, diags []protocol.Diagnostic) []protocol.CodeAction {
+	// Telling that the findings are current reads every file of the package.
+	if len(diags) == 0 {
+		return nil
+	}
 	var out []protocol.CodeAction
 	found := a.findingsFor(path)
 	for i := range diags {
@@ -757,6 +763,9 @@ func (a *analyzerScheduler) driverFor(ws *workspace) (*analysis.Driver, error) {
 		analysis.WithImmutableDirs(immutableDirs()...),
 		analysis.WithBuildContext(ws.snap.BuildFingerprint()),
 		analysis.WithArch(ws.snap.BuildContext().GOARCH),
+		// What the load found: running the go command again takes longer than
+		// analyzing a package.
+		analysis.WithGOROOT(ws.snap.Toolchain().GOROOT),
 	}
 	// Facts share the machine-wide export data store, which is aged out as a
 	// whole; a nil *store.CAS must not become a non-nil interface.

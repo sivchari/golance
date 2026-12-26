@@ -77,6 +77,12 @@ func (g *GraphSource) Retarget(snap *graph.Snapshot) {
 	g.idx.Store(buildGraphIndex(snap))
 }
 
+// DeclaringPath is graph.Snapshot.DeclaringPath of the snapshot g resolves
+// against now.
+func (g *GraphSource) DeclaringPath(from, filename string) string {
+	return g.idx.Load().snap.DeclaringPath(from, filename)
+}
+
 // buildGraphIndex indexes snap's packages' GoFiles into a *graphIndex.
 func buildGraphIndex(snap *graph.Snapshot) *graphIndex {
 	fileToPkg := make(map[string]string)

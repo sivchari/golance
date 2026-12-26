@@ -159,6 +159,10 @@ type Options struct {
 	Logf func(format string, args ...any)
 	// Imports, if set, has a say in how imports resolve.
 	Imports *ImportHooks
+	// Declaring, if set, is typecheck.PathEncoder.Declaring, with which the
+	// members a check reaches through another package's type are recorded as
+	// their declaring packages' own (see typecheck.PathEncoder.RecordDeclared).
+	Declaring func(from, filename string) string
 }
 
 // ImportHooks are what an Engine's caller says and hears of the imports of a
@@ -387,10 +391,11 @@ type Engine struct {
 	baseEpoch uint64
 
 	// edited counts the units whose background worker owes the result of an
-	// edit; idle is closed while it is zero. depSlots bounds how many
-	// dependency rechecks run at once. See awaitEdited.
+	// edit; idle is closed while it is zero, since settled. depSlots bounds how
+	// many dependency rechecks run at once. See awaitEdited.
 	edited   int
 	idle     chan struct{}
+	settled  time.Time
 	depSlots chan struct{}
 
 	// fcMu guards fc, the per-file disk-content cache backing readFile, and

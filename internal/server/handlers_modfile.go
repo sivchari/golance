@@ -344,7 +344,7 @@ func (s *Server) moduleActions(r *modRequest) (any, error) {
 func (s *Server) fixActions(path string, text []byte, rng protocol.Range, diags []modfeat.Diagnostic) []protocol.CodeAction {
 	start, ok1 := byteOffsetForPosition(text, rng.Start)
 	end, ok2 := byteOffsetForPosition(text, rng.End)
-	if !ok1 || !ok2 {
+	if !ok1 || !ok2 || len(diags) == 0 {
 		return nil
 	}
 	modPath := filepath.Join(nearestDirWith(filepath.Dir(path), goModFile), goModFile)
@@ -390,6 +390,13 @@ func textEdits(text []byte, edits []modfeat.Edit) ([]protocol.TextEdit, bool) {
 // goGetActions offers to `go get` the packages of the "could not import"
 // diagnostics of a Go file that no required module provides.
 func (s *Server) goGetActions(path string, diags []protocol.Diagnostic) []protocol.CodeAction {
+	// go.mod is not read for the usual request, which has no such diagnostic.
+	if !slices.ContainsFunc(diags, func(d protocol.Diagnostic) bool {
+		msg, ok := diagnosticMessage(&d)
+		return ok && strings.HasPrefix(msg, "could not import ")
+	}) {
+		return nil
+	}
 	dir := nearestDirWith(filepath.Dir(path), goModFile)
 	if dir == "" {
 		return nil

@@ -276,7 +276,15 @@ func (s *Server) handleFoldingRange(_ context.Context, params json.RawMessage) (
 		return nil, err
 	}
 	path := p.TextDocument.URI.FsPath()
-	cp, text, ok := s.parsedPackage(path)
+	text, err := s.overlay.ReadFile(path)
+	if err != nil {
+		return []protocol.FoldingRange{}, nil //nolint:nilerr // a document that cannot be read has nothing to fold
+	}
+	from := answerSource{text: text}
+	if kept, ok := s.answers.load(path, answerFoldingRanges, &from); ok {
+		return kept, nil
+	}
+	cp, ok := parsedSource(path, text)
 	if !ok {
 		return []protocol.FoldingRange{}, nil
 	}
@@ -294,8 +302,12 @@ func (s *Server) handleFoldingRange(_ context.Context, params json.RawMessage) (
 		}
 		out = append(out, protocol.FoldingRange{StartLine: rng.Start.Line, EndLine: rng.End.Line, Kind: foldingRangeKind(fr.Kind)})
 	}
+	s.answers.store(path, answerFoldingRanges, &keptAnswer{from: from, result: out, size: foldingRangeBytes * len(out)}, s.overlay.IsOpen)
 	return out, nil
 }
+
+// foldingRangeBytes is about what one kept folding range holds.
+const foldingRangeBytes = 64
 
 func foldingRangeKind(k langfeat.FoldingKind) protocol.FoldingRangeKind {
 	switch k {

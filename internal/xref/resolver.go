@@ -270,10 +270,17 @@ func (r *Resolver) unitBlob(ctx context.Context, pkgHash uint64) (store.UnitBlob
 	if u, ok := r.units.get(ptr.BlobKey); ok {
 		return u, nil
 	}
-	u, err := r.decodeUnitBlob(ctx, pkgHash, ptr.BlobKey)
+	blob, err := r.readBlob(ctx, pkgHash, ptr.BlobKey)
 	if err != nil {
 		return store.UnitBlob{}, err
 	}
+	// Only what r.units keeps is decoded: the index sections of a large
+	// package take longer to decode than the query to answer.
+	facts, export, err := store.UnitFactsAndExport(blob)
+	if err != nil {
+		return store.UnitBlob{}, err
+	}
+	u := store.UnitBlob{Facts: facts, Export: export}
 	r.units.put(ptr.BlobKey, &u)
 	return u, nil
 }
@@ -296,14 +303,23 @@ func (r *Resolver) pinnedBlob(pin exportCachePin, pkgHash uint64) (store.UnitBlo
 // Index-less UnitBlob from whatever earlier call first warmed it. pkgHash
 // is only used to name the package in an error message.
 func (r *Resolver) decodeUnitBlob(ctx context.Context, pkgHash, blobKey uint64) (store.UnitBlob, error) {
-	blob, ok, err := r.cas.Get(ctx, blobKey)
+	blob, err := r.readBlob(ctx, pkgHash, blobKey)
 	if err != nil {
 		return store.UnitBlob{}, err
 	}
-	if !ok {
-		return store.UnitBlob{}, fmt.Errorf("xref: facts blob %x missing from CAS for %s: %w", blobKey, r.pkgPathForHash(pkgHash), store.ErrNotFound)
-	}
 	return store.DecodeUnitBlob(blob)
+}
+
+// readBlob returns blobKey's blob from r.cas.
+func (r *Resolver) readBlob(ctx context.Context, pkgHash, blobKey uint64) ([]byte, error) {
+	blob, ok, err := r.cas.Get(ctx, blobKey)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("xref: facts blob %x missing from CAS for %s: %w", blobKey, r.pkgPathForHash(pkgHash), store.ErrNotFound)
+	}
+	return blob, nil
 }
 
 // pkgPathForHash returns pkgHash's import path via r.pkgPathByHash, falling
@@ -621,17 +637,6 @@ func (r *Resolver) resolveNamed(ctx context.Context, pkgPath, name string) (*typ
 		return nil, fmt.Errorf("xref: %s in package %s is not a named type", name, pkgPath)
 	}
 	return named, nil
-}
-
-// resolveNamedOK is resolveNamed's boolean-result counterpart, for a caller
-// that treats a decode failure as an ordinary "cannot resolve" outcome to
-// degrade past, rather than an error to propagate.
-func (r *Resolver) resolveNamedOK(ctx context.Context, pkgPath, name string) (*types.Named, bool) {
-	named, err := r.resolveNamed(ctx, pkgPath, name)
-	if err != nil {
-		return nil, false
-	}
-	return named, true
 }
 
 // ownMethodEntries returns every store.MethodSymbolEntry pkgHash's own
