@@ -23,6 +23,11 @@ func targetInner(c int) int { return c }
 
 func targetNone() {}
 
+// targetGeneric is documented.
+func targetGeneric[T any](x T) {}
+
+func targetPair[K comparable, V any](k K, v V) {}
+
 `
 	tests := []struct {
 		name     string
@@ -30,6 +35,7 @@ func targetNone() {}
 		inString bool
 		want     string
 		active   int
+		doc      string
 	}{
 		{name: "the called function's name", body: "targetOuter(target|Inner(1), 2)", want: "targetInner(c int) int", active: -1},
 		{name: "its own name is its call", body: "target|Outer(1, 2)", want: "targetOuter(a int, b int)", active: -1},
@@ -40,6 +46,10 @@ func targetNone() {}
 		{name: "inside a string", body: "println(\"a|b\")"},
 		{name: "inside a string, help already showing", body: "println(\"a|b\")", inString: true, want: "println(args ...Type)"},
 		{name: "a conversion", body: "_ = target|Func(nil)"},
+		{name: "an explicit type argument", body: "targetGeneric[int](|1)", want: "targetGeneric(x int)", active: 0, doc: "targetGeneric is documented."},
+		{name: "the name before type arguments", body: "target|Generic[int](1)", want: "targetGeneric[T any](x T)", active: -1, doc: "targetGeneric is documented."},
+		{name: "explicit type arguments", body: "targetPair[int, string](1, | \"\")", want: "targetPair(k int, v string)", active: 1},
+		{name: "a map of functions", body: "var byName map[string]func(x int)\n\tbyName[\"a\"](|1)", want: "func(x int)", active: 0},
 		{name: "a function without a name", body: "var fs []func(x int)\n\tfs[0](|1)", want: "func(x int)", active: 0},
 		{name: "the error method", body: "var err error\n\t_ = err.Error(|)", want: "Error() string", active: -1},
 	}
@@ -69,6 +79,9 @@ func targetNone() {}
 			}
 			if got.Label != tt.want || got.ActiveParam != tt.active {
 				t.Errorf("SignatureHelp = %q parameter %d, want %q parameter %d", got.Label, got.ActiveParam, tt.want, tt.active)
+			}
+			if !strings.Contains(got.Doc, tt.doc) {
+				t.Errorf("SignatureHelp documentation = %q, want %q", got.Doc, tt.doc)
 			}
 		})
 	}

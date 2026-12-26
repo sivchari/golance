@@ -41,14 +41,7 @@ func SignatureHelp(cp *check.CheckedPackage, file string, offset int, opts ...Ho
 	if fun == nil {
 		return nil, nil
 	}
-	var obj types.Object
-	switch f := fun.(type) {
-	case *ast.Ident:
-		obj = cp.Info().ObjectOf(f)
-	case *ast.SelectorExpr:
-		obj = cp.Info().ObjectOf(f.Sel)
-	}
-	obj = cp.Declared(obj)
+	obj := cp.Declared(signatureObject(cp.Info(), fun))
 	// A builtin's signature is recorded only for a call whose value is not
 	// constant, so its declaration is what describes it.
 	if builtin, ok := obj.(*types.Builtin); ok {
@@ -72,6 +65,24 @@ func SignatureHelp(cp *check.CheckedPackage, file string, offset int, opts ...Ho
 	info := h.sigInfo(obj, sig)
 	info.ActiveParam = activeParamIndex(call, pos, sig)
 	return info, nil
+}
+
+// signatureObject returns what fun names, nil if it names nothing. An index
+// expression names something only where it instantiates a generic function:
+// an element of a slice or map of functions has no name of its own.
+func signatureObject(info *types.Info, fun ast.Expr) types.Object {
+	id := calleeIdent(fun)
+	if id == nil {
+		return nil
+	}
+	obj := info.ObjectOf(id)
+	switch ast.Unparen(fun).(type) {
+	case *ast.IndexExpr, *ast.IndexListExpr:
+		if _, ok := obj.(*types.Func); !ok {
+			return nil
+		}
+	}
+	return obj
 }
 
 // builtinSignature describes the predeclared or unsafe function obj, nil if
