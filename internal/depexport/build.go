@@ -147,7 +147,7 @@ func (b *builder) schedule(ctx context.Context, n *node) *task {
 			close(t.ready)
 		}
 		if n.persist {
-			b.c.persist(ctx, t)
+			b.c.persist(t)
 		}
 		for _, d := range deps {
 			<-d.done
@@ -156,17 +156,15 @@ func (b *builder) schedule(ctx context.Context, n *node) *task {
 	return t
 }
 
-// persist writes t's export data, if that is still to be done. It takes none of
-// the checks' slots: those waiting for one are what the caller waits for.
-func (c *Cache) persist(ctx context.Context, t *task) {
+// persist writes t's export data, if that is still to be done, whether or not
+// the resolution that checked it is still wanted: what was checked stays
+// pending until it is written. It takes none of the checks' slots: those
+// waiting for one are what a caller waits for.
+func (c *Cache) persist(t *task) {
 	if t.res.export == nil {
 		return
 	}
-	select {
-	case c.writers <- struct{}{}:
-	case <-ctx.Done():
-		return
-	}
+	c.writers <- struct{}{}
 	defer func() { <-c.writers }()
 	// A failure reaches whoever asks for the data.
 	_, _ = t.res.export()
