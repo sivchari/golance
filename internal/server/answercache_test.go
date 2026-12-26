@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -22,6 +23,17 @@ func endOf(text string) protocol.Position {
 	return end
 }
 
+// askURLLinks asks s for the URL links of path the way a handler is asked.
+func askURLLinks(s *Server, path string) func(context.Context, json.RawMessage) (any, error) {
+	return func(context.Context, json.RawMessage) (any, error) {
+		cp, text, ok := s.parsedPackage(path)
+		if !ok {
+			return nil, fmt.Errorf("server: %s is not parsed", path)
+		}
+		return s.urlLinks(cp, path, text), nil
+	}
+}
+
 // An answer over unchanged content is the one computed before, one over
 // changed content is computed again, and closing the document forgets both.
 func TestServer_AnswerCache_KeptUntilTheContentChanges(t *testing.T) {
@@ -31,7 +43,7 @@ func TestServer_AnswerCache_KeptUntilTheContentChanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
-	text := string(data)
+	text := "// See https://go.dev.\n\n" + string(data)
 	didOpenFile(t, s, path, text)
 
 	document := protocol.TextDocumentIdentifier{URI: uri.File(path)}
@@ -48,6 +60,9 @@ func TestServer_AnswerCache_KeptUntilTheContentChanges(t *testing.T) {
 		{"inlay hints", s.handleInlayHint, wholeFile},
 		{"document symbols", s.handleDocumentSymbol, fixed(&protocol.DocumentSymbolParams{TextDocument: document})},
 		{"folding ranges", s.handleFoldingRange, fixed(&protocol.FoldingRangeParams{TextDocument: document})},
+		// Of the document links only the URLs are kept: where an import leads
+		// depends on the workspace too.
+		{"URL links", askURLLinks(s, path), fixed(nil)},
 	}
 	ask := func() []any {
 		t.Helper()

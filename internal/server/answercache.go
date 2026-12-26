@@ -17,6 +17,7 @@ const (
 	answerInlayHints
 	answerDocumentSymbols
 	answerFoldingRanges
+	answerURLLinks
 	answerKinds
 )
 

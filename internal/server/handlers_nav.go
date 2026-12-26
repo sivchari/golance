@@ -481,41 +481,57 @@ func (s *Server) handleDocumentLink(_ context.Context, params json.RawMessage) (
 		s.logger.Printf("server: document links %s: %v", path, err)
 		return []protocol.DocumentLink{}, nil
 	}
-	urls, err := langfeat.URLLinks(cp, path)
-	if err != nil {
-		s.logger.Printf("server: document links %s: %v", path, err)
-		return []protocol.DocumentLink{}, nil
-	}
-	conv := overlay.NewUTF16PositionConverter(text)
+	urls := s.urlLinks(cp, path, text)
 	out := make([]protocol.DocumentLink, 0, len(imports)+len(urls))
-	add := func(r langfeat.Range, target uri.URI) {
-		start, ok := conv.Position(r.StartOffset)
-		if !ok {
-			return
-		}
-		end, ok := conv.Position(r.EndOffset)
-		if !ok {
-			return
-		}
-		out = append(out, protocol.DocumentLink{
-			Range:  protocol.Range{Start: start, End: end},
-			Target: &target,
-		})
-	}
 	if ws := s.workspace(); ws != nil {
+		conv := overlay.NewUTF16PositionConverter(text)
 		for _, l := range imports {
 			if s.isPrivate(l.PkgPath) {
 				continue
 			}
 			if target, ok := documentLinkTarget(ws, l.PkgPath); ok {
-				add(l.Range, target)
+				out = appendDocumentLink(out, conv, l.Range, target)
 			}
 		}
 	}
-	for _, l := range urls {
-		add(l.Range, uri.URI(l.Target))
+	return append(out, urls...), nil
+}
+
+// documentLinkBytes is about what one kept document link holds.
+const documentLinkBytes = 160
+
+// urlLinks returns the links of the URLs written in path, whose content is
+// text. Finding them is the costly part of the document links and depends on
+// the text alone, so they are kept. The result must not be changed.
+func (s *Server) urlLinks(cp *check.CheckedPackage, path string, text []byte) []protocol.DocumentLink {
+	from := answerSource{text: text}
+	if kept, ok := s.answers.load(path, answerURLLinks, &from); ok {
+		if out, ok := kept.([]protocol.DocumentLink); ok {
+			return out
+		}
 	}
-	return out, nil
+	urls, err := langfeat.URLLinks(cp, path)
+	if err != nil {
+		s.logger.Printf("server: document links %s: %v", path, err)
+		return nil
+	}
+	conv := overlay.NewUTF16PositionConverter(text)
+	out := make([]protocol.DocumentLink, 0, len(urls))
+	for _, l := range urls {
+		out = appendDocumentLink(out, conv, l.Range, uri.URI(l.Target))
+	}
+	s.answers.store(path, answerURLLinks, &keptAnswer{from: from, result: out, size: documentLinkBytes * len(out)}, s.overlay.IsOpen)
+	return out
+}
+
+// appendDocumentLink appends the link from r to target, unless r is not in
+// the text conv reads.
+func appendDocumentLink(out []protocol.DocumentLink, conv *overlay.UTF16PositionConverter, r langfeat.Range, target uri.URI) []protocol.DocumentLink {
+	rng, ok := conv.Range(r.StartOffset, r.EndOffset)
+	if !ok {
+		return out
+	}
+	return append(out, protocol.DocumentLink{Range: rng, Target: &target})
 }
 
 // documentLinkTarget resolves pkgPath to a link target: a local workspace
