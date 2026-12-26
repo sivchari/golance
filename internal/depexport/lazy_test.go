@@ -106,17 +106,37 @@ var (
 	return root, top
 }
 
-// checkAgainst type-checks src with the imports decoded from what closure
-// exports, all into one set, as the server does for an open file.
+// packages imports the packages a closure holds, as they are.
+type packages struct {
+	t  *testing.T
+	cl *Closure
+}
+
+func (p packages) Import(path string) (*types.Package, error) { return packageOf(p.t, p.cl, path), nil }
+
+// exports serves what a closure's packages are written as.
+type exports struct{ cl *Closure }
+
+func (e exports) ExportData(path string) ([]byte, bool, error) { return exportOf(e.cl, path) }
+
+// checkAgainst type-checks src against what closure holds, as the server does
+// for an open file, and again with the imports decoded from what its packages
+// are written as, all into one set.
 func checkAgainst(t *testing.T, closure *Closure, src string) {
 	t.Helper()
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "top.go", src, 0)
-	if err != nil {
-		t.Fatalf("parse: %v", err)
+	for _, imports := range []string{"packages", "export data"} {
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "top.go", src, 0)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		var importer types.Importer = packages{t: t, cl: closure}
+		if imports == "export data" {
+			importer = typecheck.NewImporter(fset, nil, exports{closure}, typecheck.NewCache())
+		}
+		conf := types.Config{Importer: importer, Error: func(err error) { t.Errorf("against %s: %v", imports, err) }}
+		_, _ = conf.Check("example.com/lazy/top", fset, []*ast.File{f}, nil)
 	}
-	conf := types.Config{Importer: typecheck.NewImporter(fset, nil, closure, typecheck.NewCache()), Error: func(err error) { t.Error(err) }}
-	_, _ = conf.Check("example.com/lazy/top", fset, []*ast.File{f}, nil)
 }
 
 // awaitPersisting keeps t from ending while what closure started is still being
@@ -187,7 +207,7 @@ func TestClosure_DependentsTakeCheckedPackages(t *testing.T) {
 
 // go/types makes up a package "C" for every check of a cgo package, which two
 // of them taken as they are would bring into one set.
-func TestClosure_ExportData_TwoCgoDependencies(t *testing.T) {
+func TestClosure_Package_TwoCgoDependencies(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	cgo := "package %s\n\n// #include <stdlib.h>\nimport \"C\"\n\ntype T struct{ N int }\n"
@@ -201,29 +221,45 @@ func TestClosure_ExportData_TwoCgoDependencies(t *testing.T) {
 	meta := loadDir(t, root)
 	c := NewCache(newTestCAS(t), meta, depcheck.NewProvider(meta, depcheck.Options{}), Options{})
 	closure := c.NewClosure(context.Background())
+	awaitPersisting(t, closure)
 	for _, path := range []string{"example.com/cgo/use", "example.com/cgo/a", "example.com/cgo/b"} {
-		data, ok, err := closure.ExportData(path)
-		if err != nil || !ok {
-			t.Fatalf("ExportData(%s): ok=%t err=%v", path, ok, err)
+		packageOf(t, closure, path)
+		readExportOf(t, closure, path)
+	}
+	use := packageOf(t, closure, "example.com/cgo/use")
+	for name, path := range map[string]string{"A": "example.com/cgo/a", "B": "example.com/cgo/b"} {
+		named, ok := use.Scope().Lookup(name).Type().(*types.Named)
+		if !ok {
+			t.Fatalf("use.%s has no named type", name)
 		}
-		if _, err := typecheck.ReadExport(data, token.NewFileSet(), path, typecheck.NewCache()); err != nil {
-			t.Errorf("ReadExport(%s): %v", path, err)
+		if named.Obj().Pkg() != packageOf(t, closure, path) {
+			t.Errorf("the package of use.%s is another instance of %s", name, path)
 		}
 	}
 }
 
-// Prefetch writes the export data of what is about to be asked for.
-func TestClosure_Prefetch_WritesExportData(t *testing.T) {
+// Load checks what is about to be asked for, and writes nothing.
+func TestClosure_Load_ChecksWithoutWriting(t *testing.T) {
 	t.Parallel()
 	root, _ := lazyModule(t, 2)
 	meta := loadDir(t, root)
-	c := NewCache(newTestCAS(t), meta, depcheck.NewProvider(meta, depcheck.Options{}), Options{})
+	provider := depcheck.NewProvider(meta, depcheck.Options{})
+	c := NewCache(newTestCAS(t), meta, provider, Options{})
 	closure := c.NewClosure(context.Background())
 	awaitPersisting(t, closure)
-	closure.Prefetch(context.Background(), []string{"example.com/lazy/mid0", "example.com/lazy/mid1", "unsafe", "example.com/unknown"})
+	closure.Load(context.Background(), []string{"example.com/lazy/mid0", "example.com/lazy/mid1", "unsafe", "example.com/unknown"})
+	checked := provider.Checked()
+	if checked == 0 {
+		t.Fatal("Load checked nothing")
+	}
+	packageOf(t, closure, "example.com/lazy/mid0")
+	packageOf(t, closure, "example.com/lazy/mid1")
+	if got := provider.Checked(); got != checked {
+		t.Errorf("Checked() went from %d to %d taking what was loaded", checked, got)
+	}
 	c.localMu.Lock()
 	defer c.localMu.Unlock()
-	if got := len(c.local); got != 2 {
-		t.Errorf("%d packages have export data, want the 2 prefetched", got)
+	if got := len(c.local); got != 0 {
+		t.Errorf("%d packages have export data, want none", got)
 	}
 }
