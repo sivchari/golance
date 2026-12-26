@@ -348,6 +348,9 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 		s.recheckImporters(ws, path)
 	}
 	if ws := s.workspace(); ws != nil {
+		if dir := filepath.Dir(path); len(s.overlay.OpenFilesInDir(dir)) == 0 {
+			ws.engine.DropPrevious(dir)
+		}
 		s.republishPackageClauses(ws, path)
 	}
 	// Under publishMu, so an analysis finishing now cannot publish after the

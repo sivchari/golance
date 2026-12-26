@@ -44,11 +44,12 @@ func DocumentHighlight(cp *check.CheckedPackage, file string, offset int, opts .
 		return nil, err
 	}
 	h := &highlighter{
-		info: cp.Info(),
-		pkg:  cp.Package(),
-		file: astFile,
-		tf:   tf,
-		seen: make(map[Range]HighlightKind),
+		info:     cp.Info(),
+		declared: cp.Declared,
+		pkg:      cp.Package(),
+		file:     astFile,
+		tf:       tf,
+		seen:     make(map[Range]HighlightKind),
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -97,11 +98,13 @@ func highlightPath(file *ast.File, pos token.Pos) []ast.Node {
 // highlighter collects the ranges one DocumentHighlight query reports.
 type highlighter struct {
 	info *types.Info
-	pkg  *types.Package
-	file *ast.File
-	tf   *token.File
-	seen map[Range]HighlightKind
-	find func(obj types.Object) (Declaration, bool)
+	// declared is CheckedPackage.Declared of the package info describes.
+	declared func(obj types.Object) types.Object
+	pkg      *types.Package
+	file     *ast.File
+	tf       *token.File
+	seen     map[Range]HighlightKind
+	find     func(obj types.Object) (Declaration, bool)
 }
 
 // HighlightOption configures a DocumentHighlight query.
@@ -197,7 +200,7 @@ func (h *highlighter) ident(id *ast.Ident, path []ast.Node) {
 		h.typeSwitch(symbolic)
 		return
 	}
-	o := &occurrences{h: h, name: id.Name, obj: obj}
+	o := &occurrences{h: h, name: id.Name, obj: h.declared(obj)}
 	ast.Inspect(h.file, o.visit)
 }
 
@@ -210,7 +213,7 @@ type occurrences struct {
 }
 
 func (o *occurrences) mark(n *ast.Ident, kind HighlightKind) {
-	if n.Name == o.name && o.denotes(o.h.info.ObjectOf(n)) {
+	if n.Name == o.name && o.denotes(o.h.declared(o.h.info.ObjectOf(n))) {
 		o.h.node(n, kind)
 	}
 }

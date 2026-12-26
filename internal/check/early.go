@@ -39,11 +39,13 @@ func (e *Engine) publishEdited(ctx context.Context, key unitKey, pi pkgInfo, src
 	entry := e.cache[key]
 	st := e.jobStateLocked(key)
 	invalGen, depSeq, early := st.invalGen, st.depSeq, st.early
+	// The whole unit is about to be had without a check.
+	atHand := e.hasPreviousLocked(key, src.hash, depSeq)
 	e.mu.Unlock()
 	st.pubMu.Lock()
 	published := st.pubGen
 	st.pubMu.Unlock()
-	if entry == nil || entry.pkg.partial {
+	if atHand || entry == nil || entry.pkg.partial {
 		return
 	}
 	prev := entry.pkg

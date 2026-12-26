@@ -48,6 +48,7 @@ func SignatureHelp(cp *check.CheckedPackage, file string, offset int, opts ...Ho
 	case *ast.SelectorExpr:
 		obj = cp.Info().ObjectOf(f.Sel)
 	}
+	obj = cp.Declared(obj)
 	// A builtin's signature is recorded only for a call whose value is not
 	// constant, so its declaration is what describes it.
 	if builtin, ok := obj.(*types.Builtin); ok {

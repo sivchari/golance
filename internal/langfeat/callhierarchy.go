@@ -35,7 +35,7 @@ func CallHierarchyFuncAt(cp *check.CheckedPackage, file string, offset int) (*ty
 	if id == nil {
 		return nil, false
 	}
-	fn, ok := cp.Info().ObjectOf(id).(*types.Func)
+	fn, ok := cp.Declared(cp.Info().ObjectOf(id)).(*types.Func)
 	if !ok || fn.Pkg() == nil {
 		return nil, false
 	}
@@ -151,7 +151,7 @@ func OutgoingCalls(cp *check.CheckedPackage, fn *types.Func) ([]OutgoingCall, er
 		if !ok {
 			return true
 		}
-		callee, ok := typeutil.Callee(cp.Info(), call).(*types.Func)
+		callee, ok := cp.Declared(typeutil.Callee(cp.Info(), call)).(*types.Func)
 		if !ok || callee.Pkg() == nil {
 			return true
 		}

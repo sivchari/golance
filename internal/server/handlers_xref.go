@@ -919,7 +919,7 @@ func objectAt(cp *check.CheckedPackage, file string, offset int) types.Object {
 	path, _ := astutil.PathEnclosingInterval(astFile, tf.Pos(offset), tf.Pos(offset))
 	for _, n := range path {
 		if id, ok := n.(*ast.Ident); ok {
-			return cp.Info().ObjectOf(id)
+			return cp.Declared(cp.Info().ObjectOf(id))
 		}
 	}
 	return nil

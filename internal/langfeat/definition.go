@@ -76,7 +76,7 @@ func SamePackageDefinition(cp *check.CheckedPackage, file string, offset int) (*
 	if id == nil {
 		return nil, nil
 	}
-	obj := embeddedFieldTarget(cp.Info(), id, cp.Info().ObjectOf(id))
+	obj := cp.Declared(embeddedFieldTarget(cp.Info(), id, cp.Info().ObjectOf(id)))
 	if obj == nil || obj.Pkg() == nil || obj.Pkg() != cp.Package() {
 		return nil, nil
 	}
@@ -157,7 +157,7 @@ func BuiltinDefinition(cp *check.CheckedPackage, file string, offset int) (*Buil
 	if id == nil {
 		return nil, nil
 	}
-	obj := embeddedFieldTarget(cp.Info(), id, cp.Info().ObjectOf(id))
+	obj := cp.Declared(embeddedFieldTarget(cp.Info(), id, cp.Info().ObjectOf(id)))
 	if obj == nil || obj.Pkg() != nil {
 		return nil, nil
 	}
@@ -250,7 +250,7 @@ func dependencyDefinitionObject(cp *check.CheckedPackage, file string, offset in
 	if id == nil {
 		return nil, nil
 	}
-	obj := embeddedFieldTarget(cp.Info(), id, cp.Info().ObjectOf(id))
+	obj := cp.Declared(embeddedFieldTarget(cp.Info(), id, cp.Info().ObjectOf(id)))
 	if obj == nil || obj.Pkg() == nil || obj.Pkg() == cp.Package() {
 		return nil, nil
 	}

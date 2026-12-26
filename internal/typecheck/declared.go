@@ -64,32 +64,6 @@ type decoder interface {
 	Decoded(pkg *types.Package) bool
 }
 
-// RecordDeclared puts in info.Uses, for each field and method that pkg reaches
-// and objectpath cannot name where go/types found it, the object of the
-// declaring package, so that it can be looked up like any other.
-//
-// pkg was checked importing through imp, which decodes what is recorded. It
-// does nothing if imp cannot place what it decoded.
-func (e *PathEncoder) RecordDeclared(pkg *types.Package, info *types.Info, imp types.ImporterFrom) {
-	dec, ok := imp.(decoder)
-	if !ok || dec.FileSet() == nil {
-		return
-	}
-	e.Import = func(path string) (*types.Package, error) { return imp.ImportFrom(path, "", 0) }
-	recorded := make(map[types.Object]types.Object)
-	for id, obj := range info.Uses {
-		if !isMember(obj) || obj.Pkg() == pkg || !dec.Decoded(obj.Pkg()) {
-			continue
-		}
-		declared, ok := recorded[obj]
-		if !ok {
-			declared = e.declared(obj, dec.FileSet())
-			recorded[obj] = declared
-		}
-		info.Uses[id] = declared
-	}
-}
-
 // isMember reports whether obj is a struct field or an interface method of a
 // package.
 func isMember(obj types.Object) bool {
@@ -102,7 +76,7 @@ func isMember(obj types.Object) bool {
 	return false
 }
 
-// declared returns what RecordDeclared records for obj.
+// declared returns what Declarations answers for the member obj.
 func (e *PathEncoder) declared(obj types.Object, fset *token.FileSet) types.Object {
 	switch o := obj.(type) {
 	case *types.Var:
