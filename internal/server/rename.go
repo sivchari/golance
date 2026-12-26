@@ -19,6 +19,7 @@ import (
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 
+	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/overlay"
@@ -37,6 +38,12 @@ func (s *Server) handlePrepareRename(ctx context.Context, params json.RawMessage
 	var p protocol.PrepareRenameParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
+	}
+	path := p.TextDocument.URI.FsPath()
+	if text, err := s.overlay.ReadFile(path); err == nil {
+		if rng, ok := packageClauseAt(text, p.Position); ok {
+			return s.preparePackageRename(path, rng)
+		}
 	}
 	cf := s.identifierAt(ctx, p.TextDocument.URI, p.Position)
 	if !cf.ok {
@@ -113,8 +120,19 @@ func (s *Server) ownedRenameable(file string, obj types.Object) error {
 	dir := filepath.Dir(file)
 	for path, p := range ws.snap.Packages {
 		if p.Dir == dir && owned(path) {
+			// A name an import gives is the file's own, whatever declares
+			// the package.
+			if _, ok := obj.(*types.PkgName); ok {
+				return nil
+			}
 			return rename.Renameable(obj, owned)
 		}
+	}
+	// Build constraints can leave a directory of the workspace without a
+	// package: what its files declare is renamed among them.
+	if rel, err := filepath.Rel(ws.root, dir); err == nil && filepath.IsLocal(rel) &&
+		obj != nil && obj.Pkg() != nil && check.Unlisted(obj.Pkg().Path()) {
+		return rename.Renameable(obj, check.Unlisted)
 	}
 	return &rename.RefusalError{Reason: "cannot rename in " + dir + ": it is not a package of the workspace"}
 }
@@ -142,7 +160,13 @@ func (s *Server) handleRename(ctx context.Context, params json.RawMessage) (any,
 	if p.NewName == "" {
 		return nil, refusal("golance: cannot rename to an empty name")
 	}
-	computed, ok := s.renameChecked(ctx, p.TextDocument.URI, p.Position, p.NewName)
+	if _, ok := packageClauseAt(text, p.Position); ok {
+		return s.renamePackage(ctx, path, p.NewName)
+	}
+	computed, ok, err := s.renameImportName(ctx, p.TextDocument.URI, p.Position, p.NewName)
+	if !ok {
+		computed, ok = s.renameChecked(ctx, p.TextDocument.URI, p.Position, p.NewName)
+	}
 	if !ok {
 		computed, err = s.computeRename(ctx, rename.Position{File: path, Offset: offset}, p.NewName)
 	}
@@ -155,19 +179,29 @@ func (s *Server) handleRename(ctx context.Context, params json.RawMessage) (any,
 
 	changes := make(map[uri.URI][]protocol.TextEdit, len(computed.edits))
 	for file, edits := range computed.edits {
-		positions := overlay.NewUTF16PositionConverter(computed.content[file])
-		out := make([]protocol.TextEdit, 0, len(edits))
-		for _, e := range edits {
-			start, startOK := positions.Position(e.Start)
-			end, endOK := positions.Position(e.End)
-			if !startOK || !endOK {
-				return nil, refusal("golance: cannot rename: an edit of " + file + " could not be resolved against its contents")
-			}
-			out = append(out, protocol.TextEdit{Range: protocol.Range{Start: start, End: end}, NewText: e.NewText})
+		out, err := renameTextEdits(file, computed.content[file], edits)
+		if err != nil {
+			return nil, err
 		}
 		changes[uri.File(file)] = out
 	}
 	return &protocol.WorkspaceEdit{Changes: changes}, nil
+}
+
+// renameTextEdits converts the edits of file, which apply to content, failing
+// rather than dropping any: a partial edit would leave the code broken.
+func renameTextEdits(file string, content []byte, edits []rename.Edit) ([]protocol.TextEdit, error) {
+	positions := overlay.NewUTF16PositionConverter(content)
+	out := make([]protocol.TextEdit, 0, len(edits))
+	for _, e := range edits {
+		start, startOK := positions.Position(e.Start)
+		end, endOK := positions.Position(e.End)
+		if !startOK || !endOK {
+			return nil, refusal("golance: cannot rename: an edit of " + file + " could not be resolved against its contents")
+		}
+		out = append(out, protocol.TextEdit{Range: protocol.Range{Start: start, End: end}, NewText: e.NewText})
+	}
+	return out, nil
 }
 
 // renameError turns why a rename was not computed into the error answered:
@@ -212,6 +246,39 @@ func (s *Server) computeRename(ctx context.Context, seed rename.Position, newNam
 	return out, nil
 }
 
+// renameImportName computes the rename of an imported package's name, which
+// only its file can use. ok is false if pos is not on one.
+func (s *Server) renameImportName(ctx context.Context, u uri.URI, pos protocol.Position, newName string) (computedRename, bool, error) {
+	cf := s.identifierAt(ctx, u, pos)
+	if !cf.ok {
+		return computedRename{}, false, nil
+	}
+	obj, err := langfeat.ObjectAt(cf.cp, cf.path, cf.offset)
+	if err != nil {
+		return computedRename{}, false, nil //nolint:nilerr // the full rename reports what is wrong with the position
+	}
+	name, ok := obj.(*types.PkgName)
+	if !ok {
+		return computedRename{}, false, nil
+	}
+	if err := s.renameable(cf.path, obj); err != nil {
+		return computedRename{}, true, err
+	}
+	if cf.cp.Partial() || !cf.cp.Sound() {
+		return computedRename{}, true, refusal("golance: cannot rename: the package of " + cf.path + " has errors, so the uses of " + name.Name() + " could not be resolved")
+	}
+	direct, err := rename.ImportName(checkedForRename(cf.cp), name, newName)
+	return computedRename{edits: direct.Edits, content: direct.Content}, true, err
+}
+
+// checkedForRename is cp as a rename reads it.
+func checkedForRename(cp *check.CheckedPackage) *rename.Checked {
+	return &rename.Checked{
+		Dir: cp.Dir(), Fset: cp.FileSet(), Files: cp.Files(),
+		Package: cp.Package(), Info: cp.Info(), Content: cp.FileText,
+	}
+}
+
 // renameChecked computes the rename from the open file's checked package
 // alone, which answers for what no other package can name. ok is false if
 // that is not enough.
@@ -225,11 +292,7 @@ func (s *Server) renameChecked(ctx context.Context, u uri.URI, pos protocol.Posi
 	if err != nil || s.renameable(cf.path, obj) != nil {
 		return computedRename{}, false
 	}
-	checked := &rename.Checked{
-		Dir: cf.cp.Dir(), Fset: cf.cp.FileSet(), Files: cf.cp.Files(),
-		Package: cf.cp.Package(), Info: cf.cp.Info(), Content: cf.cp.FileText,
-	}
-	direct, ok := rename.FromChecked(s.renameSource(ctx, ws, nil), checked, rename.Position{File: cf.path, Offset: cf.offset}, newName)
+	direct, ok := rename.FromChecked(s.renameSource(ctx, ws, nil), checkedForRename(cf.cp), rename.Position{File: cf.path, Offset: cf.offset}, newName)
 	return computedRename{edits: direct.Edits, content: direct.Content}, ok
 }
 

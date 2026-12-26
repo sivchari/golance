@@ -19,6 +19,10 @@ import (
 // Go import path, which is not URL-scheme-shaped.
 const adhocPkgPathPrefix = "adhoc:"
 
+// Unlisted reports whether pkgPath is one made up for the files of a
+// directory the import graph has no package for.
+func Unlisted(pkgPath string) bool { return strings.HasPrefix(pkgPath, adhocPkgPathPrefix) }
+
 // externalTestPkgPathMarker marks a pkgInfo.pkgPath synthesized by
 // PackageForFile's external "_test" package detection: the suffix is
 // appended to the base package's own real pkgPath, so Engine (via
