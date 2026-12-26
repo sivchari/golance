@@ -191,11 +191,13 @@ func importSpecAt(f *ast.File, pos token.Pos) (*ast.GenDecl, *ast.ImportSpec) {
 // gofmt-style source conventionally surrounds an import block with one —
 // leaving it would otherwise turn that single blank line into two.
 func importRemovalRange(tf *token.File, text []byte, decl *ast.GenDecl, spec *ast.ImportSpec) (start, end int) {
+	// The file's own lines, which a //line directive does not move.
+	line := func(pos token.Pos) int { return tf.PositionFor(pos, false).Line }
 	if len(decl.Specs) == 1 {
-		start, end = lineSpan(tf, tf.Position(decl.Pos()).Line, tf.Position(decl.End()).Line)
+		start, end = lineSpan(tf, line(decl.Pos()), line(decl.End()))
 		return start, consumeBlankLine(text, end)
 	}
-	return lineSpan(tf, tf.Position(spec.Pos()).Line, tf.Position(spec.End()).Line)
+	return lineSpan(tf, line(spec.Pos()), line(spec.End()))
 }
 
 // consumeBlankLine returns end+1 if text's line starting at end is blank

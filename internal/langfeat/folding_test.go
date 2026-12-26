@@ -1,6 +1,7 @@
 package langfeat_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sivchari/golance/internal/langfeat"
@@ -86,4 +87,21 @@ func findFoldingRangeStartingAt(t *testing.T, got []langfeat.FoldingRangeInfo, o
 	}
 	t.Fatalf("no folding range in %+v starts at offset %d", got, offset)
 	return langfeat.FoldingRangeInfo{}
+}
+
+// A //line directive, as generated files have, does not move where the folds
+// are.
+func TestFoldingRanges_LineDirective(t *testing.T) {
+	const content = "package folding\n\n//line gen.y:900\nfunc Generated() {\n\tprintln(1,\n\t\t2)\n}\n"
+	reader := overlay.New()
+	cp, path := newCheckedPackageOverlay(t, reader, "folding", "generated.go", content)
+
+	got, err := langfeat.FoldingRanges(cp, path, langfeat.LineFoldingOnly())
+	if err != nil {
+		t.Fatalf("FoldingRanges: %v", err)
+	}
+	body := findFoldingRangeStartingAt(t, got, strings.Index(content, "{\n\tprintln")+1)
+	if want := strings.Index(content, "\n}\n"); body.Range.EndOffset != want {
+		t.Errorf("the body's fold ends at %d, want %d", body.Range.EndOffset, want)
+	}
 }

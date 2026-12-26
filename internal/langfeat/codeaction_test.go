@@ -306,3 +306,22 @@ func TestAddImportFix_MultipleCandidates(t *testing.T) {
 		t.Errorf("actions[1] = %q, want example.com/baz", actions[1].Edits[0].NewText)
 	}
 }
+
+// A //line directive, as generated files have, does not move the lines the
+// fix removes.
+func TestUnusedImportFix_LineDirective(t *testing.T) {
+	file := t.TempDir() + "/foo.go"
+	for name, directive := range map[string]string{"past the end": "//line gen.y:900\n", "before": "//line gen.y:1\n"} {
+		t.Run(name, func(t *testing.T) {
+			src := "package foo\n\n" + directive + "import \"fmt\"\n\nfunc F() int {\n\treturn 1\n}\n"
+			action, ok, err := langfeat.UnusedImportFix(file, []byte(src), strings.Index(src, `"fmt"`))
+			if err != nil || !ok {
+				t.Fatalf("UnusedImportFix = %v, %v", ok, err)
+			}
+			want := "package foo\n\n" + directive + "func F() int {\n\treturn 1\n}\n"
+			if got := applyEdits(src, action.Edits); got != want {
+				t.Errorf("result = %q, want %q", got, want)
+			}
+		})
+	}
+}

@@ -105,7 +105,7 @@ func (f *folder) bracketed(open, closing token.Pos, kind FoldingKind) {
 	end := closing
 	if f.linesOnly {
 		// The end of the line before the closing bracket's.
-		end = f.tf.LineStart(f.tf.Line(closing)) - 1
+		end = f.tf.LineStart(f.line(closing)) - 1
 		if end <= open {
 			return
 		}
@@ -113,12 +113,18 @@ func (f *folder) bracketed(open, closing token.Pos, kind FoldingKind) {
 	f.span(open+1, end, kind)
 }
 
+// line returns pos's line in the file itself, which a //line directive does
+// not move.
+func (f *folder) line(pos token.Pos) int {
+	return f.tf.PositionFor(pos, false).Line
+}
+
 // span adds [start, end), unless there is nothing in it to hide.
 func (f *folder) span(start, end token.Pos, kind FoldingKind) {
 	if !start.IsValid() || !end.IsValid() || start == end {
 		return
 	}
-	if f.linesOnly && f.tf.Line(start) == f.tf.Line(end) {
+	if f.linesOnly && f.line(start) == f.line(end) {
 		return
 	}
 	// A broken file's positions can reach past it.
@@ -132,7 +138,7 @@ func (f *folder) span(start, end token.Pos, kind FoldingKind) {
 // end of its first line.
 func (f *folder) comments(groups []*ast.CommentGroup) {
 	for _, group := range groups {
-		if f.tf.Line(group.Pos()) == f.tf.Line(group.End()) {
+		if f.line(group.Pos()) == f.line(group.End()) {
 			continue
 		}
 		first := group.List[0]
