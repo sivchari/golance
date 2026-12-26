@@ -274,7 +274,7 @@ func (c *completer) collectTypeConstants() {
 	if pkg == nil || pkg == c.pkg || !canImport(c.pkg.Path(), pkg.Path()) {
 		return
 	}
-	consts := constantsOf(pkg, c.exp.typ)
+	consts := constantsOf(c.cp.Complete(pkg), c.exp.typ)
 	name, ok := c.packageName(pkg)
 	if !ok || len(consts) == 0 {
 		return
