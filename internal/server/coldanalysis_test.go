@@ -7,7 +7,9 @@ import (
 )
 
 // Analyzers check the dependencies from source, which beside the closure costs
-// more memory than the closure: they wait for the index.
+// more memory than the closure: they wait for the index. That their diagnostics,
+// and with them their quick fixes, are only there from then on is meant; type
+// errors are published before, as this test's first publication is.
 func TestPublishDiagnostics_AnalyzesOnlyOnceTheIndexIsBuilt(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	root := writeModule(t, coldFiles("app", map[string]string{
