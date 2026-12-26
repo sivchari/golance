@@ -5,6 +5,8 @@ import (
 	"go/types"
 	"regexp"
 	"strings"
+
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // compilerDirectives are the //go: directives gopls picks out.
@@ -103,15 +105,23 @@ func isLinkDefinition(rest string) bool {
 // it refers to nothing: an exported name of this package or of one imported,
 // or a field or method of such a type.
 func (v *tokenVisitor) lookupLink(name string) []types.Object {
-	var objs []types.Object
-	scope := v.cp.Package().Scope()
 	if qualifier, rest, ok := strings.Cut(name, "."); ok {
 		if pkg := v.importNamed(qualifier); pkg != nil {
-			objs = append(objs, pkg)
-			scope = pkg.Imported().Scope()
-			name = rest
+			// Decodes share the packages they write into, so another's scope
+			// is read in turn with them.
+			var objs []types.Object
+			typecheck.ReadScopes(func() { objs = v.linkIn(pkg.Imported().Scope(), rest) })
+			if objs == nil {
+				return nil
+			}
+			return append([]types.Object{pkg}, objs...)
 		}
 	}
+	return v.linkIn(v.cp.Package().Scope(), name)
+}
+
+// linkIn is lookupLink for a name without a package, looked up in scope.
+func (v *tokenVisitor) linkIn(scope *types.Scope, name string) []types.Object {
 	if receiver, member, ok := strings.Cut(name, "."); ok {
 		tn, ok := scope.Lookup(receiver).(*types.TypeName)
 		if !ok {
@@ -125,13 +135,13 @@ func (v *tokenVisitor) lookupLink(name string) []types.Object {
 		if obj == nil {
 			return nil
 		}
-		return append(objs, tn, obj)
+		return []types.Object{tn, obj}
 	}
 	obj := scope.Lookup(name)
 	if obj == nil || !obj.Exported() {
 		return nil
 	}
-	return append(objs, obj)
+	return []types.Object{obj}
 }
 
 // importNamed returns the import the package's files know as name, nil if
