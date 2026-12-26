@@ -30,7 +30,8 @@ func docMentions(fset *token.FileSet, astFile *ast.File, id *ast.Ident) []token.
 		// derived by summing stripped-line lengths, keeping byte offsets
 		// correct even when the source uses CRLF line endings.
 		lines := strings.Split(c.Text, "\n")
-		firstLine := tf.Line(c.Pos())
+		// Not Line, which a //line directive moves away from LineStart's lines.
+		firstLine := tf.PositionFor(c.Pos(), false).Line
 		for i, line := range lines {
 			lineStart := c.Pos()
 			if i > 0 {
