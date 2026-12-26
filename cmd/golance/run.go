@@ -14,6 +14,7 @@ import (
 	"runtime/debug"
 	"runtime/pprof"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -25,20 +26,22 @@ import (
 	"github.com/sivchari/golance/internal/store"
 )
 
-// clientGoneExitTimeout backstops server.Options.ClientGone's own teardown:
-// if internal/rpc.Server's shutdown drain is itself wedged badly enough that
-// even its own drainTimeout does not save it (a bug there, not something
-// this constant is meant to routinely trigger), this forces the process to
-// exit rather than stay an orphan holding the shared index lock forever —
-// the exact failure this whole ClientGone mechanism exists to prevent.
-const clientGoneExitTimeout = 30 * time.Second
-
 // run is main's testable body: it dispatches to the indexer subprocess
 // entry point when server.EnvIndexer is set, otherwise it parses flags and
 // serves LSP over stdin/stdout until the client disconnects or sends
 // "exit". It returns the process exit code.
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	// A client or server that is gone takes the read ends of the pipes with it.
+	// Writing to them must fail rather than end the process before what it has
+	// started is killed.
+	broken := make(chan os.Signal, 1)
+	signal.Notify(broken, syscall.SIGPIPE)
+	defer signal.Stop(broken)
+
 	if os.Getenv(server.EnvIndexer) == "1" {
+		if os.Getenv(server.EnvParentPipe) == "1" {
+			go exitWithParent(stdin)
+		}
 		return runIndexer(stdout, stderr)
 	}
 	stdin = pollableStdin(stdin)
@@ -79,42 +82,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	serverMemTotal, serverMemOK := physicalMemory()
 	applyDefaultMemLimit(deriveMemLimit(serverMemTotal, serverMemOK, serverMemFraction, defaultServerMemLimit))
 
-	rpcServer := rpc.NewServer(rpc.WithLogger(logger))
-	srv := server.New(rpcServer, server.Options{
+	serveErr := serveLSP(logger, stdin, stdout, &server.Options{
 		Logger:        logger,
 		IndexJobs:     *indexJobs,
 		MemLimit:      *memLimit,
 		Offline:       *offline,
 		WatchDebounce: time.Duration(*watchDebounceMS) * time.Millisecond,
-		ClientGone: func() {
-			// Unblocks Serve's read loop through its normal teardown path
-			// (an error from readFrame, which run's own serveErr handling
-			// below recognizes and treats as a clean exit) instead of
-			// killing the process out from under any in-flight handler.
-			if f, ok := stdin.(*os.File); ok {
-				_ = f.SetReadDeadline(time.Now())
-			}
-			// Backstop for a handler wedged badly enough that Serve's own
-			// bounded drain (internal/rpc.Server.drainTimeout) is not
-			// enough to save it.
-			time.AfterFunc(clientGoneExitTimeout, func() {
-				logger.Printf("golance: client is gone and shutdown did not complete in %s; forcing exit", clientGoneExitTimeout)
-				os.Exit(1)
-			})
-		},
 	})
-
-	// Bound to the process's own signals, the same way runIndexer's own
-	// buildIndex does below: canceling this on SIGINT/SIGTERM (or when
-	// Serve returns, via rpc.Server.Context's own child context) is what
-	// lets background work rpcServer.Go launches — the indexer subprocess,
-	// a didSave-triggered reindex — stop instead of outliving this process
-	// as an orphan (see internal/server.Server.idxMu's doc).
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	serveErr := rpcServer.Serve(ctx, stdin, stdout)
-	srv.Stop()
 
 	if serveErr != nil {
 		var exitErr *rpc.ExitError
@@ -122,8 +96,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		case errors.As(serveErr, &exitErr):
 			return exitErr.Code
 		case errors.Is(serveErr, os.ErrDeadlineExceeded):
-			// ClientGone's own SetReadDeadline call above, not a real I/O
-			// error: the client process is already confirmed gone.
+			// endInput's deadline, not a real I/O error.
 			return 0
 		}
 		_, _ = fmt.Fprintf(logOut, "golance: serve: %v\n", serveErr)
@@ -323,14 +296,50 @@ func writeHeapProfile(stderr io.Writer, path string) {
 	}
 }
 
+// loadIndexerGraph loads root's import graph under the configuration the
+// server passed this subprocess (see server.EnvLoadConfig).
+func loadIndexerGraph(root string, stderr io.Writer) (snap *graph.Snapshot, fromCache bool, err error) {
+	opts := graph.Options{Dir: root, Offline: envBool(server.EnvOffline, false)}
+	if err := server.DecodeLoadConfig(os.Getenv(server.EnvLoadConfig), &opts); err != nil {
+		return nil, false, err
+	}
+	return loadGraph(opts, graph.WorkspacePatterns(opts), stderr)
+}
+
+// maxReportLine bounds the report of a package the indexer writes out.
+const maxReportLine = 512 << 10
+
+// indexerOutput writes the lines the server reads while the index is built.
+// index.Build calls it concurrently, and a line must go out whole.
+type indexerOutput struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (o *indexerOutput) progress(done, total int) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, _ = fmt.Fprintf(o.w, "PROGRESS %d %d\n", done, total)
+}
+
+// report writes what is wrong with a package. The server reads lines of a
+// bounded length; a longer report it reads from the database once the build
+// ends.
+func (o *indexerOutput) report(encoded []byte) {
+	if len(encoded) > maxReportLine {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, _ = fmt.Fprintf(o.w, "REPORT %s\n", encoded)
+}
+
 // buildIndex loads the import graph, opens the on-disk database and CAS,
 // and runs index.Build, reporting progress to stdout and errors to
 // stderr. It returns runIndexer's exit code.
 func buildIndex(stdout, stderr io.Writer, root, dbPath, casPath, depCASPath string) int {
 	loadStart := time.Now()
-	patterns := []string{"./..."}
-	loadOpts := graph.Options{Dir: root, Offline: envBool(server.EnvOffline, false)}
-	snap, fromCache, err := loadGraph(loadOpts, patterns, stderr)
+	snap, fromCache, err := loadIndexerGraph(root, stderr)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "golance: indexer: load graph: %v\n", err)
 		return 1
@@ -375,13 +384,13 @@ func buildIndex(stdout, stderr io.Writer, root, dbPath, casPath, depCASPath stri
 		defer cancel()
 	}
 
+	out := &indexerOutput{w: stdout}
 	stats, err := index.Build(ctx, snap, db, cas, &index.Options{
 		Parallelism:   envInt(server.EnvIndexJobs),
 		RelativePaths: server.RelativeIndexPaths(root),
 		DepCAS:        depCAS,
-		Progress: func(done, total int) {
-			_, _ = fmt.Fprintf(stdout, "PROGRESS %d %d\n", done, total)
-		},
+		Progress:      out.progress,
+		Recorded:      out.report,
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "golance: indexer: build: %v\n", err)
@@ -466,7 +475,7 @@ func buildIndex(stdout, stderr io.Writer, root, dbPath, casPath, depCASPath stri
 // fromCache reports which path was taken, for the caller's own logging.
 func loadGraph(opts graph.Options, patterns []string, stderr io.Writer) (snap *graph.Snapshot, fromCache bool, err error) {
 	if !graph.Shared(opts.Dir) && !graph.Stale(opts.Dir) {
-		if cached, ok := graph.LoadCache(opts.Dir, patterns, opts.BuildFlags); ok {
+		if cached, ok := graph.LoadCacheFor(opts, patterns); ok {
 			return cached, true, nil
 		}
 	}

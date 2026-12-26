@@ -373,8 +373,8 @@ func TestBuild_EmptyPackageIsSkippedNotFatal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildFingerprint: %v", err)
 	}
-	if fp != DefaultToolchainFingerprint() {
-		t.Errorf("BuildFingerprint = %q, want %q", fp, DefaultToolchainFingerprint())
+	if want := withToolchain(DefaultToolchainFingerprint(), snap); fp != want {
+		t.Errorf("BuildFingerprint = %q, want %q", fp, want)
 	}
 }
 

@@ -1,12 +1,14 @@
 package langfeat
 
 import (
+	"bytes"
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/scanner"
 	"go/token"
 	"go/types"
-	"sort"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -38,6 +40,8 @@ const (
 	TokenString
 	TokenNumber
 	TokenOperator
+	// TokenMacro is a template action.
+	TokenMacro
 )
 
 // TokenKindNames are the LSP token type names for each TokenKind, in index
@@ -58,6 +62,7 @@ var TokenKindNames = []string{
 	"string",
 	"number",
 	"operator",
+	"macro",
 }
 
 // TokenModifier is a bitset of modifiers on a Token. Bit N corresponds to
@@ -126,15 +131,31 @@ func SemanticTokens(cp *check.CheckedPackage, file string, text []byte) ([]Token
 		return nil, fmt.Errorf("langfeat: text length %d does not match %s size %d", len(text), tf.Name(), tf.Size())
 	}
 
-	toks := lexicalTokens(tf, text)
-	toks = append(toks, identTokens(cp, astFile, tf)...)
-
-	split := make([]Token, 0, len(toks))
-	for _, t := range toks {
-		split = append(split, splitMultilineToken(t, text)...)
+	// The walk of the syntax tree visits identifiers in source order unless
+	// the file is broken enough to confuse the parser about it.
+	idents := identTokens(cp, astFile, tf)
+	if !slices.IsSortedFunc(idents, compareStart) {
+		slices.SortFunc(idents, compareStart)
 	}
-	sort.Slice(split, func(i, j int) bool { return split[i].Range.StartOffset < split[j].Range.StartOffset })
-	return split, nil
+	return mergeTokens(lexicalTokens(tf, text), idents, text), nil
+}
+
+func compareStart(a, b Token) int { return cmp.Compare(a.Range.StartOffset, b.Range.StartOffset) }
+
+// mergeTokens returns the tokens of a and b, each in source order, as one list
+// in source order with every token on a single line.
+func mergeTokens(a, b []Token, text []byte) []Token {
+	out := make([]Token, 0, len(a)+len(b))
+	for len(a) > 0 || len(b) > 0 {
+		var t Token
+		if len(b) == 0 || len(a) > 0 && a[0].Range.StartOffset <= b[0].Range.StartOffset {
+			t, a = a[0], a[1:]
+		} else {
+			t, b = b[0], b[1:]
+		}
+		out = appendLines(out, t, text)
+	}
+	return out
 }
 
 // lexicalTokens scans tf's source text for keywords, operators, comments,
@@ -144,7 +165,8 @@ func lexicalTokens(tf *token.File, text []byte) []Token {
 	var s scanner.Scanner
 	s.Init(tf, text, func(token.Position, string) {}, scanner.ScanComments)
 
-	var toks []Token
+	// Go source has about a token every 8 bytes that is not an identifier.
+	toks := make([]Token, 0, len(text)/8)
 	for {
 		pos, tok, lit := s.Scan()
 		if tok == token.EOF {
@@ -213,27 +235,26 @@ func lexicalLen(tok token.Token, lit string) int {
 	}
 }
 
-// splitMultilineToken splits t into one Token per line if its range spans
-// more than one line (only possible for a block comment or a raw string
-// literal), since Encode's delta encoding assumes every Token is confined
-// to a single line. A single-line t is returned unchanged. Zero-length
+// appendLines appends t to dst as one Token per line it spans (more than one
+// only for a block comment or a raw string literal), since Encode's delta
+// encoding assumes every Token is confined to a single line. Zero-length
 // pieces (e.g. the line break itself) are dropped.
-func splitMultilineToken(t Token, text []byte) []Token {
+func appendLines(dst []Token, t Token, text []byte) []Token {
 	start, end := t.Range.StartOffset, t.Range.EndOffset
-	var out []Token
-	lineStart := start
-	for i := start; i < end; i++ {
-		if text[i] == '\n' {
-			if lineStart < i {
-				out = append(out, Token{Range: Range{StartOffset: lineStart, EndOffset: i}, Kind: t.Kind, Modifiers: t.Modifiers})
-			}
-			lineStart = i + 1
+	for {
+		n := bytes.IndexByte(text[start:end], '\n')
+		if n < 0 {
+			break
 		}
+		if n > 0 {
+			dst = append(dst, Token{Range: Range{StartOffset: start, EndOffset: start + n}, Kind: t.Kind, Modifiers: t.Modifiers})
+		}
+		start += n + 1
 	}
-	if lineStart < end {
-		out = append(out, Token{Range: Range{StartOffset: lineStart, EndOffset: end}, Kind: t.Kind, Modifiers: t.Modifiers})
+	if start < end {
+		dst = append(dst, Token{Range: Range{StartOffset: start, EndOffset: end}, Kind: t.Kind, Modifiers: t.Modifiers})
 	}
-	return out
+	return dst
 }
 
 // identTokens classifies every resolvable *ast.Ident in astFile using cp's
@@ -449,7 +470,14 @@ func canBeDeprecated(kind TokenKind, obj types.Object) bool {
 // declared in cp's own package — docForObject returns "" for anything
 // else, since only export data (no source) is available for it.
 func isDeprecated(cp *check.CheckedPackage, obj types.Object) bool {
-	return strings.Contains(docForObject(cp, obj), "Deprecated:")
+	const marker = "Deprecated:"
+	// Hardly any declaration says so: that is told from the comments around
+	// it, without looking into it.
+	file := declaringFile(cp, obj)
+	if file == nil || !mentionsAround(file, obj.Pos(), marker) {
+		return false
+	}
+	return strings.Contains(docForObject(cp, obj), marker)
 }
 
 // isDefaultLibrary reports whether obj is predeclared (obj.Pkg() == nil,

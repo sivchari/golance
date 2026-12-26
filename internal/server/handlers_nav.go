@@ -13,7 +13,6 @@ import (
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
-	"golang.org/x/tools/go/types/objectpath"
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
@@ -21,6 +20,7 @@ import (
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/rpc"
+	"github.com/sivchari/golance/internal/typecheck"
 	"github.com/sivchari/golance/internal/xref"
 )
 
@@ -30,15 +30,15 @@ import (
 // rangeFormatting, documentLink, textDocument/completion, and
 // completionItem/resolve.
 func (s *Server) registerNavHandlers() {
-	s.rpc.Handle(protocol.MethodTextDocumentTypeDefinition, rpc.Background, s.handleTypeDefinition)
-	s.rpc.Handle(protocol.MethodTextDocumentDeclaration, rpc.Background, s.handleDeclaration)
-	s.rpc.Handle(protocol.MethodTextDocumentDocumentHighlight, rpc.Interactive, s.handleDocumentHighlight)
-	s.rpc.Handle(protocol.MethodTextDocumentPrepareRename, rpc.Background, s.handlePrepareRename)
-	s.rpc.Handle(protocol.MethodTextDocumentFoldingRange, rpc.Interactive, s.handleFoldingRange)
-	s.rpc.Handle(protocol.MethodTextDocumentSelectionRange, rpc.Interactive, s.handleSelectionRange)
-	s.rpc.Handle(protocol.MethodTextDocumentRangeFormatting, rpc.Interactive, s.handleDocumentRangeFormatting)
-	s.rpc.Handle(protocol.MethodTextDocumentDocumentLink, rpc.Interactive, s.handleDocumentLink)
-	s.rpc.Handle(protocol.MethodCompletionItemResolve, rpc.Interactive, s.handleCompletionResolve)
+	s.rpc.Handle(protocol.MethodTextDocumentTypeDefinition, rpc.Background, s.forDocument(protocol.MethodTextDocumentTypeDefinition, (*Server).handleTypeDefinition))
+	s.rpc.Handle(protocol.MethodTextDocumentDeclaration, rpc.Background, s.forDocument(protocol.MethodTextDocumentDeclaration, (*Server).handleDeclaration))
+	s.rpc.Handle(protocol.MethodTextDocumentDocumentHighlight, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentDocumentHighlight, (*Server).handleDocumentHighlight))
+	s.rpc.Handle(protocol.MethodTextDocumentPrepareRename, rpc.Background, s.forDocument(protocol.MethodTextDocumentPrepareRename, (*Server).handlePrepareRename))
+	s.rpc.Handle(protocol.MethodTextDocumentFoldingRange, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentFoldingRange, (*Server).handleFoldingRange))
+	s.rpc.Handle(protocol.MethodTextDocumentSelectionRange, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentSelectionRange, (*Server).handleSelectionRange))
+	s.rpc.Handle(protocol.MethodTextDocumentRangeFormatting, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentRangeFormatting, (*Server).handleDocumentRangeFormatting))
+	s.rpc.Handle(protocol.MethodTextDocumentDocumentLink, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentDocumentLink, (*Server).handleDocumentLink))
+	s.rpc.Handle(protocol.MethodCompletionItemResolve, rpc.Interactive, s.routed((*Server).handleCompletionResolve))
 
 	// handleCompletionWithData wraps handleCompletion, embedding enough Data
 	// in each item for completionItem/resolve (registered just above) to
@@ -46,7 +46,7 @@ func (s *Server) registerNavHandlers() {
 	// (see internal/langfeat.ResolveCompletionDoc). It is the sole
 	// registration for textDocument/completion; handleCompletion itself is
 	// not registered directly.
-	s.rpc.Handle(protocol.MethodTextDocumentCompletion, rpc.Interactive, s.handleCompletionWithData)
+	s.rpc.Handle(protocol.MethodTextDocumentCompletion, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentCompletion, (*Server).handleCompletionWithData))
 }
 
 // handleTypeDefinition answers textDocument/typeDefinition: the declaration
@@ -56,18 +56,41 @@ func (s *Server) handleTypeDefinition(ctx context.Context, params json.RawMessag
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
+	var (
+		result    any
+		answerErr error
+	)
+	if err := s.untilKnown(ctx, func() (unknown bool) {
+		result, unknown, answerErr = s.typeDefinition(ctx, &p)
+		return unknown
+	}); err != nil {
+		return nil, err
+	}
+	return result, answerErr
+}
+
+// typeDefinition answers p from what is known now; unknown reports that it
+// finds nothing for want of the index.
+func (s *Server) typeDefinition(ctx context.Context, p *protocol.TypeDefinitionParams) (result any, unknown bool, err error) {
+	cf := s.identifierInFile(ctx, p.TextDocument.URI, p.Position)
 	if !cf.ok {
-		return protocol.LocationSlice(nil), nil
+		return protocol.LocationSlice(nil), false, nil
 	}
 	info, err := langfeat.TypeDefinition(cf.cp, cf.path, cf.offset)
 	if err != nil {
 		s.logger.Printf("server: type definition %s: %v", cf.path, err)
-		return protocol.LocationSlice(nil), nil
+		return protocol.LocationSlice(nil), false, nil
 	}
 	if info == nil {
-		return protocol.LocationSlice(nil), nil
+		return protocol.LocationSlice(nil), cf.cp.Partial() && langfeat.OnIdentifier(cf.cp, cf.path, cf.offset), nil
 	}
+	result, err = s.typeDefinitionAt(ctx, info)
+	// The one error is that only the index can answer.
+	return result, err != nil, err
+}
+
+// typeDefinitionAt returns the location of the declaration info describes.
+func (s *Server) typeDefinitionAt(ctx context.Context, info *langfeat.TypeDefInfo) (any, error) {
 	if info.SameFile != "" {
 		return s.typeDefinitionSameFile(info)
 	}
@@ -128,7 +151,7 @@ func (s *Server) typeDefinitionSameFile(info *langfeat.TypeDefInfo) (any, error)
 // would silently look identical to one that genuinely has no declaration —
 // PR #30's regression recurring in this handler's own cross-package chain.
 func (s *Server) typeDefinitionCrossPackage(ctx context.Context, info *langfeat.TypeDefInfo) (any, error) {
-	resolver, resolverOK := s.resolverOrWarn()
+	resolver, resolverOK := s.resolverOrWarn(ctx)
 	if resolverOK {
 		if loc, ok := resolver.TypeDeclaration(ctx, info.PkgPath, info.ObjPath); ok {
 			if pl, ok := s.correctResultLocation(loc); ok {
@@ -140,7 +163,7 @@ func (s *Server) typeDefinitionCrossPackage(ctx context.Context, info *langfeat.
 		return protocol.LocationSlice{pl}, nil
 	}
 	if !resolverOK && s.isRootPackage(info.PkgPath) {
-		return nil, s.indexUnavailableError("type definition")
+		return nil, s.indexUnavailableError(ctx, "type definition")
 	}
 	return protocol.LocationSlice(nil), nil
 }
@@ -208,14 +231,14 @@ func (s *Server) handleDeclaration(ctx context.Context, params json.RawMessage) 
 	return s.handleDefinition(ctx, params)
 }
 
-// handleDocumentHighlight answers textDocument/documentHighlight: every
-// occurrence, within the same file, of the symbol at the cursor.
+// handleDocumentHighlight answers textDocument/documentHighlight with what
+// langfeat.DocumentHighlight relates to the cursor within the same file.
 func (s *Server) handleDocumentHighlight(ctx context.Context, params json.RawMessage) (any, error) {
 	var p protocol.DocumentHighlightParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
+	cf := s.identifierInFile(ctx, p.TextDocument.URI, p.Position)
 	if !cf.ok {
 		return []protocol.DocumentHighlight{}, nil
 	}
@@ -236,62 +259,23 @@ func (s *Server) handleDocumentHighlight(ctx context.Context, params json.RawMes
 }
 
 func documentHighlightKind(k langfeat.HighlightKind) protocol.DocumentHighlightKind {
-	if k == langfeat.HighlightWrite {
+	switch k {
+	case langfeat.HighlightWrite:
 		return protocol.DocumentHighlightKindWrite
+	case langfeat.HighlightText:
+		return protocol.DocumentHighlightKindText
 	}
 	return protocol.DocumentHighlightKindRead
 }
 
-// handlePrepareRename answers textDocument/prepareRename: whether the
-// identifier at the cursor can be renamed, and if so, its current range.
-func (s *Server) handlePrepareRename(ctx context.Context, params json.RawMessage) (any, error) {
-	var p protocol.PrepareRenameParams
-	if err := protocol.Unmarshal(params, &p); err != nil {
-		return nil, err
-	}
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
-	if !cf.ok {
-		return nil, nil
-	}
-	r, err := langfeat.PrepareRename(cf.cp, cf.path, cf.offset)
-	if err != nil {
-		s.logger.Printf("server: prepare rename %s: %v", cf.path, err)
-		return nil, nil
-	}
-	if r == nil {
-		return nil, nil
-	}
-	rng, ok := offsetRangeToLSP(cf.text, r.StartOffset, r.EndOffset)
-	if !ok {
-		return nil, nil
-	}
-	return &rng, nil
-}
-
 // handleFoldingRange answers textDocument/foldingRange.
-func (s *Server) handleFoldingRange(ctx context.Context, params json.RawMessage) (any, error) {
+func (s *Server) handleFoldingRange(_ context.Context, params json.RawMessage) (any, error) {
 	var p protocol.FoldingRangeParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
 	path := p.TextDocument.URI.FsPath()
-	ws := s.workspace()
-	if ws == nil {
-		return []protocol.FoldingRange{}, nil
-	}
-	cp, err := s.resolveCheckedPackage(ctx, ws, path)
-	if err != nil {
-		s.logger.Printf("server: checked package for %s: %v", path, err)
-		return []protocol.FoldingRange{}, nil
-	}
-	// FileText, not a separate s.overlay.ReadFile(path): since GraphSource's
-	// directory fallback (see internal/check.GraphSource.PackageForFile), a
-	// successful Get no longer guarantees path itself is one of cp's files
-	// — e.g. a stale path in a known package's directory that was never
-	// actually opened or saved. FileText degrades that case to !ok, the
-	// same "no result" treatment as an unknown package, instead of a wire
-	// error from a raw disk read.
-	text, ok := cp.FileText(path)
+	cp, text, ok := s.parsedPackage(path)
 	if !ok {
 		return []protocol.FoldingRange{}, nil
 	}
@@ -301,8 +285,9 @@ func (s *Server) handleFoldingRange(ctx context.Context, params json.RawMessage)
 		return []protocol.FoldingRange{}, nil
 	}
 	out := make([]protocol.FoldingRange, 0, len(frs))
+	positions := overlay.NewUTF16PositionConverter(text)
 	for _, fr := range frs {
-		rng, ok := offsetRangeToLSP(text, fr.Range.StartOffset, fr.Range.EndOffset)
+		rng, ok := positions.Range(fr.Range.StartOffset, fr.Range.EndOffset)
 		if !ok {
 			continue
 		}
@@ -323,24 +308,13 @@ func foldingRangeKind(k langfeat.FoldingKind) protocol.FoldingRangeKind {
 }
 
 // handleSelectionRange answers textDocument/selectionRange.
-func (s *Server) handleSelectionRange(ctx context.Context, params json.RawMessage) (any, error) {
+func (s *Server) handleSelectionRange(_ context.Context, params json.RawMessage) (any, error) {
 	var p protocol.SelectionRangeParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
 	path := p.TextDocument.URI.FsPath()
-	ws := s.workspace()
-	if ws == nil {
-		return []protocol.SelectionRange{}, nil
-	}
-	cp, err := s.resolveCheckedPackage(ctx, ws, path)
-	if err != nil {
-		s.logger.Printf("server: checked package for %s: %v", path, err)
-		return []protocol.SelectionRange{}, nil
-	}
-	// FileText, not a separate s.overlay.ReadFile(path): see the identical
-	// comment in handleFoldingRange.
-	text, ok := cp.FileText(path)
+	cp, text, ok := s.parsedPackage(path)
 	if !ok {
 		return []protocol.SelectionRange{}, nil
 	}
@@ -452,7 +426,7 @@ func positionBefore(a, b protocol.Position) bool {
 
 // handleDocumentLink answers textDocument/documentLink: each import spec
 // links to either a local workspace file or a pkg.go.dev page.
-func (s *Server) handleDocumentLink(ctx context.Context, params json.RawMessage) (any, error) {
+func (s *Server) handleDocumentLink(_ context.Context, params json.RawMessage) (any, error) {
 	var p protocol.DocumentLinkParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
@@ -462,14 +436,9 @@ func (s *Server) handleDocumentLink(ctx context.Context, params json.RawMessage)
 	if ws == nil {
 		return []protocol.DocumentLink{}, nil
 	}
-	cp, err := s.resolveCheckedPackage(ctx, ws, path)
-	if err != nil {
-		s.logger.Printf("server: checked package for %s: %v", path, err)
+	cp, text, ok := s.parsedPackage(path)
+	if !ok {
 		return []protocol.DocumentLink{}, nil
-	}
-	text, err := s.overlay.ReadFile(path)
-	if err != nil {
-		return nil, err
 	}
 	links, err := langfeat.ImportLinks(cp, path)
 	if err != nil {
@@ -527,8 +496,14 @@ func (s *Server) handleCompletionWithData(ctx context.Context, params json.RawMe
 	if err != nil {
 		return result, err
 	}
-	items, ok := result.(protocol.CompletionItemSlice)
-	if !ok || len(items) == 0 {
+	var items []protocol.CompletionItem
+	switch r := result.(type) {
+	case protocol.CompletionItemSlice:
+		items = r
+	case *protocol.CompletionList:
+		items = r.Items
+	}
+	if len(items) == 0 {
 		return result, nil
 	}
 	var p protocol.CompletionParams
@@ -536,7 +511,9 @@ func (s *Server) handleCompletionWithData(ctx context.Context, params json.RawMe
 		s.logger.Printf("server: completion data params: %v", uerr)
 		return result, nil
 	}
-	cf := s.checkedFile(ctx, p.TextDocument.URI, p.Position)
+	// Only the file's text is read, which the check that answered the
+	// completion holds.
+	cf := s.checkedFileFrom(ctx, p.TextDocument.URI, p.Position, s.resolveFile)
 	if !cf.ok {
 		return result, nil
 	}
@@ -548,7 +525,7 @@ func (s *Server) handleCompletionWithData(ctx context.Context, params json.RawMe
 		}
 		items[i].Data = protocol.LSPAny(b)
 	}
-	return items, nil
+	return result, nil
 }
 
 // handleCompletionResolve answers completionItem/resolve: fills in
@@ -570,7 +547,7 @@ func (s *Server) handleCompletionResolve(ctx context.Context, params json.RawMes
 	if ws == nil {
 		return &item, nil
 	}
-	cp, err := s.resolveCheckedPackage(ctx, ws, key.File)
+	cp, err := s.resolveFile(ctx, ws, key.File)
 	if err != nil {
 		s.logger.Printf("server: completion resolve %s: %v", key.File, err)
 		return &item, nil
@@ -590,7 +567,7 @@ func (s *Server) handleCompletionResolve(ctx context.Context, params json.RawMes
 		doc = s.completionDoc(ctx, info)
 	}
 	if doc != "" {
-		item.Documentation = protocol.String(doc)
+		item.Documentation = s.completionDocumentation(doc)
 	}
 	return &item, nil
 }
@@ -636,7 +613,7 @@ func (s *Server) unimportedCompletionDoc(ctx context.Context, ws *workspace, own
 		if obj == nil || !obj.Exported() {
 			continue
 		}
-		objPath, err := objectpath.For(depcheck.OriginObject(obj))
+		objPath, err := typecheck.ObjectPath(depcheck.OriginObject(obj))
 		if err != nil {
 			continue
 		}
@@ -649,6 +626,10 @@ func (s *Server) unimportedCompletionDoc(ctx context.Context, ws *workspace, own
 	// precedent (handlers_completion_unimported.go): several packages
 	// sharing selector's declared name, with only one actually usable here,
 	// is the ordinary case and stays silent.
+	// A package the import graph lacks was offered from its source.
+	if doc := s.unimportedStdDoc(ctx, ws, selector, label); doc != "" {
+		return doc
+	}
 	if len(errs) > 0 {
 		s.logger.Printf("server: unimported completion doc for %s.%s: %d candidate package(s) failed to parse: %s",
 			selector, label, len(errs), strings.Join(errs, "; "))
