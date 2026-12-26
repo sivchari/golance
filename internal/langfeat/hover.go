@@ -300,7 +300,7 @@ func (h *hoverer) typeSwitchSymbol(id *ast.Ident, path []ast.Node, assert *ast.T
 	}
 	v := types.NewVar(id.Pos(), h.cp.Package(), id.Name, typ)
 	return &HoverInfo{
-		Signature: types.ObjectString(v, h.q),
+		Signature: typecheck.ObjectString(v, h.q),
 		Doc:       declarationDoc(h.cp.FileSet(), h.file, path, id.Pos()),
 		Object:    v,
 	}
@@ -315,7 +315,7 @@ func (h *hoverer) object(id *ast.Ident, path []ast.Node, obj types.Object) *Hove
 		return info
 	}
 	if obj.Pkg() == nil || obj.Pkg() == types.Unsafe {
-		info.Signature = types.ObjectString(obj, h.q)
+		info.Signature = typecheck.ObjectString(obj, h.q)
 		hoverBuiltin(obj, info)
 		return info
 	}
