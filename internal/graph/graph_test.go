@@ -147,6 +147,33 @@ func TestLoad_TestMainDependencies(t *testing.T) {
 	}
 }
 
+// TestLoad_TestMainImports checks that what a test main imports and source
+// can import too is part of the graph although no file imports it, so that a
+// file build constraints exclude can be checked against it.
+func TestLoad_TestMainImports(t *testing.T) {
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"go.mod":      "module example.com/m\n\ngo 1.26\n",
+		"m.go":        "package m\n",
+		"own_test.go": "package m\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	snap, err := Load(Options{Dir: dir}, "./...")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if _, ok := snap.Package("testing"); !ok {
+		t.Error(`Package("testing") is not in the graph`)
+	}
+	if _, ok := snap.Package("testing/internal/testdeps"); ok {
+		t.Error(`Package("testing/internal/testdeps") is in the graph`)
+	}
+}
+
 // TestLoad_ExternalTestPackage checks that b's external "_test" test
 // package ("example.com/simple/b_test", declared in b/b_test.go) gets its
 // own canonical, non-Root graph node distinct from b's, with its own real
