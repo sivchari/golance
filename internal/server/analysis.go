@@ -763,6 +763,9 @@ func (a *analyzerScheduler) driverFor(ws *workspace) (*analysis.Driver, error) {
 		analysis.WithImmutableDirs(immutableDirs()...),
 		analysis.WithBuildContext(ws.snap.BuildFingerprint()),
 		analysis.WithArch(ws.snap.BuildContext().GOARCH),
+		// What the load found: running the go command again takes longer than
+		// analyzing a package.
+		analysis.WithGOROOT(ws.snap.Toolchain().GOROOT),
 	}
 	// Facts share the machine-wide export data store, which is aged out as a
 	// whole; a nil *store.CAS must not become a non-nil interface.

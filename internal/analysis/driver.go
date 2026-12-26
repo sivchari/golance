@@ -111,6 +111,16 @@ func WithImmutableDirs(dirs ...string) Option {
 	return func(d *Driver) { d.immutableDirs = dirs }
 }
 
+// WithGOROOT names the GOROOT the analyzed code is built with, which spares
+// asking the go command for it. "" changes nothing.
+func WithGOROOT(dir string) Option {
+	return func(d *Driver) {
+		if dir != "" {
+			d.stdlib = filepath.Join(dir, "src")
+		}
+	}
+}
+
 // WithBuildContext names the build configuration facts are computed under.
 func WithBuildContext(fingerprint string) Option {
 	return func(d *Driver) { d.buildContext = fingerprint }
@@ -155,7 +165,9 @@ func NewDriver(opts ...Option) (*Driver, error) {
 	for _, opt := range opts {
 		opt(d)
 	}
-	d.stdlib = filepath.Join(goroot(), "src")
+	if d.stdlib == "" {
+		d.stdlib = filepath.Join(goroot(), "src")
+	}
 	d.immutableDirs = append(d.immutableDirs, d.stdlib)
 	registerFactTypes()
 	return d, nil
