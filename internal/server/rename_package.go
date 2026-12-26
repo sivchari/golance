@@ -135,7 +135,8 @@ func (s *Server) packageEdit(moved *rename.PackageMove, sessions map[*Server]*re
 			NewURI: uri.File(filepath.Join(moved.NewDir, name)),
 		})
 	}
-	if moved.RemoveDir {
+	// Left empty, the directory is no package either.
+	if moved.RemoveDir && s.codeActionClient().deleteFile {
 		out.DocumentChanges = append(out.DocumentChanges, &protocol.DeleteFile{Kind: "delete", URI: uri.File(moved.OldDir)})
 	}
 	return out, nil

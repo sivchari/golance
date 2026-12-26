@@ -22,7 +22,7 @@ import (
 type PackageMove struct {
 	Direct
 	OldDir, NewDir string
-	// Moved names the files of OldDir that move to NewDir.
+	// Moved names the entries of OldDir that move to NewDir, files first.
 	Moved []string
 	// RemoveDir reports that nothing is left in OldDir.
 	RemoveDir bool
@@ -34,8 +34,9 @@ type move struct {
 }
 
 // Package renames the package in dir to newName: a name, which also renames
-// the directory, or a path of its module to move it to. Its subdirectories
-// stay where they are.
+// the directory, or a path of its module to move it to. As with gopls, a
+// subdirectory holding a package stays; those holding none, such as testdata,
+// move along.
 //
 // It returns ErrNoIdentifier if dir holds no package of the workspace, and a
 // *RefusalError if the rename would not be safe.
@@ -58,7 +59,7 @@ func Package(ctx context.Context, src *Source, dir, newName string) (PackageMove
 	if err := out.renameImporters(ctx, src, ws, p, to); err != nil {
 		return PackageMove{}, err
 	}
-	if err := out.listMoved(src); err != nil {
+	if err := out.listMoved(src, ws, p); err != nil {
 		return PackageMove{}, err
 	}
 	for _, edits := range out.Edits {
@@ -284,26 +285,28 @@ func (m *PackageMove) renameFileUses(prog *program, u *unit, file *ast.File, p *
 	return nil
 }
 
-// listMoved sets which files move, and whether that empties the directory.
-func (m *PackageMove) listMoved(src *Source) error {
-	entries, err := os.ReadDir(m.OldDir)
+// listMoved sets what moves, and whether that empties the directory.
+func (m *PackageMove) listMoved(src *Source, ws *workspace, p *dirPackage) error {
+	l, err := divide(m.OldDir, m.NewDir)
 	if err != nil {
-		return refusef("cannot rename: %v", err)
+		return err
 	}
-	m.RemoveDir = !strings.HasPrefix(m.NewDir, m.OldDir+string(filepath.Separator))
-	for _, e := range entries {
-		if e.IsDir() {
-			m.RemoveDir = false
-			continue
-		}
-		m.Moved = append(m.Moved, e.Name())
+	modDir, _, ok := moduleOf(src, p.dir)
+	if !ok {
+		return refusef("cannot rename package %s: its module is unknown", p.path)
+	}
+	packages, _ := ws.all()
+	if err := l.check(src, packages, p, modDir); err != nil {
+		return err
 	}
 	// An open file not yet saved moves too.
 	for _, open := range src.OpenFiles {
-		if filepath.Dir(open) == m.OldDir && !slices.Contains(m.Moved, filepath.Base(open)) {
-			m.Moved = append(m.Moved, filepath.Base(open))
+		if filepath.Dir(open) == m.OldDir && !slices.Contains(l.files, filepath.Base(open)) {
+			l.files = append(l.files, filepath.Base(open))
 		}
 	}
-	slices.Sort(m.Moved)
+	slices.Sort(l.files)
+	m.Moved = slices.Concat(l.files, l.dirs)
+	m.RemoveDir = len(l.stay) == 0 && !inside(m.OldDir, m.NewDir)
 	return nil
 }
