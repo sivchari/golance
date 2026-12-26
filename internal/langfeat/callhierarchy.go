@@ -42,6 +42,27 @@ func CallHierarchyFuncAt(cp *check.CheckedPackage, file string, offset int) (*ty
 	return fn, true
 }
 
+// CallHierarchyBuiltinAt returns the predeclared function, or error's Error
+// method, that the identifier at offset names, and where builtin.go declares
+// it: gopls prepares a call hierarchy of these too.
+func CallHierarchyBuiltinAt(cp *check.CheckedPackage, file string, offset int) (string, *BuiltinDefInfo, bool) {
+	obj, err := ObjectAt(cp, file, offset)
+	if err != nil {
+		return "", nil, false
+	}
+	switch obj.(type) {
+	case *types.Builtin, *types.Func:
+	default:
+		return "", nil, false
+	}
+	// unsafe's functions have a package, and are no declarations of builtin.go.
+	if obj.Pkg() != nil {
+		return "", nil, false
+	}
+	info, ok := builtinDefInfoFor(obj)
+	return obj.Name(), info, ok
+}
+
 // FuncDeclInfo is the result of a FuncDeclaration query: where fn is
 // declared, in the same same-package-or-not shape TypeDefInfo/
 // SamePackageDefInfo already use elsewhere in this package.

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"go/ast"
 	"go/token"
 	"go/types"
 	"slices"
@@ -20,26 +21,47 @@ import (
 // interfaces of the workspace, so a call through fmt.Stringer or io.Reader
 // is found by type-checking the package, the one place gopls looks for them.
 func (s *Server) withInterfaceCalls(ctx context.Context, resolver *xref.Resolver, path string, line, col int, locs protocol.LocationSlice) protocol.LocationSlice {
-	ws := s.waitWorkspace(ctx)
-	if ws == nil {
-		return locs
-	}
-	decls, err := resolver.Definition(ctx, path, line, col)
-	if err != nil || len(decls) != 1 || !s.declaresMethod(decls[0]) {
-		return locs
-	}
-	cp, err := s.resolveCheckedPackage(ctx, ws, decls[0].File)
-	if err != nil {
-		s.logger.Printf("server: interface calls of %s: %v", decls[0].File, err)
-		return locs
-	}
-	for _, loc := range interfaceCalls(cp, methodDeclaredAt(cp, decls[0])) {
-		if !slices.Contains(locs, loc) {
+	cp, calls := s.interfaceCallsAt(ctx, resolver, path, line, col)
+	for _, id := range calls {
+		if loc, ok := identLocation(cp, id.Pos(), len(id.Name)); ok && !slices.Contains(locs, loc) {
 			locs = append(locs, loc)
 		}
 	}
 	slices.SortFunc(locs, compareLocations)
 	return locs
+}
+
+// withInterfaceCallSites is withInterfaceCalls for locations of the saved
+// content, which leave out the calls in a file with unsaved changes.
+func (s *Server) withInterfaceCallSites(ctx context.Context, resolver *xref.Resolver, path string, line, col int, locs []xref.Location) []xref.Location {
+	cp, calls := s.interfaceCallsAt(ctx, resolver, path, line, col)
+	for _, id := range calls {
+		p := cp.FileSet().Position(id.Pos())
+		if _, _, unsaved := s.dirtyLines(p.Filename); unsaved {
+			continue
+		}
+		locs = append(locs, xref.Location{File: p.Filename, Line: uint32(p.Line), Col: uint32(p.Column), EndCol: uint32(p.Column + len(id.Name))}) //nolint:gosec // bounded by the file
+	}
+	return sortedLocations(locs)
+}
+
+// interfaceCallsAt returns interfaceCalls for the method declared by what is
+// at (path, line, col), with the package they are in.
+func (s *Server) interfaceCallsAt(ctx context.Context, resolver *xref.Resolver, path string, line, col int) (*check.CheckedPackage, []*ast.Ident) {
+	ws := s.waitWorkspace(ctx)
+	if ws == nil {
+		return nil, nil
+	}
+	decls, err := resolver.Definition(ctx, path, line, col)
+	if err != nil || len(decls) != 1 || !s.declaresMethod(decls[0]) {
+		return nil, nil
+	}
+	cp, err := s.resolveCheckedPackage(ctx, ws, decls[0].File)
+	if err != nil {
+		s.logger.Printf("server: interface calls of %s: %v", decls[0].File, err)
+		return nil, nil
+	}
+	return cp, interfaceCalls(cp, methodDeclaredAt(cp, decls[0]))
 }
 
 // declaresMethod reports whether loc is on a line declaring a method, which
@@ -93,12 +115,12 @@ func receiverType(fn *types.Func) *types.Named {
 
 // interfaceCalls returns the uses in cp of a method of an interface that
 // method's receiver satisfies, sharing method's name.
-func interfaceCalls(cp *check.CheckedPackage, method *types.Func) []protocol.Location {
+func interfaceCalls(cp *check.CheckedPackage, method *types.Func) []*ast.Ident {
 	if method == nil {
 		return nil
 	}
 	receiver := types.NewPointer(receiverType(method))
-	var out []protocol.Location
+	var out []*ast.Ident
 	for id, obj := range cp.Info().Uses {
 		fn, ok := obj.(*types.Func)
 		if !ok || fn.Id() != method.Id() {
@@ -115,9 +137,7 @@ func interfaceCalls(cp *check.CheckedPackage, method *types.Func) []protocol.Loc
 		if !ok || !types.Implements(receiver, iface) {
 			continue
 		}
-		if loc, ok := identLocation(cp, id.Pos(), len(id.Name)); ok {
-			out = append(out, loc)
-		}
+		out = append(out, id)
 	}
 	return out
 }
