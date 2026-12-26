@@ -63,6 +63,7 @@ func (e *Engine) InvalidateDependency(dirs []string) {
 				continue
 			}
 			delete(e.cache, key)
+			e.dropPreviousLocked(key.dir)
 			e.scheduleLocked(key, false)
 		}
 	}
@@ -117,6 +118,7 @@ func (e *Engine) ForgetAll() {
 
 // forgetLocked is Forget for one unit. Callers must hold e.mu.
 func (e *Engine) forgetLocked(key unitKey) {
+	e.dropPreviousLocked(key.dir)
 	delete(e.cache, key)
 	delete(e.fileFlights, key)
 	st := e.jobStateLocked(key)
