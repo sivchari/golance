@@ -20,9 +20,11 @@ func TestCache_DropLocal(t *testing.T) {
 	c := NewCache(newTestCAS(t), meta, depcheck.NewProvider(meta, depcheck.Options{}), Options{})
 	export := func() int {
 		t.Helper()
-		data, ok, err := c.NewClosure(context.Background()).ExportData("example.com/m/a")
+		closure := c.NewClosure(context.Background())
+		awaitPersisting(t, closure)
+		data, ok, err := exportOf(closure, "example.com/m/a")
 		if err != nil || !ok || len(data) == 0 {
-			t.Fatalf("ExportData = %d bytes, ok=%t err=%v", len(data), ok, err)
+			t.Fatalf("export data = %d bytes, ok=%t err=%v", len(data), ok, err)
 		}
 		c.localMu.Lock()
 		defer c.localMu.Unlock()

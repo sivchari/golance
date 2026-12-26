@@ -6,7 +6,6 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"sync"
 
@@ -53,26 +52,6 @@ func (c *coldImports) drop() {
 // answeringCold reports whether an index is being built where there was none.
 func (s *Server) answeringCold() bool {
 	return s.buildingCold.Load() && s.indexBuild.underWay()
-}
-
-// closureSource leaves to the index an import the closure fails to produce, as
-// the gate does.
-type closureSource struct{ closure *depexport.Closure }
-
-// ExportData implements typecheck.ExportSource.
-func (s closureSource) ExportData(pkgPath string) ([]byte, bool, error) {
-	data, ok, err := s.closure.ExportData(pkgPath)
-	if err != nil {
-		return nil, false, fmt.Errorf("%w: %s: %w", errColdGate, pkgPath, err)
-	}
-	return data, ok, nil
-}
-
-// Prefetch builds pkgPaths' closures at once: a check asks for its imports one
-// at a time, and each alone would use few of the processors. It returns early
-// once ctx is done.
-func (s closureSource) Prefetch(ctx context.Context, pkgPaths []string) {
-	s.closure.Prefetch(ctx, pkgPaths)
 }
 
 // buildOpenClosures checks what the open files' packages import, ahead of an
