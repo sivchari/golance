@@ -254,16 +254,10 @@ func (b IntBox) Reset() { b.V = 0 }
 // TestImplementation_FingerprintMismatchExcludesUnexportedCandidate is the
 // fingerprint-soundness pin the fix's own test plan calls for: two
 // unexported candidates share a method NAME with the queried interface,
-// but only one shares its full SIGNATURE too. Both are unexported, so
-// neither can fall back to a successful decode -- this is exactly the
-// shape that would have made the pre-fix name-only-then-decode design
-// silently drop BOTH (the real bug), and would make an unsound
-// "same name always confirms" fingerprint design wrongly include BOTH. The
-// correct behavior is exactly one result: matching name AND signature
-// confirms via fingerprint with no decode needed at all; matching name
-// alone still correctly finds no confirmation (its mismatched fingerprint
-// forces the decode fallback, which then fails for an unexported type and
-// is skipped, never wrongly included).
+// but only one shares its full SIGNATURE too. Export data carries neither,
+// so decoding them would drop BOTH, and an unsound "same name always
+// confirms" fingerprint design would include BOTH. The correct behavior is
+// exactly one result, the one whose name AND signature match.
 func TestImplementation_FingerprintMismatchExcludesUnexportedCandidate(t *testing.T) {
 	dir := t.TempDir()
 	writeTestFile(t, dir, "go.mod", "module example.com/fpmismatch\n\ngo 1.23\n")

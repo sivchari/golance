@@ -65,7 +65,7 @@ func (r *Resolver) workspaceImplementationsOf(ctx context.Context, target resolv
 	case index.KindType:
 		return r.interfacesImplementedByTarget(ctx, target)
 	case index.KindInterface:
-		return r.implementationsOfInterfaceTarget(ctx, pkgPath, target)
+		return r.implementationsOfInterfaceTarget(ctx, target)
 	default:
 		return nil, fmt.Errorf("xref: implementation query not supported for symbol kind %d", target.Kind)
 	}
@@ -114,20 +114,19 @@ func (r *Resolver) implementationOfMethod(ctx context.Context, pkgPath string, t
 // to fall back to the pre-fix decode-based path instead of treating this as
 // a definitive empty result.
 func (r *Resolver) implementationOfMethodByKey(ctx context.Context, key candidateKey, target resolvedSymbol) ([]Location, bool, error) {
-	recvName, recvKind, _, err := r.symbolByHash(ctx, key.PkgHash, key.TypeSymbolIDHash)
+	_, recvKind, _, err := r.symbolByHash(ctx, key.PkgHash, key.TypeSymbolIDHash)
 	if err != nil {
 		if errors.Is(err, errSymbolNotFound) {
 			return nil, false, nil
 		}
 		return nil, false, err
 	}
-	recvPkgPath, ok := r.pkgPathByHash[key.PkgHash]
-	if !ok {
+	if _, ok := r.pkgPathByHash[key.PkgHash]; !ok {
 		return nil, false, nil
 	}
 	switch recvKind {
 	case index.KindInterface:
-		locs, err := r.methodImplementationsByKey(ctx, key, recvPkgPath, recvName, target)
+		locs, err := r.methodImplementationsByKey(ctx, key, target)
 		return locs, true, err
 	case index.KindType:
 		syms, err := r.interfacesSatisfiedByMethodByKey(ctx, key, target.Name)
@@ -253,17 +252,17 @@ func methodSymbolEntryNames(entries []store.MethodSymbolEntry) []string {
 // decoded (unexported, or declared in a _test.go file): ifaceKey identifies
 // the interface directly, bypassing resolveMethodFunc/methodReceiver
 // entirely.
-func (r *Resolver) methodImplementationsByKey(ctx context.Context, ifaceKey candidateKey, recvPkgPath, recvName string, target resolvedSymbol) ([]Location, error) {
-	entries, resolveIface, err := r.interfaceByKey(ctx, ifaceKey, recvPkgPath, recvName)
+func (r *Resolver) methodImplementationsByKey(ctx context.Context, ifaceKey candidateKey, target resolvedSymbol) ([]Location, error) {
+	entries, err := r.ownMethodEntries(ctx, ifaceKey.PkgHash, ifaceKey.TypeSymbolIDHash)
 	if err != nil {
 		return nil, err
 	}
 	diag := newImplDiag(methodSymbolEntryNames(entries))
-	impls, err := r.implementingTypesByKey(ctx, ifaceKey, entries, resolveIface, diag)
+	impls, err := r.implementingTypesByKey(ctx, ifaceKey, entries, diag)
 	if err != nil {
 		return nil, err
 	}
-	embedders, err := r.embeddingInterfacesByKey(ctx, ifaceKey, entries, resolveIface, diag)
+	embedders, err := r.embeddingInterfacesByKey(ctx, ifaceKey, entries, diag)
 	if err != nil {
 		return nil, err
 	}
@@ -288,41 +287,21 @@ func (r *Resolver) methodLocations(ctx context.Context, target resolvedSymbol, f
 	return r.locationsOfSymbols(ctx, syms)
 }
 
-// interfaceByKey returns the method entries of the interface ifaceKey and a
-// function decoding it, for the candidates the entries cannot confirm.
-func (r *Resolver) interfaceByKey(ctx context.Context, ifaceKey candidateKey, pkgPath, name string) ([]store.MethodSymbolEntry, func() (*types.Interface, bool), error) {
-	entries, err := r.ownMethodEntries(ctx, ifaceKey.PkgHash, ifaceKey.TypeSymbolIDHash)
-	if err != nil {
-		return nil, nil, err
-	}
-	decode := func() (*types.Interface, bool) {
-		named, ok := r.resolveNamedOK(ctx, pkgPath, name)
-		if !ok {
-			return nil, false
-		}
-		iface, ok := named.Underlying().(*types.Interface)
-		return iface, ok
-	}
-	return entries, decode, nil
-}
-
 // methodImplementationSymbolsByKey returns the methodName method of every
 // implementer, concrete or interface, as a resolvedSymbol, for References:
 // ifaceKey's own method set comes from ownMethodEntries instead of a decoded
-// *types.Interface. recvPkgPath/recvName are only used lazily, as the
-// last-resort decode fallback (see implementingTypesConfirmByFacts) -- the
-// common case never needs them at all.
-func (r *Resolver) methodImplementationSymbolsByKey(ctx context.Context, ifaceKey candidateKey, recvPkgPath, recvName, methodName string) ([]resolvedSymbol, error) {
-	entries, resolveIface, err := r.interfaceByKey(ctx, ifaceKey, recvPkgPath, recvName)
+// *types.Interface. recvName names the interface in diagnostics.
+func (r *Resolver) methodImplementationSymbolsByKey(ctx context.Context, ifaceKey candidateKey, recvName, methodName string) ([]resolvedSymbol, error) {
+	entries, err := r.ownMethodEntries(ctx, ifaceKey.PkgHash, ifaceKey.TypeSymbolIDHash)
 	if err != nil {
 		return nil, err
 	}
 	diag := newImplDiag(methodSymbolEntryNames(entries))
-	impls, err := r.implementingTypesByKey(ctx, ifaceKey, entries, resolveIface, diag)
+	impls, err := r.implementingTypesByKey(ctx, ifaceKey, entries, diag)
 	if err != nil {
 		return nil, err
 	}
-	embedders, err := r.embeddingInterfacesByKey(ctx, ifaceKey, entries, resolveIface, diag)
+	embedders, err := r.embeddingInterfacesByKey(ctx, ifaceKey, entries, diag)
 	if err != nil {
 		return nil, err
 	}
@@ -345,11 +324,11 @@ func (r *Resolver) methodImplementationSymbolsByKey(ctx context.Context, ifaceKe
 // memoizeByOwnIdentity's doc): ifaceKey is computed the identical way
 // selfCandidateKey derives one from a live *types.Named, so the two paths'
 // memo entries for the same real interface can never collide or diverge.
-func (r *Resolver) implementingTypesByKey(ctx context.Context, ifaceKey candidateKey, ifaceMethods []store.MethodSymbolEntry, resolveIface func() (*types.Interface, bool), diag *implDiag) (candidateOccurrences, error) {
+func (r *Resolver) implementingTypesByKey(ctx context.Context, ifaceKey candidateKey, ifaceMethods []store.MethodSymbolEntry, diag *implDiag) (candidateOccurrences, error) {
 	if v, hit := r.implementingTypesMemo.get(ifaceKey); hit {
 		return v, nil
 	}
-	out, err := r.implementingTypesConfirmByFacts(ctx, ifaceMethods, resolveIface, diag)
+	out, err := r.implementingTypesConfirmByFacts(ctx, ifaceMethods, diag)
 	if err != nil {
 		return nil, err
 	}
@@ -363,70 +342,46 @@ func (r *Resolver) implementingTypesByKey(ctx context.Context, ifaceKey candidat
 // (names plus canonical fingerprints), read directly from its defining
 // package's own facts (see ownMethodEntries) instead of from a decoded
 // *types.Interface -- letting this run even when the interface's own export
-// data can never be decoded. The fingerprint fast path is otherwise
-// identical to implementingTypesConfirm's. resolveIface is called at most
-// once, lazily, ONLY for a candidate the fingerprints do not confirm: the
-// same last-resort types.Implements fallback implementingTypesConfirm's own
-// per-candidate decode branch uses. A candidate that reaches the fallback
-// while resolveIface reports false (interface genuinely undecodable) is left
-// unconfirmed rather than guessed at either way.
-func (r *Resolver) implementingTypesConfirmByFacts(ctx context.Context, ifaceMethods []store.MethodSymbolEntry, resolveIface func() (*types.Interface, bool), diag *implDiag) (candidateOccurrences, error) {
+// data can never be decoded.
+func (r *Resolver) implementingTypesConfirmByFacts(ctx context.Context, ifaceMethods []store.MethodSymbolEntry, diag *implDiag) (candidateOccurrences, error) {
 	methodNames := methodSymbolEntryNames(ifaceMethods)
-	ifaceFPs := make(map[string]uint64, len(ifaceMethods))
-	for _, m := range ifaceMethods {
-		if m.Entry.Fingerprint != 0 {
-			ifaceFPs[m.Name] = m.Entry.Fingerprint
-		}
-	}
-
 	candidates, err := r.candidatesByAllMethods(ctx, methodNames, index.KindType, diag)
 	if err != nil {
 		return nil, err
 	}
+	return r.confirmByFingerprints(ctx, candidates, methodNames, entryFingerprints(ifaceMethods), diag)
+}
 
-	var iface *types.Interface
-	var ifaceResolved bool
+// entryFingerprints returns the fingerprint of each of an interface's methods
+// by name, leaving out the unknown ones.
+func entryFingerprints(entries []store.MethodSymbolEntry) map[string]uint64 {
+	fps := make(map[string]uint64, len(entries))
+	for _, m := range entries {
+		if m.Entry.Fingerprint != 0 {
+			fps[m.Name] = m.Entry.Fingerprint
+		}
+	}
+	return fps
+}
+
+// confirmByFingerprints returns those of candidates that have every method of
+// methodNames with the signature ifaceFPs gives it (see fingerprintsConfirm).
+//
+// Nothing else confirms one. A fingerprint is equal for exactly the signatures
+// Go considers identical, so a candidate whose fingerprints differ does not
+// implement the interface, and decoding it to ask go/types could only say the
+// same.
+func (r *Resolver) confirmByFingerprints(ctx context.Context, candidates candidateOccurrences, methodNames []string, ifaceFPs map[string]uint64, diag *implDiag) (candidateOccurrences, error) {
 	out := make(candidateOccurrences, len(candidates))
 	for key, byName := range candidates {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		confirmed, err := r.fingerprintsConfirm(ctx, byName, methodNames, ifaceFPs)
 		if err != nil {
 			return nil, err
 		}
-		if confirmed {
-			out[key] = byName
-			diag.survivors++
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if !ifaceResolved {
-			iface, _ = resolveIface()
-			ifaceResolved = true
-		}
-		if iface == nil {
-			diag.fingerprintMismatch++
-			continue
-		}
-		cname, _, _, err := r.symbolByHash(ctx, key.PkgHash, key.TypeSymbolIDHash)
-		if err != nil {
-			if !errors.Is(err, errSymbolNotFound) {
-				return nil, err
-			}
-			diag.skipCandidate(key, err)
-			continue
-		}
-		cpath, ok := r.pkgPathByHash[key.PkgHash]
-		if !ok {
-			diag.skipCandidate(key, errUnknownDefiningPackage)
-			continue
-		}
-		cnamed, err := r.resolveNamed(ctx, cpath, cname)
-		if err != nil {
-			diag.skip(cpath, cname, err)
-			continue
-		}
-		if !types.Implements(types.NewPointer(cnamed), iface) {
+		if !confirmed {
 			diag.fingerprintMismatch++
 			continue
 		}
@@ -441,11 +396,11 @@ func (r *Resolver) implementingTypesConfirmByFacts(ctx context.Context, ifaceMet
 // (see memoizeByOwnIdentity's doc): ifaceKey is computed the identical way
 // selfCandidateKey derives one from a live *types.Named, so the two paths'
 // memo entries for the same real interface can never collide or diverge.
-func (r *Resolver) embeddingInterfacesByKey(ctx context.Context, ifaceKey candidateKey, ifaceMethods []store.MethodSymbolEntry, resolveIface func() (*types.Interface, bool), diag *implDiag) (candidateOccurrences, error) {
+func (r *Resolver) embeddingInterfacesByKey(ctx context.Context, ifaceKey candidateKey, ifaceMethods []store.MethodSymbolEntry, diag *implDiag) (candidateOccurrences, error) {
 	if v, hit := r.embeddingInterfacesMemo.get(ifaceKey); hit {
 		return v, nil
 	}
-	out, err := r.embeddingInterfacesConfirmByFacts(ctx, ifaceKey, ifaceMethods, resolveIface, diag)
+	out, err := r.embeddingInterfacesConfirmByFacts(ctx, ifaceKey, ifaceMethods, diag)
 	if err != nil {
 		return nil, err
 	}
@@ -459,62 +414,18 @@ func (r *Resolver) embeddingInterfacesByKey(ctx context.Context, ifaceKey candid
 // relationship to implementingTypesConfirm: ifaceMethods is the queried
 // interface's own full method set read from facts (see ownMethodEntries)
 // instead of a decoded *types.Interface, candidates are gathered from
-// index.KindInterface instead of index.KindType, ifaceKey itself is
+// index.KindInterface instead of index.KindType, and ifaceKey itself is
 // excluded from its own candidates (mirroring embeddingInterfacesConfirm's
 // identical selfKey exclusion -- ifaceKey trivially has all of its own
-// methods), and the decode fallback (confirmEmbeddingCandidate) compares an
-// interface candidate directly rather than through a *types.Pointer.
-func (r *Resolver) embeddingInterfacesConfirmByFacts(ctx context.Context, ifaceKey candidateKey, ifaceMethods []store.MethodSymbolEntry, resolveIface func() (*types.Interface, bool), diag *implDiag) (candidateOccurrences, error) {
+// methods).
+func (r *Resolver) embeddingInterfacesConfirmByFacts(ctx context.Context, ifaceKey candidateKey, ifaceMethods []store.MethodSymbolEntry, diag *implDiag) (candidateOccurrences, error) {
 	methodNames := methodSymbolEntryNames(ifaceMethods)
-	ifaceFPs := make(map[string]uint64, len(ifaceMethods))
-	for _, m := range ifaceMethods {
-		if m.Entry.Fingerprint != 0 {
-			ifaceFPs[m.Name] = m.Entry.Fingerprint
-		}
-	}
-
 	candidates, err := r.candidatesByAllMethods(ctx, methodNames, index.KindInterface, diag)
 	if err != nil {
 		return nil, err
 	}
-
-	var iface *types.Interface
-	var ifaceResolved bool
-	out := make(candidateOccurrences, len(candidates))
-	for key, byName := range candidates {
-		if key == ifaceKey {
-			continue
-		}
-		confirmed, err := r.fingerprintsConfirm(ctx, byName, methodNames, ifaceFPs)
-		if err != nil {
-			return nil, err
-		}
-		if confirmed {
-			out[key] = byName
-			diag.survivors++
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if !ifaceResolved {
-			iface, _ = resolveIface()
-			ifaceResolved = true
-		}
-		if iface == nil {
-			diag.fingerprintMismatch++
-			continue
-		}
-		confirmed, err = r.confirmEmbeddingCandidate(ctx, key, iface, diag)
-		if err != nil {
-			return nil, err
-		}
-		if confirmed {
-			out[key] = byName
-			diag.survivors++
-		}
-	}
-	return out, nil
+	delete(candidates, ifaceKey)
+	return r.confirmByFingerprints(ctx, candidates, methodNames, entryFingerprints(ifaceMethods), diag)
 }
 
 // methodReceiver resolves target's own *types.Func (via resolveMethodFunc)
@@ -567,8 +478,7 @@ func (r *Resolver) correspondingMethodSymbols(ctx context.Context, target resolv
 		}
 		return nil, err
 	}
-	recvPkgPath, ok := r.pkgPathByHash[key.PkgHash]
-	if !ok {
+	if _, ok := r.pkgPathByHash[key.PkgHash]; !ok {
 		return nil, nil
 	}
 
@@ -578,7 +488,7 @@ func (r *Resolver) correspondingMethodSymbols(ctx context.Context, target resolv
 	if err != nil || recvKind != index.KindInterface {
 		return satisfied, err
 	}
-	implementers, err := r.methodImplementationSymbolsByKey(ctx, key, recvPkgPath, recvName, target.Name)
+	implementers, err := r.methodImplementationSymbolsByKey(ctx, key, recvName, target.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -997,9 +907,8 @@ func (r *Resolver) resolveMethodFunc(ctx context.Context, pkgPath string, idHash
 // implements it, so "every type" is not a useful result.
 //
 // Both directions are resolved from facts (implementingTypesByKey/
-// embeddingInterfacesByKey), with resolveIface as their shared, lazy,
-// at-most-once decode fallback for a candidate whose facts do not confirm it.
-func (r *Resolver) implementationsOfInterfaceTarget(ctx context.Context, pkgPath string, target resolvedSymbol) ([]Location, error) {
+// embeddingInterfacesByKey).
+func (r *Resolver) implementationsOfInterfaceTarget(ctx context.Context, target resolvedSymbol) ([]Location, error) {
 	entries, err := r.ownMethodEntries(ctx, target.PkgHash, target.IDHash)
 	if err != nil {
 		return nil, err
@@ -1008,20 +917,12 @@ func (r *Resolver) implementationsOfInterfaceTarget(ctx context.Context, pkgPath
 		return nil, nil
 	}
 	key := candidateKey{PkgHash: target.PkgHash, TypeSymbolIDHash: target.IDHash}
-	resolveIface := func() (*types.Interface, bool) {
-		named, ok := r.resolveNamedOK(ctx, pkgPath, target.Name)
-		if !ok {
-			return nil, false
-		}
-		iface, ok := named.Underlying().(*types.Interface)
-		return iface, ok
-	}
 	diag := newImplDiag(methodSymbolEntryNames(entries))
-	impls, err := r.implementingTypesByKey(ctx, key, entries, resolveIface, diag)
+	impls, err := r.implementingTypesByKey(ctx, key, entries, diag)
 	if err != nil {
 		return nil, err
 	}
-	embedders, err := r.embeddingInterfacesByKey(ctx, key, entries, resolveIface, diag)
+	embedders, err := r.embeddingInterfacesByKey(ctx, key, entries, diag)
 	if err != nil {
 		return nil, err
 	}
@@ -1104,81 +1005,19 @@ func (r *Resolver) embeddingInterfaces(ctx context.Context, ifaceNamed *types.Na
 // than ifaceNamed itself, whose own (already-flattened, promotion-included)
 // method set is a superset of ifaceNamed's methodNames -- i.e. every
 // interface that embeds ifaceNamed, directly or through further embedding.
-// Candidate gathering and fingerprint confirmation mirror
-// implementingTypesConfirm exactly (see its doc), with two differences
-// specific to an interface candidate: confirmation calls
-// types.Implements(cnamed, iface) directly, with no *types.Pointer wrapping
-// (an interface's method set already is its value method set, unlike a
-// concrete receiver), and ifaceNamed's own candidateKey is excluded before
-// either the fingerprint or decode path runs -- ifaceNamed trivially has
-// all of its own methods (both by fingerprint and by types.Implements), so
-// without this exclusion it would always list itself as its own
-// "implementer".
+// Candidate gathering and confirmation mirror implementingTypesConfirm (see
+// its doc), but for ifaceNamed's own candidateKey, which is excluded:
+// ifaceNamed trivially has all of its own methods, so it would always list
+// itself as its own "implementer".
 func (r *Resolver) embeddingInterfacesConfirm(ctx context.Context, ifaceNamed *types.Named, iface *types.Interface, methodNames []string, diag *implDiag) (candidateOccurrences, error) {
-	ifaceFPs := r.interfaceFingerprints(iface)
-	selfKey, haveSelfKey := selfCandidateKey(ifaceNamed)
-
 	candidates, err := r.candidatesByAllMethods(ctx, methodNames, index.KindInterface, diag)
 	if err != nil {
 		return nil, err
 	}
-
-	out := make(candidateOccurrences, len(candidates))
-	for key, byName := range candidates {
-		if haveSelfKey && key == selfKey {
-			continue
-		}
-		confirmed, err := r.fingerprintsConfirm(ctx, byName, methodNames, ifaceFPs)
-		if err != nil {
-			return nil, err
-		}
-		if !confirmed {
-			confirmed, err = r.confirmEmbeddingCandidate(ctx, key, iface, diag)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if confirmed {
-			out[key] = byName
-			diag.survivors++
-		}
+	if selfKey, ok := selfCandidateKey(ifaceNamed); ok {
+		delete(candidates, selfKey)
 	}
-	return out, nil
-}
-
-// confirmEmbeddingCandidate decodes key's own export data and confirms it
-// via types.Implements, for a candidate embeddingInterfaces' fingerprint
-// fast path did not already confirm -- the same decode-fallback
-// implementingTypes' own loop inlines (see its doc), split out here as its
-// own function to keep embeddingInterfaces' own loop within this package's
-// complexity budget.
-func (r *Resolver) confirmEmbeddingCandidate(ctx context.Context, key candidateKey, iface *types.Interface, diag *implDiag) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	cname, _, _, err := r.symbolByHash(ctx, key.PkgHash, key.TypeSymbolIDHash)
-	if err != nil {
-		if !errors.Is(err, errSymbolNotFound) {
-			return false, err
-		}
-		diag.skipCandidate(key, err)
-		return false, nil
-	}
-	cpath, ok := r.pkgPathByHash[key.PkgHash]
-	if !ok {
-		diag.skipCandidate(key, errUnknownDefiningPackage)
-		return false, nil
-	}
-	cnamed, err := r.resolveNamed(ctx, cpath, cname)
-	if err != nil {
-		diag.skip(cpath, cname, err)
-		return false, nil
-	}
-	if !types.Implements(cnamed, iface) {
-		diag.fingerprintMismatch++
-		return false, nil
-	}
-	return true, nil
+	return r.confirmByFingerprints(ctx, candidates, methodNames, r.interfaceFingerprints(iface), diag)
 }
 
 // selfCandidateKey computes named's own candidateKey, the same way facts
@@ -1266,15 +1105,11 @@ func (r *Resolver) implementingTypes(ctx context.Context, ifaceNamed *types.Name
 // across every one of methodNames (a real implementer must have all of
 // them, so a candidate missing even one is never confirmed), then confirms
 // each survivor by comparing each required method's canonical signature
-// fingerprint against ifaceNamed's own (see internal/index's
-// MethodFingerprint/registerMethodSet and [store.MethodEntry]'s doc) --
-// which needs no export-data decode of the candidate at all. That is what
-// makes this direction work for an unexported implementer (see the package
-// doc's "unexported implementer" note): export data only ever carries
-// exported package-scope objects, so a candidate whose type is itself
-// unexported used to be dropped here no matter how genuinely it implemented
-// the interface, since resolveNamed's lookup against decoded export data
-// simply never finds it.
+// fingerprint against ifaceNamed's own (see confirmByFingerprints, and
+// internal/index's MethodFingerprint/registerMethodSet). That needs no
+// export-data decode of the candidate at all, which is what makes this
+// direction work for an unexported implementer (see the package doc's
+// "unexported implementer" note).
 //
 // Soundness: types.TypeString of a method's *types.Signature never prints
 // its receiver, and MethodFingerprint renders every named type in that
@@ -1292,67 +1127,13 @@ func (r *Resolver) implementingTypes(ctx context.Context, ifaceNamed *types.Name
 // direction (see its own doc for why that one keeps the decode-based
 // confirmation instead) -- there is no "does the candidate also require
 // extra methods" concern to account for here: comparing exactly iface's own
-// methodNames is already a complete check, so fingerprint confirmation is
-// authoritative on its own rather than a mere fast path.
-//
-// A candidate only falls back to the pre-fix decode-and-types.Implements
-// confirmation when fingerprint confirmation cannot be trusted for it: one
-// of the candidate's own recorded fingerprints is 0 (unknown) or does not
-// match iface's -- which can mean either "genuinely does not implement" or
-// "the index has a stale entry from a since-changed signature" (see
-// candidateOccurrences' doc), so it is never treated as a confirmed
-// rejection on its own. ctx is checked once per candidate that reaches the
-// decode fallback: a canceled query stops before decoding the next
-// candidate's export data (the expensive part of this loop) instead of
-// running to completion regardless.
+// methodNames is already a complete check.
 func (r *Resolver) implementingTypesConfirm(ctx context.Context, iface *types.Interface, methodNames []string, diag *implDiag) (candidateOccurrences, error) {
-	ifaceFPs := r.interfaceFingerprints(iface)
-
 	candidates, err := r.candidatesByAllMethods(ctx, methodNames, index.KindType, diag)
 	if err != nil {
 		return nil, err
 	}
-
-	out := make(candidateOccurrences, len(candidates))
-	for key, byName := range candidates {
-		confirmed, err := r.fingerprintsConfirm(ctx, byName, methodNames, ifaceFPs)
-		if err != nil {
-			return nil, err
-		}
-		if confirmed {
-			out[key] = byName
-			diag.survivors++
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		cname, _, _, err := r.symbolByHash(ctx, key.PkgHash, key.TypeSymbolIDHash)
-		if err != nil {
-			if !errors.Is(err, errSymbolNotFound) {
-				return nil, err
-			}
-			diag.skipCandidate(key, err)
-			continue
-		}
-		cpath, ok := r.pkgPathByHash[key.PkgHash]
-		if !ok {
-			diag.skipCandidate(key, errUnknownDefiningPackage)
-			continue
-		}
-		cnamed, err := r.resolveNamed(ctx, cpath, cname)
-		if err != nil {
-			diag.skip(cpath, cname, err)
-			continue
-		}
-		if !types.Implements(types.NewPointer(cnamed), iface) {
-			diag.fingerprintMismatch++
-			continue
-		}
-		out[key] = byName
-		diag.survivors++
-	}
-	return out, nil
+	return r.confirmByFingerprints(ctx, candidates, methodNames, r.interfaceFingerprints(iface), diag)
 }
 
 // fingerprintsConfirm reports whether byName -- one candidate's recorded
@@ -1521,8 +1302,8 @@ func (r *Resolver) implementedInterfaces(ctx context.Context, named *types.Named
 // this direction's candidate GATHERING soundly would need an index of each
 // interface's TOTAL method count (or full name set) to bound it, which is
 // disproportionate scope for a direction the reported bug never actually
-// implicated. ctx is checked once per candidate, mirroring
-// implementingTypesConfirm's decode fallback.
+// implicated. ctx is checked once per candidate, so a canceled query stops
+// before decoding the next one.
 func (r *Resolver) implementedInterfacesConfirm(ctx context.Context, named *types.Named, methodNames []string, diag *implDiag) (candidateOccurrences, error) {
 	candidates, err := r.candidatesByAnyMethod(ctx, methodNames, index.KindInterface, diag)
 	if err != nil {
@@ -1730,19 +1511,14 @@ func (r *Resolver) methodEntriesOfKind(ctx context.Context, methodName string, w
 // so that when its final result comes back empty, logImplDiag can explain
 // why -- the client's own view of an empty result is otherwise identical
 // whether that means "genuinely no implementers" or a resolution step
-// silently failing along the way. This is what closed the exact gap a real
-// monorepo report hit: an interface whose method signatures reference a
-// module dependency's type (gorm.io/gorm's *gorm.DB) kept answering "no
-// implementation found" with nothing in the server log explaining why --
-// every candidate's resolveNamed call was failing to decode that
-// dependency's export data, silently dropped by a bare `continue`. Nothing
-// here is client-visible; see Resolver.SetLogger.
+// silently failing along the way. Nothing here is client-visible; see
+// Resolver.SetLogger.
 type implDiag struct {
 	methodNames         []string       // the interface/type's own method set, in query order
 	perName             map[string]int // LookupMethod's raw candidate count per method name, before kind filtering
-	skipped             []string       // "pkgPath.name: err" for each candidate whose export data failed to decode (the decode-fallback path only -- see implementingTypes/implementedInterfaces)
-	survivors           int            // candidates confirmed (by fingerprint or by types.Implements), across every implementingTypes/implementedInterfaces call this diag was threaded through
-	fingerprintMismatch int            // implementingTypes candidates whose fingerprints did not confirm a match and, after falling back to decoding them, types.Implements also said no -- distinct from skipped: this candidate WAS resolvable, it just genuinely does not implement
+	skipped             []string       // one entry for each candidate that could not be identified (see skipCandidate)
+	survivors           int            // candidates confirmed, across every call this diag was threaded through
+	fingerprintMismatch int            // candidates whose fingerprints did not confirm a match
 }
 
 // newImplDiag starts an implDiag for a query over methodNames.
@@ -1753,13 +1529,6 @@ func newImplDiag(methodNames []string) *implDiag {
 // recordLookup records name's raw LookupMethod candidate count.
 func (d *implDiag) recordLookup(name string, count int) {
 	d.perName[name] = count
-}
-
-// skip records that pkgPath's name candidate was dropped because its
-// export data could not be decoded -- implementingTypes/implementedInterfaces
-// call this in place of the bare `continue` they used to silently take.
-func (d *implDiag) skip(pkgPath, name string, err error) {
-	d.skipped = append(d.skipped, fmt.Sprintf("%s.%s: %v", pkgPath, name, err))
 }
 
 // errUnknownDefiningPackage is skipCandidate's reason when key's own
@@ -1773,31 +1542,18 @@ var errUnknownDefiningPackage = errors.New("unknown defining package")
 // skipCandidate records that key -- one candidate the sound name-based
 // first pass already shortlisted -- was dropped before confirmation could
 // even be attempted, because its own type-name symbol (symbolByHash) or
-// defining package (r.pkgPathByHash) could not be resolved. This is
-// implementingTypes/implementedInterfaces/confirmSupertypeCandidate/
-// confirmSubtypeCandidate's counterpart to skip above, for the resolution
-// step that comes before the one skip already covers: a decode failure
-// (skip) at least identifies WHICH package/name it was; this fires when
-// that identification itself is what failed, and so records key's raw hash
-// pair instead.
+// defining package (r.pkgPathByHash) could not be resolved. That
+// identification is what failed, so key's raw hash pair is recorded.
 func (d *implDiag) skipCandidate(key candidateKey, err error) {
 	d.skipped = append(d.skipped, fmt.Sprintf("pkg#%x/sym#%x: %v", key.PkgHash, key.TypeSymbolIDHash, err))
 }
 
 // logImplDiag emits diag's summary via r.logger (a no-op if unset; see
 // SetLogger) for queryDesc's empty result: one line of counts always, plus
-// a second line listing every export-data decode failure only when there
-// was at least one -- the specific, actionable signal for the monorepo
-// symptom implDiag's own doc describes. Two lines at most, and only when a
-// query already came back empty, keeps this from ever becoming log noise
-// on the overwhelmingly common non-empty path.
-//
-// fingerprint-mismatches is reported distinctly from the second line's
-// undecodable-skip count (see implDiag's doc): the former means a candidate
-// was resolved and genuinely rejected (fingerprint or, after falling back,
-// types.Implements said no), the latter means resolution itself failed
-// before any confirmation could run at all -- collapsing the two would
-// re-hide exactly the distinction the original monorepo report needed.
+// a second line listing the candidates that could not be identified only
+// when there was at least one. Two lines at most, and only when a query
+// already came back empty, keeps this from ever becoming log noise on the
+// overwhelmingly common non-empty path.
 func (r *Resolver) logImplDiag(queryDesc string, diag *implDiag) {
 	if r.logger == nil {
 		return
@@ -1805,7 +1561,7 @@ func (r *Resolver) logImplDiag(queryDesc string, diag *implDiag) {
 	r.logger.Printf("xref: %s found no results: methods=%v lookup-candidates-by-name=%v post-confirmation-survivors=%d fingerprint-mismatches=%d",
 		queryDesc, diag.methodNames, diag.perName, diag.survivors, diag.fingerprintMismatch)
 	if len(diag.skipped) > 0 {
-		r.logger.Printf("xref: %s: %d candidate(s) skipped, export data undecodable: %s",
+		r.logger.Printf("xref: %s: %d candidate(s) skipped: %s",
 			queryDesc, len(diag.skipped), strings.Join(diag.skipped, "; "))
 	}
 }

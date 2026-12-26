@@ -8,13 +8,12 @@ import (
 )
 
 // writeSplitIdentityFixture writes a module rooted in t.TempDir() shaped to
-// trigger exportCache's coarse reset mid-confirmation: an interface method
-// takes a shared dependency-package type (shared.Ctx) as a parameter, and
-// numImpls implementers, each with a generic receiver, implement it the same
-// way, each also referencing shared.Ctx. They are confirmed from the facts,
-// which decode nothing a reset could split. use.go adds one concrete-typed call
-// site per implementer (never through the interface type), so References on
-// the interface method's own SymbolID has no direct postings of its own:
+// expose an exportCache reset in the middle of a confirmation: an interface
+// method takes a shared dependency-package type (shared.Ctx) as a parameter,
+// and numImpls implementers, each with a generic receiver, implement it the
+// same way, each also referencing shared.Ctx. use.go adds one concrete-typed
+// call site per implementer (never through the interface type), so References
+// on the interface method's own SymbolID has no direct postings of its own:
 // every result comes from correspondingMethodSymbols' confirmed-implementer
 // union, the same confirmation implementingTypes runs for Implementation.
 func writeSplitIdentityFixture(t *testing.T, numImpls int) (root, ifacePkg string) {
@@ -54,14 +53,11 @@ func (r *Repo[T]) Get(ctx shared.Ctx) error { return nil }
 	return root, "example.com/xrefsplit/iface"
 }
 
-// splitFixtureExportCap sits strictly between one package's own decoded
-// export size (iface: 377 bytes; each implN: 437 bytes, probed empirically
-// from this fixed fixture shape) and two packages' combined size, so
-// resolving iface plus every implN candidate in sequence crosses it exactly
-// once per extra candidate -- enough to force exportCache's coarse reset
-// between candidates within a single confirmation pass, without a fixture
-// large enough to approach exportCacheBytes' real-world default.
-const splitFixtureExportCap = 800
+// splitFixtureExportCap is smaller than any one decoded package of these
+// fixtures, so the export cache is over its cap whenever it is checked with
+// anything in it: whatever is not pinned to one (fset, cache) pair is decoded
+// into another.
+const splitFixtureExportCap = 1
 
 func TestImplementation_ExportCacheResetMidQuery_DoesNotSplitConfirmation(t *testing.T) {
 	root, ifacePkg := writeSplitIdentityFixture(t, 3)
@@ -146,5 +142,56 @@ func TestReferences_ExportCacheResetMidQuery_DoesNotCollapseCorrespondingMethods
 	}
 	if len(got2) != len(want) {
 		t.Errorf("repeat query = %d results, want %d", len(got2), len(want))
+	}
+}
+
+// TestImplementedInterfaces_ExportCacheResetMidQuery_KeepsTypeIdentity pins
+// the one comparison left that needs two decoded types to agree on identity: a
+// decoded receiver against decoded candidate interfaces with types.Implements.
+// Both name shared.Ctx, which is one type only if they come from one pinned
+// (fset, cache) pair, however far over its cap the cache is.
+func TestImplementedInterfaces_ExportCacheResetMidQuery_KeepsTypeIdentity(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "go.mod", "module example.com/xrefsplit\n\ngo 1.23\n")
+	writeTestFile(t, root, "shared/shared.go", `package shared
+
+type Ctx struct {
+	A, B, C, D, E int
+}
+`)
+	writeTestFile(t, root, "impl/impl.go", `package impl
+
+import "example.com/xrefsplit/shared"
+
+type Repo struct{}
+
+func (r *Repo) Get(ctx shared.Ctx) error { return nil }
+`)
+	const numIfaces = 3
+	for i := range numIfaces {
+		name := fmt.Sprintf("iface%d", i)
+		writeTestFile(t, root, filepath.Join(name, name+".go"), fmt.Sprintf(`package %s
+
+import "example.com/xrefsplit/shared"
+
+type Repository interface {
+	Get(ctx shared.Ctx) error
+}
+`, name))
+	}
+
+	r, _ := newBenchResolver(t, root, WithExportCacheBytes(splitFixtureExportCap))
+	ctx := r.pinExportCache(context.Background())
+	named, err := r.resolveNamed(ctx, "example.com/xrefsplit/impl", "Repo")
+	if err != nil {
+		t.Fatalf("resolveNamed(impl.Repo): %v", err)
+	}
+	names := []string{"Get"}
+	got, err := r.implementedInterfaces(ctx, named, names, newImplDiag(names))
+	if err != nil {
+		t.Fatalf("implementedInterfaces: %v", err)
+	}
+	if len(got) != numIfaces {
+		t.Errorf("implementedInterfaces = %d interfaces, want %d", len(got), numIfaces)
 	}
 }

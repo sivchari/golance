@@ -58,8 +58,9 @@
 // positions, and compared by unifying the two texts (see internal/sigmatch
 // and sameSignature) rather than by fingerprint equality, as gopls compares
 // them: constraints are ignored, and each method is matched on its own.
-// Decoding an export data blob (via resolveNamed/resolveMethodFunc) remains
-// the fallback for a candidate the facts do not confirm.
+// A candidate interface's export data is decoded only where the question is
+// which interfaces a type satisfies (see confirmImplementedInterfaceCandidate);
+// a candidate implementer is confirmed or rejected from the facts alone.
 //
 // A [Resolver] decodes export data through one shared internal/typecheck.
 // Cache and token.FileSet pair, reused across every query for the
@@ -72,12 +73,10 @@
 // Resolver.exportCache), the same bound r.units already applies to the raw
 // facts/export blob cache.
 //
-// An implementation query's own diagnostics (implDiag/logImplDiag, in
-// implementation.go) never see the LSP session's live, already
+// An implementation query never sees the LSP session's live, already
 // type-checked CheckedPackage for the queried file -- this package only
 // ever reads back its own facts index and previously-written export data,
-// never the check.Engine that produced them. So when a candidate's own export
-// data fails to decode in the fallback path above, there is no live
-// types.Info to fall back to further: that one candidate is dropped
-// (skipCandidate/skip, already logged via logImplDiag on an empty result).
+// never the check.Engine that produced them. So when a candidate's export
+// data fails to decode, there is no live types.Info to fall back to: the
+// failure is logged once and the facts fingerprints answer for it.
 package xref
