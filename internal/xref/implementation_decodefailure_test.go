@@ -56,18 +56,13 @@ type Repo interface {
 	Save() error
 }
 `)
-	// Broken's receiver is generic so its methods are never fingerprinted
-	// (see registerMethodSet's doc): this keeps the test exercising the
-	// decode-based confirmation fallback implementingTypes still uses for a
-	// candidate fingerprint confirmation cannot trust, which is exactly what
-	// corruptExportData needs to matter here. A non-generic Broken would now
-	// be confirmed by Fingerprint alone, needing no decode at all — the
-	// whole point of the unexported-implementer fix this test predates.
+	// Broken's fingerprint does not match Repo's, so only the decode fallback
+	// can settle it, which is what corruptExportData needs to matter here.
 	writeTestFile(t, dir, "broken/broken.go", `package broken
 
-type Broken[T any] struct{}
+type Broken struct{}
 
-func (b Broken[T]) Save() error { return nil }
+func (b Broken) Save() int { return 0 }
 `)
 	writeTestFile(t, dir, "healthy/healthy.go", `package healthy
 
@@ -112,18 +107,13 @@ type Repo interface {
 	Save() error
 }
 `)
-	// Broken's receiver is generic so its methods are never fingerprinted
-	// (see registerMethodSet's doc): this keeps the test exercising the
-	// decode-based confirmation fallback implementingTypes still uses for a
-	// candidate fingerprint confirmation cannot trust, which is exactly what
-	// corruptExportData needs to matter here. A non-generic Broken would now
-	// be confirmed by Fingerprint alone, needing no decode at all — the
-	// whole point of the unexported-implementer fix this test predates.
+	// Broken's fingerprint does not match Repo's, so only the decode fallback
+	// can settle it.
 	writeTestFile(t, dir, "broken/broken.go", `package broken
 
-type Broken[T any] struct{}
+type Broken struct{}
 
-func (b Broken[T]) Save() error { return nil }
+func (b Broken) Save() int { return 0 }
 `)
 
 	r, snap, db, cas := newResolverAndStoreForDir(t, dir)
@@ -158,7 +148,7 @@ func (b Broken[T]) Save() error { return nil }
 // TestImplementation_SkipsUndecodableCandidateInsteadOfAborting's
 // method-name-granular counterpart: the real report this fix responds to
 // was specifically "Go to Implementation on an interface METHOD NAME"
-// (methodImplementationSymbols, not implementationsOfInterface), so this
+// (the method-granular path, not the type-name one), so this
 // pins the same robustness on that path too.
 func TestImplementation_MethodNameQuery_SkipsUndecodableCandidate(t *testing.T) {
 	dir := t.TempDir()
@@ -169,18 +159,13 @@ type Repo interface {
 	Save() error
 }
 `)
-	// Broken's receiver is generic so its methods are never fingerprinted
-	// (see registerMethodSet's doc): this keeps the test exercising the
-	// decode-based confirmation fallback implementingTypes still uses for a
-	// candidate fingerprint confirmation cannot trust, which is exactly what
-	// corruptExportData needs to matter here. A non-generic Broken would now
-	// be confirmed by Fingerprint alone, needing no decode at all — the
-	// whole point of the unexported-implementer fix this test predates.
+	// Broken's fingerprint does not match Repo's, so only the decode fallback
+	// can settle it.
 	writeTestFile(t, dir, "broken/broken.go", `package broken
 
-type Broken[T any] struct{}
+type Broken struct{}
 
-func (b Broken[T]) Save() error { return nil }
+func (b Broken) Save() int { return 0 }
 `)
 	writeTestFile(t, dir, "healthy/healthy.go", `package healthy
 

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/overlay"
@@ -125,10 +126,13 @@ func buildGraphIndex(snap *graph.Snapshot) *graphIndex {
 // since no sibling is known ahead of time — Engine.resolveFiles's
 // canonicalPackageName falls back to scanning the directory's own package
 // clauses for that case already. This third fallback still returns
-// ok=false if path has no readable or parseable package clause, so an
-// empty buffer or a non-Go file continues to get no language features.
+// ok=false if path is neither a readable Go file nor has a parseable package
+// clause, so a non-Go file continues to get no language features.
 func (g *GraphSource) PackageForFile(path string) (pkgPath, dir string, goFiles []string, ok bool) {
 	idx := g.idx.Load()
+	if pp, pkg, ok := g.excludedPackageForFile(idx, path); ok {
+		return ExcludedPkgPath(pp, path), pkg.Dir, pkg.GoFiles, true
+	}
 	if pp, hit := idx.fileToPkg[path]; hit {
 		pkg, pkgOK := idx.snap.Package(pp)
 		if !pkgOK {
@@ -148,6 +152,67 @@ func (g *GraphSource) PackageForFile(path string) (pkgPath, dir string, goFiles 
 		return extPkgPath, pkg.Dir, nil, true
 	}
 	return pp, pkg.Dir, pkg.GoFiles, true
+}
+
+// excludedPackageForFile returns the package of path's directory if path is a
+// Go file build constraints exclude from it.
+func (g *GraphSource) excludedPackageForFile(idx *graphIndex, path string) (string, *graph.Package, bool) {
+	if !strings.HasSuffix(path, ".go") || g.reader == nil {
+		return "", nil, false
+	}
+	pp, hit := idx.dirToPkg[filepath.Dir(path)]
+	if !hit {
+		return "", nil, false
+	}
+	pkg, ok := idx.snap.Package(pp)
+	if !ok || !pkg.Excluded(path, g.reader.ReadFile, g.isOpen(path)) {
+		return "", nil, false
+	}
+	return pp, pkg, true
+}
+
+// isOpen reports whether path is open in the editor, per the reader.
+func (g *GraphSource) isOpen(path string) bool {
+	oc, ok := g.reader.(openChecker)
+	return ok && oc.IsOpen(path)
+}
+
+// FileExcluded reports whether build constraints exclude path from its
+// directory's package (see graph.Package.Excluded).
+func (g *GraphSource) FileExcluded(path string, read func(string) ([]byte, error), edited bool) bool {
+	pkg, ok := g.packageOfDir(filepath.Dir(path))
+	return ok && pkg.Excluded(path, read, edited)
+}
+
+// FileExcludedAt reports whether build constraints exclude path from its
+// directory's package (see graph.Package.ExcludedAt).
+func (g *GraphSource) FileExcludedAt(path string, modTime time.Time, read func(string) ([]byte, error)) bool {
+	pkg, ok := g.packageOfDir(filepath.Dir(path))
+	return ok && pkg.ExcludedAt(path, modTime, read)
+}
+
+// BuiltWith returns a predicate admitting the files built together with the
+// excluded file at path, under a configuration that admits path.
+func (g *GraphSource) BuiltWith(path string, read func(string) ([]byte, error)) (func(string) bool, bool) {
+	pkg, ok := g.packageOfDir(filepath.Dir(path))
+	if !ok {
+		return nil, false
+	}
+	ctx, ok := pkg.SatisfyingContext(path, read)
+	if !ok {
+		return nil, false
+	}
+	return func(f string) bool { return graph.Matches(ctx, f, read) }, true
+}
+
+// packageOfDir returns the package whose directory is dir.
+func (g *GraphSource) packageOfDir(dir string) (*graph.Package, bool) {
+	idx := g.idx.Load()
+	pp, hit := idx.dirToPkg[dir]
+	if !hit {
+		return nil, false
+	}
+	return idx.snap.Package(pp)
 }
 
 // externalTestPkgPathFor reports whether path — already known, via the
@@ -179,19 +244,17 @@ func (g *GraphSource) externalTestPkgPathFor(path string, pkg *graph.Package) (s
 }
 
 // basePackageName reads pkg's own declared Go package name, from the first
-// of its GoFiles g.reader can still read and parse a package clause from.
-// graph.Package deliberately carries no Name field of its own (see
-// internal/graph's loadMode doc: graph never requests NeedSyntax/NeedTypes),
-// so this is the only way to learn it. ok is false if pkg has no GoFiles at
-// all (e.g. a directory holding only an external test package, with no
-// base package of its own to speak of — see externalTestPkgPathFor, which
-// then correctly declines to treat any file in it as an external test
-// variant) or none of them are currently readable/parseable.
+// of its GoFiles g.reader can still read and parse a package clause from, so
+// that an unsaved rename is honored. For a directory holding only test files
+// it is the name the graph reported. ok is false if neither yields one.
 func (g *GraphSource) basePackageName(pkg *graph.Package) (string, bool) {
 	for _, f := range pkg.GoFiles {
 		if name, ok := g.packageClauseName(f); ok {
 			return name, true
 		}
+	}
+	if len(pkg.GoFiles) == 0 && pkg.Name != "" {
+		return pkg.Name, true
 	}
 	return "", false
 }
@@ -212,6 +275,15 @@ func (g *GraphSource) packageClauseName(path string) (string, bool) {
 		return "", false
 	}
 	return f.Name.Name, true
+}
+
+// readableGoFile reports whether path names a Go file that can be read.
+func (g *GraphSource) readableGoFile(path string) bool {
+	if g.reader == nil || !strings.HasSuffix(path, ".go") {
+		return false
+	}
+	_, err := g.reader.ReadFile(path)
+	return err == nil
 }
 
 // PackageDir implements SnapshotSource: it resolves pkgPath directly, by
@@ -247,7 +319,9 @@ func (g *GraphSource) Snapshot() *graph.Snapshot {
 
 // adhocPackageForFile is PackageForFile's final fallback; see its doc.
 func (g *GraphSource) adhocPackageForFile(path string) (pkgPath, dir string, goFiles []string, ok bool) {
-	if _, ok := g.packageClauseName(path); !ok {
+	// A Go file whose package clause does not parse has a unit too, which
+	// reports why.
+	if _, ok := g.packageClauseName(path); !ok && !g.readableGoFile(path) {
 		return "", "", nil, false
 	}
 	dir = filepath.Dir(path)

@@ -32,3 +32,18 @@ func PrepareRename(cp *check.CheckedPackage, file string, offset int) (*Range, e
 	r := rangeOf(tf, id.Pos(), id.End())
 	return &r, nil
 }
+
+// ObjectAt returns what the identifier at offset of file denotes or declares,
+// nil if there is none.
+func ObjectAt(cp *check.CheckedPackage, file string, offset int) (types.Object, error) {
+	astFile, pos, _, err := locate(cp, file, offset)
+	if err != nil {
+		return nil, err
+	}
+	path, _ := astutil.PathEnclosingInterval(astFile, pos, pos)
+	id := identAt(path)
+	if id == nil {
+		return nil, nil
+	}
+	return cp.Info().ObjectOf(id), nil
+}

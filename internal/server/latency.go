@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 )
 
@@ -139,4 +140,16 @@ func withPhaseTimer(ctx context.Context) (context.Context, *phaseTimer) {
 func phaseTimerFrom(ctx context.Context) *phaseTimer {
 	pt, _ := ctx.Value(phaseTimerKey{}).(*phaseTimer)
 	return pt
+}
+
+// EnvDebug names the variable that, set to anything, turns the debug log on:
+// lines in the server's log about how requests were answered.
+const EnvDebug = "GOLANCE_DEBUG"
+
+// debugLog returns where the debug log goes, or nil while it is off.
+func (s *Server) debugLog() func(string, ...any) {
+	if os.Getenv(EnvDebug) == "" {
+		return nil
+	}
+	return s.logger.Printf
 }
