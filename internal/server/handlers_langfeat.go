@@ -533,14 +533,7 @@ func (s *Server) handleInlayHint(ctx context.Context, params json.RawMessage) (a
 	if !ok {
 		return []protocol.InlayHint{}, nil
 	}
-	start, ok := byteOffsetForPosition(text, p.Range.Start)
-	if !ok {
-		return []protocol.InlayHint{}, nil
-	}
-	end, ok := byteOffsetForPosition(text, p.Range.End)
-	if !ok {
-		return []protocol.InlayHint{}, nil
-	}
+	start, end := clampedOffset(text, p.Range.Start), clampedOffset(text, p.Range.End)
 	// Taken before the settings are read: a change in between only makes the
 	// next request compute again.
 	from := answerSource{check: weak.Make(cp), start: start, end: end, hints: s.primary().hints.Load()}
@@ -560,25 +553,74 @@ func (s *Server) handleInlayHint(ctx context.Context, params json.RawMessage) (a
 	// difference between single-digit milliseconds and several hundred on a
 	// large file with many hints.
 	conv := overlay.NewUTF16PositionConverter(text)
-	for _, h := range hints {
+	// The hints of one composite literal share their edits.
+	edits := make(map[*langfeat.HintInsert][]protocol.TextEdit)
+	held := 0
+	for i := range hints {
+		h := &hints[i]
 		pos, ok := conv.Position(h.Offset)
 		if !ok {
 			continue
 		}
-		out = append(out, inlayHintToLSP(pos, h))
+		hint := inlayHintToLSP(pos, h)
+		if len(h.Inserts) > 0 {
+			first := &h.Inserts[0]
+			if edits[first] == nil {
+				edits[first] = hintEdits(conv, h.Inserts)
+				held += textEditBytes * len(edits[first])
+			}
+			hint.TextEdits = edits[first]
+		}
+		out = append(out, hint)
 	}
-	s.answers.store(path, answerInlayHints, &keptAnswer{from: from, result: out, size: inlayHintBytes * len(out)}, s.overlay.IsOpen)
+	held += inlayHintBytes * len(out)
+	s.answers.store(path, answerInlayHints, &keptAnswer{from: from, result: out, size: held}, s.overlay.IsOpen)
 	return out, nil
 }
 
-// inlayHintBytes is about what one kept inlay hint holds.
-const inlayHintBytes = 160
+// inlayHintBytes and textEditBytes are about what one kept inlay hint and one
+// of its edits hold.
+const (
+	inlayHintBytes = 160
+	textEditBytes  = 48
+)
+
+// clampedOffset is byteOffsetForPosition for a range, which may end past its
+// line or the document: that means the end of either.
+func clampedOffset(text []byte, pos protocol.Position) int {
+	if offset, ok := byteOffsetForPosition(text, pos); ok {
+		return offset
+	}
+	offset := 0
+	for range pos.Line {
+		n := bytes.IndexByte(text[offset:], '\n')
+		if n < 0 {
+			return len(text)
+		}
+		offset += n + 1
+	}
+	if n := bytes.IndexByte(text[offset:], '\n'); n >= 0 {
+		return offset + n
+	}
+	return len(text)
+}
+
+// hintEdits converts the insertions of a hint into text edits.
+func hintEdits(conv *overlay.UTF16PositionConverter, inserts []langfeat.HintInsert) []protocol.TextEdit {
+	out := make([]protocol.TextEdit, 0, len(inserts))
+	for _, in := range inserts {
+		if pos, ok := conv.Position(in.Offset); ok {
+			out = append(out, protocol.TextEdit{Range: protocol.Range{Start: pos, End: pos}, NewText: in.Text})
+		}
+	}
+	return out
+}
 
 // inlayHintToLSP builds the protocol.InlayHint for h at pos: its render
 // kind maps to protocol.InlayHintKind, and padding is set only where h
 // requests it (an unset *bool omits the field, which a client treats the
 // same as an explicit false).
-func inlayHintToLSP(pos protocol.Position, h langfeat.Hint) protocol.InlayHint {
+func inlayHintToLSP(pos protocol.Position, h *langfeat.Hint) protocol.InlayHint {
 	hint := protocol.InlayHint{Position: pos, Label: protocol.String(h.Label)}
 	switch h.Render {
 	case langfeat.RenderType:
