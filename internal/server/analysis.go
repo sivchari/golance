@@ -635,6 +635,10 @@ func (a *analyzerScheduler) idle() bool {
 // actions returns the quick fixes analyzers suggested for diags, provided the
 // content they were computed for is still the current one.
 func (a *analyzerScheduler) actions(path string, text []byte, diags []protocol.Diagnostic) []protocol.CodeAction {
+	// Telling that the findings are current reads every file of the package.
+	if len(diags) == 0 {
+		return nil
+	}
 	var out []protocol.CodeAction
 	found := a.findingsFor(path)
 	for i := range diags {

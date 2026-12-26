@@ -96,6 +96,15 @@ func (cp *CheckedPackage) Dir() string { return cp.dir }
 // resolved against.
 func (cp *CheckedPackage) FileSet() *token.FileSet { return cp.fset }
 
+// SyntaxError reports whether path, one of cp's files, fails to parse. known
+// is false for a package no Engine read, which records no parse errors.
+func (cp *CheckedPackage) SyntaxError(path string) (broken, known bool) {
+	if cp.contentHash == "" {
+		return false, false
+	}
+	return slices.ContainsFunc(cp.parseErrs, func(err *scanner.Error) bool { return err.Pos.Filename == path }), true
+}
+
 // Files returns the package's parsed files, in the order they were checked.
 // A file with syntax errors is still present, as a partial AST.
 func (cp *CheckedPackage) Files() []*ast.File { return cp.files }

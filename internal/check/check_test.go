@@ -98,6 +98,32 @@ func TestEngine_Get_SyntaxErrorPartialAST(t *testing.T) {
 	}
 }
 
+// A check tells which of its files fail to parse, and a package it did not
+// read does not claim to.
+func TestCheckedPackage_SyntaxError(t *testing.T) {
+	e, root := newTestEngine(t, overlay.New(), Options{})
+	for _, tt := range []struct {
+		file string
+		want bool
+	}{
+		{filepath.Join("broken", "broken.go"), true},
+		{filepath.Join("basic", "basic.go"), false},
+	} {
+		path := filepath.Join(root, tt.file)
+		cp, err := e.Get(context.Background(), path)
+		if err != nil {
+			t.Fatalf("Get %s: %v", tt.file, err)
+		}
+		if broken, known := cp.SyntaxError(path); broken != tt.want || !known {
+			t.Errorf("SyntaxError(%s) = %v, %v, want %v, true", tt.file, broken, known, tt.want)
+		}
+		from := FromSource(cp.PkgPath(), cp.Dir(), cp.FileSet(), cp.Files(), cp.Package(), cp.Info(), nil)
+		if _, known := from.SyntaxError(path); known {
+			t.Errorf("SyntaxError(%s) of a package built from source claims to know", tt.file)
+		}
+	}
+}
+
 // TestEngine_Get_UnusedImportIsError pins the severity of go/types' "imported
 // and not used" error, which it calls soft: it is an error, as the compiler
 // and gopls have it. The unused import lives in an
