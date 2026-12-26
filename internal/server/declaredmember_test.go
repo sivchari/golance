@@ -3,12 +3,28 @@ package server
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 )
+
+// Highlight of an interface method used through the declaring package's own
+// type covers the use through a type another package defines from it, asked at
+// either use.
+func TestHighlight_MethodOfUnimportedAndImportedPackage(t *testing.T) {
+	module := maps.Clone(unimportedFieldModule)
+	module["main.go"] = "package main\n\nimport (\n\t\"example.com/uf/lib\"\n\t\"example.com/uf/mid\"\n)\n\n" +
+		"func main() {\n\tvar g lib.Getter\n\tprintln(g.«direct»Get(), mid.Open().«copy»Get())\n}\n"
+	files, marks := renameMarks(module)
+	s, paths := newIndexedServerOver(t, files)
+	m := &markedModule{s: s, paths: paths, files: files, marks: marks}
+	for _, label := range []string{"direct", "copy"} {
+		t.Run(label, func(t *testing.T) { m.checkHighlight(t, label, []string{"direct", "copy"}) })
+	}
+}
 
 // Signature help and the call hierarchy of a dependency's method reached
 // through a type another package defines from its interface answer from the
