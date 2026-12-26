@@ -1,6 +1,7 @@
 package langfeat_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sivchari/golance/internal/langfeat"
@@ -239,6 +240,25 @@ func TestSemanticTokens_SortedAndNonOverlapping(t *testing.T) {
 		if tok.Range.StartOffset < prev.Range.EndOffset {
 			t.Errorf("toks[%d] = %+v overlaps toks[%d] = %+v", i, tok, i-1, prev)
 		}
+	}
+}
+
+func TestSemanticTokens_MultilineTokensAreOnePerLine(t *testing.T) {
+	content := "package semantic\n\n/*\nfirst\n\nthird\n*/\nvar raw = `a\n\n\tb`\n"
+	reader := overlay.New()
+	cp, path := newCheckedPackageOverlay(t, reader, "semantic", "semantic.go", content)
+	toks, err := langfeat.SemanticTokens(cp, path, []byte(content))
+	if err != nil {
+		t.Fatalf("SemanticTokens: %v", err)
+	}
+
+	got := make([]string, 0, len(toks))
+	for _, tok := range toks {
+		got = append(got, content[tok.Range.StartOffset:tok.Range.EndOffset])
+	}
+	want := []string{"package", "semantic", "/*", "first", "third", "*/", "var", "raw", "=", "`a", "\tb`"}
+	if !slices.Equal(got, want) {
+		t.Errorf("tokens = %q, want %q", got, want)
 	}
 }
 

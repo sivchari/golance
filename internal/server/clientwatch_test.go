@@ -3,8 +3,6 @@ package server
 import (
 	"context"
 	"errors"
-	"os"
-	"os/exec"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -23,8 +21,19 @@ import (
 // list` inside a synctest bubble.
 var errIntentionalTestGraphLoadFailure = errors.New("intentional test graph load failure")
 
+// fakeClientProcess makes every process watched during the test one that alive
+// reports on, and returns how many of the watches have been released.
+func fakeClientProcess(t *testing.T, alive func() bool) (released *atomic.Int32) {
+	t.Helper()
+	released = &atomic.Int32{}
+	orig := watchProcess
+	watchProcess = func(int) (func() bool, func()) { return alive, func() { released.Add(1) } }
+	t.Cleanup(func() { watchProcess = orig })
+	return released
+}
+
 // TestWatchClientProcess_ClientGoneWhenProcessDies verifies watchClientProcess
-// polls processAlive on clientWatchInterval and calls ClientGone exactly once
+// polls the process on clientWatchInterval and calls ClientGone exactly once
 // after it starts reporting the client dead — never while it still reports
 // alive.
 func TestWatchClientProcess_ClientGoneWhenProcessDies(t *testing.T) {
@@ -34,9 +43,7 @@ func TestWatchClientProcess_ClientGoneWhenProcessDies(t *testing.T) {
 
 		var alive atomic.Bool
 		alive.Store(true)
-		orig := processAlive
-		processAlive = func(int) bool { return alive.Load() }
-		t.Cleanup(func() { processAlive = orig })
+		fakeClientProcess(t, alive.Load)
 
 		gone := make(chan struct{})
 		s.opts.ClientGone = func() { close(gone) }
@@ -49,7 +56,7 @@ func TestWatchClientProcess_ClientGoneWhenProcessDies(t *testing.T) {
 		synctest.Wait()
 		select {
 		case <-gone:
-			t.Fatal("ClientGone called while processAlive still reports alive")
+			t.Fatal("ClientGone called while the process is still alive")
 		default:
 		}
 
@@ -59,7 +66,7 @@ func TestWatchClientProcess_ClientGoneWhenProcessDies(t *testing.T) {
 		select {
 		case <-gone:
 		default:
-			t.Fatal("ClientGone not called after processAlive started reporting the process dead")
+			t.Fatal("ClientGone not called after the process was reported dead")
 		}
 	})
 }
@@ -73,9 +80,7 @@ func TestWatchClientProcess_StopsOnContextCancel(t *testing.T) {
 		rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
 		s := New(rpcServer, Options{Logger: newTestLogger(t)})
 
-		orig := processAlive
-		processAlive = func(int) bool { return true }
-		t.Cleanup(func() { processAlive = orig })
+		released := fakeClientProcess(t, func() bool { return true })
 
 		called := make(chan struct{})
 		s.opts.ClientGone = func() { close(called) }
@@ -95,6 +100,9 @@ func TestWatchClientProcess_StopsOnContextCancel(t *testing.T) {
 		default:
 			t.Fatal("watchClientProcess did not return after ctx was canceled")
 		}
+		if n := released.Load(); n != 1 {
+			t.Errorf("released the watch %d times, want 1", n)
+		}
 		select {
 		case <-called:
 			t.Fatal("ClientGone called on ctx cancellation, not a process death")
@@ -105,8 +113,7 @@ func TestWatchClientProcess_StopsOnContextCancel(t *testing.T) {
 
 // TestHandleInitialize_NoProcessIDNoWatch verifies handleInitialize starts no
 // watchClientProcess goroutine when initialize's processId is absent: even
-// with processAlive faked to immediately report the (nonexistent) client
-// dead, ClientGone is never called.
+// with every watched process faked as dead, ClientGone is never called.
 func TestHandleInitialize_NoProcessIDNoWatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		orig := graphLoad
@@ -115,9 +122,7 @@ func TestHandleInitialize_NoProcessIDNoWatch(t *testing.T) {
 		}
 		t.Cleanup(func() { graphLoad = orig })
 
-		origAlive := processAlive
-		processAlive = func(int) bool { return false }
-		t.Cleanup(func() { processAlive = origAlive })
+		fakeClientProcess(t, func() bool { return false })
 
 		rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
 		s := New(rpcServer, Options{Logger: newTestLogger(t)})
@@ -147,8 +152,8 @@ func TestHandleInitialize_NoProcessIDNoWatch(t *testing.T) {
 
 // TestHandleInitialize_StartsWatcherForProcessID verifies handleInitialize
 // wires processId into a watchClientProcess goroutine (rather than only unit
-// testing watchClientProcess in isolation): with processAlive faked to
-// report the client dead immediately, ClientGone fires within one
+// testing watchClientProcess in isolation): with the client faked as dead,
+// ClientGone fires within one
 // clientWatchInterval tick of "initialize" returning.
 func TestHandleInitialize_StartsWatcherForProcessID(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -158,9 +163,7 @@ func TestHandleInitialize_StartsWatcherForProcessID(t *testing.T) {
 		}
 		t.Cleanup(func() { graphLoad = orig })
 
-		origAlive := processAlive
-		processAlive = func(int) bool { return false }
-		t.Cleanup(func() { processAlive = origAlive })
+		fakeClientProcess(t, func() bool { return false })
 
 		rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
 		s := New(rpcServer, Options{Logger: newTestLogger(t)})
@@ -188,28 +191,4 @@ func TestHandleInitialize_StartsWatcherForProcessID(t *testing.T) {
 			t.Fatal("ClientGone was not called; handleInitialize did not start watchClientProcess for initialize's processId")
 		}
 	})
-}
-
-// TestProcessAlive_RealProcess verifies processAlive against real OS
-// processes rather than only exercising the fake: the current process's own
-// pid must report alive, and a child process that has already been killed
-// and reaped must report dead.
-func TestProcessAlive_RealProcess(t *testing.T) {
-	if !processAlive(os.Getpid()) {
-		t.Fatal("processAlive(os.Getpid()) = false, want true")
-	}
-
-	cmd := exec.Command("sleep", "300")
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start sleep: %v", err)
-	}
-	pid := cmd.Process.Pid
-	if err := cmd.Process.Kill(); err != nil {
-		t.Fatalf("kill sleep: %v", err)
-	}
-	_ = cmd.Wait()
-
-	if processAlive(pid) {
-		t.Fatalf("processAlive(%d) = true after kill+Wait, want false", pid)
-	}
 }

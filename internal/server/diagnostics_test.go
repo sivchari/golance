@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -22,24 +21,8 @@ import (
 // against the version it currently has instead of trusting it blindly.
 func TestNotifyDiagnostics_SetsVersionForOpenFile(t *testing.T) {
 	var out bytes.Buffer
-	pr, pw := io.Pipe()
 	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-
-	// Run Serve to completion first (see
-	// TestResolverOrWarn_UsesLogMessageNotShowMessage's identical pattern in
-	// handlers_xref_test.go): its conn is installed as Serve's very first
-	// action, and waiting for the whole call to finish before calling
-	// notifyDiagnostics gives that write a clean happens-before edge, with
-	// nothing left concurrent by the time it runs.
-	done := make(chan struct{})
-	go func() {
-		_ = rpcServer.Serve(context.Background(), pr, &out)
-		close(done)
-	}()
-	if err := pw.Close(); err != nil {
-		t.Fatalf("close pipe writer: %v", err)
-	}
-	<-done
+	serveOpen(t, rpcServer, &out)
 
 	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 	file := filepath.Join(t.TempDir(), "a.go")
@@ -61,18 +44,8 @@ func TestNotifyDiagnostics_SetsVersionForOpenFile(t *testing.T) {
 // notifyDiagnostics's doc) does not get a fabricated version.
 func TestNotifyDiagnostics_OmitsVersionForClosedFile(t *testing.T) {
 	var out bytes.Buffer
-	pr, pw := io.Pipe()
 	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-
-	done := make(chan struct{})
-	go func() {
-		_ = rpcServer.Serve(context.Background(), pr, &out)
-		close(done)
-	}()
-	if err := pw.Close(); err != nil {
-		t.Fatalf("close pipe writer: %v", err)
-	}
-	<-done
+	serveOpen(t, rpcServer, &out)
 
 	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 	file := filepath.Join(t.TempDir(), "a.go")
@@ -94,18 +67,8 @@ func TestNotifyDiagnostics_OmitsVersionForClosedFile(t *testing.T) {
 // return.
 func TestRefreshInlayHints_SendsWorkspaceInlayHintRefresh(t *testing.T) {
 	var out bytes.Buffer
-	pr, pw := io.Pipe()
 	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-
-	done := make(chan struct{})
-	go func() {
-		_ = rpcServer.Serve(context.Background(), pr, &out)
-		close(done)
-	}()
-	if err := pw.Close(); err != nil {
-		t.Fatalf("close pipe writer: %v", err)
-	}
-	<-done
+	serveOpen(t, rpcServer, &out)
 
 	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 
