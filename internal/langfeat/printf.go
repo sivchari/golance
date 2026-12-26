@@ -3,6 +3,7 @@ package langfeat
 import (
 	"go/ast"
 	"go/token"
+	"go/types"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -46,6 +47,53 @@ func formatOperands(lit *ast.BasicLit, first int) []formatOperand {
 		}
 	}
 	return out
+}
+
+// formatDirectives returns where the directives of the format string literal
+// lit are, "%%" aside, first being as for formatOperands. ok is false for a
+// malformed format.
+func formatDirectives(lit *ast.BasicLit, first int) (directives []formatOperand, ok bool) {
+	format, offsets, ok := decodeStringLit(lit.Value)
+	if !ok {
+		return nil, false
+	}
+	p := formatParser{format: format, first: first, next: first}
+	for p.pos < len(format) {
+		if format[p.pos] != '%' {
+			p.pos++
+			continue
+		}
+		from := p.pos
+		if !p.directive() {
+			return nil, false
+		}
+		if format[p.pos-1] != '%' {
+			directives = append(directives, formatOperand{
+				start: lit.Pos() + token.Pos(offsets[from]),
+				end:   lit.Pos() + token.Pos(offsets[p.pos]),
+			})
+		}
+	}
+	return directives, true
+}
+
+// formatLiteral returns the format string literal of a call that looks like
+// printf's, to a variadic function whose last fixed parameter is given as a
+// string literal, and the index of the first argument it formats.
+func formatLiteral(info *types.Info, call *ast.CallExpr) (lit *ast.BasicLit, first int, ok bool) {
+	sig, ok := info.TypeOf(call.Fun).(*types.Signature)
+	if !ok || !sig.Variadic() {
+		return nil, 0, false
+	}
+	idx := sig.Params().Len() - 2
+	if idx < 0 || idx >= len(call.Args) {
+		return nil, 0, false
+	}
+	lit, ok = call.Args[idx].(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return nil, 0, false
+	}
+	return lit, idx + 1, true
 }
 
 // decodeStringLit unquotes a string literal and returns, for every byte

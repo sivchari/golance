@@ -46,7 +46,7 @@ func TestTemplates_DiagnosticsAndCrossFileFeatures(t *testing.T) {
 		{protocol.MethodTextDocumentDocumentHighlight, []string{`"kind":2`}},
 		// This client declares no hierarchy of symbols, so it gets locations.
 		{protocol.MethodTextDocumentDocumentSymbol, []string{`"name":"Items"`, `"location":`}},
-		{protocol.MethodTextDocumentSemanticTokensFull, []string{`"data":[0,0,16,15,0,1,2,20,15,0,1,0,7,15,0]`}},
+		{protocol.MethodTextDocumentSemanticTokensFull, []string{`"data":[0,0,16,8,0,1,2,20,8,0,1,0,7,8,0]`}},
 	}
 	for _, tt := range tests {
 		raw := c.call(tt.method, at)

@@ -69,7 +69,7 @@ func (s *Server) handleSemanticTokensFull(ctx context.Context, params json.RawMe
 		return kept, nil
 	}
 	toks, ok := s.classifyTokens(cp, path, text)
-	result := &protocol.SemanticTokens{Data: langfeat.Encode(text, toks)}
+	result := &protocol.SemanticTokens{Data: s.encodeTokens(text, toks)}
 	if ok {
 		s.answers.store(path, answerSemanticTokens, &keptAnswer{from: from, result: result, size: 4 * len(result.Data)}, s.overlay.IsOpen)
 	}
@@ -84,7 +84,15 @@ func (s *Server) handleSemanticTokensRange(ctx context.Context, params json.RawM
 	path := p.TextDocument.URI.FsPath()
 	cp, text := s.semanticCheck(ctx, path)
 	toks, _ := s.classifyTokens(cp, path, text)
-	return &protocol.SemanticTokens{Data: langfeat.Encode(text, tokensInRange(text, toks, p.Range))}, nil
+	return &protocol.SemanticTokens{Data: s.encodeTokens(text, tokensInRange(text, toks, p.Range))}, nil
+}
+
+// encodeTokens is Encode of what the client reads.
+func (s *Server) encodeTokens(text []byte, toks []langfeat.Token) []uint32 {
+	if filter := s.primary().tokenFilter.Load(); filter != nil {
+		return langfeat.Encode(text, toks, *filter)
+	}
+	return langfeat.Encode(text, toks)
 }
 
 // tokensInRange returns the subset of toks (sorted by Range.StartOffset)

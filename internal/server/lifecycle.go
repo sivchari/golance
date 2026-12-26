@@ -11,6 +11,7 @@ import (
 	"go.lsp.dev/uri"
 
 	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/langfeat"
 )
 
 // registerWatchedFilesTimeout bounds how long registerWatchedFiles waits for
@@ -78,6 +79,7 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 	s.actionClient.Store(codeActionClientFrom(&p))
 	s.flatSymbols.Store(!clientOutlines(&p))
 	s.foldLinesOnly.Store(clientFoldsLinesOnly(&p))
+	s.tokenFilter.Store(clientTokenFilter(&p))
 	root, err := rootFromInitializeParams(&p, params)
 	if err != nil {
 		return nil, err
@@ -318,6 +320,20 @@ func clientSupportsSemanticTokensRefresh(p *protocol.InitializeParams) bool {
 	}
 	rs := p.Capabilities.Workspace.SemanticTokens.RefreshSupport
 	return rs != nil && *rs
+}
+
+// clientTokenFilter returns the semantic token kinds and modifiers p's client
+// lists, nil if it lists no kinds and so is sent every one.
+func clientTokenFilter(p *protocol.InitializeParams) *langfeat.TokenFilter {
+	if p.Capabilities.TextDocument == nil {
+		return nil
+	}
+	c := p.Capabilities.TextDocument.SemanticTokens
+	if len(c.TokenTypes) == 0 {
+		return nil
+	}
+	filter := langfeat.NewTokenFilter(c.TokenTypes, c.TokenModifiers)
+	return &filter
 }
 
 // clientSupportsCodeLensRefresh reports whether p's client capabilities

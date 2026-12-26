@@ -347,6 +347,8 @@ type Server struct {
 	// foldLinesOnly is set at initialize, before any answer is kept, if the
 	// client folds whole lines only.
 	foldLinesOnly atomic.Bool
+	// tokenFilter is what the client reads of semantic tokens, set likewise.
+	tokenFilter atomic.Pointer[langfeat.TokenFilter]
 	// planRefactorings and loadPackage are where listing code actions spends
 	// its time. They are fields so that tests can see when that happens.
 	planRefactorings func(*langfeat.ActionQuery) ([]langfeat.Refactoring, error)
