@@ -354,12 +354,9 @@ func (s *Server) handleSignatureHelp(ctx context.Context, params json.RawMessage
 	for i, ps := range info.Params {
 		sigParams[i] = protocol.ParameterInformation{Label: protocol.String(ps)}
 	}
-	activeParam := info.ActiveParam
-	if activeParam < 0 {
-		activeParam = 0
-	}
-	if activeParam > math.MaxUint32 {
-		activeParam = math.MaxUint32
+	var active protocol.Nullable[uint32]
+	if info.ActiveParam >= 0 {
+		active = protocol.NewNullable(uint32(min(info.ActiveParam, math.MaxUint32)))
 	}
 	// ActiveParameter is set both on the SignatureInformation (the
 	// spec-preferred location since 3.16.0) and here, on SignatureHelp
@@ -372,9 +369,9 @@ func (s *Server) handleSignatureHelp(ctx context.Context, params json.RawMessage
 			Label:           info.Label,
 			Documentation:   s.signatureDocumentation(info.Doc),
 			Parameters:      sigParams,
-			ActiveParameter: protocol.NewNullable(uint32(activeParam)),
+			ActiveParameter: active,
 		}},
-		ActiveParameter: protocol.NewNullable(uint32(activeParam)),
+		ActiveParameter: active,
 	}, nil
 }
 
@@ -385,7 +382,12 @@ func (s *Server) signature(ctx context.Context, p *protocol.SignatureHelpParams)
 	if !cf.ok {
 		return nil, false
 	}
-	info, err := langfeat.SignatureHelp(cf.cp, cf.path, cf.offset, langfeat.WithDeclarations(s.declarationFinder(ctx)))
+	opts := []langfeat.HoverOption{langfeat.WithDeclarations(s.declarationFinder(ctx))}
+	// Inside a string, help is for who asked for it or already sees it.
+	if p.Context.TriggerKind == protocol.SignatureHelpTriggerKindInvoked || p.Context.IsRetrigger {
+		opts = append(opts, langfeat.WithinString())
+	}
+	info, err := langfeat.SignatureHelp(cf.cp, cf.path, cf.offset, opts...)
 	if err != nil {
 		s.logger.Printf("server: signature help %s: %v", cf.path, err)
 		return nil, false
