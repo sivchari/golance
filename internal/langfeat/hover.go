@@ -148,13 +148,20 @@ func WithArch(goarch string) HoverOption {
 	}
 }
 
+// WithinString asks SignatureHelp for help inside a string literal too, which
+// a user who asked for it, or already sees it, wants.
+func WithinString() HoverOption {
+	return func(h *hoverer) { h.inString = true }
+}
+
 // hoverer answers one query against a file of a checked package.
 type hoverer struct {
-	cp    *check.CheckedPackage
-	file  *ast.File
-	q     types.Qualifier
-	sizes types.Sizes
-	find  func(obj types.Object) (Declaration, bool)
+	cp       *check.CheckedPackage
+	file     *ast.File
+	q        types.Qualifier
+	sizes    types.Sizes
+	find     func(obj types.Object) (Declaration, bool)
+	inString bool
 }
 
 func newHoverer(cp *check.CheckedPackage, file *ast.File, opts []HoverOption) *hoverer {

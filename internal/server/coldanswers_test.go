@@ -419,15 +419,15 @@ func TestHandleInlayHint_ColdBuild(t *testing.T) {
 		}
 
 		// A cold build has the import's types, so it leaves no hint out.
-		without := "n: : int n:"
+		without := "n: int n:"
 		if f.building {
-			without = ": dep.T size: n: : int n:"
+			without = "dep.T size: n: int n:"
 		}
 		if got := strings.Join(hints(), " "); got != without {
 			t.Errorf("hints without the index = %q, want %q", got, without)
 		}
 		f.open(t)
-		if want, got := ": dep.T size: n: : int n:", strings.Join(hints(), " "); got != want {
+		if want, got := "dep.T size: n: int n:", strings.Join(hints(), " "); got != want {
 			t.Errorf("hints once it is open = %q, want %q", got, want)
 		}
 	}

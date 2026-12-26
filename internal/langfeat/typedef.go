@@ -35,31 +35,89 @@ type TypeDefInfo struct {
 	Builtin *BuiltinDefInfo
 }
 
-// TypeDefinition resolves the identifier at offset (a byte offset from the
-// start of file) to the named type of its static type, and returns where
-// that type is declared. It returns (nil, nil) if offset is not on an
-// identifier, the identifier's type is not (and does not contain) a named
-// or predeclared type, or the type is predeclared but GOROOT/builtin.go
-// could not be resolved (see TypeDefInfo's Builtin field).
+// TypeDefinition returns the first of TypeDefinitions, nil if there is none.
 func TypeDefinition(cp *check.CheckedPackage, file string, offset int) (*TypeDefInfo, error) {
+	infos, err := TypeDefinitions(cp, file, offset)
+	if err != nil || len(infos) == 0 {
+		return nil, err
+	}
+	return &infos[0], nil
+}
+
+// TypeDefinitions returns where the types of the innermost typed expression
+// at offset (a byte offset from the start of file) are declared, as gopls
+// finds them: the named or predeclared type itself, or the one a pointer,
+// slice, array or channel of it holds, and one for each result of a function
+// or value of a call. It returns none for any other type.
+func TypeDefinitions(cp *check.CheckedPackage, file string, offset int) ([]TypeDefInfo, error) {
 	astFile, pos, _, err := locate(cp, file, offset)
 	if err != nil {
 		return nil, err
 	}
 	path, _ := astutil.PathEnclosingInterval(astFile, pos, pos)
-	id := identAt(path)
-	if id == nil {
+	t := enclosingType(cp.Info(), path)
+	if t == nil {
 		return nil, nil
 	}
-	obj := cp.Declared(cp.Info().ObjectOf(id))
-	if obj == nil {
-		return nil, nil
+	var out []TypeDefInfo
+	for _, tn := range typeNames(t) {
+		info, err := typeDefOf(cp, tn)
+		if err != nil {
+			return nil, err
+		}
+		if info != nil {
+			out = append(out, *info)
+		}
 	}
-	tn := typeNameOf(obj.Type())
-	if tn == nil {
-		return nil, nil
-	}
+	return out, nil
+}
 
+// enclosingType returns the type of the innermost expression of path that has
+// one. The variable a type switch declares has that of what is switched on.
+func enclosingType(info *types.Info, path []ast.Node) types.Type {
+	for i, n := range path {
+		expr, ok := n.(ast.Expr)
+		if !ok {
+			continue
+		}
+		if switched := switchedExpr(path[i:]); switched != nil {
+			expr = switched
+		}
+		if id, ok := expr.(*ast.Ident); ok {
+			if obj := info.ObjectOf(id); obj != nil {
+				return obj.Type()
+			}
+			continue
+		}
+		if t := info.TypeOf(expr); t != nil {
+			return t
+		}
+	}
+	return nil
+}
+
+// switchedExpr returns x if path leads from the v of "switch v := x.(type)",
+// else nil.
+func switchedExpr(path []ast.Node) ast.Expr {
+	if len(path) < 3 {
+		return nil
+	}
+	assign, ok := path[1].(*ast.AssignStmt)
+	if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 || assign.Lhs[0] != path[0] {
+		return nil
+	}
+	if _, ok := path[2].(*ast.TypeSwitchStmt); !ok {
+		return nil
+	}
+	assert, ok := ast.Unparen(assign.Rhs[0]).(*ast.TypeAssertExpr)
+	if !ok {
+		return nil
+	}
+	return assert.X
+}
+
+// typeDefOf returns where tn is declared, nil if that cannot be told.
+func typeDefOf(cp *check.CheckedPackage, tn *types.TypeName) (*TypeDefInfo, error) {
 	if tn.Pkg() == nil {
 		// A predeclared type (error, int, string, ...): resolved into
 		// builtin.go, the same pseudo-package gopls's own TypeDefinition
@@ -97,54 +155,35 @@ func sameFileTypeDef(cp *check.CheckedPackage, tn *types.TypeName) (*TypeDefInfo
 	return &TypeDefInfo{SameFile: tf.Name(), Range: rangeOf(tf, declID.Pos(), declID.End())}, nil
 }
 
-// typeNameOf unwraps t through pointer, slice, array, map, and channel
-// element types to find the *types.TypeName it ultimately names, if any: a
-// *types.Named's own Obj(), or -- mirroring gopls's identical *types.Basic
-// case in typeToObjects (gopls@v0.23.0's internal/golang/identifier.go) --
-// a predeclared basic type's (int, string, bool, ...) entry in
-// types.Universe, which has no *types.Named of its own to unwrap through.
-//
-// A *types.Alias (a `type X = Y` declaration's own TypeName.Type(), the
-// distinct wrapper go/types has represented this as since Go 1.23's
-// gotypesalias=1 default) resolves to its own Obj(), exactly like
-// *types.Named: this is what makes a query on the alias declaration's own
-// name self-point to that declaration, the same way a plain named type's
-// own name does, instead of falling through to nil.
-//
-// A *types.Signature -- t is obj.Type() for a func/method identifier --
-// unwraps to its single result's type, mirroring gopls's TypeDefinition on
-// such an identifier resolving to the type of the value it evaluates to.
-// Zero or multiple results have no single answer this way; gopls itself
-// reports a protocol error for those rather than degrading, so this simply
-// returns nil, matching golance's existing empty-result behavior for them.
-func typeNameOf(t types.Type) *types.TypeName {
-	for range 10 { // bound against implausibly deep nesting
-		switch tt := t.(type) {
-		case *types.Named:
-			return tt.Obj()
-		case *types.Alias:
-			return tt.Obj()
-		case *types.Basic:
-			tn, _ := types.Universe.Lookup(tt.Name()).(*types.TypeName)
-			return tn
-		case *types.Pointer:
-			t = tt.Elem()
-		case *types.Slice:
-			t = tt.Elem()
-		case *types.Array:
-			t = tt.Elem()
-		case *types.Chan:
-			t = tt.Elem()
-		case *types.Map:
-			t = tt.Elem()
-		case *types.Signature:
-			if tt.Results().Len() != 1 {
-				return nil
-			}
-			t = tt.Results().At(0).Type()
-		default:
-			return nil
+// typeNames returns the named and predeclared types t stands for: an alias's
+// or named type's own, those a pointer, slice, array or channel holds, and
+// those of a signature's results or a tuple.
+func typeNames(t types.Type) []*types.TypeName {
+	switch t := t.(type) {
+	case *types.Alias:
+		return []*types.TypeName{t.Origin().Obj()}
+	case *types.Named:
+		return []*types.TypeName{t.Origin().Obj()}
+	case *types.Basic:
+		if tn, ok := types.Universe.Lookup(t.Name()).(*types.TypeName); ok {
+			return []*types.TypeName{tn}
 		}
+	case *types.Pointer:
+		return typeNames(t.Elem())
+	case *types.Slice:
+		return typeNames(t.Elem())
+	case *types.Array:
+		return typeNames(t.Elem())
+	case *types.Chan:
+		return typeNames(t.Elem())
+	case *types.Signature:
+		return typeNames(t.Results())
+	case *types.Tuple:
+		var out []*types.TypeName
+		for v := range t.Variables() {
+			out = append(out, typeNames(v.Type())...)
+		}
+		return out
 	}
 	return nil
 }

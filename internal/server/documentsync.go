@@ -40,7 +40,7 @@ import (
 // complete entirely in the window between this handler's own workspace()
 // read and its markPendingOpen call, in which case that drain already ran
 // over an empty pending set and would otherwise never see this path again.
-func (s *Server) handleDidOpen(ctx context.Context, params json.RawMessage) error {
+func (s *Server) handleDidOpen(_ context.Context, params json.RawMessage) error {
 	var p protocol.DidOpenTextDocumentParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return err
@@ -71,7 +71,10 @@ func (s *Server) handleDidOpen(ctx context.Context, params json.RawMessage) erro
 	}
 	ws.engine.SetFocus(path)
 	s.recheckChanged(ws, path)
-	s.selfHealFactsIfStale(ctx, ws, path)
+	// Requests about the document wait for this handler to return, and none
+	// of them needs the comparison: it takes tens of milliseconds where the
+	// package has many dependencies.
+	s.spawn(func(ctx context.Context) { s.selfHealFactsIfStale(ctx, ws, path) })
 	return nil
 }
 
@@ -86,11 +89,8 @@ func (s *Server) handleDidOpen(ctx context.Context, params json.RawMessage) erro
 // nothing to repair yet, and s.reindex would have no *indexState to write
 // through regardless.
 //
-// The check itself (index.PackageChanged) is cheap enough to run inline —
-// one bbolt read plus stat-based hashing of path's own package files, no
-// type-checking — but the reindex it can trigger is not, so that part is
-// detached via s.rpc.Go exactly like handleDidSave's own reindex, rather
-// than blocking this notification handler's return.
+// The comparison (index.PackageChanged) reads no source it does not have to,
+// but still walks path's import closure.
 func (s *Server) selfHealFactsIfStale(ctx context.Context, ws *workspace, path string) {
 	idx := s.idx.Load()
 	if idx == nil {
@@ -100,6 +100,11 @@ func (s *Server) selfHealFactsIfStale(ctx context.Context, ws *workspace, path s
 	if !ok {
 		return
 	}
+	// Keeps the database open while it is compared with.
+	if !s.beginReindex(idx) {
+		return
+	}
+	defer s.reindexWG.Done()
 	changed, err := index.PackageChanged(ctx, ws.snap, idx.db, pkgPath, index.DefaultToolchainFingerprint(), "", RelativeIndexPaths(ws.root))
 	if err != nil {
 		s.logger.Printf("golance: check facts for %s: %v", pkgPath, err)

@@ -1,0 +1,59 @@
+package server
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"go.lsp.dev/protocol"
+	"go.lsp.dev/uri"
+)
+
+// An editor may ask past the end of the document, or of a line: that is the
+// end. Accepting a composite literal's hint keys its fields.
+func TestHandleInlayHint_RangeAndEdits(t *testing.T) {
+	s, snap, _ := newTestServer(t)
+	path := snap.Packages["example.com/servermod/greet"].GoFiles[0]
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	text := string(data) + "\ntype rangePoint struct{ X int }\n\nvar _ = rangePoint{1}\n"
+	didOpenFile(t, s, path, text)
+
+	tests := []struct {
+		name string
+		end  protocol.Position
+	}{
+		{name: "the end of the document", end: endOf(text)},
+		{name: "a line past it", end: protocol.Position{Line: endOf(text).Line + 100}},
+		{name: "a column past the last line", end: protocol.Position{Line: endOf(text).Line - 1, Character: 1000}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := s.handleInlayHint(context.Background(), mustMarshal(t, &protocol.InlayHintParams{
+				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(path)},
+				Range:        protocol.Range{End: tt.end},
+			}))
+			if err != nil {
+				t.Fatalf("handleInlayHint: %v", err)
+			}
+			hints, ok := result.([]protocol.InlayHint)
+			if !ok {
+				t.Fatalf("handleInlayHint = %T, want []protocol.InlayHint", result)
+			}
+			for _, h := range hints {
+				if h.Label != protocol.String("X:") {
+					continue
+				}
+				want := protocol.TextEdit{Range: protocol.Range{Start: h.Position, End: h.Position}, NewText: "X:"}
+				if len(h.TextEdits) != 1 || h.TextEdits[0] != want {
+					t.Errorf("edits of %q = %+v, want %+v", h.Label, h.TextEdits, want)
+				}
+				return
+			}
+			t.Errorf("handleInlayHint = %+v, want the field name of rangePoint{1}", hints)
+		})
+	}
+}

@@ -341,6 +341,14 @@ type Server struct {
 	calleeWait   time.Duration                    // how long listing code actions waits for another package
 	browse       browseFiles                      // documents written for the editor to show, removed by Stop
 	actionClient atomic.Pointer[codeActionClient] // what the client takes back from a code action, set at initialize
+	// flatSymbols is set at initialize if the client takes no hierarchy of
+	// document symbols.
+	flatSymbols atomic.Bool
+	// foldLinesOnly is set at initialize, before any answer is kept, if the
+	// client folds whole lines only.
+	foldLinesOnly atomic.Bool
+	// tokenFilter is what the client reads of semantic tokens, set likewise.
+	tokenFilter atomic.Pointer[langfeat.TokenFilter]
 	// planRefactorings and loadPackage are where listing code actions spends
 	// its time. They are fields so that tests can see when that happens.
 	planRefactorings func(*langfeat.ActionQuery) ([]langfeat.Refactoring, error)

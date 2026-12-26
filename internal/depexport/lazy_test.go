@@ -7,6 +7,8 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -117,6 +119,21 @@ func checkAgainst(t *testing.T, closure *Closure, src string) {
 	_, _ = conf.Check("example.com/lazy/top", fset, []*ast.File{f}, nil)
 }
 
+// awaitPersisting keeps t from ending while what closure started is still being
+// persisted: a closure hands out export data ahead of that. It is called after
+// the CAS directory is made, for its cleanup to run before the removal.
+func awaitPersisting(t *testing.T, closure *Closure) {
+	t.Helper()
+	t.Cleanup(func() {
+		closure.mu.Lock()
+		tasks := slices.Collect(maps.Values(closure.b.tasks))
+		closure.mu.Unlock()
+		for _, task := range tasks {
+			<-task.done
+		}
+	})
+}
+
 // Packages checked from source are taken as they are by their dependents, and
 // their export data is written only when asked for: what is then decoded has
 // the types the dependents were checked with.
@@ -202,6 +219,7 @@ func TestClosure_Prefetch_WritesExportData(t *testing.T) {
 	meta := loadDir(t, root)
 	c := NewCache(newTestCAS(t), meta, depcheck.NewProvider(meta, depcheck.Options{}), Options{})
 	closure := c.NewClosure(context.Background())
+	awaitPersisting(t, closure)
 	closure.Prefetch(context.Background(), []string{"example.com/lazy/mid0", "example.com/lazy/mid1", "unsafe", "example.com/unknown"})
 	c.localMu.Lock()
 	defer c.localMu.Unlock()

@@ -55,6 +55,8 @@ func documentSymbolKind(k langfeat.SymbolKind) protocol.SymbolKind {
 		return protocol.SymbolKindConstant
 	case langfeat.SymbolField:
 		return protocol.SymbolKindField
+	case langfeat.SymbolClass:
+		return protocol.SymbolKindClass
 	default:
 		return protocol.SymbolKindVariable
 	}

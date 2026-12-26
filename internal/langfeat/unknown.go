@@ -43,24 +43,24 @@ func CompletesMembers(cp *check.CheckedPackage, text []byte, file string, offset
 	return enclosingSelector(enclosingNodes(cp, file, scanIdentBack(text, offset))) != nil
 }
 
-// CalleeUnknown reports whether offset is among the arguments of a call whose
-// callee has no type the check knows, leaving no signature to help with.
+// CalleeUnknown reports whether the function SignatureHelp would describe at
+// offset has no type the check knows, leaving no signature to help with.
 func CalleeUnknown(cp *check.CheckedPackage, file string, offset int) bool {
 	astFile, pos, _, err := locate(cp, file, offset)
 	if err != nil {
 		return false
 	}
 	path, _ := astutil.PathEnclosingInterval(astFile, pos, pos)
-	call := enclosingCall(path, pos)
+	fun, call := signatureTarget(cp.Info(), path, pos, false)
 	if call == nil {
 		return false
 	}
-	if id := calleeIdent(call.Fun); id != nil {
+	if id := calleeIdent(fun); id != nil {
 		if _, builtin := cp.Info().Uses[id].(*types.Builtin); builtin {
 			return false
 		}
 	}
-	t := cp.Info().TypeOf(call.Fun)
+	t := cp.Info().TypeOf(fun)
 	return t == nil || MentionsUnknownType(t.String())
 }
 
