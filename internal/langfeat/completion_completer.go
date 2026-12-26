@@ -54,6 +54,10 @@ type completer struct {
 	incomplete bool
 	unimported bool
 	deprecated map[token.Pos]bool // this package's, built on first use
+
+	goMinor int // see FileGoMinor
+	// newer holds, by package, what goMinor does not have, built on first use.
+	newer map[*types.Package]map[types.Object]bool
 }
 
 func newCompleter(ctx context.Context, cp *check.CheckedPackage, text []byte, file string, offset int, opts CompletionOptions) (*completer, error) {
@@ -82,8 +86,15 @@ func newCompleter(ctx context.Context, cp *check.CheckedPackage, text []byte, fi
 		file:       astFile,
 		tf:         tf,
 		pos:        posAt(tf, identStart),
+		goMinor:    FileGoMinor(cp, file),
 	}
 	return c, nil
+}
+
+// hidden reports whether obj, though declared, would not compile at the
+// cursor.
+func (c *completer) hidden(obj types.Object) bool {
+	return c.testOnly(obj) || c.tooNew(obj)
 }
 
 // testOnly reports whether obj is declared by a test file of the package and
@@ -92,7 +103,9 @@ func (c *completer) testOnly(obj types.Object) bool {
 	if obj.Pkg() != c.pkg || !obj.Pos().IsValid() || isTestFile(c.path) {
 		return false
 	}
-	return isTestFile(c.cp.FileSet().Position(obj.Pos()).Filename)
+	// The file's own name, not what a line directive in it says.
+	f := c.cp.FileSet().File(obj.Pos())
+	return f != nil && isTestFile(f.Name())
 }
 
 // collect gathers the candidates that apply at the cursor.

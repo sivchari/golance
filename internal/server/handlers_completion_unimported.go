@@ -8,6 +8,7 @@ import (
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/langfeat"
+	"github.com/sivchari/golance/internal/stdversion"
 )
 
 // maxUnimportedPackages bounds how many shape-1 (bare package-name prefix)
@@ -132,6 +133,7 @@ func (l *unimportedLookup) members(c packageChoice, prefix string) (items []lang
 		pkg, err := l.ws.depCache.importer().ImportFrom(c.path, "", 0)
 		if err == nil {
 			items = langfeat.UnimportedMemberItems(l.cf.path, l.cf.text, prefix, candidate, pkg)
+			items = l.availableMembers(c.path, items)
 			langfeat.SnippetUnimportedCalls(items, pkg, l.cf.text, l.cf.offset, opts)
 			return items, false, nil
 		}
@@ -144,7 +146,20 @@ func (l *unimportedLookup) members(c packageChoice, prefix string) (items []lang
 	if !ok {
 		return nil, true, nil
 	}
-	return langfeat.UnimportedSymbolItems(l.cf.path, l.cf.text, l.cf.offset, prefix, candidate, source.symbols, opts), false, nil
+	items = langfeat.UnimportedSymbolItems(l.cf.path, l.cf.text, l.cf.offset, prefix, candidate, source.symbols, opts)
+	return l.availableMembers(c.path, items), false, nil
+}
+
+// availableMembers drops the members of the package path that the Go version
+// of the file does not have.
+func (l *unimportedLookup) availableMembers(path string, items []langfeat.CompletionItem) []langfeat.CompletionItem {
+	minor := langfeat.FileGoMinor(l.cp, l.cf.path)
+	if minor == 0 {
+		return items
+	}
+	return slices.DeleteFunc(items, func(item langfeat.CompletionItem) bool {
+		return stdversion.Since(path, item.Label) > minor
+	})
 }
 
 // importedPackagePaths returns the import path of every package any file of

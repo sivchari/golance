@@ -86,7 +86,7 @@ func (c *completer) addObject(obj types.Object, label string, base float64, addr
 // weigh rates cand but for how well its label matches the typed text, and
 // reports whether it may appear at the cursor at all.
 func (c *completer) weigh(cand *candidate, base float64, addressable bool) bool {
-	if c.testOnly(cand.obj) {
+	if c.hidden(cand.obj) {
 		return false
 	}
 	cand.score = base
@@ -460,7 +460,7 @@ func (c *completer) collectMethodExpr(t types.Type) {
 			continue
 		}
 		match := c.match(obj.Name())
-		if match == 0 || c.testOnly(obj) {
+		if match == 0 || c.hidden(obj) {
 			continue
 		}
 		// A method expression is a value, never a call of the method.

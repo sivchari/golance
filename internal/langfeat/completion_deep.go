@@ -196,7 +196,7 @@ func (s *deepSearch) descend(next []deepNode, parent *deepNode, obj types.Object
 			return next // its members are promoted already
 		}
 	}
-	if obj.Type() == nil || s.c.testOnly(obj) || slices.Contains(parent.path, obj) {
+	if obj.Type() == nil || s.c.hidden(obj) || slices.Contains(parent.path, obj) {
 		return next
 	}
 	child := func(node deepNode) []deepNode {

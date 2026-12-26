@@ -290,7 +290,7 @@ func implementingOperator(named *types.Named, iface *types.Interface) (op string
 // its package.
 func (c *completer) addImplementingLiteral(tn *types.TypeName, qualifier string, edits []Edit) {
 	t, referenced, ok := c.literalTarget()
-	if !ok || referenced || c.testOnly(tn) {
+	if !ok || referenced || c.hidden(tn) {
 		return
 	}
 	iface, ok := t.Underlying().(*types.Interface)

@@ -1,9 +1,33 @@
 package stdversion
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestNewer_AgreesWithSince(t *testing.T) {
+	for _, pkg := range []string{"strings", "net/http", "testing", "unique", "example.com/x"} {
+		names := Newer(pkg, 20)
+		for _, name := range names {
+			if got := Since(pkg, name); got <= 20 {
+				t.Errorf("Newer(%q, 20) has %q, added in 1.%d", pkg, name, got)
+			}
+		}
+		if pkg == "strings" && !slices.Contains(names, "CutLast") {
+			t.Errorf("Newer(%q, 20) = %q, want CutLast among them", pkg, names)
+		}
+		if pkg == "example.com/x" && len(names) != 0 {
+			t.Errorf("Newer(%q, 20) = %q, want none", pkg, names)
+		}
+	}
+	// The first and the last package of the table.
+	for _, pkg := range []string{"archive/tar", "weak"} {
+		if len(Newer(pkg, 0)) == 0 {
+			t.Errorf("Newer(%q, 0) is empty", pkg)
+		}
+	}
+}
 
 func TestSince_Symbols(t *testing.T) {
 	for _, tt := range []struct {

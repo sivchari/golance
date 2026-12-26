@@ -1,6 +1,7 @@
 package langfeat_test
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -248,6 +249,32 @@ func TestCompletion_TestFileSymbols(t *testing.T) {
 				t.Errorf("onlyTests offered = %v, want %v, in %q", got, tt.want, labels)
 			}
 		})
+	}
+}
+
+// TestCompletion_NewerThanTheFile checks that what the file's Go version
+// does not have yet is not offered.
+func TestCompletion_NewerThanTheFile(t *testing.T) {
+	const imports = "package sc\n\nimport (\n\t\"strings\"\n\t\"time\"\n)\n\nvar _ time.Time\n\n"
+	for _, tt := range []struct {
+		name, body, label string
+	}{
+		{name: "a function", body: "func f() {\n\tstrings.Cut<>\n}\n", label: "CutPrefix"},
+		{name: "a method", body: "func f(t time.Time) {\n\tt.Comp<>\n}\n", label: "Compare"},
+		{name: "a deep candidate", body: "func f(zz time.Time) {\n\tvar n func(time.Time) int = zz<>\n\t_ = n\n}\n", label: "zz.Compare"},
+	} {
+		for _, old := range []bool{true, false} {
+			src := imports + tt.body
+			if old {
+				src = "//go:build go1.19\n\n" + src
+			}
+			t.Run(fmt.Sprintf("%s, old file %v", tt.name, old), func(t *testing.T) {
+				labels := completionLabels(newCompletionFixture(t, src).complete(t, langfeat.CompletionOptions{}))
+				if got := slices.Contains(labels, tt.label); got == old {
+					t.Errorf("%s offered = %v, want %v, in %q", tt.label, got, !old, labels)
+				}
+			})
+		}
 	}
 }
 
