@@ -51,7 +51,8 @@ type unimportedLookup struct {
 	sibling  map[string]bool
 	used     map[string]bool
 	imported map[string]bool // by the file itself
-	taken    map[string]bool // names to leave out of packagesStartingWith
+	// taken, if set, reports the names to leave out of packagesStartingWith.
+	taken func(name string) bool
 
 	gomod        func() []byte // the go.mod above the file, nil if unknown
 	requirements *requirements // of gomod, nil until one is asked for
@@ -154,7 +155,7 @@ func (l *unimportedLookup) named(name string) []packageChoice {
 // there are more. As gopls does, it takes those of the import graph before
 // the rest of the standard library, the most relevant first.
 func (l *unimportedLookup) packagesStartingWith(prefix string) (candidates []langfeat.UnimportedPackageCandidate, more bool) {
-	choices := slices.DeleteFunc(l.startingWith(prefix), func(c packageChoice) bool { return l.taken[c.name] })
+	choices := slices.DeleteFunc(l.startingWith(prefix), func(c packageChoice) bool { return l.taken != nil && l.taken(c.name) })
 	more = len(choices) > maxUnimportedPackages
 	slices.SortStableFunc(choices, func(a, b packageChoice) int {
 		if a.inGraph != b.inGraph {

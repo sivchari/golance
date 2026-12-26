@@ -231,6 +231,24 @@ type UnimportedPackageCandidate struct {
 	Relevance float64
 }
 
+// NamesInScope returns a function reporting whether a name already means
+// something at offset in file, whether or not it can be used there. A package
+// of such a name is not offered to be imported, as gopls does not.
+func NamesInScope(cp *check.CheckedPackage, file string, offset int) func(name string) bool {
+	_, pos, _, err := locate(cp, file, offset)
+	if err != nil {
+		return func(string) bool { return false }
+	}
+	scope := cp.Package().Scope().Innermost(pos)
+	if scope == nil {
+		scope = cp.Package().Scope()
+	}
+	return func(name string) bool {
+		_, obj := scope.LookupParent(name, pos)
+		return obj != nil
+	}
+}
+
 // UnimportedPackageItems returns one KindPackage CompletionItem per
 // candidate (shape 1: the user is typing a package name itself, not yet
 // imported) that matches prefix, scored by its relevance as gopls scores it,

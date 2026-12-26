@@ -59,10 +59,12 @@ func (s *Server) appendUnimported(ctx context.Context, cf checkedFileResult, lis
 func (s *Server) unimportedPackages(ctx context.Context, ws *workspace, cf checkedFileResult, prefix string, offered []langfeat.CompletionItem) (items []langfeat.CompletionItem, incomplete bool) {
 	l := s.newUnimportedLookup(ctx, ws, cf)
 	// Such a name is not offered again, so it takes no place among the few.
-	l.taken = make(map[string]bool, len(offered))
+	labels := make(map[string]bool, len(offered))
 	for i := range offered {
-		l.taken[offered[i].Label] = true
+		labels[offered[i].Label] = true
 	}
+	declared := langfeat.NamesInScope(cf.cp, cf.path, cf.offset-len(prefix))
+	l.taken = func(name string) bool { return labels[name] || declared(name) }
 	candidates, more := l.packagesStartingWith(prefix)
 	incomplete = l.std == nil || more
 	if len(candidates) == 0 {
