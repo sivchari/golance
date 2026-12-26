@@ -165,7 +165,7 @@ func (s *Server) stdReading(ws *workspace) (index *stdIndex, started bool) {
 	})
 	lib.index = index
 	if started {
-		primary.spawn(func(ctx context.Context) {
+		filling := primary.spawn(func(ctx context.Context) {
 			defer close(index.done)
 			src := filepath.Dir(key.runtimeDir)
 			if key.runtimeDir == "" {
@@ -177,6 +177,10 @@ func (s *Server) stdReading(ws *workspace) (index *stdIndex, started bool) {
 			}
 			index.fill(src)
 		})
+		if !filling {
+			// Left empty, as when GOROOT cannot be found.
+			close(index.done)
+		}
 	}
 	return index, started
 }
@@ -302,10 +306,13 @@ func (s *Server) stdPackageOf(ctx context.Context, index *stdIndex, importPath s
 		pkg = &stdPackage{done: make(chan struct{})}
 		index.packages[importPath] = pkg
 		dir := filepath.Join(index.src, filepath.FromSlash(importPath))
-		s.primary().spawn(func(context.Context) {
+		reading := s.primary().spawn(func(context.Context) {
 			defer close(pkg.done)
 			pkg.read(&index.build, dir)
 		})
+		if !reading {
+			close(pkg.done)
+		}
 	}
 	index.mu.Unlock()
 	return pkg, awaitStd(ctx, pkg.done, !known, deadline)

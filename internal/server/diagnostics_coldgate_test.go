@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,18 +22,8 @@ import (
 // error, which may follow from it, but keeps the syntax errors.
 func TestPublishDiagnostics_SuppressesColdGateImportDiag(t *testing.T) {
 	var out bytes.Buffer
-	pr, pw := io.Pipe()
 	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-
-	done := make(chan struct{})
-	go func() {
-		_ = rpcServer.Serve(context.Background(), pr, &out)
-		close(done)
-	}()
-	if err := pw.Close(); err != nil {
-		t.Fatalf("close pipe writer: %v", err)
-	}
-	<-done
+	serveOpen(t, rpcServer, &out)
 
 	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 	file := filepath.Join(t.TempDir(), "a.go")
@@ -88,18 +77,8 @@ func TestPublishDiagnostics_SuppressesColdGateImportDiag(t *testing.T) {
 // surfacing it.
 func TestPublishDiagnostics_KeepsColdGateImportDiagOnceIndexReady(t *testing.T) {
 	var out bytes.Buffer
-	pr, pw := io.Pipe()
 	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-
-	done := make(chan struct{})
-	go func() {
-		_ = rpcServer.Serve(context.Background(), pr, &out)
-		close(done)
-	}()
-	if err := pw.Close(); err != nil {
-		t.Fatalf("close pipe writer: %v", err)
-	}
-	<-done
+	serveOpen(t, rpcServer, &out)
 
 	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 	file := filepath.Join(t.TempDir(), "a.go")
@@ -143,18 +122,8 @@ func TestPublishDiagnostics_KeepsColdGateImportDiagOnceIndexReady(t *testing.T) 
 // not the first accurate one.
 func TestPublishDiagnostics_ColdGateOnlyDiagPublishesNothing(t *testing.T) {
 	var out bytes.Buffer
-	pr, pw := io.Pipe()
 	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-
-	done := make(chan struct{})
-	go func() {
-		_ = rpcServer.Serve(context.Background(), pr, &out)
-		close(done)
-	}()
-	if err := pw.Close(); err != nil {
-		t.Fatalf("close pipe writer: %v", err)
-	}
-	<-done
+	serveOpen(t, rpcServer, &out)
 
 	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 	file := filepath.Join(t.TempDir(), "unusedimport.go")

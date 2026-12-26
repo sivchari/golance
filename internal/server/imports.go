@@ -88,6 +88,7 @@ func (r *importResolver) check(dir, pkgPath string, paths []string) map[string]c
 	}
 	problems := make(map[string]check.ImportProblem)
 	var wanted []string
+	cycles := newCycleFinder(ws.snap, pkgPath)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -99,7 +100,7 @@ func (r *importResolver) check(dir, pkgPath string, paths []string) map[string]c
 		node, known := ws.snap.Package(path)
 		switch {
 		case known && len(node.GoFiles) > 0:
-			if p, ok := cycleProblem(ws.snap, pkgPath, path); ok {
+			if p, ok := cycles.problem(path); ok {
 				problems[path] = p
 			} else if p, ok := check.RuleProblem(ws.snap, pkgPath, path, node); ok {
 				problems[path] = p
@@ -182,15 +183,40 @@ func excludedDetail(path string, errs []string) string {
 	return ""
 }
 
-// cycleProblem reports whether from's import of to closes an import cycle
-// that is to be reported there. Such an import is not resolved, which also
-// keeps the check from waiting on itself.
-func cycleProblem(snap *graph.Snapshot, from, to string) (check.ImportProblem, bool) {
+// cycleFinder tells which imports of one package close an import cycle. Only
+// a package that imports it, directly or through others, can: finding those
+// first keeps an import from being searched through everything it depends on.
+type cycleFinder struct {
+	snap *graph.Snapshot
+	from string
+	// reaching holds from and the packages that import it. It has those whose
+	// tests alone do too, so membership is necessary, not sufficient.
+	reaching map[string]bool
+}
+
+func newCycleFinder(snap *graph.Snapshot, from string) *cycleFinder {
+	reaching := map[string]bool{from: true}
+	for queue := []string{from}; len(queue) > 0; queue = queue[1:] {
+		for _, importer := range snap.Importers(queue[0]) {
+			if !reaching[importer] {
+				reaching[importer] = true
+				queue = append(queue, importer)
+			}
+		}
+	}
+	return &cycleFinder{snap: snap, from: from, reaching: reaching}
+}
+
+// problem reports whether the import of to closes an import cycle that is to
+// be reported there. Such an import is not resolved, which also keeps the
+// check from waiting on itself.
+func (f *cycleFinder) problem(to string) (check.ImportProblem, bool) {
+	snap, from := f.snap, f.from
 	node, ok := snap.Package(from)
 	if !ok {
 		return check.ImportProblem{}, false
 	}
-	chain := importChain(snap, to, from)
+	chain := f.chain(to)
 	if chain == nil {
 		return check.ImportProblem{}, false
 	}
@@ -215,20 +241,21 @@ func closesCycle(p *graph.Package) bool {
 	return slices.ContainsFunc(p.Errors, func(e string) bool { return strings.Contains(e, "import cycle not allowed") })
 }
 
-// importChain returns the packages from one importing to to the next, both
-// ends included, or nil if from does not reach to.
-func importChain(snap *graph.Snapshot, from, to string) []string {
+// chain returns the packages of an import chain from to to the finder's
+// package, both ends included and the latter first, or nil if to does not
+// reach it.
+func (f *cycleFinder) chain(to string) []string {
 	visited := make(map[string]bool)
 	var walk func(path string) []string
 	walk = func(path string) []string {
-		if path == to {
+		if path == f.from {
 			return []string{path}
 		}
-		if visited[path] {
+		if !f.reaching[path] || visited[path] {
 			return nil
 		}
 		visited[path] = true
-		p, ok := snap.Package(path)
+		p, ok := f.snap.Package(path)
 		if !ok {
 			return nil
 		}
@@ -239,7 +266,7 @@ func importChain(snap *graph.Snapshot, from, to string) []string {
 		}
 		return nil
 	}
-	return walk(from)
+	return walk(to)
 }
 
 // releaseLocked withdraws pkgPath from the lookups of paths it no longer

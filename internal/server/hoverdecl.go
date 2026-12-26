@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"hash/maphash"
 	"os"
 	"path"
 	"path/filepath"
@@ -22,10 +23,9 @@ import (
 )
 
 // declarationFinder returns a lookup of the source declaring objects of
-// other packages, for one request: it parses each file once.
+// other packages, for one request: it parses each file once at most.
 func (s *Server) declarationFinder(ctx context.Context) func(types.Object) (langfeat.Declaration, bool) {
-	fset := token.NewFileSet()
-	files := make(map[string]*ast.File)
+	files := make(map[string]parsedFile)
 	return func(obj types.Object) (langfeat.Declaration, bool) {
 		ws := s.workspace()
 		if ws == nil || obj.Pkg() == nil {
@@ -34,7 +34,7 @@ func (s *Server) declarationFinder(ctx context.Context) func(types.Object) (lang
 		pkgPath := obj.Pkg().Path()
 		objPath, pathErr := typecheck.ObjectPath(depcheck.OriginObject(obj))
 		if pathErr == nil {
-			if decl, ok := s.indexedDeclaration(ctx, obj, string(objPath), fset, files); ok {
+			if decl, ok := s.indexedDeclaration(ctx, obj, string(objPath), files); ok {
 				return decl, true
 			}
 		}
@@ -63,10 +63,19 @@ func (s *Server) declarationFinder(ctx context.Context) func(types.Object) (lang
 	}
 }
 
+// parsedFile is a file parsed for its declarations, with the set of its
+// positions, apart from any other's so that a declaration kept from it holds
+// no other file's.
+type parsedFile struct {
+	fset *token.FileSet
+	file *ast.File
+}
+
 // indexedDeclaration returns where the facts index says obj, at objPath of
 // its package, is declared: parsing that one file costs far less than
-// type-checking the package. fset and files hold what was parsed before.
-func (s *Server) indexedDeclaration(ctx context.Context, obj types.Object, objPath string, fset *token.FileSet, files map[string]*ast.File) (langfeat.Declaration, bool) {
+// type-checking the package, and s.decls spares even that for a declaration
+// asked for before. files holds what was parsed for this request.
+func (s *Server) indexedDeclaration(ctx context.Context, obj types.Object, objPath string, files map[string]parsedFile) (langfeat.Declaration, bool) {
 	resolver, ok := s.resolverOrWarn(ctx)
 	if !ok || resolver == nil {
 		return langfeat.Declaration{}, false
@@ -75,13 +84,33 @@ func (s *Server) indexedDeclaration(ctx context.Context, obj types.Object, objPa
 	if !ok {
 		return langfeat.Declaration{}, false
 	}
-	file, seen := files[loc.File]
-	if !seen {
-		file = s.parseSource(fset, loc.File, parser.ParseComments)
-		files[loc.File] = file
+	return s.declarationAt(declSite{file: loc.File, line: loc.Line, col: loc.Col, name: obj.Name()}, files)
+}
+
+// declarationAt returns the declaration of the identifier at site, as its file
+// is currently open.
+func (s *Server) declarationAt(site declSite, files map[string]parsedFile) (langfeat.Declaration, bool) {
+	text, err := s.overlay.ReadFile(site.file)
+	if err != nil {
+		return langfeat.Declaration{}, false
 	}
-	pos, ok := identPosAt(fset, file, int(loc.Line), int(loc.Col), obj.Name())
-	return langfeat.Declaration{Fset: fset, File: file, Pos: pos}, ok
+	sum := maphash.Bytes(declSeed, text)
+	if decl, ok := s.decls.get(site, sum); ok {
+		return decl, true
+	}
+	p, seen := files[site.file]
+	if !seen {
+		p.fset = token.NewFileSet()
+		p.file = parseText(p.fset, site.file, text, parser.ParseComments)
+		files[site.file] = p
+	}
+	pos, ok := identPosAt(p.fset, p.file, int(site.line), int(site.col), site.name)
+	if !ok {
+		return langfeat.Declaration{}, false
+	}
+	decl := langfeat.Declaration{Fset: p.fset, File: p.file, Pos: pos}.Trimmed()
+	s.decls.put(site, sum, decl)
+	return decl, true
 }
 
 // parseSource parses path as it is currently open, nil if it cannot be read
@@ -91,6 +120,11 @@ func (s *Server) parseSource(fset *token.FileSet, path string, mode parser.Mode)
 	if err != nil {
 		return nil
 	}
+	return parseText(fset, path, text, mode)
+}
+
+// parseText parses text as the content of path, nil if it cannot be parsed.
+func parseText(fset *token.FileSet, path string, text []byte, mode parser.Mode) *ast.File {
 	file, err := parser.ParseFile(fset, path, text, mode|parser.SkipObjectResolution)
 	if err != nil {
 		return nil

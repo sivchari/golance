@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -61,6 +62,70 @@ type Declaration struct {
 	Fset *token.FileSet
 	File *ast.File
 	Pos  token.Pos // of the declaring identifier
+}
+
+// Trimmed returns d with File cut down to the top-level declaration holding
+// Pos, so that keeping d does not keep the rest of the file. It answers every
+// question about that declaration as d does; d is returned as it is if Pos is
+// in no declaration.
+func (d Declaration) Trimmed() Declaration {
+	i := declIndex(d.File, d.Pos)
+	if i < 0 {
+		return d
+	}
+	decl := d.File.Decls[i]
+	// The comments above and beside the declaration hang off its nodes; only
+	// those within it are looked up by position.
+	first := commentIndex(d.File, decl.Pos())
+	last := commentIndex(d.File, decl.End())
+	d.File = &ast.File{
+		Package:   d.File.Package,
+		Name:      d.File.Name,
+		Decls:     []ast.Decl{decl},
+		Comments:  slices.Clone(d.File.Comments[first:last]),
+		FileStart: d.File.FileStart,
+		FileEnd:   d.File.FileEnd,
+	}
+	return d
+}
+
+// declIndex returns the index of file's top-level declaration holding pos, -1
+// if none does.
+func declIndex(file *ast.File, pos token.Pos) int {
+	i := sort.Search(len(file.Decls), func(i int) bool { return file.Decls[i].End() > pos })
+	if i < len(file.Decls) && file.Decls[i].Pos() <= pos {
+		return i
+	}
+	return -1
+}
+
+// commentIndex returns the index of file's first comment starting at pos or
+// later.
+func commentIndex(file *ast.File, pos token.Pos) int {
+	return sort.Search(len(file.Comments), func(i int) bool { return file.Comments[i].Pos() >= pos })
+}
+
+// mentionsAround reports whether a comment in, above or trailing the top-level
+// declaration holding pos contains text. It may also find one trailing the
+// declaration before.
+func mentionsAround(file *ast.File, pos token.Pos, text string) bool {
+	i := declIndex(file, pos)
+	if i < 0 {
+		return true
+	}
+	lo, hi := file.FileStart, file.FileEnd+1
+	if i > 0 {
+		lo = file.Decls[i-1].End()
+	}
+	if i+1 < len(file.Decls) {
+		hi = file.Decls[i+1].Pos()
+	}
+	for _, g := range file.Comments[commentIndex(file, lo):commentIndex(file, hi)] {
+		if slices.ContainsFunc(g.List, func(c *ast.Comment) bool { return strings.Contains(c.Text, text) }) {
+			return true
+		}
+	}
+	return false
 }
 
 // HoverOption configures a Hover or SignatureHelp query.
