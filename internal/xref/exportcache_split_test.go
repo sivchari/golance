@@ -10,11 +10,9 @@ import (
 // writeSplitIdentityFixture writes a module rooted in t.TempDir() shaped to
 // trigger exportCache's coarse reset mid-confirmation: an interface method
 // takes a shared dependency-package type (shared.Ctx) as a parameter, and
-// numImpls concrete implementers -- each with a GENERIC receiver, so
-// registerMethodSet leaves their Fingerprint at 0 and implementingTypes'
-// fingerprint fast path can never confirm them, forcing every one through
-// the decode-and-types.Implements fallback -- implement it the same way,
-// each also referencing shared.Ctx. use.go adds one concrete-typed call
+// numImpls implementers, each with a generic receiver, implement it the same
+// way, each also referencing shared.Ctx. They are confirmed from the facts,
+// which decode nothing a reset could split. use.go adds one concrete-typed call
 // site per implementer (never through the interface type), so References on
 // the interface method's own SymbolID has no direct postings of its own:
 // every result comes from correspondingMethodSymbols' confirmed-implementer
@@ -78,7 +76,7 @@ func TestImplementation_ExportCacheResetMidQuery_DoesNotSplitConfirmation(t *tes
 		t.Fatalf("Implementation (uncapped baseline): %v", err)
 	}
 	if len(want) != 3 {
-		t.Fatalf("Implementation (uncapped baseline) = %d results, want 3 (all three generic implementers, each fingerprint-unconfirmable and so decode-fallback-confirmed)", len(want))
+		t.Fatalf("Implementation (uncapped baseline) = %d results, want 3 (all three generic implementers)", len(want))
 	}
 
 	r, _ := newBenchResolver(t, root, WithExportCacheBytes(splitFixtureExportCap))
