@@ -1,8 +1,6 @@
 package server
 
 import (
-	"context"
-	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -44,17 +42,8 @@ func TestNewerGo_Warning(t *testing.T) {
 func newNotifiedServer(t *testing.T) (*Server, *publishLog) {
 	t.Helper()
 	log := &publishLog{changed: make(chan struct{}, 1)}
-	pr, pw := io.Pipe()
 	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-	done := make(chan struct{})
-	go func() {
-		_ = rpcServer.Serve(context.Background(), pr, log)
-		close(done)
-	}()
-	if err := pw.Close(); err != nil {
-		t.Fatalf("close pipe writer: %v", err)
-	}
-	<-done
+	serveOpen(t, rpcServer, log)
 	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 	stopWorkspaceEngineOnCleanup(t, s)
 	return s, log

@@ -140,21 +140,28 @@ func (s *Server) context() context.Context {
 
 // spawn runs f in the background for as long as s lives: the connection for
 // the primary, until release for any other session.
-func (s *Server) spawn(f func(context.Context)) {
+//
+// It reports whether it started f, which it does not once s is released or the
+// connection is ending. A caller with others waiting for f, or that has
+// recorded it as under way, must then undo that.
+func (s *Server) spawn(f func(context.Context)) (started bool) {
 	if s.ctx == nil {
-		s.rpc.Go(f)
-		return
+		return s.rpc.Go(f)
 	}
 	s.bgMu.Lock()
 	defer s.bgMu.Unlock()
 	if s.released {
-		return
+		return false
 	}
 	s.bg.Add(1)
-	s.rpc.Go(func(context.Context) {
+	started = s.rpc.Go(func(context.Context) {
 		defer s.bg.Done()
 		f(s.ctx)
 	})
+	if !started {
+		s.bg.Done()
+	}
+	return started
 }
 
 // shutdown stops everything a session other than the primary started and
@@ -354,7 +361,7 @@ func (set *sessionSet) sessionLocked(key sessionKey) *Server {
 	s.watchFP = newWatchFingerprints()
 	set.others[key] = s
 	p.logger.Printf("golance: loading module %s", key.root)
-	s.spawn(func(ctx context.Context) { s.loadWorkspaceAsync(ctx, key.root) })
+	s.loadInBackground(key.root)
 	s.spawn(func(context.Context) { s.cleanupOrphanedPrivateIndexes(key.root) })
 	return s
 }

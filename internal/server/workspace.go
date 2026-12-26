@@ -1275,10 +1275,13 @@ func (s *Server) restartFailedLoad() {
 	if failed == nil || !s.wsLoadRetrying.CompareAndSwap(false, true) {
 		return
 	}
-	s.spawn(func(ctx context.Context) {
+	retrying := s.spawn(func(ctx context.Context) {
 		defer s.wsLoadRetrying.Store(false)
 		s.loadWorkspaceAsync(ctx, failed.root)
 	})
+	if !retrying {
+		s.wsLoadRetrying.Store(false)
+	}
 }
 
 // isModuleFile reports whether path is one of the module-structural files

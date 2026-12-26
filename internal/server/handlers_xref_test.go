@@ -6,7 +6,6 @@ import (
 	"errors"
 	"go/parser"
 	"go/token"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -33,24 +32,8 @@ import (
 // state — see logMessage's doc in indexer.go.
 func TestResolverOrWarn_UsesLogMessageNotShowMessage(t *testing.T) {
 	var out bytes.Buffer
-	pr, pw := io.Pipe()
 	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-
-	// Run Serve to completion (it returns as soon as its input hits EOF)
-	// before calling resolverOrWarn: Serve's very first action is installing
-	// its conn over out, and waiting for it to fully return — rather than
-	// racing a live read loop — gives that write a clean happens-before
-	// edge to this goroutine's later Notify calls, with no shared access
-	// left concurrent by the time they run.
-	done := make(chan struct{})
-	go func() {
-		_ = rpcServer.Serve(context.Background(), pr, &out)
-		close(done)
-	}()
-	if err := pw.Close(); err != nil {
-		t.Fatalf("close pipe writer: %v", err)
-	}
-	<-done
+	serveOpen(t, rpcServer, &out)
 
 	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 

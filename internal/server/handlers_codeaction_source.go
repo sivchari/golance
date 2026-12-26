@@ -12,7 +12,7 @@ import (
 
 // sourceActions returns the actions of the "source" kinds only allows that
 // are not refactorings of the selection.
-func (s *Server) sourceActions(ctx context.Context, p *protocol.CodeActionParams, only []protocol.CodeActionKind) []protocol.CodeAction {
+func (s *Server) sourceActions(ctx context.Context, p *protocol.CodeActionParams, only []protocol.CodeActionKind, sites *siteLookup) []protocol.CodeAction {
 	fixAll := kindRequested(only, protocol.CodeActionKindSourceFixAll)
 	browse := s.codeActionClient().showDocument && (kindRequested(only, kindSourceDoc) || kindRequested(only, kindSourceAssembly))
 	if !fixAll && !browse {
@@ -24,7 +24,7 @@ func (s *Server) sourceActions(ctx context.Context, p *protocol.CodeActionParams
 	if ws == nil && (named || p.Context.TriggerKind != protocol.CodeActionTriggerKindAutomatic) {
 		ws = s.waitWorkspace(ctx)
 	}
-	site, ok := s.actionSite(ctx, ws, p.TextDocument.URI.FsPath())
+	site, ok := sites.in(ctx, ws)
 	if !ok {
 		return nil
 	}

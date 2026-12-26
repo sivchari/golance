@@ -60,10 +60,11 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 	}
 
 	var out []protocol.CodeAction
+	sites := &siteLookup{s: s, path: path}
 	// A request naming no kind lists whatever applies, so organizing is
 	// only worth computing when the imports could change; one asking for it,
 	// as on save, gets it computed regardless.
-	if kindRequested(only, protocol.CodeActionKindSourceOrganizeImports) && (len(only) > 0 || s.importsNeedOrganizing(ctx, path)) {
+	if kindRequested(only, protocol.CodeActionKindSourceOrganizeImports) && (len(only) > 0 || s.importsNeedOrganizing(ctx, sites)) {
 		a, ok, err := langfeat.OrganizeImportsAction(path, text)
 		if err != nil {
 			s.logger.Printf("server: organize imports code action for %s: %v", path, err)
@@ -71,14 +72,14 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 			out = append(out, s.toProtocolCodeAction(path, text, nil, a))
 		}
 	}
-	refactored := s.refactorActions(ctx, &p, only)
+	refactored := s.refactorActions(ctx, &p, only, sites)
 	if kindRequested(only, protocol.CodeActionKindQuickFix) {
 		out = append(out, unrepeated(s.quickFixActions(path, text, p.Context.Diagnostics), refactored)...)
 		out = append(out, unrepeated(s.analyzers.actions(path, text, p.Context.Diagnostics), refactored)...)
 		out = append(out, s.fixActions(path, text, p.Range, s.importDiagnostics(path, text))...)
 		out = append(out, s.goGetActions(path, p.Context.Diagnostics)...)
 	}
-	out = append(out, s.sourceActions(ctx, &p, only)...)
+	out = append(out, s.sourceActions(ctx, &p, only, sites)...)
 	return append(out, refactored...), nil
 }
 

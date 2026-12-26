@@ -101,6 +101,28 @@ func (s *Server) actionSite(ctx context.Context, ws *workspace, path string) (ac
 	return actionSite{ws: ws, cp: cp, path: path, text: text}, ok
 }
 
+// siteLookup resolves the actionSite of one request's document once. Several
+// groups of actions need it, and resolving it reads every file of the package
+// to see that its check is current.
+type siteLookup struct {
+	s    *Server
+	path string
+
+	done bool
+	ws   *workspace
+	site actionSite
+	ok   bool
+}
+
+// in returns the site in ws, as actionSite does.
+func (l *siteLookup) in(ctx context.Context, ws *workspace) (actionSite, bool) {
+	if !l.done || l.ws != ws {
+		l.done, l.ws = true, ws
+		l.site, l.ok = l.s.actionSite(ctx, ws, l.path)
+	}
+	return l.site, l.ok
+}
+
 func (s *Server) refactorings(ctx context.Context, site *actionSite, q *langfeat.ActionQuery, wait time.Duration) []langfeat.Refactoring {
 	q.Package, q.File, q.Context = site.cp, site.path, ctx
 	q.Workspace = &actionWorkspace{s: s, ws: site.ws, wait: wait}
@@ -113,11 +135,11 @@ func (s *Server) refactorings(ctx context.Context, site *actionSite, q *langfeat
 	return out
 }
 
-// importsNeedOrganizing reports whether organizing path's imports could
-// change them, assuming so when that cannot be told cheaply.
-func (s *Server) importsNeedOrganizing(ctx context.Context, path string) bool {
-	site, ok := s.actionSite(ctx, s.workspace(), path)
-	return !ok || langfeat.ImportsNeedOrganizing(site.cp, path)
+// importsNeedOrganizing reports whether organizing the imports of sites'
+// document could change them, assuming so when that cannot be told cheaply.
+func (s *Server) importsNeedOrganizing(ctx context.Context, sites *siteLookup) bool {
+	site, ok := sites.in(ctx, s.workspace())
+	return !ok || langfeat.ImportsNeedOrganizing(site.cp, sites.path)
 }
 
 // needsPlanning reports whether a request can be offered anything computed
@@ -132,7 +154,7 @@ func needsPlanning(wants func(string) bool, diagnostics int) bool {
 
 // refactorActions returns the actions of the kinds only allows that are
 // computed from the type-checked package.
-func (s *Server) refactorActions(ctx context.Context, p *protocol.CodeActionParams, only []protocol.CodeActionKind) []protocol.CodeAction {
+func (s *Server) refactorActions(ctx context.Context, p *protocol.CodeActionParams, only []protocol.CodeActionKind, sites *siteLookup) []protocol.CodeAction {
 	wants := func(kind string) bool { return kindRequested(only, protocol.CodeActionKind(kind)) }
 	if !needsPlanning(wants, len(p.Context.Diagnostics)) {
 		return nil
@@ -144,7 +166,7 @@ func (s *Server) refactorActions(ctx context.Context, p *protocol.CodeActionPara
 	if ws == nil && !automatic {
 		ws = s.waitWorkspace(ctx)
 	}
-	site, ok := s.actionSite(ctx, ws, p.TextDocument.URI.FsPath())
+	site, ok := sites.in(ctx, ws)
 	if !ok {
 		return nil
 	}

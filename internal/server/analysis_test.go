@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -160,19 +159,6 @@ func newAnalysisServer(t *testing.T, files map[string]string) (*Server, *publish
 		t.Fatalf("graph.Load: %v", err)
 	}
 
-	log := &publishLog{changed: make(chan struct{}, 1)}
-	pr, pw := io.Pipe()
-	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-	done := make(chan struct{})
-	go func() {
-		_ = rpcServer.Serve(context.Background(), pr, log)
-		close(done)
-	}()
-	if err := pw.Close(); err != nil {
-		t.Fatalf("close pipe writer: %v", err)
-	}
-	<-done
-
 	db, err := store.Open(filepath.Join(t.TempDir(), "index.db"))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
@@ -190,6 +176,12 @@ func newAnalysisServer(t *testing.T, files map[string]string) (*Server, *publish
 	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
 		t.Fatalf("index.Build: %v", err)
 	}
+
+	// Served only now, so that its cleanup drains what is under way before
+	// the database is closed.
+	log := &publishLog{changed: make(chan struct{}, 1)}
+	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
+	serveOpen(t, rpcServer, log)
 
 	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 	s.analyzers.quiet = 20 * time.Millisecond
