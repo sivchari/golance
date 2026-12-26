@@ -168,6 +168,33 @@ func TestClosure_DependentsTakeCheckedPackages(t *testing.T) {
 	}
 }
 
+// go/types makes up a package "C" for every check of a cgo package, which two
+// of them taken as they are would bring into one set.
+func TestClosure_ExportData_TwoCgoDependencies(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	cgo := "package %s\n\n// #include <stdlib.h>\nimport \"C\"\n\ntype T struct{ N int }\n"
+	writeTree(t, root, map[string]string{
+		"go.mod":     "module example.com/cgo\n\ngo 1.26\n",
+		"a/a.go":     fmt.Sprintf(cgo, "a"),
+		"b/b.go":     fmt.Sprintf(cgo, "b"),
+		"use/use.go": "package use\n\nimport (\n\t\"example.com/cgo/a\"\n\t\"example.com/cgo/b\"\n)\n\nvar (\n\tA a.T\n\tB b.T\n)\n",
+		"top/top.go": "package top\n\nimport \"example.com/cgo/use\"\n\nvar N = use.A.N + use.B.N\n",
+	})
+	meta := loadDir(t, root)
+	c := NewCache(newTestCAS(t), meta, depcheck.NewProvider(meta, depcheck.Options{}), Options{})
+	closure := c.NewClosure(context.Background())
+	for _, path := range []string{"example.com/cgo/use", "example.com/cgo/a", "example.com/cgo/b"} {
+		data, ok, err := closure.ExportData(path)
+		if err != nil || !ok {
+			t.Fatalf("ExportData(%s): ok=%t err=%v", path, ok, err)
+		}
+		if _, err := typecheck.ReadExport(data, token.NewFileSet(), path, typecheck.NewCache()); err != nil {
+			t.Errorf("ReadExport(%s): %v", path, err)
+		}
+	}
+}
+
 // Prefetch writes the export data of what is about to be asked for.
 func TestClosure_Prefetch_WritesExportData(t *testing.T) {
 	t.Parallel()

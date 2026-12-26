@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"go/types"
 	"log"
+	"slices"
 	"sync"
 
 	"github.com/sivchari/golance/internal/depcheck"
@@ -248,8 +249,8 @@ func (b *builder) build(ctx context.Context, n *node, deps map[string]*task) (bu
 		firstErr = imp.failure
 	}
 	if firstErr == "" && !imp.incomplete {
-		if imp.shared {
-			// Without a place in the set, dependents decode it as any other.
+		// Without a place in the set, dependents decode it as any other.
+		if imp.shared && !importsC(pkg) {
 			imp.decoded.cache.Add(pkg)
 		}
 		return b.faultless(n, imp.decoded, pkg)
@@ -264,6 +265,14 @@ func (b *builder) build(ctx context.Context, n *node, deps map[string]*task) (bu
 	// for the next one (see the package doc), so they are never persisted.
 	e := c.memoize(n.pkgPath, memoEntry{data: blob, ok: true})
 	return buildResult{data: e.data, complete: e.complete}, nil
+}
+
+// importsC reports whether pkg, checked from source, holds the package go/types
+// makes up for "C". Each check makes its own, so two such packages in one set
+// would read as two packages of one path; decoded from export data, pkg holds
+// none.
+func importsC(pkg *types.Package) bool {
+	return slices.ContainsFunc(pkg.Imports(), func(p *types.Package) bool { return p.Path() == "C" })
 }
 
 // faultless is the result of pkg, n's package checked without a fault into set.
