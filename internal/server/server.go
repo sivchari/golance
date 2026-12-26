@@ -258,6 +258,9 @@ type Server struct {
 	// signature help.
 	decls declCache
 
+	// answers keeps what was computed for the open documents.
+	answers answerCache
+
 	// idxMu serializes every revalidateIndex/buildIndex invocation: without
 	// it, the once-per-session post-initialize background check
 	// (lifecycle.go) and a watched-files-triggered revalidateWorkspace pass

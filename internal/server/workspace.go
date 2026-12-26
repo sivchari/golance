@@ -992,7 +992,7 @@ func buildPkgNameIndex(snap *graph.Snapshot) map[string][]string {
 // a new snapshot — either the very first one (handleInitialize) or a later
 // reload/revalidation (revalidateGraph). Without this, a client that asked
 // for inlay hints or semantic tokens before this workspace snapshot existed
-// gets one empty answer (see handleInlayHint/semanticTokensForFile's
+// gets one empty answer (see handleInlayHint/semanticCheck's
 // ws == nil case) and, per the LSP spec, is not expected to re-request on
 // its own — it would otherwise show nothing until an unrelated recheck
 // happened to publish diagnostics and fire a refresh first.

@@ -3,10 +3,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"weak"
 
 	"go.lsp.dev/protocol"
-	"go.lsp.dev/uri"
 
+	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/rpc"
 )
@@ -20,22 +21,12 @@ func (s *Server) registerSemanticHandlers() {
 	s.rpc.Handle(protocol.MethodTextDocumentSemanticTokensRange, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentSemanticTokensRange, (*Server).handleSemanticTokensRange))
 }
 
-// semanticTokensForFile resolves u's file to its classified semantic
-// Tokens (sorted, byte-offset ranges) and the exact buffer content
-// ws.engine.Get type-checked against — via cp.FileText, not a separate
-// later overlay read, so a concurrent edit landing in between can't leave
-// the two disagreeing (langfeat.SemanticTokens requires text to match cp
-// exactly). It returns (nil, nil, nil) — not an error — before the
-// "initialize" request has populated the workspace AND ctx expires before
-// golance's async initial graph load finishes (ws is resolved through
-// waitWorkspace, not workspace() directly — see checkedFile's identical
-// doc — so an ordinary request arriving during that window still gets a
-// real answer instead), and likewise (logged, not surfaced) when path is
-// not part of a known package or langfeat.SemanticTokens finds nothing to
-// classify, matching every other handler's read-only convention for those
-// states.
-func (s *Server) semanticTokensForFile(ctx context.Context, u uri.URI) ([]langfeat.Token, []byte) {
-	path := u.FsPath()
+// semanticCheck returns the check path's semantic tokens are classified from
+// and the content it checked, which is read from the check so that a
+// concurrent edit cannot leave the two disagreeing. Both are nil if there is
+// nothing to classify: the workspace did not load before ctx ended, or path is
+// not part of a known package.
+func (s *Server) semanticCheck(ctx context.Context, path string) (*check.CheckedPackage, []byte) {
 	ws := s.waitWorkspace(ctx)
 	if ws == nil {
 		return nil, nil
@@ -49,12 +40,21 @@ func (s *Server) semanticTokensForFile(ctx context.Context, u uri.URI) ([]langfe
 	if !ok {
 		return nil, nil
 	}
+	return cp, text
+}
+
+// classifyTokens returns path's semantic tokens in cp, sorted by offset. ok is
+// false if they could not be computed, which is logged.
+func (s *Server) classifyTokens(cp *check.CheckedPackage, path string, text []byte) ([]langfeat.Token, bool) {
+	if cp == nil {
+		return nil, false
+	}
 	toks, err := langfeat.SemanticTokens(cp, path, text)
 	if err != nil {
 		s.logger.Printf("server: semantic tokens %s: %v", path, err)
-		return nil, nil
+		return nil, false
 	}
-	return toks, text
+	return toks, true
 }
 
 func (s *Server) handleSemanticTokensFull(ctx context.Context, params json.RawMessage) (any, error) {
@@ -62,8 +62,18 @@ func (s *Server) handleSemanticTokensFull(ctx context.Context, params json.RawMe
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	toks, text := s.semanticTokensForFile(ctx, p.TextDocument.URI)
-	return &protocol.SemanticTokens{Data: langfeat.Encode(text, toks)}, nil
+	path := p.TextDocument.URI.FsPath()
+	cp, text := s.semanticCheck(ctx, path)
+	from := answerSource{check: weak.Make(cp)}
+	if kept, ok := s.answers.load(path, answerSemanticTokens, &from); ok {
+		return kept, nil
+	}
+	toks, ok := s.classifyTokens(cp, path, text)
+	result := &protocol.SemanticTokens{Data: langfeat.Encode(text, toks)}
+	if ok {
+		s.answers.store(path, answerSemanticTokens, &keptAnswer{from: from, result: result, size: 4 * len(result.Data)}, s.overlay.IsOpen)
+	}
+	return result, nil
 }
 
 func (s *Server) handleSemanticTokensRange(ctx context.Context, params json.RawMessage) (any, error) {
@@ -71,7 +81,9 @@ func (s *Server) handleSemanticTokensRange(ctx context.Context, params json.RawM
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	toks, text := s.semanticTokensForFile(ctx, p.TextDocument.URI)
+	path := p.TextDocument.URI.FsPath()
+	cp, text := s.semanticCheck(ctx, path)
+	toks, _ := s.classifyTokens(cp, path, text)
 	return &protocol.SemanticTokens{Data: langfeat.Encode(text, tokensInRange(text, toks, p.Range))}, nil
 }
 
