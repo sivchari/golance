@@ -7,8 +7,8 @@ import (
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
+	"github.com/sivchari/golance/internal/typecheck"
 	"golang.org/x/tools/go/ast/astutil"
-	"golang.org/x/tools/go/types/objectpath"
 	"golang.org/x/tools/go/types/typeutil"
 )
 
@@ -87,7 +87,7 @@ func FuncDeclaration(cp *check.CheckedPackage, fn *types.Func) (*FuncDeclInfo, e
 	// instantiated generic type (a call site on Box[Concrete], say) to its
 	// origin declaration -- see its doc for why objectpath.For cannot encode
 	// a path for the synthetic, as-instantiated *types.Func directly.
-	if objPath, err := objectpath.For(depcheck.OriginObject(fn)); err == nil {
+	if objPath, err := typecheck.ObjectPath(depcheck.OriginObject(fn)); err == nil {
 		return &FuncDeclInfo{PkgPath: fn.Pkg().Path(), ObjPath: string(objPath)}, nil
 	}
 	return nil, nil
