@@ -179,6 +179,9 @@ func TestE2E_WorktreeSharesIndex(t *testing.T) {
 		"func Sum(a, b int) int {\n\treturn a + b\n}\n\n// Product multiplies two ints.\nfunc Product(a, b int) int {\n\treturn a * b\n}\n", 1)
 	b.openFile(t, otherUtilFile)
 	b.changeFile(t, otherUtilFile, 2, otherUtilSrc)
+	if err := os.WriteFile(otherUtilFile, []byte(otherUtilSrc), 0o600); err != nil {
+		t.Fatalf("write %s: %v", otherUtilFile, err)
+	}
 	b.notify(t, protocol.MethodTextDocumentDidSave, &protocol.DidSaveTextDocumentParams{
 		TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(otherUtilFile)},
 	})
