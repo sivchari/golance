@@ -7,6 +7,7 @@ import (
 	"log"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -23,7 +24,7 @@ import (
 // Options configures a Build run.
 type Options struct {
 	// Parallelism bounds the number of packages type-checked concurrently.
-	// Defaults to runtime.NumCPU()/2 (minimum 1).
+	// Defaults to runtime.NumCPU()/2, at most GOMAXPROCS (minimum 1).
 	Parallelism int
 	// BatchSize is the number of packages accumulated before a
 	// store.DB.PutUnitsBatch commit. Defaults to 50.
@@ -68,6 +69,16 @@ type Options struct {
 	// total.
 	Progress func(done, total int)
 
+	// Checked, if non-nil, is called by Reindex and ReindexPackages after
+	// each package they process, once what they found of it is recorded.
+	Checked func(pkgPath string, err error)
+
+	// Recorded, if non-nil, is called by Build with what it records as wrong
+	// with a package, as [DecodeReport] reads it, before any package
+	// importing that one is processed. Packages with nothing to record are
+	// left out. Calls may be concurrent.
+	Recorded func(report []byte)
+
 	// DecodeCacheBudget bounds, in bytes, how much decoded export data a
 	// single generation of the shared typecheck.Cache may hold (see
 	// cacheGenerations) before Build/Reindex rotates to a fresh (fset,
@@ -87,7 +98,7 @@ type Options struct {
 func (o *Options) withDefaults() Options {
 	d := *o
 	if d.Parallelism <= 0 {
-		d.Parallelism = max(1, runtime.NumCPU()/2)
+		d.Parallelism = max(1, min(runtime.NumCPU()/2, runtime.GOMAXPROCS(0)))
 	}
 	if d.BatchSize <= 0 {
 		d.BatchSize = 50
@@ -116,7 +127,19 @@ func (o *Options) withDefaults() Options {
 // costing minutes and gigabytes of heap on every upgrade for zero semantic
 // benefit. This constant is the precise replacement: a real fact-extraction
 // change bumps it, a release that merely changes unrelated code does not.
-const factsRebuildEpoch = 0
+//
+// 4: fields and interface methods reached through a defined type are recorded
+// under their declaration's SymbolID (with factsSchemaVersion 10).
+//
+// 3: generic signatures are fingerprinted, and signature texts recorded
+// (with factsSchemaVersion 9).
+//
+// 2: the SymbolIDs of methods promoted from other packages are recorded
+// (with factsSchemaVersion 8, so that no older blob is reused).
+//
+// 1: directories holding only test files are indexed, and files build
+// constraints exclude are not.
+const factsRebuildEpoch = 4
 
 // DefaultToolchainFingerprint returns the fingerprint Build records (and
 // Revalidate/PackageChanged callers must compare against) when
@@ -211,7 +234,8 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 	// opts, and &o is threaded through the call chain in place of a second
 	// Options parameter copy at each hop (gocritic hugeParam).
 	o := opts.withDefaults()
-	o.BuildFlagsFingerprint = resolveBuildFlagsFingerprint(snap, o.BuildFlagsFingerprint)
+	o.BuildFlagsFingerprint = snap.WithToolchain(resolveBuildFlagsFingerprint(snap, o.BuildFlagsFingerprint))
+	o.ToolchainFingerprint = withToolchain(o.ToolchainFingerprint, snap)
 	start := time.Now()
 
 	keys := newKeyTable(ctx, db)
@@ -232,7 +256,9 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 	// real, measured thrashing regression a batch run like this one still
 	// risks at DefaultCap's much smaller, navigation-sized capacity.
 	depMeta := depcheck.NewGraphMetadataSource(snap)
-	depProvider := depcheck.NewProvider(depMeta, depcheck.Options{Cap: depcheck.RecommendedCap(nonRootCount(snap), o.Parallelism)})
+	depRead := newDepReader()
+	keys.local.read = depRead
+	depProvider := depcheck.NewProvider(depMeta, depcheck.Options{Cap: depcheck.RecommendedCap(nonRootCount(snap), o.Parallelism), Arch: snap.BuildContext().GOARCH, ReadFile: depRead})
 	// MemoizeForRun: depProvider's own LRU (sized above) can evict a widely-
 	// shared dependency between two separate top-level ExportData calls this
 	// one Build call makes for it — see depexport.Cache's own doc for the
@@ -241,6 +267,7 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 	// exported API). depExp is fresh per Build call, so memoizing every
 	// resolved path for its lifetime costs nothing beyond this run.
 	depExp := depexport.NewCache(o.DepCAS, depMeta, depProvider, depexport.Options{BuildFlagsFingerprint: o.BuildFlagsFingerprint, MemoizeForRun: true})
+	depExp.ReadThrough(depRead)
 	gens := newCacheGenerations(o.DecodeCacheBudget, func() *cacheGeneration {
 		fset := token.NewFileSet()
 		cache := typecheck.NewCache()
@@ -254,6 +281,11 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 	}
 	results := newBuildResults(db, o.BatchSize)
 	heap := startHeapSampler(500 * time.Millisecond)
+
+	// Produce every dependency's export data up front, in parallel: the
+	// checks below would otherwise build it one import at a time, and the
+	// server, waiting on this build, can use each blob as soon as it lands.
+	depExp.Prefetch(ctx, dependencyImports(snap))
 
 	var wg sync.WaitGroup
 	for path := range sched.ready {
@@ -323,6 +355,32 @@ func nonRootCount(snap *graph.Snapshot) int {
 	return n
 }
 
+// dependencyImports returns the dependency packages snap's workspace
+// packages import, from their test files as much as from the rest: the seeds
+// whose closures hold every export data blob a check of the workspace can
+// need.
+func dependencyImports(snap *graph.Snapshot) []string {
+	meta := depcheck.NewGraphMetadataSource(snap)
+	seen := map[string]bool{"unsafe": true}
+	var deps []string
+	for path, pkg := range snap.Packages {
+		if !meta.IsWorkspace(path) {
+			continue
+		}
+		for _, imports := range [][]string{pkg.Imports, pkg.TestImports} {
+			for _, imp := range imports {
+				if seen[imp] || meta.IsWorkspace(imp) {
+					continue
+				}
+				seen[imp] = true
+				deps = append(deps, imp)
+			}
+		}
+	}
+	slices.Sort(deps)
+	return deps
+}
+
 // runBuildJob acquires sem, processes one package via processUnit, releases
 // sem, and records the outcome. It returns results.record's running total.
 // A sem.Acquire failure (ctx canceled) is fatal and recorded via
@@ -340,7 +398,24 @@ func runBuildJob(ctx context.Context, sem *semaphore.Weighted, gens *cacheGenera
 	gen := gens.acquire()
 	outcome, skipped, typeChecked, err := processUnitRecovered(ctx, gen.fset, gen.imp, exp, snap, db, cas, keys, opts, path, readFileDisk, true)
 	sem.Release(1)
+	if err == nil && opts.Recorded != nil {
+		if report := recorded(db, path, outcome); report != nil {
+			opts.Recorded(report)
+		}
+	}
 	return results.record(path, outcome, skipped, typeChecked, err)
+}
+
+// recorded returns the report db holds, or is about to, of path after a check
+// that had outcome.
+func recorded(db *store.DB, path string, outcome *unitOutcome) []byte {
+	if outcome != nil && outcome.entry != nil {
+		return outcome.entry.Report
+	}
+	// Left unchanged, the package keeps what was recorded before. A read
+	// that fails leaves it to be read with the rest.
+	report, _ := db.Report(store.Hash(path))
+	return report
 }
 
 // processUnitRecovered wraps processUnit with a panic recovery so that one
