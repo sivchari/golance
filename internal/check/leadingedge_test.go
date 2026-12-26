@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -372,10 +373,53 @@ func TestEngine_InvalidateDependency_RunsAfterEditedUnit(t *testing.T) {
 
 		release()
 		synctest.Wait()
+		time.Sleep(dependencyQuiet)
+		synctest.Wait()
 
 		got := out.all()[warm:]
 		if len(got) != 2 || got[0].Dir != filepath.Dir(edited) || got[1].Dir != filepath.Dir(dependent) {
 			t.Fatalf("published %q, want the edited package then its dependent", summaries(got))
+		}
+	})
+}
+
+// TestEngine_InvalidateDependency_WaitsForEditingToPause asserts that a
+// dependency recheck does not start between two edits that follow each other
+// closely, and starts once no other follows.
+func TestEngine_InvalidateDependency_WaitsForEditingToPause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var gates gatedChecks
+		var out published
+		ov := overlay.New()
+		e, root := newTestEngineWithImporterHook(t, ov, Options{OnResult: out.record}, gates.hook)
+		edited := filepath.Join(root, "basic", "basic.go")
+		dependent := filepath.Join(root, "overlaypkg", "overlaypkg.go")
+		for _, path := range []string{edited, dependent} {
+			if _, err := e.Get(context.Background(), path); err != nil {
+				t.Fatalf("Get(%s): %v", path, err)
+			}
+		}
+		warm := len(out.all())
+
+		for i := 1; i <= 3; i++ {
+			setText(ov, edited, undefinedText(i))
+			e.Invalidate(filepath.Dir(edited))
+			e.InvalidateDependency([]string{filepath.Dir(dependent)})
+			time.Sleep(dependencyQuiet / 2)
+			synctest.Wait()
+		}
+		for _, r := range out.all()[warm:] {
+			if r.Dir == filepath.Dir(dependent) {
+				t.Fatalf("published %q, want no dependent while edits follow each other", summaries(out.all()[warm:]))
+			}
+		}
+
+		time.Sleep(dependencyQuiet)
+		synctest.Wait()
+
+		got := out.all()[warm:]
+		if len(got) != 4 || got[3].Dir != filepath.Dir(dependent) {
+			t.Fatalf("published %q, want the edited package three times then its dependent", summaries(got))
 		}
 	})
 }

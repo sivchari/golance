@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -85,7 +86,7 @@ func TestHandleDidChange_DependentsSeeUnsavedAPI(t *testing.T) {
 					}
 
 					editDoc(t, s, low, 2, tt.edited)
-					synctest.Wait()
+					pauseEditing()
 					if !published(s, tt.pkgPath, dep) {
 						t.Error("no diagnostics were published for the dependent after the edit")
 					}
@@ -94,7 +95,7 @@ func TestHandleDidChange_DependentsSeeUnsavedAPI(t *testing.T) {
 					}
 
 					restore(t, s, low)
-					synctest.Wait()
+					pauseEditing()
 					if published(s, tt.pkgPath, dep) {
 						t.Error("the dependent's published diagnostics were not cleared")
 					}
@@ -105,6 +106,14 @@ func TestHandleDidChange_DependentsSeeUnsavedAPI(t *testing.T) {
 			})
 		}
 	}
+}
+
+// pauseEditing lets the fake clock pass the pause after which dependents are
+// checked again, and waits for those checks.
+func pauseEditing() {
+	synctest.Wait()
+	time.Sleep(500 * time.Millisecond)
+	synctest.Wait()
 }
 
 // TestHandleDidOpen_UnsavedContentReachesDependents asserts that opening a
@@ -121,7 +130,7 @@ func TestHandleDidOpen_UnsavedContentReachesDependents(t *testing.T) {
 		})); err != nil {
 			t.Fatalf("handleDidOpen: %v", err)
 		}
-		synctest.Wait()
+		pauseEditing()
 
 		if !published(s, "example.com/savemod/dep", dep) {
 			t.Error("no diagnostics were published for the dependent")

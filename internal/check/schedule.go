@@ -4,6 +4,7 @@ import (
 	"context"
 	"go/types"
 	"runtime/debug"
+	"time"
 
 	"github.com/sivchari/golance/internal/typecheck"
 )
@@ -44,8 +45,8 @@ func (e *Engine) Invalidate(dir string) {
 // InvalidateDependency drops the cached CheckedPackage for each of dirs (every
 // variant, see unitKey) that Engine already knows about (see
 // unitKnownLocked), and schedules a recheck of those. Unlike Invalidate's,
-// these rechecks wait until no edited unit's recheck is outstanding, so
-// their work never delays the diagnostics of the file being typed in.
+// these rechecks wait until editing pauses (see dependencyQuiet), so their
+// work does not delay the diagnostics of the file being typed in.
 //
 // A dir Engine has never resolved — never Get's or SetFocus'd, i.e. never
 // opened — is left alone: it has nothing cached that a stale dependency could
@@ -184,6 +185,7 @@ func (e *Engine) settleEditedLocked(st *dirState) {
 	st.edited = false
 	e.edited--
 	if e.edited == 0 {
+		e.settled = time.Now()
 		close(e.idle)
 	}
 }
@@ -248,9 +250,14 @@ func (e *Engine) attempt(ctx context.Context, key unitKey, edited bool, own **fl
 	}
 }
 
-// awaitEdited blocks until no edited unit's recheck is outstanding and one of
-// the dependency recheck slots is free. ok is false if ctx is canceled first;
-// otherwise the caller must call release.
+// dependencyQuiet is how long after the last edited unit's recheck a
+// dependency recheck waits. A type check cannot be stopped, so one started
+// between two keystrokes takes cores and memory from the check of the second.
+const dependencyQuiet = 200 * time.Millisecond
+
+// awaitEdited blocks until no edited unit's recheck has been outstanding for
+// dependencyQuiet and one of the dependency recheck slots is free. ok is false
+// if ctx is canceled first; otherwise the caller must call release.
 func (e *Engine) awaitEdited(ctx context.Context) (release func(), ok bool) {
 	release = func() { <-e.depSlots }
 	for {
@@ -261,6 +268,17 @@ func (e *Engine) awaitEdited(ctx context.Context) (release func(), ok bool) {
 		case <-idle:
 		case <-ctx.Done():
 			return nil, false
+		}
+		e.mu.Lock()
+		quiet := time.Until(e.settled.Add(dependencyQuiet))
+		e.mu.Unlock()
+		if quiet > 0 {
+			select {
+			case <-time.After(quiet):
+			case <-ctx.Done():
+				return nil, false
+			}
+			continue
 		}
 		select {
 		case e.depSlots <- struct{}{}:
