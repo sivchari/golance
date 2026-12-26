@@ -27,6 +27,7 @@ func newAnsweringServerNoIndex(t *testing.T) *Server {
 		t.Fatalf("graph.Load: %v", err)
 	}
 	s := New(rpc.NewServer(rpc.WithLogger(newTestLogger(t))), Options{Logger: newTestLogger(t), AnswerWhileIndexing: true})
+	s.buildingCold.Store(true)
 	s.setWorkspace(root, snap)
 	stopWorkspaceEngineOnCleanup(t, s)
 	return s

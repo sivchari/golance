@@ -100,6 +100,7 @@ func (s *Server) buildIndex(ctx context.Context, root string) {
 		return
 	}
 	// A build takes too long to hold queries for.
+	s.buildingCold.Store(true)
 	s.warmOpen.release()
 	s.buildOpenClosures(ctx)
 	s.buildIndexLocked(ctx, root, false)

@@ -11,6 +11,7 @@ import (
 	"go.lsp.dev/uri"
 
 	"github.com/sivchari/golance/internal/store"
+	"github.com/sivchari/golance/internal/xref"
 )
 
 // References to a package-level declaration are answered while the index is
@@ -103,9 +104,18 @@ func TestColdReferences_LeavesOtherSymbolsToTheIndex(t *testing.T) {
 	}
 	openDoc(t, s, file, string(text))
 
+	references := func(name string) ([]xref.Location, bool) {
+		return s.coldReferences(context.Background(), uri.File(file), identPositionIn(t, file, text, name, 1), true)
+	}
 	for _, name := range []string{"Text", "name", "string"} {
-		if locs, ok := s.coldReferences(context.Background(), uri.File(file), identPositionIn(t, file, text, name, 1), true); ok {
+		if locs, ok := references(name); ok {
 			t.Errorf("coldReferences(%s) = %v, want it left to the index", name, locs)
 		}
+	}
+	// An index that is only slow to open, as one another session holds is,
+	// leaves everything to it.
+	s.buildingCold.Store(false)
+	if locs, ok := references("Greeting"); ok {
+		t.Errorf("coldReferences(Greeting) with no build = %v, want it left to the index", locs)
 	}
 }

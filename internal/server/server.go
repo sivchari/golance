@@ -242,6 +242,10 @@ type Server struct {
 	// indexBuild holds the answers that cannot be given without the index,
 	// from the load of the workspace until there is one or none is coming.
 	indexBuild warmOpenGate
+	// buildingCold is set once there turns out to be no index to open, so that
+	// open files are answered from their own closures while one is built. A
+	// warm open that is merely slow does not set it.
+	buildingCold atomic.Bool
 	// indexLag holds the cross-reference queries while the index is behind
 	// the workspace, repairWait at most unless they fail for it.
 	indexLag   indexLag

@@ -50,6 +50,11 @@ func (c *coldImports) drop() {
 	c.mu.Unlock()
 }
 
+// answeringCold reports whether an index is being built where there was none.
+func (s *Server) answeringCold() bool {
+	return s.buildingCold.Load() && s.indexBuild.underWay()
+}
+
 // closureSource leaves to the index an import the closure fails to produce, as
 // the gate does.
 type closureSource struct{ closure *depexport.Closure }
