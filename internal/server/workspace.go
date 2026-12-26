@@ -98,6 +98,8 @@ type depCacheHolder struct {
 	mu    sync.Mutex
 	fset  *token.FileSet
 	cache *typecheck.Cache
+	// fromClosure says that cache may hold what was decoded from a closure.
+	fromClosure bool
 }
 
 func newDepCacheHolder(exports typecheck.ExportSource, provider, exportProvider *depcheck.Provider, indexReady func() bool) *depCacheHolder {
@@ -219,6 +221,7 @@ func (d *depCacheHolder) importer() types.ImporterFrom {
 	}
 	if !ready && (d.gaveUp == nil || !d.gaveUp()) {
 		if closure := d.cold.current(); closure != nil {
+			d.fromClosure = true
 			return &gatedImporter{Importer: typecheck.NewImporter(d.fset, nil, closureSource{closure}, d.cache), closure: true}
 		}
 		if cold, ok := d.exports.(coldExportSource); ok {
@@ -245,6 +248,7 @@ func (d *depCacheHolder) reset() {
 	d.mu.Lock()
 	d.fset = token.NewFileSet()
 	d.cache = typecheck.NewCache()
+	d.fromClosure = false
 	d.mu.Unlock()
 	d.cold.drop()
 	d.notifyReplaced()

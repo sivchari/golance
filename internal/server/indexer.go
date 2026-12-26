@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -1150,11 +1151,13 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 	s.logger.Printf("golance: workspace index is now ready")
 	s.indexDiags.verified.Store(true) // just built from disk
 	s.drainDirty(ctx, ws)
+	// Before the release: a query that waited must not be answered from a
+	// check made while there was no index.
+	s.recheckOpenFilesAfterIndexReady(ws)
 	// After what was saved during the build is recorded, for the queries that
 	// waited to answer from it.
 	s.indexBuild.release()
 	s.publishIndexDiagnostics()
-	s.recheckOpenFilesAfterIndexReady(ws)
 	return false
 }
 
@@ -1176,11 +1179,19 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 // to dirs the engine already knows about, which every currently open file
 // already is.
 func (s *Server) recheckOpenFilesAfterIndexReady(ws *workspace) {
+	// Whatever is checked from here on is not to make another closure, and is
+	// analyzed, though the gate may not be released yet.
+	s.buildingCold.Store(false)
+	if ws.depCache.handOver() {
+		// What the closure held is most of the heap, and is returned to the
+		// system now rather than when the collector gets to it. Deferred until
+		// the cached checks, which hold on to it too, are dropped.
+		defer s.spawn(func(context.Context) { debug.FreeOSMemory() })
+	}
 	dirs := openFileDirs(slices.DeleteFunc(s.openFiles(), func(path string) bool { return s.kindOf(path) != kindGo }))
 	if len(dirs) == 0 {
 		return
 	}
-	ws.depCache.cold.drop()
 	s.analyzers.dependenciesChanged(dirs)
 	ws.engine.InvalidateDependency(dirs)
 }
