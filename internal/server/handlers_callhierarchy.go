@@ -198,7 +198,7 @@ func (s *Server) handlePrepareCallHierarchy(ctx context.Context, params json.Raw
 	}
 	cf, fn, ok := s.callHierarchyTarget(ctx, p.TextDocument.URI, p.Position)
 	if !ok {
-		return []protocol.CallHierarchyItem(nil), nil
+		return s.builtinCallHierarchy(cf), nil
 	}
 	item, ok, err := s.callHierarchyItem(ctx, cf.cp, fn)
 	if err != nil {
@@ -208,6 +208,35 @@ func (s *Server) handlePrepareCallHierarchy(ctx context.Context, params json.Raw
 		return []protocol.CallHierarchyItem(nil), nil
 	}
 	return []protocol.CallHierarchyItem{item}, nil
+}
+
+// builtinCallHierarchy returns the item of the predeclared function cf is
+// on, nil if it is on none.
+func (s *Server) builtinCallHierarchy(cf checkedFileResult) []protocol.CallHierarchyItem {
+	if !cf.ok {
+		return nil
+	}
+	name, info, ok := langfeat.CallHierarchyBuiltinAt(cf.cp, cf.path, cf.offset)
+	if !ok {
+		return nil
+	}
+	declared, ok := builtinDefLocation(s.logger, info)
+	if !ok {
+		return nil
+	}
+	loc, ok := s.correctResultLocation(declared)
+	if !ok {
+		return nil
+	}
+	detail := filepath.Base(info.Filename)
+	return []protocol.CallHierarchyItem{{
+		Name:           name,
+		Kind:           protocol.SymbolKindFunction,
+		Detail:         &detail,
+		URI:            loc.URI,
+		Range:          loc.Range,
+		SelectionRange: loc.Range,
+	}}
 }
 
 // handleOutgoingCalls answers callHierarchy/outgoingCalls: every call fn's
@@ -284,7 +313,7 @@ func (s *Server) handleIncomingCalls(ctx context.Context, params json.RawMessage
 		s.logger.Printf("server: call hierarchy incoming calls at %s:%d:%d: %v", path, line, col, err)
 		return []protocol.CallHierarchyIncomingCall(nil), nil
 	}
-	return s.foldIncomingCalls(ctx, locs), nil
+	return s.foldIncomingCalls(ctx, s.withInterfaceCallSites(ctx, resolver, path, line, col, locs)), nil
 }
 
 // chSourceFile is foldIncomingCalls' per-file cache entry: text and its
