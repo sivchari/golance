@@ -49,9 +49,11 @@ const (
 // expression or type being completed.
 type expectation struct {
 	typ types.Type
-	// variadic marks typ as the element of a variadic parameter, so a
-	// slice of it can be spread.
+	// variadic marks typ as the element of a variadic parameter.
 	variadic bool
+	// spread marks the place a slice of typ can be spread: the first of the
+	// variadic arguments, with none after it.
+	spread bool
 	// assignees are the types wanted from one call returning several
 	// results: a call returning another number of them is ranked down.
 	assignees []types.Type
@@ -197,9 +199,11 @@ func (c *completer) statementExpectation(stmt ast.Stmt, child ast.Node, i int) e
 // the view's i'th enclosing node.
 func (c *completer) callExpectation(call *ast.CallExpr, child ast.Node, i int) expectation {
 	if ast.Node(call.Fun) == child {
-		// The function is wanted for what its result will be.
+		// The function is wanted for what its result will be, which the
+		// operators before the call apply to. No "&" can: a result is not
+		// addressable.
 		e := c.expectation(i)
-		e.mods = nil
+		e.mods = slices.DeleteFunc(slices.Clone(e.mods), func(m typeMod) bool { return m == modReference })
 		return e
 	}
 	if arg := nodeIndex(call.Args, child); arg >= 0 {
@@ -313,6 +317,10 @@ func (c *completer) literalHeadPosition(lit *ast.CompositeLit, child ast.Node, i
 		want.typ = outer.typ
 		if ptr, ok := outer.typ.Underlying().(*types.Pointer); ok {
 			want.typ = ptr.Elem()
+		} else if slices.Contains(outer.mods, modReference) {
+			// The "&" is there already: the type has only to implement the
+			// interface once a pointer to it.
+			want.stars = 1
 		}
 	}
 	return want, true
@@ -726,6 +734,7 @@ func paramExpectation(sig *types.Signature, call *ast.CallExpr, j int) (expectat
 		e.typ, e.name = param.Type(), param.Name()
 		if slice, ok := e.typ.Underlying().(*types.Slice); ok && !call.Ellipsis.IsValid() {
 			e.typ, e.variadic = slice.Elem(), true
+			e.spread = j == n-1 && len(call.Args) <= n
 		}
 	case j < n:
 		param := sig.Params().At(j)
@@ -882,7 +891,7 @@ func (c *completer) appendExpectation(call *ast.CallExpr, j, i int) expectation 
 		return e
 	}
 	if s, ok := underlyingOf(c.argType(call, 0)).(*types.Slice); ok {
-		return expectation{typ: s.Elem(), variadic: true}
+		return expectation{typ: s.Elem(), variadic: true, spread: j == 1 && len(call.Args) <= 2}
 	}
 	return expectation{}
 }

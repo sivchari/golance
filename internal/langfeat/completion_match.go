@@ -192,7 +192,7 @@ func (c *completer) fitDirectly(obj types.Object, t types.Type, far bool) fit {
 	switch {
 	case c.assignable(t, e.typ):
 		return fit{weight: assignedWeight(obj, t, e.typ, far)}
-	case e.variadic && c.assignable(t, types.NewSlice(e.typ)):
+	case e.spread && c.assignable(t, types.NewSlice(e.typ)):
 		return fit{weight: fitDirect, spread: true}
 	case !far && c.convertible(t, e.typ):
 		return fit{weight: fitConverts, conv: e.typ}
