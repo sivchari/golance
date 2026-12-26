@@ -298,7 +298,7 @@ func (s *Server) handleFoldingRange(_ context.Context, params json.RawMessage) (
 		return []protocol.FoldingRange{}, nil //nolint:nilerr // the syntax errors are the answer: no ranges
 	}
 	var opts []langfeat.FoldingOption
-	if s.foldLinesOnly.Load() {
+	if s.primary().foldLinesOnly.Load() {
 		opts = append(opts, langfeat.LineFoldingOnly())
 	}
 	frs, err := langfeat.FoldingRanges(cp, path, opts...)
