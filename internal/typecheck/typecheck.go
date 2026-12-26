@@ -280,6 +280,16 @@ func NewImporter(fset *token.FileSet, src, fallback ExportSource, cache *Cache) 
 	return &Importer{fset: fset, src: src, fallback: fallback, cache: cache}
 }
 
+// FileSet returns the set holding the positions of what imp decodes.
+func (imp *Importer) FileSet() *token.FileSet { return imp.fset }
+
+// Decoded reports whether pkg is one of the packages of imp's cache.
+func (imp *Importer) Decoded(pkg *types.Package) bool {
+	imp.cache.mu.Lock()
+	defer imp.cache.mu.Unlock()
+	return pkg != nil && imp.cache.pkgs[pkg.Path()] == pkg
+}
+
 // Import implements types.Importer.
 func (imp *Importer) Import(path string) (*types.Package, error) {
 	return imp.ImportFrom(path, "", 0)

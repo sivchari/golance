@@ -639,17 +639,6 @@ func (r *Resolver) resolveNamed(ctx context.Context, pkgPath, name string) (*typ
 	return named, nil
 }
 
-// resolveNamedOK is resolveNamed's boolean-result counterpart, for a caller
-// that treats a decode failure as an ordinary "cannot resolve" outcome to
-// degrade past, rather than an error to propagate.
-func (r *Resolver) resolveNamedOK(ctx context.Context, pkgPath, name string) (*types.Named, bool) {
-	named, err := r.resolveNamed(ctx, pkgPath, name)
-	if err != nil {
-		return nil, false
-	}
-	return named, true
-}
-
 // ownMethodEntries returns every store.MethodSymbolEntry pkgHash's own
 // facts recorded for the type/interface identified by typeIDHash -- its own
 // declared method set (names plus canonical fingerprints), read directly

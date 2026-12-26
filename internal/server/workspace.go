@@ -798,6 +798,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 			Arch:           snap.BuildContext().GOARCH,
 			Logf:           s.logger.Printf,
 			Imports:        s.importHooks(),
+			Declaring:      graphSrc.DeclaringPath,
 		})
 		engine.SetTrace(s.debugLog())
 		// rootFallback is a SEPARATE, small Engine dedicated to resolving a
@@ -838,6 +839,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 			Arch:           snap.BuildContext().GOARCH,
 			Logf:           s.logger.Printf,
 			Imports:        s.importHooks(),
+			Declaring:      graphSrc.DeclaringPath,
 		})
 		ei.fallback = rootFallback
 		// What rootFallback checked holds types of the cache it was checked

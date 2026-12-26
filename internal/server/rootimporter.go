@@ -389,6 +389,21 @@ type rootAwareImporter struct {
 // was left incomplete for now.
 func (r *rootAwareImporter) Partial() bool { return r.partial || isPartial(r.base) }
 
+// FileSet returns the set holding the positions of what base decodes, into
+// whose cache root packages are decoded too, nil if base does not tell.
+func (r *rootAwareImporter) FileSet() *token.FileSet {
+	if d, ok := r.base.(interface{ FileSet() *token.FileSet }); ok {
+		return d.FileSet()
+	}
+	return nil
+}
+
+// Decoded reports whether pkg was decoded into base's cache.
+func (r *rootAwareImporter) Decoded(pkg *types.Package) bool {
+	d, ok := r.base.(interface{ Decoded(pkg *types.Package) bool })
+	return ok && d.Decoded(pkg)
+}
+
 // Import implements types.Importer.
 func (r *rootAwareImporter) Import(path string) (*types.Package, error) {
 	return r.ImportFrom(path, "", 0)

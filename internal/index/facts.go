@@ -44,7 +44,10 @@ const FlagExported uint8 = 1 << 0
 // Index): a package can produce thousands of them (one per definition and
 // reference), and writing each in its own commit would serialize on
 // bbolt's single writer across every concurrent Build worker.
-func extractFacts(fset *token.FileSet, pkgHash uint64, tpkg *types.Package, info *types.Info, files []*ast.File, fileList []string, b *store.Builder, root string, relative bool) store.PackageIndexEntries {
+//
+// enc names the symbols, with whatever it was given to find the declaration of
+// a member reached through another package's type.
+func extractFacts(fset *token.FileSet, pkgHash uint64, tpkg *types.Package, info *types.Info, files []*ast.File, fileList []string, b *store.Builder, root string, relative bool, enc *typecheck.PathEncoder) store.PackageIndexEntries {
 	storedFiles := fileList
 	if relative {
 		storedFiles = make([]string, len(fileList))
@@ -64,7 +67,6 @@ func extractFacts(fset *token.FileSet, pkgHash uint64, tpkg *types.Package, info
 		collectDocsInto(f, docs)
 	}
 
-	enc := new(typecheck.PathEncoder)
 	var idx store.PackageIndexEntries
 
 	addDefs(fset, pkgHash, tpkg, info, fileIdx, docs, enc, b, &idx)
@@ -201,6 +203,9 @@ func addRef(fset *token.FileSet, fileIdx map[string]uint32, storedFiles []string
 	if !ok {
 		return
 	}
+	// The posting goes to the package of the object named, which is not
+	// obj's for a member reached through another package's type.
+	obj = canonicalMember(obj, enc, fset)
 	sid := symbolID(obj, enc, fset)
 	idHash := store.Hash(sid)
 	line, col, endCol := u32pos(pos.Line), u32pos(pos.Column), u32pos(end.Column)
@@ -359,9 +364,10 @@ func isSkippedObject(obj types.Object) bool {
 // defining package). Objects unreachable from their package scope (e.g.
 // function-local variables) fall back to a position-based path.
 //
-// A field is first replaced by [typecheck.PathEncoder.CanonicalField]'s
-// answer, without which one field of a dependency could get the paths of two
-// types defined from one struct.
+// A field or interface method is first replaced by
+// [typecheck.PathEncoder.CanonicalField]'s or
+// [typecheck.PathEncoder.CanonicalMethod]'s answer, without which one member
+// could get the paths of two types defined one from the other.
 //
 // obj is normalized through [depcheck.OriginObject] first: a field or
 // method reached through an INSTANTIATED generic type (e.g.
@@ -381,16 +387,28 @@ func isSkippedObject(obj types.Object) bool {
 // this call is a no-op for every other kind of object (the overwhelming
 // common case).
 func symbolID(obj types.Object, enc *typecheck.PathEncoder, fset *token.FileSet) string {
-	obj = depcheck.OriginObject(obj)
-	if v, ok := obj.(*types.Var); ok && v.IsField() {
-		obj = enc.CanonicalField(v, fset)
-	}
+	obj = canonicalMember(obj, enc, fset)
 	pkgPath := obj.Pkg().Path()
 	if path, err := enc.For(obj); err == nil {
 		return store.BuildSymbolID(pkgPath, string(path))
 	}
 	pos := fset.Position(obj.Pos())
 	return store.BuildSymbolID(pkgPath, fmt.Sprintf("%s:%d:%d", pos.Filename, pos.Line, pos.Column))
+}
+
+// canonicalMember returns the object symbolID names for obj.
+func canonicalMember(obj types.Object, enc *typecheck.PathEncoder, fset *token.FileSet) types.Object {
+	switch o := depcheck.OriginObject(obj).(type) {
+	case *types.Var:
+		if o.IsField() {
+			return enc.CanonicalField(o, fset)
+		}
+		return o
+	case *types.Func:
+		return enc.CanonicalMethod(o, fset)
+	default:
+		return o
+	}
 }
 
 // ObjectSymbolID returns the SymbolID the facts index records for obj, which

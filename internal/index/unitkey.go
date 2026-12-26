@@ -41,6 +41,10 @@ type depExportEntry struct {
 // store.unitVersion/store.schemaVersion whenever the facts extraction pass
 // or the UnitBlob/index-entry encoding it produces changes.
 //
+// Bumped to 10 for the SymbolIDs of fields and interface methods reached
+// through a defined type: an older blob reused by key would keep naming them
+// apart from their declaration.
+//
 // Bumped to 9 for the fingerprints of signatures mentioning type parameters,
 // and every method signature's text: an older blob reused by key would keep
 // generic methods unfingerprinted.
@@ -86,7 +90,7 @@ type depExportEntry struct {
 // records) instead bumps factsRebuildEpoch in index.go, which invalidates
 // through DefaultToolchainFingerprint's whole-database check rather than
 // per-package CAS keys — see its own doc for why that split exists.
-const factsSchemaVersion uint16 = 9
+const factsSchemaVersion uint16 = 10
 
 // computeUnitKey returns the CAS blob key for a package whose own source
 // content hashes to ownContentHash and whose direct workspace dependencies'
