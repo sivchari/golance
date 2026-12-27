@@ -42,6 +42,16 @@ func TestCompletion_OnlyWhatCompiles(t *testing.T) {
 			src:   scHeader + "func f(zzCount int) {\n\t_ = zzCount.pri<>\n}\n",
 			label: "print!",
 		},
+		{
+			name:  "nothing is appended on the left of an append over several lines",
+			src:   scHeader + "var zzTypes []int\n\nfunc init() {\n\tzz<>Types = append(zzTypes,\n\t\t1,\n\t)\n}\n",
+			label: "zzTypes = append(zzTypes, )",
+		},
+		{
+			name:  "only types are offered for the type of a literal over several lines",
+			src:   scHeader + "func g(any) {}\n\nfunc f() {\n\tg(&dep.<>Config{\n\t\tName: \"\",\n\t})\n}\n",
+			label: "NewConfig",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
