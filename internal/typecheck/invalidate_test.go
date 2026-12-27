@@ -93,6 +93,63 @@ func wantIdentical(t *testing.T, what string, x, y types.Type) {
 	}
 }
 
+// TestCache_Invalidate asserts that a changed path, what refers to it and its
+// cached failure are dropped, that the rest stays, and that the Cache asked is
+// left as it was.
+func TestCache_Invalidate(t *testing.T) {
+	const broken1, broken2 = "example.com/inv/broken1", "example.com/inv/broken2"
+	all, fset := newLinkedExports(t), token.NewFileSet()
+	// s and clock are in it only as what the others refer to.
+	cache := decodeAll(t, fset, all, pathC, pathB, pathA)
+	for _, path := range []string{broken1, broken2} {
+		if _, err := typecheck.ReadExport([]byte("not export data"), fset, path, cache); err == nil {
+			t.Fatalf("ReadExport(%s): want a decode error", path)
+		}
+	}
+	bytes := cache.Bytes()
+
+	tests := []struct {
+		name          string
+		changed       string
+		dropped, kept []string
+		failed        int
+	}{
+		{name: "with its referrers", changed: pathS, dropped: []string{pathA, pathB}, kept: []string{pathC}, failed: 2},
+		{name: "nothing refers to it", changed: pathB, dropped: []string{pathB}, kept: []string{pathA, pathC}, failed: 2},
+		{name: "failed to decode", changed: broken1, kept: []string{pathA, pathB, pathC}, failed: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			next := cache.Invalidate([]string{tt.changed})
+			for _, path := range tt.dropped {
+				if _, hit := probeCache(t, fset, next, all, path); hit {
+					t.Errorf("%s was kept", path)
+				}
+			}
+			for _, path := range tt.kept {
+				if _, hit := probeCache(t, fset, next, all, path); !hit {
+					t.Errorf("%s was dropped", path)
+				}
+			}
+			if got := next.FailedLen(); got != tt.failed {
+				t.Errorf("FailedLen() = %d, want %d", got, tt.failed)
+			}
+		})
+	}
+
+	for _, path := range []string{pathA, pathB, pathC} {
+		if _, hit := probeCache(t, fset, cache, all, path); !hit {
+			t.Errorf("Invalidate dropped %s from the Cache asked", path)
+		}
+	}
+	if got := cache.FailedLen(); got != 2 {
+		t.Errorf("FailedLen() of the Cache asked = %d, want 2", got)
+	}
+	if got := cache.Bytes(); got != bytes {
+		t.Errorf("Bytes() of the Cache asked = %d, want %d", got, bytes)
+	}
+}
+
 // TestCache_Invalidate_DropsReferrersOfDroppedEntries asserts that an entry
 // naming a package dropped for referring to a changed one is dropped too, or
 // that package would be decoded a second time beside the one it still names.
