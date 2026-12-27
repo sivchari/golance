@@ -830,7 +830,7 @@ func (a *Analysis) find(keys map[objectKey]bool) *renamed {
 // keys.
 func (a *Analysis) collect(keys map[objectKey]bool) error {
 	found := a.find(keys)
-	if err := a.checkOutsideGo(found); err != nil {
+	if err := a.ws.unnamedOutsideGo(a.old, a.prog.fset, a.prog.units, found); err != nil {
 		return err
 	}
 	if err := a.checkUntyped(found); err != nil {
@@ -897,39 +897,40 @@ func (a *Analysis) checkUnexport(found *renamed) error {
 	return nil
 }
 
-// checkOutsideGo refuses to rename what code the type checker does not see
-// refers to by name: assembly, C or a linker directive.
-func (a *Analysis) checkOutsideGo(found *renamed) error {
-	if err := a.checkAssembly(found); err != nil {
+// unnamedOutsideGo refuses to rename what code the type checker does not see
+// refers to by name: assembly, C or a linker directive. found is what is
+// renamed from name, and units the files it was found in, parsed into fset.
+func (w *workspace) unnamedOutsideGo(name string, fset *token.FileSet, units []*unit, found *renamed) error {
+	if err := w.unnamedInAssembly(name, found); err != nil {
 		return err
 	}
-	if err := a.checkPulled(found); err != nil {
+	if err := w.unpulled(name, found); err != nil {
 		return err
 	}
-	linkname := linknameOf(a.old)
-	for _, u := range a.prog.units {
+	linkname := regexp.MustCompile(`(?m)^//go:linkname\s.*\b` + regexp.QuoteMeta(name) + `\b`)
+	for _, u := range units {
 		for _, f := range u.files {
 			// Looking for the directive first is far cheaper than the
 			// pattern.
 			if bytes.Contains(f.data, []byte("//go:linkname")) && linkname.Match(f.data) {
-				return refusef("cannot rename %s: %s refers to it in a //go:linkname directive", a.old, filepath.Base(f.path))
+				return refusef("cannot rename %s: %s refers to it in a //go:linkname directive", name, filepath.Base(f.path))
 			}
 		}
 		for _, file := range u.asts {
 			for _, decl := range file.Decls {
 				fn, ok := decl.(*ast.FuncDecl)
-				if !ok || fn.Name.Name != a.old || u.info == nil {
+				if !ok || fn.Name.Name != name || u.info == nil {
 					continue
 				}
-				pos := a.prog.fset.PositionFor(fn.Name.Pos(), false)
+				pos := fset.PositionFor(fn.Name.Pos(), false)
 				if !found.edits[pos.Filename][pos.Offset] {
 					continue
 				}
 				switch {
 				case fn.Body == nil:
-					return refusef("cannot rename %s: it is implemented outside Go, which refers to it by name", a.old)
+					return refusef("cannot rename %s: it is implemented outside Go, which refers to it by name", name)
 				case exportsToC(fn.Doc):
-					return refusef("cannot rename %s: C code refers to it by the name it is exported under", a.old)
+					return refusef("cannot rename %s: C code refers to it by the name it is exported under", name)
 				}
 			}
 		}
@@ -942,17 +943,13 @@ func exportsToC(doc *ast.CommentGroup) bool {
 	return doc != nil && slices.ContainsFunc(doc.List, func(c *ast.Comment) bool { return strings.HasPrefix(c.Text, "//export ") })
 }
 
-// linknameOf matches a //go:linkname directive naming name.
-func linknameOf(name string) *regexp.Regexp {
-	return regexp.MustCompile(`(?m)^//go:linkname\s.*\b` + regexp.QuoteMeta(name) + `\b`)
-}
-
-// checkAssembly refuses to rename what an assembly file of its package names:
-// a symbol, or a macro of the go_asm.h generated for the package.
-func (a *Analysis) checkAssembly(found *renamed) error {
+// unnamedInAssembly refuses to rename what an assembly file of its package
+// names: a symbol, or a macro of the go_asm.h generated for the package.
+func (w *workspace) unnamedInAssembly(name string, found *renamed) error {
 	names := make(map[string][]string) // by directory
 	for _, p := range found.targets {
-		names[filepath.Dir(p.File)] = []string{asmSymbol(a.old)}
+		// A symbol of its own package.
+		names[filepath.Dir(p.File)] = []string{"·" + regexp.QuoteMeta(name)}
 	}
 	for i := range found.uses {
 		r := &found.uses[i]
@@ -960,21 +957,18 @@ func (a *Analysis) checkAssembly(found *renamed) error {
 			names[dir] = append(names[dir], asmMacros(r.declares)...)
 		}
 	}
-	file, err := assemblyNaming(a.src, names)
+	file, err := assemblyNaming(w.src, names)
 	if err == nil && file == "" && found.declaresField() {
-		file, err = borrowedFieldMacro(a.ws, a.old)
+		file, err = borrowedFieldMacro(w, name)
 	}
 	if err != nil {
 		return err
 	}
 	if file != "" {
-		return refusef("cannot rename %s: %s refers to it by name", a.old, filepath.Base(file))
+		return refusef("cannot rename %s: %s refers to it by name", name, filepath.Base(file))
 	}
 	return nil
 }
-
-// asmSymbol is the pattern of a symbol of its package in assembly.
-func asmSymbol(name string) string { return "·" + regexp.QuoteMeta(name) }
 
 // assemblyNaming returns an assembly file of one of the directories that
 // matches a pattern given for it, or "".
@@ -1110,50 +1104,33 @@ func asmMacros(obj types.Object) []string {
 	return nil
 }
 
-// checkPulled refuses to rename a symbol a //go:linkname directive anywhere
-// in the workspace reaches by its full name, whether or not the package
-// holding it is one the rename reads otherwise.
-func (a *Analysis) checkPulled(found *renamed) error {
+// unpulled refuses to rename a symbol a //go:linkname directive anywhere in
+// the workspace reaches by its full name, whether or not the package holding
+// it is one the rename reads otherwise.
+func (w *workspace) unpulled(name string, found *renamed) error {
 	var declaring []string
 	for i := range found.uses {
 		r := &found.uses[i]
 		if path, ok := found.declaredIn[r.key]; ok && pullable(r.declares) {
-			declaring = append(declaring, path)
+			declaring = append(declaring, regexp.QuoteMeta(path))
 		}
 	}
-	file, err := linkPulling(a.ws, declaring, a.old)
-	if err != nil {
-		return err
-	}
-	if file != "" {
-		return refusef("cannot rename %s: %s refers to it in a //go:linkname directive", a.old, filepath.Base(file))
-	}
-	return nil
-}
-
-// linkPulling returns a file of the workspace with a //go:linkname directive
-// reaching name in one of the packages declaring, or "".
-func linkPulling(ws *workspace, declaring []string, name string) (string, error) {
 	if len(declaring) == 0 {
-		return "", nil
+		return nil
 	}
-	paths := make([]string, len(declaring))
-	for i, path := range declaring {
-		paths[i] = regexp.QuoteMeta(path)
-	}
-	slices.Sort(paths)
+	slices.Sort(declaring)
 	// A method is reached as path.T.name or path.(*T).name.
-	pulled := regexp.MustCompile(`(?m)^//go:linkname\s+\S+\s+(?:` + strings.Join(slices.Compact(paths), "|") + `)\.(?:\S*[.*])?` + regexp.QuoteMeta(name) + `\b`)
-	for _, path := range ws.linknamed() {
-		data, err := ws.src.ReadFile(path)
+	pulled := regexp.MustCompile(`(?m)^//go:linkname\s+\S+\s+(?:` + strings.Join(slices.Compact(declaring), "|") + `)\.(?:\S*[.*])?` + regexp.QuoteMeta(name) + `\b`)
+	for _, path := range w.linknamed() {
+		data, err := w.src.ReadFile(path)
 		if err != nil {
-			return "", fmt.Errorf("rename: read %s: %w", path, err)
+			return fmt.Errorf("rename: read %s: %w", path, err)
 		}
 		if pulled.Match(data) {
-			return path, nil
+			return refusef("cannot rename %s: %s refers to it in a //go:linkname directive", name, filepath.Base(path))
 		}
 	}
-	return "", nil
+	return nil
 }
 
 // pullable reports whether obj is, or names the methods of, a symbol
