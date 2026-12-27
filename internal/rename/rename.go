@@ -10,6 +10,7 @@ package rename
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -348,7 +349,7 @@ func (a *Analysis) readImporters() {
 // selectionFor returns the units a rename of the unshared object found
 // examines, files being those holding the seeds.
 func selectionFor(found scope, names, files []string) selection {
-	out := selection{only: true, names: names, whole: map[string]bool{}}
+	out := selection{only: true, names: names, receiverOf: found.receiverOf, whole: map[string]bool{}}
 	if found.local {
 		out.files = files
 	}
@@ -379,6 +380,7 @@ func (a *Analysis) scopeOf(prog *program, seeds []Position) (scope, error) {
 		out.testOnly = out.testOnly && found.testOnly
 		out.method = out.method && found.method
 		out.field = out.field && found.field
+		out.receiverOf = cmp.Or(out.receiverOf, found.receiverOf)
 	}
 	return out, nil
 }
@@ -394,6 +396,10 @@ type scope struct {
 	// method reports whether the object is a method of a concrete type, and
 	// field whether it is a struct field that no type names.
 	method, field bool
+	// receiverOf is the type of the method whose receiver the seed declares.
+	// Such a name is shared with the type's other receivers, so that it is
+	// not local to a file.
+	receiverOf string
 }
 
 // narrowable reports whether the member is one a quiet rename can be of.
@@ -423,7 +429,14 @@ func (a *Analysis) classify(x *index, r *ref) (scope, error) {
 	if obj.Pkg() == nil {
 		return scope{}, refuseBuiltin(a.old)
 	}
-	return a.classifyDeclared(x, obj)
+	s, err := a.classifyDeclared(x, obj)
+	// As coupleReceivers: only a declaration takes the other receivers along.
+	if v, ok := r.declares.(*types.Var); ok && v.Kind() == types.RecvVar && err == nil {
+		if typ := receiverType(v); typ != nil {
+			s.local, s.receiverOf = false, typ.Name()
+		}
+	}
+	return s, err
 }
 
 // classifyDeclared classifies an object some package declares.
@@ -569,20 +582,39 @@ func (a *Analysis) widen(ctx context.Context, seeds []Position) error {
 }
 
 // dropBrokenExcluded removes the excluded files' units that do not
-// type-check, unless they mention a name involved: their dependencies are
-// loaded for another configuration.
+// type-check, their dependencies being loaded for another configuration. It
+// fails if the rename cannot do without one of them.
 func (a *Analysis) dropBrokenExcluded(prog *program) (*program, error) {
 	var broken error
 	out := prog.restricted(func(u *unit) bool {
 		if u.kind != unitExcluded || unitErrors([]*unit{u}) == nil {
 			return true
 		}
-		if a.sel.mentions(u.files) && broken == nil {
+		if a.bears(u) && broken == nil {
 			broken = refusef("cannot check %s, which build constraints exclude here: %v", u.files[0].path, firstError(u))
 		}
 		return false
 	})
 	return out, broken
+}
+
+// bears reports whether the excluded unit u can matter to the rename. Its
+// files built here are checked as they are built, so only the excluded ones
+// can add a reference or a clash, which takes spelling a name, unless the
+// object can be relied on unnamed: then any file of u may tell of it.
+func (a *Analysis) bears(u *unit) bool {
+	if a.sel.whole == nil {
+		return a.sel.mentions(u.files)
+	}
+	excluded := slices.DeleteFunc(slices.Clone(u.files), func(f *sourceFile) bool {
+		return !f.excluded || len(a.sel.files) > 0 && !slices.Contains(a.sel.files, f.path)
+	})
+	spelled := a.sel
+	// A file declares another receiver to rename by spelling the type.
+	if a.sel.receiverOf != "" {
+		spelled.names = []string{a.sel.receiverOf}
+	}
+	return spelled.mentions(excluded)
 }
 
 // firstError returns the first error of u that hides what an identifier

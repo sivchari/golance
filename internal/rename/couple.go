@@ -272,15 +272,24 @@ func receivers(files []*ast.File, info *types.Info, name string, f func(typ *typ
 			if id.Name != name || obj == nil {
 				continue
 			}
-			t := obj.Type()
-			if ptr, ok := t.(*types.Pointer); ok {
-				t = ptr.Elem()
-			}
-			if named, ok := types.Unalias(t).(*types.Named); ok {
-				f(named.Origin().Obj(), obj)
+			if typ := receiverType(obj); typ != nil {
+				f(typ, obj)
 			}
 		}
 	}
+}
+
+// receiverType returns the type declaring the method recv is the receiver of,
+// or nil if recv's type names none.
+func receiverType(recv types.Object) *types.TypeName {
+	t := recv.Type()
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	if named, ok := types.Unalias(t).(*types.Named); ok {
+		return named.Origin().Obj()
+	}
+	return nil
 }
 
 // interfaceMethod returns the interface declaring obj, if obj is a method of
