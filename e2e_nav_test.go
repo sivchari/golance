@@ -117,8 +117,8 @@ func TestE2E_Nav(t *testing.T) {
 		checkE2EDocumentHighlightReadWrite(t, c, &locs)
 	})
 
-	t.Run("prepare_rename_rejects_package_name", func(t *testing.T) {
-		checkE2EPrepareRenameRejectsPackageName(t, c, &locs)
+	t.Run("prepare_rename_accepts_imported_name", func(t *testing.T) {
+		checkE2EPrepareRenameAcceptsImportedName(t, c, &locs)
 	})
 
 	t.Run("prepare_rename_accepts_local_var", func(t *testing.T) {
@@ -257,7 +257,9 @@ func checkE2EDocumentHighlightReadWrite(t *testing.T, c *lspClient, locs *e2eNav
 	}
 }
 
-func checkE2EPrepareRenameRejectsPackageName(t *testing.T, c *lspClient, locs *e2eNavLocs) {
+// As in gopls, the name an import gives a package can be renamed where it is
+// used.
+func checkE2EPrepareRenameAcceptsImportedName(t *testing.T, c *lspClient, locs *e2eNavLocs) {
 	t.Helper()
 	resp := c.call(t, protocol.MethodTextDocumentPrepareRename, &protocol.PrepareRenameParams{
 		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
@@ -268,8 +270,14 @@ func checkE2EPrepareRenameRejectsPackageName(t *testing.T, c *lspClient, locs *e
 	if len(resp.Error) > 0 {
 		t.Fatalf("prepareRename failed: %s", resp.Error)
 	}
-	if string(resp.Result) != "" && string(resp.Result) != "null" {
-		t.Errorf("prepareRename on a package name = %s, want null", resp.Result)
+	var got protocol.Range
+	if err := json.Unmarshal(resp.Result, &got); err != nil {
+		t.Fatalf("prepareRename on an imported name = %s: %v", resp.Result, err)
+	}
+	want := protocol.Range{Start: locs.boxPkgNameInApp, End: locs.boxPkgNameInApp}
+	want.End.Character += uint32(len("box"))
+	if got != want {
+		t.Errorf("prepareRename on an imported name = %+v, want %+v", got, want)
 	}
 }
 
