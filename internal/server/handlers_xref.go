@@ -323,6 +323,11 @@ func (s *Server) definitionFallback(ctx context.Context, u uri.URI, pos protocol
 	if !cf.ok {
 		return nil
 	}
+	if name, ok := s.docLinkAt(ctx, cf); ok {
+		if loc, ok := name.declaration(); ok {
+			return s.toLSPLocations(ctx, []xref.Location{loc})
+		}
+	}
 	return s.definitionFrom(ctx, cf, unmoved, s.dependencyDefinition)
 }
 
@@ -406,6 +411,11 @@ func (s *Server) definitionFrom(ctx context.Context, cf checkedFileResult, curre
 	}
 	if info, err := langfeat.PackageNameDefinition(cf.cp, cf.path, cf.offset); err != nil {
 		s.logger.Printf("server: package name definition %s: %v", cf.path, err)
+	} else if info != nil {
+		return s.samePackageDefinitionLocation(info, current)
+	}
+	if info, err := langfeat.StatementDefinition(cf.cp, cf.path, cf.offset); err != nil {
+		s.logger.Printf("server: statement definition %s: %v", cf.path, err)
 	} else if info != nil {
 		return s.samePackageDefinitionLocation(info, current)
 	}
@@ -666,15 +676,19 @@ func packageClauseLocation(file string, src []byte) (xref.Location, bool) {
 	if err != nil || astFile.Name == nil {
 		return xref.Location{}, false
 	}
-	start := fset.Position(astFile.Name.Pos())
-	end := fset.Position(astFile.Name.End())
+	return spanLocation(fset.Position(astFile.Name.Pos()), fset.Position(astFile.Name.End()))
+}
+
+// spanLocation returns the Location of the name from start to end, on one
+// line, ok=false if a coordinate does not fit one.
+func spanLocation(start, end token.Position) (xref.Location, bool) {
 	if start.Line <= 0 || int64(start.Line) > math.MaxUint32 ||
 		start.Column <= 0 || int64(start.Column) > math.MaxUint32 ||
 		end.Column <= 0 || int64(end.Column) > math.MaxUint32 {
 		return xref.Location{}, false
 	}
 	return xref.Location{
-		File:   file,
+		File:   start.Filename,
 		Line:   uint32(start.Line),
 		Col:    uint32(start.Column),
 		EndCol: uint32(end.Column),

@@ -239,7 +239,15 @@ func (s *Server) hover(ctx context.Context, p *protocol.HoverParams) (hover *pro
 		return nil, false
 	}
 	if info == nil {
-		return nil, cf.cp.Partial() && langfeat.OnIdentifier(cf.cp, cf.path, cf.offset)
+		name, ok := s.docLinkAt(ctx, cf)
+		switch {
+		case !ok:
+			return nil, cf.cp.Partial() && langfeat.OnIdentifier(cf.cp, cf.path, cf.offset)
+		case !name.predeclared():
+			return s.hoverLinked(ctx, cf, name)
+		}
+		info = langfeat.HoverPredeclared(cf.cp, name.scope.file, name.obj, opts...)
+		info.Range = name.at
 	}
 	if cf.cp.Partial() && info.Unknown() {
 		return nil, true
@@ -261,6 +269,31 @@ func (s *Server) hover(ctx context.Context, p *protocol.HoverParams) (hover *pro
 		Contents: &protocol.MarkupContent{Kind: kind, Value: value},
 		Range:    &rng,
 	}, false
+}
+
+// hoverLinked answers hover on the doc link name of cf with the hover on the
+// declaration it leads to, as gopls does.
+func (s *Server) hoverLinked(ctx context.Context, cf checkedFileResult, name docLinkName) (hover *protocol.Hover, unknown bool) {
+	loc, ok := name.declaration()
+	if !ok {
+		return nil, false
+	}
+	target, ok := s.lspLocation(loc)
+	if !ok {
+		return nil, false
+	}
+	rng, ok := offsetRangeToLSP(cf.text, name.at.StartOffset, name.at.EndOffset)
+	if !ok {
+		return nil, false
+	}
+	hover, unknown = s.hover(ctx, &protocol.HoverParams{TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+		TextDocument: protocol.TextDocumentIdentifier{URI: target.URI},
+		Position:     target.Range.Start,
+	}})
+	if hover != nil {
+		hover.Range = &rng
+	}
+	return hover, unknown
 }
 
 // hoverContent gathers what info does not carry and writes the hover.

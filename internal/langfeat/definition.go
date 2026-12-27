@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 	"strconv"
 
 	"github.com/sivchari/golance/internal/check"
@@ -42,6 +43,58 @@ func ImportPathDefinition(cp *check.CheckedPackage, file string, offset int) (pk
 		return path, true
 	}
 	return "", false
+}
+
+// StatementDefinition resolves the keyword of a statement at offset to where
+// control goes, as gopls does: a return to the results of its function, a
+// break to the closing brace of the statement it leaves, a continue to the
+// keyword of the loop it resumes and a goto to its label. It returns (nil,
+// nil) anywhere else, including on a returned operand or a label's name.
+func StatementDefinition(cp *check.CheckedPackage, file string, offset int) (*SamePackageDefInfo, error) {
+	astFile, pos, tf, err := locate(cp, file, offset)
+	if err != nil {
+		return nil, err
+	}
+	path, _ := astutil.PathEnclosingInterval(astFile, pos, pos)
+	start, end := statementTarget(cp.Info(), path, pos)
+	if !start.IsValid() {
+		return nil, nil
+	}
+	return &SamePackageDefInfo{File: tf.Name(), Range: rangeOf(tf, start, end)}, nil
+}
+
+// statementTarget returns the extent of where the statement at the start of
+// path, the nodes around pos, leads; no position if nowhere.
+func statementTarget(info *types.Info, path []ast.Node, pos token.Pos) (start, end token.Pos) {
+	if len(path) == 0 {
+		return token.NoPos, token.NoPos
+	}
+	switch n := path[0].(type) {
+	case *ast.ReturnStmt:
+		// A position right after an operand is still the operand's.
+		operand := slices.ContainsFunc(n.Results, func(e ast.Expr) bool { return e.Pos() <= pos && pos <= e.End() })
+		funcType, _, _, ok := enclosingFuncFlow(path)
+		if !operand && ok && funcType.Results != nil {
+			return funcType.Results.Pos(), funcType.Results.End()
+		}
+	case *ast.BranchStmt:
+		if n.Tok == token.GOTO {
+			if label := info.Uses[n.Label]; label != nil {
+				return label.Pos(), label.Pos() + token.Pos(len(label.Name()))
+			}
+			break
+		}
+		// A fallthrough leads nowhere in gopls.
+		stmt, _ := branchTarget(info, n, path)
+		switch {
+		case stmt == nil || n.Tok == token.FALLTHROUGH:
+		case n.Tok == token.CONTINUE:
+			return stmt.Pos(), stmt.Pos() + token.Pos(len("for"))
+		default:
+			return stmt.End() - 1, stmt.End()
+		}
+	}
+	return token.NoPos, token.NoPos
 }
 
 // SamePackageDefInfo is the result of a SamePackageDefinition query: the

@@ -195,6 +195,13 @@ func Hover(cp *check.CheckedPackage, file string, offset int, opts ...HoverOptio
 	return info, nil
 }
 
+// HoverPredeclared describes obj, which is predeclared, declared by package
+// unsafe or the Error method of error, as Hover does where file uses it. The
+// result has no Range.
+func HoverPredeclared(cp *check.CheckedPackage, file *ast.File, obj types.Object, opts ...HoverOption) *HoverInfo {
+	return newHoverer(cp, file, opts).object(nil, nil, obj)
+}
+
 // resolve describes what path, the nodes around a position, is on, and
 // returns the node that names it.
 func (h *hoverer) resolve(path []ast.Node) (*HoverInfo, ast.Node) {

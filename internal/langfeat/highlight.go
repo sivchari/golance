@@ -547,22 +547,35 @@ func (h *highlighter) branch(br *ast.BranchStmt, path []ast.Node) {
 		h.gotoFlow(br, path)
 		return
 	}
+	if stmt, label := branchTarget(h.info, br, path); stmt != nil {
+		h.breakable(stmt, label)
+	}
+}
+
+// branchTarget returns the statement that br, a break, continue or
+// fallthrough at the start of path, leaves or resumes, and its label; a nil
+// statement if nothing in the function around br can be it.
+func branchTarget(info *types.Info, br *ast.BranchStmt, path []ast.Node) (ast.Stmt, *ast.Ident) {
 	for i := 1; i < len(path); i++ {
+		switch path[i].(type) {
+		case *ast.FuncLit, *ast.FuncDecl:
+			return nil, nil
+		}
 		stmt, ok := path[i].(ast.Stmt)
 		if !ok || !isBreakable(stmt) {
 			continue
 		}
 		label := labelOf(path, i)
 		if br.Label != nil {
-			if label == nil || h.info.Uses[br.Label] != h.info.Defs[label] {
+			if label == nil || info.Uses[br.Label] != info.Defs[label] {
 				continue
 			}
 		} else if br.Tok == token.CONTINUE && !isLoop(stmt) {
 			continue
 		}
-		h.breakable(stmt, label)
-		return
+		return stmt, label
 	}
+	return nil, nil
 }
 
 // gotoFlow highlights a goto statement's target label and every goto naming
