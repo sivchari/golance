@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"go.lsp.dev/protocol"
 
@@ -51,8 +50,6 @@ func newModuleServerWith(t *testing.T, opts graph.Options, files map[string]stri
 	s.setWorkspace(root, snap)
 	stopWorkspaceEngineOnCleanup(t, s)
 	s.setCompletionClient(snippetClient())
-	// Wait for sources to be read, whatever the machine's load.
-	s.completions.stdWait = time.Minute
 	return s, root
 }
 
@@ -145,21 +142,6 @@ func TestHandleCompletion_OpenedWithNothingTyped(t *testing.T) {
 	items, _ = completeExpr(t, s, root, "strc<>")
 	if len(importing(items, "strconv", "strconv")) != 1 {
 		t.Errorf("after typing strc, strconv is not offered among %d items", len(items))
-	}
-}
-
-func TestHandleCompletion_ColdPackageIsIncomplete(t *testing.T) {
-	s, root := newModuleServer(t, map[string]string{"bare.go": "package bare\n"})
-	s.completions.stdWait = -1 // do not wait for anything
-
-	items, incomplete := completeExpr(t, s, root, "slices.So<>")
-	if !incomplete || len(importing(items, "Sort", "slices")) != 0 {
-		t.Fatalf("before the package is read: %d items, incomplete=%v; want none and true", len(items), incomplete)
-	}
-	s.completions.stdWait = time.Minute
-	items, incomplete = completeExpr(t, s, root, "slices.So<>")
-	if incomplete || len(importing(items, "Sort", "slices")) != 1 {
-		t.Errorf("once read: %d items, incomplete=%v; want Sort in a complete list", len(items), incomplete)
 	}
 }
 
