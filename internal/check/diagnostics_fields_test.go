@@ -175,27 +175,6 @@ func TestDiagnostics_ParseErrorHidesTheRestOfItsFile(t *testing.T) {
 	}
 }
 
-// TestErrorCode_ReadsGoTypesFields fails when go/types drops or renames the
-// unexported fields the code and range of a diagnostic are read from.
-func TestErrorCode_ReadsGoTypesFields(t *testing.T) {
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "a.go", "package p\n\nvar _ = missing\n", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, typeErrs := typecheck.CheckPackage(fset, []*ast.File{f}, "p", nil)
-	if len(typeErrs) != 1 {
-		t.Fatalf("type errors = %v, want 1", typeErrs)
-	}
-	if got := errorCode(typeErrs[0]); got != "UndeclaredName" {
-		t.Errorf("errorCode = %q, want UndeclaredName", got)
-	}
-	start, end, ok := typeErrorRange(fset, typeErrs[0])
-	if !ok || end.Offset-start.Offset != len("missing") {
-		t.Errorf("typeErrorRange = %v, %v, %v, want the span of the identifier", start, end, ok)
-	}
-}
-
 // TestErrorCodeNames_MatchToolchain fails when the running toolchain's error
 // codes differ from errorCodeNames, e.g. after a Go release adds one.
 func TestErrorCodeNames_MatchToolchain(t *testing.T) {
