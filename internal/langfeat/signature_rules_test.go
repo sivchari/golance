@@ -1,6 +1,7 @@
 package langfeat_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,6 +24,8 @@ func targetInner(c int) int { return c }
 
 func targetNone() {}
 
+func targetVariadic(nums ...int) int { return 0 }
+
 // targetGeneric is documented.
 func targetGeneric[T any](x T) {}
 
@@ -35,8 +38,11 @@ func targetPair[K comparable, V any](k K, v V) {}
 		inString bool
 		want     string
 		active   int
+		params   []string
 		doc      string
 	}{
+		{name: "the first argument", body: "targetOuter(|1, 2)", want: "targetOuter(a int, b int)", active: 0, params: []string{"a int", "b int"}},
+		{name: "past a variadic parameter", body: "targetVariadic(1, 2, 3, |4)", want: "targetVariadic(nums ...int) int", active: 0, params: []string{"nums ...int"}},
 		{name: "the called function's name", body: "targetOuter(target|Inner(1), 2)", want: "targetInner(c int) int", active: -1},
 		{name: "its own name is its call", body: "target|Outer(1, 2)", want: "targetOuter(a int, b int)", active: -1},
 		{name: "a function passed as a value", body: "f := target|Inner\n\t_ = f", want: "targetInner(c int) int", active: -1},
@@ -79,6 +85,9 @@ func targetPair[K comparable, V any](k K, v V) {}
 			}
 			if got.Label != tt.want || got.ActiveParam != tt.active {
 				t.Errorf("SignatureHelp = %q parameter %d, want %q parameter %d", got.Label, got.ActiveParam, tt.want, tt.active)
+			}
+			if tt.params != nil && !slices.Equal(got.Params, tt.params) {
+				t.Errorf("SignatureHelp parameters = %q, want %q", got.Params, tt.params)
 			}
 			if !strings.Contains(got.Doc, tt.doc) {
 				t.Errorf("SignatureHelp documentation = %q, want %q", got.Doc, tt.doc)
