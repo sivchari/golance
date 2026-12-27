@@ -151,7 +151,8 @@ func TestCompletion_CandidateSets(t *testing.T) {
 
 // TestUnimported_UndeclaredSelectorBase checks that only a selector base
 // naming nothing is looked up as an unimported package, whatever type the
-// Go release records for it.
+// Go release records for it, and that completion itself offers no member of
+// either base: the server adds the package's from the workspace.
 func TestUnimported_UndeclaredSelectorBase(t *testing.T) {
 	cases := []struct {
 		name, src, want string
@@ -165,6 +166,9 @@ func TestUnimported_UndeclaredSelectorBase(t *testing.T) {
 			uctx, ok := langfeat.Unimported(f.cp, f.text, f.path, f.offset)
 			if ok != (tc.want != "") || uctx.Selector != tc.want {
 				t.Errorf("Unimported = %+v, %v; want selector %q", uctx, ok, tc.want)
+			}
+			if got := completionLabels(f.complete(t, langfeat.CompletionOptions{})); len(got) != 0 {
+				t.Errorf("completion = %q, want none", got)
 			}
 		})
 	}
