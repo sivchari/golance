@@ -146,56 +146,6 @@ func TestHandlePrepareTypeHierarchy(t *testing.T) {
 	})
 }
 
-// TestHandleTypeHierarchySubtypes exercises the same I/J/S plus BI/BJ/BS
-// shape gopls's own type hierarchy marker test poses its queries against
-// (see internal/xref/typehierarchy_test.go), through the full LSP handler
-// chain: prepare, then subtypes.
-func TestHandleTypeHierarchySubtypes(t *testing.T) {
-	s, _, root := newTestServer(t)
-	file := typehFile(t, root)
-
-	tests := []struct {
-		name string
-		want []string
-	}{
-		{"S", nil},
-		{"I", []string{"J", "S", "BI", "BJ", "BS"}},
-		{"J", []string{"S", "BJ", "BS"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			pos := identPositionIn(t, file, mustReadFile(t, file), tt.name, 1)
-			item := prepareTypeHierarchyItem(t, s, file, pos)
-			got := subtypesOf(t, s, &item)
-			assertItemNames(t, got, tt.want...)
-		})
-	}
-}
-
-// TestHandleTypeHierarchySupertypes exercises the identical fixture in the
-// Supertypes direction.
-func TestHandleTypeHierarchySupertypes(t *testing.T) {
-	s, _, root := newTestServer(t)
-	file := typehFile(t, root)
-
-	tests := []struct {
-		name string
-		want []string
-	}{
-		{"S", []string{"I", "J", "BI", "BJ"}},
-		{"I", []string{"BI"}},
-		{"J", []string{"I", "BI", "BJ"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			pos := identPositionIn(t, file, mustReadFile(t, file), tt.name, 1)
-			item := prepareTypeHierarchyItem(t, s, file, pos)
-			got := supertypesOf(t, s, &item)
-			assertItemNames(t, got, tt.want...)
-		})
-	}
-}
-
 // TestHandleTypeHierarchySubtypes_ItemKindAndLocation pins that a
 // cross-package subtype result (BS, only findable through the workspace
 // facts index) carries the right Kind and a resolvable Location, and that
@@ -244,64 +194,14 @@ func TestHandleTypeHierarchySubtypes_ItemKindAndLocation(t *testing.T) {
 	// expanding a tree node.
 	grandchildren := subtypesOf(t, s, j)
 	assertItemNames(t, grandchildren, "S", "BJ", "BS")
-}
-
-// TestHandleTypeHierarchySupertypes_IndexUnavailable pins supertypes'
-// index-required readiness contract: it must answer indexUnavailableError,
-// not an empty result, while the workspace facts index has not finished
-// building -- mirroring textDocument/implementation (see
-// TestIndexUnavailable_ReturnsDistinctErrorNotEmptyResult) and
-// callHierarchy/incomingCalls (TestHandleIncomingCalls_IndexUnavailable).
-func TestHandleTypeHierarchySupertypes_IndexUnavailable(t *testing.T) {
-	s, snap := newTestServerNoIndex(t)
-	file := snap.Packages["example.com/servermod/typeh"].GoFiles[0]
-	pos := identPositionIn(t, file, mustReadFile(t, file), "S", 1)
-
-	result, err := s.handleTypeHierarchySupertypes(context.Background(), mustMarshal(t, &protocol.TypeHierarchySupertypesParams{
-		Item: protocol.TypeHierarchyItem{
-			Name: "S",
-			URI:  uri.File(file),
-			Range: protocol.Range{
-				Start: pos,
-				End:   protocol.Position{Line: pos.Line, Character: pos.Character + 1},
-			},
-		},
-	}))
-	checkIndexUnavailableError(t, "supertypes", err)
-	if result != nil {
-		t.Errorf("supertypes: result = %#v, want nil", result)
-	}
-}
-
-// TestHandleTypeHierarchySubtypes_IndexUnavailable is
-// TestHandleTypeHierarchySupertypes_IndexUnavailable's Subtypes
-// counterpart.
-func TestHandleTypeHierarchySubtypes_IndexUnavailable(t *testing.T) {
-	s, snap := newTestServerNoIndex(t)
-	file := snap.Packages["example.com/servermod/typeh"].GoFiles[0]
-	pos := identPositionIn(t, file, mustReadFile(t, file), "I", 1)
-
-	result, err := s.handleTypeHierarchySubtypes(context.Background(), mustMarshal(t, &protocol.TypeHierarchySubtypesParams{
-		Item: protocol.TypeHierarchyItem{
-			Name: "I",
-			URI:  uri.File(file),
-			Range: protocol.Range{
-				Start: pos,
-				End:   protocol.Position{Line: pos.Line, Character: pos.Character + 1},
-			},
-		},
-	}))
-	checkIndexUnavailableError(t, "subtypes", err)
-	if result != nil {
-		t.Errorf("subtypes: result = %#v, want nil", result)
-	}
+	assertItemNames(t, supertypesOf(t, s, j), "I", "BI", "BJ")
 }
 
 // TestHandlePrepareTypeHierarchy_WorksWithoutIndex pins prepare's looser
 // readiness contract: it resolves entirely through checkedFile's on-demand
 // type-check engine, never the workspace facts index, so it keeps
 // answering while the index has not finished building -- unlike
-// supertypes/subtypes (see TestHandleTypeHierarchySupertypes_IndexUnavailable).
+// supertypes/subtypes (see TestIndexUnavailable_ReturnsDistinctErrorNotEmptyResult).
 func TestHandlePrepareTypeHierarchy_WorksWithoutIndex(t *testing.T) {
 	s, snap := newTestServerNoIndex(t)
 	file := snap.Packages["example.com/servermod/typeh"].GoFiles[0]

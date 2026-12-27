@@ -149,150 +149,86 @@ func TestHandleOutgoingCalls(t *testing.T) {
 	file := callhFile(t, root)
 
 	t.Run("Caller: direct calls plus an interface-mediated call", func(t *testing.T) {
-		checkOutgoingCallsCaller(t, s, file)
+		calls := outgoingCallsFor(t, s, file, "Caller")
+		if len(calls) != 3 {
+			t.Fatalf("handleOutgoingCalls returned %d entries, want 3 (Add, Describe, Greet): %+v", len(calls), calls)
+		}
+		for name, wantFromRanges := range map[string]int{"Add": 2, "Describe": 1, "Greet": 1} {
+			c, ok := findOutgoingCall(calls, name)
+			if !ok {
+				t.Errorf("outgoing calls did not include %s: %+v", name, calls)
+				continue
+			}
+			if len(c.FromRanges) != wantFromRanges {
+				t.Errorf("%s fromRanges = %d, want %d", name, len(c.FromRanges), wantFromRanges)
+			}
+		}
 	})
 
 	t.Run("Describe: stdlib, a different workspace package, builtin filtered", func(t *testing.T) {
-		checkOutgoingCallsDescribe(t, s, file)
-	})
-}
+		calls := outgoingCallsFor(t, s, file, "Describe")
 
-// checkOutgoingCallsCaller asserts Caller's outgoing calls are exactly Add
-// (called twice), Describe, and Greet (through the Greeter interface).
-func checkOutgoingCallsCaller(t *testing.T, s *Server, file string) {
-	t.Helper()
-	calls := outgoingCallsFor(t, s, file, "Caller")
-	if len(calls) != 3 {
-		t.Fatalf("handleOutgoingCalls returned %d entries, want 3 (Add, Describe, Greet): %+v", len(calls), calls)
-	}
-	for name, wantFromRanges := range map[string]int{"Add": 2, "Describe": 1, "Greet": 1} {
-		c, ok := findOutgoingCall(calls, name)
+		if _, ok := findOutgoingCall(calls, "len"); ok {
+			t.Errorf("outgoing calls included the builtin len, want it filtered: %+v", calls)
+		}
+
+		double, ok := findOutgoingCall(calls, "Double")
 		if !ok {
-			t.Errorf("outgoing calls did not include %s: %+v", name, calls)
-			continue
+			t.Errorf("outgoing calls did not include callhdep.Double (a different workspace package): %+v", calls)
+		} else if !contains(*double.To.Detail, "example.com/servermod/callhdep") {
+			t.Errorf("Double's Detail = %q, want it to name callhdep's package path", *double.To.Detail)
 		}
-		if len(c.FromRanges) != wantFromRanges {
-			t.Errorf("%s fromRanges = %d, want %d", name, len(c.FromRanges), wantFromRanges)
+
+		sprintf, ok := findOutgoingCall(calls, "Sprintf")
+		if !ok {
+			t.Errorf("outgoing calls did not include fmt.Sprintf (the standard library): %+v", calls)
+		} else if !contains(*sprintf.To.Detail, "fmt") {
+			t.Errorf("Sprintf's Detail = %q, want it to name the fmt package", *sprintf.To.Detail)
 		}
-	}
-}
-
-// checkOutgoingCallsDescribe asserts Describe's outgoing calls include
-// callhdep.Double (a different workspace package) and fmt.Sprintf (the
-// standard library), and never the builtin len.
-func checkOutgoingCallsDescribe(t *testing.T, s *Server, file string) {
-	t.Helper()
-	calls := outgoingCallsFor(t, s, file, "Describe")
-
-	if _, ok := findOutgoingCall(calls, "len"); ok {
-		t.Errorf("outgoing calls included the builtin len, want it filtered: %+v", calls)
-	}
-
-	double, ok := findOutgoingCall(calls, "Double")
-	if !ok {
-		t.Errorf("outgoing calls did not include callhdep.Double (a different workspace package): %+v", calls)
-	} else if !contains(*double.To.Detail, "example.com/servermod/callhdep") {
-		t.Errorf("Double's Detail = %q, want it to name callhdep's package path", *double.To.Detail)
-	}
-
-	sprintf, ok := findOutgoingCall(calls, "Sprintf")
-	if !ok {
-		t.Errorf("outgoing calls did not include fmt.Sprintf (the standard library): %+v", calls)
-	} else if !contains(*sprintf.To.Detail, "fmt") {
-		t.Errorf("Sprintf's Detail = %q, want it to name the fmt package", *sprintf.To.Detail)
-	}
+	})
 }
 
 func TestHandleIncomingCalls(t *testing.T) {
 	s, _, root := newTestServer(t)
 	file := callhFile(t, root)
 
+	// Caller calls Add twice, WithLiteral from a function literal, UseAdd from
+	// another package, which only the index finds, and TestAddFromTest from
+	// an in-package test file.
 	t.Run("Add: same-caller aggregation, function literal, cross-package, and test file", func(t *testing.T) {
-		checkIncomingCallsAdd(t, s, file, root)
+		item := preparedItem(t, s, file, callhPos(t, file, "Add", 1))
+		calls := incomingCallsFor(t, s, &item)
+
+		for caller, ranges := range map[string]int{"Caller": 2, "WithLiteral": 1, "UseAdd": 1, "TestAddFromTest": 1} {
+			c, ok := findIncomingCall(calls, caller)
+			if !ok {
+				t.Errorf("incoming calls did not include %s: %+v", caller, calls)
+				continue
+			}
+			if len(c.FromRanges) != ranges {
+				t.Errorf("%s fromRanges = %d, want %d", caller, len(c.FromRanges), ranges)
+			}
+			if want := filepath.Join(root, "callhuser", "callhuser.go"); caller == "UseAdd" && c.From.URI.FsPath() != want {
+				t.Errorf("UseAdd's From.URI = %s, want %s", c.From.URI.FsPath(), want)
+			}
+		}
 	})
 
 	t.Run("interface-mediated: Robot.Greet is reachable through Caller's g.Greet() call", func(t *testing.T) {
-		checkIncomingCallsRobotGreet(t, s, file)
+		item := preparedItem(t, s, file, callhPos(t, file, "Greet", 2)) // Robot's own declaration
+		calls := incomingCallsFor(t, s, &item)
+
+		if _, ok := findIncomingCall(calls, "Caller"); !ok {
+			t.Errorf("incoming calls on Robot.Greet did not include Caller (calls it through the Greeter interface): %+v", calls)
+		}
 	})
-}
-
-// checkIncomingCallsAdd asserts Add's incoming calls cover: Caller (called
-// twice, fromRanges aggregation), WithLiteral (called from a nested
-// function literal), UseAdd (a different package, findable only via the
-// index), and TestAddFromTest (an in-package _test.go file).
-func checkIncomingCallsAdd(t *testing.T, s *Server, file, root string) {
-	t.Helper()
-	pos := callhPos(t, file, "Add", 1) // Add's own declaration
-	item := preparedItem(t, s, file, pos)
-	calls := incomingCallsFor(t, s, &item)
-
-	if c, ok := findIncomingCall(calls, "Caller"); !ok {
-		t.Error("incoming calls did not include Caller")
-	} else if len(c.FromRanges) != 2 {
-		t.Errorf("Caller's FromRanges = %d, want 2 (Add is called twice from Caller)", len(c.FromRanges))
-	}
-
-	if c, ok := findIncomingCall(calls, "WithLiteral"); !ok {
-		t.Error("incoming calls did not include WithLiteral (called from a nested function literal)")
-	} else if len(c.FromRanges) != 1 {
-		t.Errorf("WithLiteral's FromRanges = %d, want 1", len(c.FromRanges))
-	}
-
-	if c, ok := findIncomingCall(calls, "UseAdd"); !ok {
-		t.Error("incoming calls did not include UseAdd (a different package, findable only via the index)")
-	} else if c.From.URI.FsPath() != filepath.Join(root, "callhuser", "callhuser.go") {
-		t.Errorf("UseAdd's From.URI = %s, want callhuser.go", c.From.URI.FsPath())
-	}
-
-	if _, ok := findIncomingCall(calls, "TestAddFromTest"); !ok {
-		t.Error("incoming calls did not include TestAddFromTest (an in-package _test.go file)")
-	}
-}
-
-// checkIncomingCallsRobotGreet asserts Robot's own Greet method's incoming
-// calls include Caller, which reaches it only through the Greeter
-// interface.
-func checkIncomingCallsRobotGreet(t *testing.T, s *Server, file string) {
-	t.Helper()
-	pos := callhPos(t, file, "Greet", 2) // Robot's own Greet method declaration
-	item := preparedItem(t, s, file, pos)
-	calls := incomingCallsFor(t, s, &item)
-
-	if _, ok := findIncomingCall(calls, "Caller"); !ok {
-		t.Errorf("incoming calls on Robot.Greet did not include Caller (calls it through the Greeter interface): %+v", calls)
-	}
-}
-
-// TestHandleIncomingCalls_IndexUnavailable pins incomingCalls' index-required
-// readiness contract: it must answer indexUnavailableError, not an empty
-// result, while the workspace facts index has not finished building --
-// mirroring textDocument/references (see TestIndexUnavailable_ReturnsDistinctErrorNotEmptyResult).
-func TestHandleIncomingCalls_IndexUnavailable(t *testing.T) {
-	s, snap := newTestServerNoIndex(t)
-	file := snap.Packages["example.com/servermod/callh"].GoFiles[0]
-	pos := identPositionIn(t, file, mustReadFile(t, file), "Add", 1)
-
-	result, err := s.handleIncomingCalls(context.Background(), mustMarshal(t, &protocol.CallHierarchyIncomingCallsParams{
-		Item: protocol.CallHierarchyItem{
-			Name: "Add",
-			URI:  uri.File(file),
-			Range: protocol.Range{
-				Start: pos,
-				End:   protocol.Position{Line: pos.Line, Character: pos.Character + 3},
-			},
-		},
-	}))
-	checkIndexUnavailableError(t, "incomingCalls", err)
-	if result != nil {
-		t.Errorf("incomingCalls: result = %#v, want nil", result)
-	}
 }
 
 // TestHandlePrepareOutgoingCalls_WorkWithoutIndex pins prepare/outgoing's
 // looser readiness contract: both resolve entirely through checkedFile's
 // on-demand type-check engine, never the workspace facts index, so they
 // keep answering while the index has not finished building -- unlike
-// incomingCalls (see TestHandleIncomingCalls_IndexUnavailable).
+// incomingCalls (see TestIndexUnavailable_ReturnsDistinctErrorNotEmptyResult).
 func TestHandlePrepareOutgoingCalls_WorkWithoutIndex(t *testing.T) {
 	s, snap := newTestServerNoIndex(t)
 	file := snap.Packages["example.com/servermod/callh"].GoFiles[0]
