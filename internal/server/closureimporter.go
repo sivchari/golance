@@ -50,6 +50,14 @@ func (c *closureImporter) With(pkg *types.Package) types.ImporterFrom {
 	return c.closure.Rebased(pkg)
 }
 
+// Retained returns importers over c's closure, which stays usable after the
+// server has dropped it. Each call returns a new one, so that a failed import
+// is recorded by no other user.
+func (c *closureImporter) Retained() func() types.ImporterFrom {
+	closure := c.closure
+	return func() types.ImporterFrom { return &closureImporter{closure: closure} }
+}
+
 // FileSet returns the set holding the positions of what c returns.
 func (c *closureImporter) FileSet() *token.FileSet { return c.closure.FileSet() }
 
