@@ -256,6 +256,11 @@ func (c *completer) typePosition(i int) (expectation, bool) {
 		t, ok := c.typePosition(i + 1)
 		t.stars++
 		return t, ok
+	case *ast.SelectorExpr:
+		// The qualifier of a type stands where a type does, though what the
+		// position asks of the type does not apply to it.
+		_, ok := c.typePosition(i + 1)
+		return want, ok && ast.Node(n.X) == child
 	case *ast.CompositeLit:
 		return c.literalHeadPosition(n, child, i+1)
 	case *ast.TypeAssertExpr:
