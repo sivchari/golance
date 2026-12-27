@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -198,5 +199,38 @@ func TestUnimportedMemberItems_ImportErrorIsLogged(t *testing.T) {
 	}
 	if !strings.Contains(logged, "example.com/servermod/doesnotexistpkg") {
 		t.Errorf("log output = %q, want it to name the failing candidate import path", logged)
+	}
+}
+
+// TestHandleCompletion_NewerThanTheFile checks that what the standard library
+// got after the file's Go version is not offered, whether or not the file
+// imports its package yet.
+func TestHandleCompletion_NewerThanTheFile(t *testing.T) {
+	const (
+		old      = "//go:build go1.19\n\n"
+		imports  = "import (\n\t\"strings\"\n\t\"time\"\n)\n\nvar _ time.Time\n\n"
+		function = "func f() {\n\tstrings.CutPre\n}\n"
+	)
+	for _, tt := range []struct {
+		name, constraint, body, cursor, label string
+		want                                  bool
+	}{
+		{name: "new enough file", body: imports + function, cursor: "\tstrings.CutPre", label: "CutPrefix", want: true},
+		{name: "function", constraint: old, body: imports + function, cursor: "\tstrings.CutPre", label: "CutPrefix"},
+		{name: "method", constraint: old, body: imports + "func f(t time.Time) {\n\tt.Comp\n}\n", cursor: "t.Comp", label: "Compare"},
+		{name: "package not imported yet", constraint: old, body: "var _ = strings.CutPre\n", cursor: "strings.CutPre", label: "CutPrefix"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _, root := newTestServer(t)
+			path := filepath.Join(root, "unimported", "unimported.go")
+			text := tt.constraint + "package unimported\n\n" + tt.body
+			didOpenFile(t, s, path, text)
+
+			items := completionItemsAt(t, s, path, []byte(text), tt.cursor)
+			got := slices.ContainsFunc(items, func(item protocol.CompletionItem) bool { return item.Label == tt.label })
+			if got != tt.want {
+				t.Errorf("%s offered = %v, want %v, in %+v", tt.label, got, tt.want, items)
+			}
+		})
 	}
 }

@@ -15,6 +15,8 @@ import (
 	"golang.org/x/tools/go/ast/astutil"
 
 	"github.com/sivchari/golance/internal/check"
+	"github.com/sivchari/golance/internal/stdversion"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // defaultMaxItems bounds a completion response. A lexical position in a
@@ -50,6 +52,10 @@ type completer struct {
 	incomplete bool
 	unimported bool
 	deprecated map[token.Pos]bool // this package's, built on first use
+
+	goMinor int // see FileGoMinor
+	// newer holds, by package, what goMinor does not have, built on first use.
+	newer map[*types.Package]map[types.Object]bool
 }
 
 func newCompleter(ctx context.Context, cp *check.CheckedPackage, text []byte, file string, offset int, opts CompletionOptions) (*completer, error) {
@@ -78,20 +84,51 @@ func newCompleter(ctx context.Context, cp *check.CheckedPackage, text []byte, fi
 		file:       astFile,
 		tf:         tf,
 		pos:        posAt(tf, identStart),
+		goMinor:    FileGoMinor(cp, file),
+		newer:      map[*types.Package]map[types.Object]bool{},
 	}
 	return c, nil
 }
 
 // hidden reports whether obj, though declared, would not compile at the
 // cursor: only the test files of the package declare it and the file being
-// completed is not one.
+// completed is not one, or the standard library got it after the file's Go
+// version.
 func (c *completer) hidden(obj types.Object) bool {
-	if obj.Pkg() != c.pkg || isTestFile(c.path) {
+	pkg := obj.Pkg()
+	if pkg == c.pkg {
+		// The file's own name, not what a line directive in it says.
+		f := c.cp.FileSet().File(obj.Pos())
+		return f != nil && isTestFile(f.Name()) && !isTestFile(c.path)
+	}
+	if pkg == nil || c.goMinor == 0 {
 		return false
 	}
-	// The file's own name, not what a line directive in it says.
-	f := c.cp.FileSet().File(obj.Pos())
-	return f != nil && isTestFile(f.Name())
+	newer, ok := c.newer[pkg]
+	if !ok {
+		newer = map[types.Object]bool{}
+		c.newer[pkg] = newer
+		names := stdversion.Newer(pkg.Path(), c.goMinor)
+		// pkg may be one the check did not import itself, and still being
+		// filled.
+		typecheck.ReadScopes(func() {
+			for _, name := range names {
+				typeName, member, isMember := strings.Cut(name, ".")
+				found := pkg.Scope().Lookup(typeName)
+				if isMember && found != nil {
+					found, _, _ = types.LookupFieldOrMethod(found.Type(), true, pkg, member)
+				}
+				newer[found] = true
+			}
+		})
+	}
+	switch o := obj.(type) {
+	case *types.Func:
+		obj = o.Origin()
+	case *types.Var:
+		obj = o.Origin()
+	}
+	return newer[obj]
 }
 
 // collect gathers the candidates that apply at the cursor.
