@@ -25,7 +25,7 @@ func (r *Resolver) signatureText(ctx context.Context, fp uint64) (string, error)
 			return s, nil
 		}
 	}
-	texts, err := r.db.SymbolIDStrings(ctx, fp)
+	texts, err := r.symbolIDStrings(ctx, fp)
 	if err != nil || len(texts) == 0 {
 		return "", err
 	}

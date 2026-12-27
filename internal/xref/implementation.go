@@ -101,6 +101,10 @@ func (r *Resolver) implementationOfMethod(ctx context.Context, pkgPath string, t
 
 	// The facts-only lookup missed outright.
 	named, err := r.methodReceiver(ctx, pkgPath, target)
+	if errors.Is(err, errUnsaved) {
+		// There are only the facts to answer from, which did not.
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +197,7 @@ func (r *Resolver) interfacesImplementedByTarget(ctx context.Context, target res
 // so the two paths' memo entries for the same real type can never collide
 // or diverge.
 func (r *Resolver) implementedInterfacesByKey(ctx context.Context, key candidateKey, methodNames []string, diag *implDiag) (candidateOccurrences, error) {
-	if v, hit := r.implementedInterfacesMemo.get(key); hit {
+	if v, hit := r.implementedInterfacesMemo.under(ctx).get(key); hit {
 		return v, nil
 	}
 	out, err := r.implementedInterfacesConfirmByKey(ctx, key, methodNames, diag)
@@ -201,7 +205,7 @@ func (r *Resolver) implementedInterfacesByKey(ctx context.Context, key candidate
 		return nil, err
 	}
 	r.confirmRuns.Add(1)
-	r.implementedInterfacesMemo.put(key, out)
+	r.implementedInterfacesMemo.under(ctx).put(key, out)
 	return out, nil
 }
 
@@ -328,7 +332,7 @@ func (r *Resolver) methodImplementationSymbolsByKey(ctx context.Context, ifaceKe
 // selfCandidateKey derives one from a live *types.Named, so the two paths'
 // memo entries for the same real interface can never collide or diverge.
 func (r *Resolver) implementingTypesByKey(ctx context.Context, ifaceKey candidateKey, ifaceMethods []store.MethodSymbolEntry, diag *implDiag) (candidateOccurrences, error) {
-	if v, hit := r.implementingTypesMemo.get(ifaceKey); hit {
+	if v, hit := r.implementingTypesMemo.under(ctx).get(ifaceKey); hit {
 		return v, nil
 	}
 	out, err := r.implementingTypesConfirmByFacts(ctx, ifaceMethods, diag)
@@ -336,7 +340,7 @@ func (r *Resolver) implementingTypesByKey(ctx context.Context, ifaceKey candidat
 		return nil, err
 	}
 	r.confirmRuns.Add(1)
-	r.implementingTypesMemo.put(ifaceKey, out)
+	r.implementingTypesMemo.under(ctx).put(ifaceKey, out)
 	return out, nil
 }
 
@@ -400,7 +404,7 @@ func (r *Resolver) confirmByFingerprints(ctx context.Context, candidates candida
 // selfCandidateKey derives one from a live *types.Named, so the two paths'
 // memo entries for the same real interface can never collide or diverge.
 func (r *Resolver) embeddingInterfacesByKey(ctx context.Context, ifaceKey candidateKey, ifaceMethods []store.MethodSymbolEntry, diag *implDiag) (candidateOccurrences, error) {
-	if v, hit := r.embeddingInterfacesMemo.get(ifaceKey); hit {
+	if v, hit := r.embeddingInterfacesMemo.under(ctx).get(ifaceKey); hit {
 		return v, nil
 	}
 	out, err := r.embeddingInterfacesConfirmByFacts(ctx, ifaceKey, ifaceMethods, diag)
@@ -408,7 +412,7 @@ func (r *Resolver) embeddingInterfacesByKey(ctx context.Context, ifaceKey candid
 		return nil, err
 	}
 	r.confirmRuns.Add(1)
-	r.embeddingInterfacesMemo.put(ifaceKey, out)
+	r.embeddingInterfacesMemo.under(ctx).put(ifaceKey, out)
 	return out, nil
 }
 
@@ -512,7 +516,7 @@ func (r *Resolver) correspondingMethodSymbols(ctx context.Context, target resolv
 // internal/index's checkOnePackage). ok is false when no entry matches,
 // e.g. target predates the method index or was since removed.
 func (r *Resolver) methodReceiverKey(ctx context.Context, target resolvedSymbol) (key candidateKey, ok bool, err error) {
-	entries, err := r.db.LookupMethod(ctx, target.Name)
+	entries, err := r.lookupMethod(ctx, target.Name)
 	if err != nil {
 		return candidateKey{}, false, err
 	}
@@ -629,7 +633,7 @@ func baseTypeName(expr ast.Expr) string {
 // The receiver's own export data is never decoded.
 func (r *Resolver) interfacesSatisfiedByMethodByKey(ctx context.Context, key candidateKey, methodName string) ([]resolvedSymbol, error) {
 	mkey := methodMemoKey{Type: key, Method: methodName}
-	if v, hit := r.interfacesSatisfiedByMethodMemo.get(mkey); hit {
+	if v, hit := r.interfacesSatisfiedByMethodMemo.under(ctx).get(mkey); hit {
 		return v, nil
 	}
 	out, err := r.interfacesSatisfiedByMethodByKeyConfirm(ctx, key, methodName)
@@ -637,7 +641,7 @@ func (r *Resolver) interfacesSatisfiedByMethodByKey(ctx context.Context, key can
 		return nil, err
 	}
 	r.confirmRuns.Add(1)
-	r.interfacesSatisfiedByMethodMemo.put(mkey, out)
+	r.interfacesSatisfiedByMethodMemo.under(ctx).put(mkey, out)
 	return out, nil
 }
 
@@ -717,7 +721,7 @@ func (r *Resolver) receiverSatisfiesCandidateInterface(ctx context.Context, key,
 // both build on, whether the interface side they check against comes from a
 // live decoded *types.Interface or from facts-only method entries.
 func (r *Resolver) receiverHasFingerprint(ctx context.Context, key candidateKey, name string, want uint64) (bool, error) {
-	entries, err := r.db.LookupMethod(ctx, name)
+	entries, err := r.lookupMethod(ctx, name)
 	if err != nil {
 		return false, err
 	}
@@ -863,7 +867,10 @@ type methodMemoKey struct {
 // (not its source position), so this resolves to the same object
 // regardless of which independently-decoded copy of pkgPath it comes from.
 func (r *Resolver) resolveMethodFunc(ctx context.Context, pkgPath string, idHash uint64) (*types.Func, error) {
-	strs, err := r.db.SymbolIDStrings(ctx, idHash)
+	if _, ok := unsavedFrom(ctx).unit(store.Hash(pkgPath)); ok {
+		return nil, errUnsaved
+	}
+	strs, err := r.symbolIDStrings(ctx, idHash)
 	if err != nil {
 		return nil, err
 	}
@@ -999,7 +1006,7 @@ func memoizeByOwnIdentity[V any](r *Resolver, named *types.Named, memo *confirmM
 // embeddingInterfaces is embeddingInterfacesConfirm's memoized entrypoint;
 // see memoizeByOwnIdentity's doc.
 func (r *Resolver) embeddingInterfaces(ctx context.Context, ifaceNamed *types.Named, iface *types.Interface, methodNames []string, diag *implDiag) (candidateOccurrences, error) {
-	return memoizeByOwnIdentity(r, ifaceNamed, r.embeddingInterfacesMemo, func() (candidateOccurrences, error) {
+	return memoizeByOwnIdentity(r, ifaceNamed, r.embeddingInterfacesMemo.under(ctx), func() (candidateOccurrences, error) {
 		return r.embeddingInterfacesConfirm(ctx, ifaceNamed, iface, methodNames, diag)
 	})
 }
@@ -1099,7 +1106,7 @@ type candidateOccurrences map[candidateKey]map[string][]store.MethodEntry
 // implementingTypes is implementingTypesConfirm's memoized entrypoint; see
 // memoizeByOwnIdentity's doc.
 func (r *Resolver) implementingTypes(ctx context.Context, ifaceNamed *types.Named, iface *types.Interface, methodNames []string, diag *implDiag) (candidateOccurrences, error) {
-	return memoizeByOwnIdentity(r, ifaceNamed, r.implementingTypesMemo, func() (candidateOccurrences, error) {
+	return memoizeByOwnIdentity(r, ifaceNamed, r.implementingTypesMemo.under(ctx), func() (candidateOccurrences, error) {
 		return r.implementingTypesConfirm(ctx, iface, methodNames, diag)
 	})
 }
@@ -1281,7 +1288,7 @@ func (r *Resolver) methodInterfaceSymbols(ctx context.Context, named *types.Name
 // implementedInterfaces is implementedInterfacesConfirm's memoized
 // entrypoint; see memoizeByOwnIdentity's doc.
 func (r *Resolver) implementedInterfaces(ctx context.Context, named *types.Named, methodNames []string, diag *implDiag) (candidateOccurrences, error) {
-	return memoizeByOwnIdentity(r, named, r.implementedInterfacesMemo, func() (candidateOccurrences, error) {
+	return memoizeByOwnIdentity(r, named, r.implementedInterfacesMemo.under(ctx), func() (candidateOccurrences, error) {
 		return r.implementedInterfacesConfirm(ctx, named, methodNames, diag)
 	})
 }
@@ -1476,7 +1483,7 @@ func (r *Resolver) methodEntryIsCurrent(ctx context.Context, own ownEntriesCache
 // same sound first pass, rather than surviving into a confirmation step
 // that no longer necessarily decodes anything to catch it.
 func (r *Resolver) methodEntriesOfKind(ctx context.Context, methodName string, wantKind uint8, diag *implDiag) (map[candidateKey][]store.MethodEntry, error) {
-	entries, err := r.db.LookupMethod(ctx, methodName)
+	entries, err := r.lookupMethod(ctx, methodName)
 	if err != nil {
 		return nil, err
 	}

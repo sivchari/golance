@@ -2,6 +2,7 @@ package xref
 
 import (
 	"container/list"
+	"context"
 	"sync"
 )
 
@@ -50,9 +51,22 @@ func newConfirmMemo[K comparable, V any](capacity int) *confirmMemo[K, V] {
 	return &confirmMemo[K, V]{order: list.New(), index: make(map[K]*list.Element), cap: capacity}
 }
 
+// under returns the memo a query under ctx may use: none, which holds nothing,
+// when it reads unsaved content, whose answers no other query must reuse.
+func (m *confirmMemo[K, V]) under(ctx context.Context) *confirmMemo[K, V] {
+	if unsavedFrom(ctx) != nil {
+		return nil
+	}
+	return m
+}
+
 // get returns key's memoized value, if present, moving it to the front
 // (most recently used).
 func (m *confirmMemo[K, V]) get(key K) (V, bool) {
+	if m == nil {
+		var zero V
+		return zero, false
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	el, ok := m.index[key]
@@ -72,6 +86,9 @@ func (m *confirmMemo[K, V]) get(key K) (V, bool) {
 // harmless even without singleflight collapsing it) beyond refreshing its
 // recency.
 func (m *confirmMemo[K, V]) put(key K, value V) {
+	if m == nil {
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if el, ok := m.index[key]; ok {
