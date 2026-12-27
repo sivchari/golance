@@ -311,19 +311,14 @@ func (e *Engine) recheck(ctx context.Context, key unitKey, own **flight) error {
 	if err != nil {
 		return err
 	}
-	e.supersede(key, src.hash, *own)
+	e.supersede(ctx, key, src.hash, *own)
 	// Before waiting out the superseded flight, which may not stop at once.
 	e.publishEdited(ctx, key, pi, src)
 	e.await(ctx, *own)
-	// Canceled while reading or while waiting out the superseded flight:
-	// src.hash may no longer be the current content's.
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 
-	fl := e.backgroundFlight(key, src.hash)
+	fl := e.backgroundFlight(ctx, key, src.hash)
 	if fl == nil {
-		return nil
+		return ctx.Err()
 	}
 	*own = fl
 	select {
@@ -343,10 +338,15 @@ func (e *Engine) recheck(ctx context.Context, key unitKey, own **flight) error {
 
 // supersede records that key's content is at hash and cancels the checks of it
 // that answer nothing any more and that no request is waiting on: any of other
-// content, and own, the worker's previous flight, if it is one.
-func (e *Engine) supersede(key unitKey, hash string, own *flight) {
+// content, and own, the worker's previous flight, if it is one. It does nothing
+// once ctx is canceled: hash may no longer be the current content's.
+func (e *Engine) supersede(ctx context.Context, key unitKey, hash string, own *flight) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	// Under e.mu, which Invalidate holds while canceling ctx.
+	if ctx.Err() != nil {
+		return
+	}
 	st := e.jobStateLocked(key)
 	if st.seen != hash {
 		st.seen = hash
@@ -388,18 +388,30 @@ func (e *Engine) await(ctx context.Context, own *flight) {
 
 // backgroundFlight returns the flight a background recheck of key at hash
 // should wait on, or nil if a check started since the latest invalidation has
-// already completed for hash.
-func (e *Engine) backgroundFlight(key unitKey, hash string) *flight {
+// already completed for hash. It is nil too once ctx is canceled: hash may no
+// longer be the current content's, and a check of it would take the place of
+// the current content's.
+func (e *Engine) backgroundFlight(ctx context.Context, key unitKey, hash string) *flight {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	st := e.jobStateLocked(key)
+	// Under e.mu, which Invalidate holds while canceling ctx.
+	if ctx.Err() != nil {
+		return nil
+	}
 	if fl := e.joinableLocked(key, hash); fl != nil {
 		return fl
 	}
-	if entry, ok := e.cache[key]; ok && entry.pkg.contentHash == hash && entry.pkg.gen > st.invalGen && !e.expired(entry.pkg) {
+	if e.committedLocked(key, hash) {
 		return nil
 	}
 	return e.startFlightLocked(key, hash)
+}
+
+// committedLocked reports whether a check of key at hash started since the
+// latest invalidation has completed and still holds. Callers must hold e.mu.
+func (e *Engine) committedLocked(key unitKey, hash string) bool {
+	entry, ok := e.cache[key]
+	return ok && entry.pkg.contentHash == hash && entry.pkg.gen > e.jobStateLocked(key).invalGen && !e.expired(entry.pkg)
 }
 
 // rerunIfUnpublished requests another recheck of key if the one at gen, begun

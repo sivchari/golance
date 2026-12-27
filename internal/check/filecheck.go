@@ -37,10 +37,14 @@ type fileFlight struct {
 // if there is none, and counts the caller as waiting for it until it calls
 // leaveFileCheck.
 func (e *Engine) joinFileCheck(key unitKey, pi pkgInfo, src *unitSource, keep []string) *fileFlight {
-	names := strings.Join(keep, "\x00")
-
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.joinFileCheckLocked(key, pi, src, keep)
+}
+
+// joinFileCheckLocked is joinFileCheck for a caller holding e.mu.
+func (e *Engine) joinFileCheckLocked(key unitKey, pi pkgInfo, src *unitSource, keep []string) *fileFlight {
+	names := strings.Join(keep, "\x00")
 	st := e.jobStateLocked(key)
 	fl := e.fileFlights[key]
 	if fl == nil || fl.canceled || fl.hash != src.hash || fl.keep != names || fl.depSeq != st.depSeq {

@@ -303,6 +303,166 @@ func TestEngine_Invalidate_CancelsOutdatedChecks(t *testing.T) {
 	}
 }
 
+// TestEngine_Invalidate_CanceledRecheckStartsNoCheck holds the recheck of an
+// edit between reading the content and checking it, types the next one, and
+// asserts that the canceled recheck then starts no check of what it read: it
+// would take the place of the check of the new content, which the next caller
+// would start a second time.
+func TestEngine_Invalidate_CanceledRecheckStartsNoCheck(t *testing.T) {
+	e, ov, _, root := newEarlyEngine(t, Options{Limits: &Limits{EarlyBytes: 1}})
+	g := &gate{}
+	newImporter := e.newImporter
+	e.newImporter = func(ctx context.Context) types.ImporterFrom {
+		g.wait(ctx)
+		return newImporter(ctx)
+	}
+	release := g.hold()
+	defer release()
+	path := filepath.Join(root, earlyAName)
+	pkgPath, dir, _, ok := e.snap.PackageForFile(path)
+	if !ok {
+		t.Fatal("PackageForFile: not found")
+	}
+	key := unitKeyFor(pkgPath, dir)
+	e.mu.Lock()
+	st := e.jobStateLocked(key)
+	e.mu.Unlock()
+
+	// The recheck takes this after reading the content.
+	st.pubMu.Lock()
+	unlock := sync.OnceFunc(st.pubMu.Unlock)
+	defer unlock()
+	openText(ov, path, "package p\n\nfunc A() int { return 100 }\n")
+	before := seenContent(e, st)
+	e.Invalidate(root)
+	waitFor(t, "the recheck to read the first edit", func() bool { return seenContent(e, st) != before })
+
+	openText(ov, path, "package p\n\nfunc A() int { return 101 }\n")
+	e.Invalidate(root)
+	var requests sync.WaitGroup
+	for _, request := range []func() (*CheckedPackage, error){
+		func() (*CheckedPackage, error) { return e.GetFile(context.Background(), path) },
+		func() (*CheckedPackage, error) { return e.Get(context.Background(), filepath.Join(root, earlyBName)) },
+	} {
+		requests.Go(func() {
+			if _, err := request(); err != nil {
+				t.Errorf("request: %v", err)
+			}
+		})
+	}
+	waitFor(t, "the two checks the requests start", func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.flights[key] != nil && e.fileFlights[key] != nil && g.live() == 2
+	})
+
+	unlock()
+	// Still the two: the new recheck joins the request's file check, which it
+	// waits for, and the canceled one adds nothing.
+	waitFor(t, "the new recheck to reach the file check", func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		fl := e.fileFlights[key]
+		return fl != nil && (fl.waiters == 2 || g.live() > 2)
+	})
+	waitHeld(t, e, g, root, 2)
+	release()
+	requests.Wait()
+	e.Wait()
+}
+
+// TestEngine_Invalidate_RecheckAfterUnitCommitChecksNoFile holds the recheck
+// of an edit between reading the content and checking the edited file, lets
+// requests check the file and then the unit, and asserts that the recheck does
+// not check the file again.
+func TestEngine_Invalidate_RecheckAfterUnitCommitChecksNoFile(t *testing.T) {
+	e, ov, _, root := newEarlyEngine(t, Options{Limits: &Limits{EarlyBytes: 1}})
+	path := filepath.Join(root, earlyAName)
+	pkgPath, dir, _, ok := e.snap.PackageForFile(path)
+	if !ok {
+		t.Fatal("PackageForFile: not found")
+	}
+	key := unitKeyFor(pkgPath, dir)
+	e.mu.Lock()
+	st := e.jobStateLocked(key)
+	e.mu.Unlock()
+	_, files := e.Checks()
+
+	// The recheck takes this after reading the content.
+	st.pubMu.Lock()
+	unlock := sync.OnceFunc(st.pubMu.Unlock)
+	defer unlock()
+	before := seenContent(e, st)
+	openText(ov, path, "package p\n\nfunc A() int { return 100 }\n")
+	e.Invalidate(root)
+	waitFor(t, "the recheck to read the edit", func() bool { return seenContent(e, st) != before })
+
+	if _, err := e.GetFile(context.Background(), path); err != nil {
+		t.Fatalf("GetFile: %v", err)
+	}
+	// The unit's check publishes, so it may not return before the unlock.
+	var request sync.WaitGroup
+	request.Go(func() {
+		if _, err := e.Get(context.Background(), filepath.Join(root, earlyBName)); err != nil {
+			t.Errorf("Get: %v", err)
+		}
+	})
+	waitFor(t, "the unit's check to commit", func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		entry := e.cache[key]
+		return entry != nil && entry.pkg.contentHash == st.seen
+	})
+
+	unlock()
+	request.Wait()
+	e.Wait()
+	if _, got := e.Checks(); got-files != 1 {
+		t.Errorf("ran %d file checks, want the request's alone", got-files)
+	}
+}
+
+// TestEngine_Invalidate_CanceledRecheckLeavesChecksAlone asserts that the
+// steps a recheck takes with what it read do nothing once it is canceled.
+func TestEngine_Invalidate_CanceledRecheckLeavesChecksAlone(t *testing.T) {
+	e, _, _, root := newEarlyEngine(t, Options{})
+	pkgPath, dir, _, ok := e.snap.PackageForFile(filepath.Join(root, earlyAName))
+	if !ok {
+		t.Fatal("PackageForFile: not found")
+	}
+	key := unitKeyFor(pkgPath, dir)
+	e.mu.Lock()
+	st := e.jobStateLocked(key)
+	e.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	e.supersede(ctx, key, "outdated", nil)
+	if seen := seenContent(e, st); seen != "" {
+		t.Errorf("content seen = %q after supersede, want none", seen)
+	}
+	if fl := e.backgroundFlight(ctx, key, "outdated"); fl != nil {
+		t.Errorf("backgroundFlight started a check of %q, want none", fl.hash)
+	}
+	e.Wait()
+}
+
+// seenContent returns the hash of the content st's recheck last read.
+func seenContent(e *Engine, st *dirState) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return st.seen
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); !cond(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
 // waitHeld waits until the engine has seen the content of root now open, and n
 // checks of it that nothing has canceled are held at g.
 func waitHeld(t *testing.T, e *Engine, g *gate, root string, n int) {

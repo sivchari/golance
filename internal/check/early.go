@@ -55,8 +55,18 @@ func (e *Engine) publishEdited(ctx context.Context, key unitKey, pi pkgInfo, src
 		return
 	}
 
+	// Checked under one lock with joining, as ctx is canceled and the unit's
+	// check commits under it. A check of what an outdated recheck read would
+	// take the place of the current content's, and a committed unit leaves
+	// nothing to check of the file.
+	e.mu.Lock()
+	if ctx.Err() != nil || e.committedLocked(key, src.hash) {
+		e.mu.Unlock()
+		return
+	}
 	// The same check answers requests about the edited file (see GetFile).
-	fl := e.joinFileCheck(key, pi, src, edited)
+	fl := e.joinFileCheckLocked(key, pi, src, edited)
+	e.mu.Unlock()
 	defer e.leaveFileCheck(key, fl)
 	select {
 	case <-ctx.Done():
