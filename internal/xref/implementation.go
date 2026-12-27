@@ -57,7 +57,7 @@ func (r *Resolver) Implementation(ctx context.Context, file string, line, col in
 // workspaceImplementationsOf is Implementation's result among the workspace's
 // own packages, for a symbol one of them declares.
 func (r *Resolver) workspaceImplementationsOf(ctx context.Context, target resolvedSymbol) ([]Location, error) {
-	pkgPath, ok := r.pkgPathByHash[target.PkgHash]
+	pkgPath, ok := r.snap.PathOfHash(target.PkgHash)
 	if !ok {
 		return nil, fmt.Errorf("xref: unknown defining package for hash %d", target.PkgHash)
 	}
@@ -124,7 +124,7 @@ func (r *Resolver) implementationOfMethodByKey(ctx context.Context, key candidat
 		}
 		return nil, false, err
 	}
-	if _, ok := r.pkgPathByHash[key.PkgHash]; !ok {
+	if _, ok := r.snap.PathOfHash(key.PkgHash); !ok {
 		return nil, false, nil
 	}
 	switch recvKind {
@@ -481,7 +481,7 @@ func (r *Resolver) correspondingMethodSymbols(ctx context.Context, target resolv
 		}
 		return nil, err
 	}
-	if _, ok := r.pkgPathByHash[key.PkgHash]; !ok {
+	if _, ok := r.snap.PathOfHash(key.PkgHash); !ok {
 		return nil, nil
 	}
 
@@ -691,7 +691,7 @@ func (r *Resolver) receiverSatisfiesCandidateInterface(ctx context.Context, key,
 		}
 		return false, err
 	}
-	ipath, ok := r.pkgPathByHash[ikey.PkgHash]
+	ipath, ok := r.snap.PathOfHash(ikey.PkgHash)
 	if !ok {
 		return false, nil
 	}
@@ -815,7 +815,7 @@ func (r *Resolver) confirmImplementedInterfaceCandidate(ctx context.Context, rec
 		diag.skipCandidate(candKey, err)
 		return false, nil
 	}
-	ipath, ok := r.pkgPathByHash[candKey.PkgHash]
+	ipath, ok := r.snap.PathOfHash(candKey.PkgHash)
 	if !ok {
 		diag.skipCandidate(candKey, errUnknownDefiningPackage)
 		return false, nil
@@ -1535,8 +1535,8 @@ func (d *implDiag) recordLookup(name string, count int) {
 }
 
 // errUnknownDefiningPackage is skipCandidate's reason when key's own
-// r.pkgPathByHash lookup misses: normally impossible for a genuinely
-// current LookupMethod candidate (r.pkgPathByHash is built from the same
+// PathOfHash lookup misses: normally impossible for a genuinely current
+// LookupMethod candidate (PathOfHash answers from the same
 // snapshot the facts index was built against), so this only fires for the
 // same slim raciness window applyIndexEntries's own append-only posting
 // list already tolerates elsewhere (see methodEntriesOfKind's doc).
@@ -1545,7 +1545,7 @@ var errUnknownDefiningPackage = errors.New("unknown defining package")
 // skipCandidate records that key -- one candidate the sound name-based
 // first pass already shortlisted -- was dropped before confirmation could
 // even be attempted, because its own type-name symbol (symbolByHash) or
-// defining package (r.pkgPathByHash) could not be resolved. That
+// defining package (PathOfHash) could not be resolved. That
 // identification is what failed, so key's raw hash pair is recorded.
 func (d *implDiag) skipCandidate(key candidateKey, err error) {
 	d.skipped = append(d.skipped, fmt.Sprintf("pkg#%x/sym#%x: %v", key.PkgHash, key.TypeSymbolIDHash, err))
