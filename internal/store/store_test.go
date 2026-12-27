@@ -155,17 +155,9 @@ func TestDBPutUnitPointersBatchLeavesIndexUntouched(t *testing.T) {
 
 func TestDBNameIndexPrefixScan(t *testing.T) {
 	db := openTestDB(t)
-	if err := db.AddNameSymbol("Foo", 1); err != nil {
-		t.Fatalf("AddNameSymbol(Foo) error = %v", err)
-	}
-	if err := db.AddNameSymbol("Foo", 2); err != nil {
-		t.Fatalf("AddNameSymbol(Foo, 2) error = %v", err)
-	}
-	if err := db.AddNameSymbol("FooBar", 3); err != nil {
-		t.Fatalf("AddNameSymbol(FooBar) error = %v", err)
-	}
-	if err := db.AddNameSymbol("Baz", 4); err != nil {
-		t.Fatalf("AddNameSymbol(Baz) error = %v", err)
+	names := []NameEntry{{Name: "Foo", IDHash: 1}, {Name: "Foo", IDHash: 2}, {Name: "FooBar", IDHash: 3}, {Name: "Baz", IDHash: 4}}
+	if err := db.PutUnitsBatch([]UnitEntry{{PkgHash: 1, Index: PackageIndexEntries{Names: names}}}); err != nil {
+		t.Fatalf("PutUnitsBatch() error = %v", err)
 	}
 
 	got, err := db.LookupNamePrefix(context.Background(), "foo")
@@ -238,15 +230,12 @@ func TestPutUnitsBatch_IndexEntriesDedupeAcrossPackages(t *testing.T) {
 
 func TestDBMethodIndex(t *testing.T) {
 	db := openTestDB(t)
-	if err := db.AddMethodSymbol("String", MethodEntry{PkgHash: 1, TypeSymbolIDHash: 10}); err != nil {
-		t.Fatalf("AddMethodSymbol() error = %v", err)
-	}
-	if err := db.AddMethodSymbol("String", MethodEntry{PkgHash: 2, TypeSymbolIDHash: 20}); err != nil {
-		t.Fatalf("AddMethodSymbol() error = %v", err)
-	}
-	// duplicate add must not create a duplicate entry.
-	if err := db.AddMethodSymbol("String", MethodEntry{PkgHash: 1, TypeSymbolIDHash: 10}); err != nil {
-		t.Fatalf("AddMethodSymbol() dup error = %v", err)
+	first := MethodSymbolEntry{Name: "String", Entry: MethodEntry{PkgHash: 1, TypeSymbolIDHash: 10}}
+	second := MethodSymbolEntry{Name: "String", Entry: MethodEntry{PkgHash: 2, TypeSymbolIDHash: 20}}
+	// The duplicate must not create a second entry.
+	methods := []MethodSymbolEntry{first, second, first}
+	if err := db.PutUnitsBatch([]UnitEntry{{PkgHash: 1, Index: PackageIndexEntries{Methods: methods}}}); err != nil {
+		t.Fatalf("PutUnitsBatch() error = %v", err)
 	}
 
 	entries, err := db.LookupMethod(context.Background(), "String")
@@ -259,47 +248,6 @@ func TestDBMethodIndex(t *testing.T) {
 
 	if entries, err := db.LookupMethod(context.Background(), "Unknown"); err != nil || entries != nil {
 		t.Errorf("LookupMethod(Unknown) = %v, %v, want nil, nil", entries, err)
-	}
-}
-
-func TestDBSymbolIDStringCollisionPath(t *testing.T) {
-	db := openTestDB(t)
-	const collidingHash = 0xDEADBEEF
-
-	// Simulate two distinct SymbolID strings that happen to share a hash
-	// (a real 64-bit collision is not feasible to construct in a test, but
-	// PutSymbolIDString/VerifySymbolIDString take the hash explicitly, so
-	// we can force the same collision scenario directly).
-	idA := "pkgA#A"
-	idB := "pkgB#B"
-	if err := db.PutSymbolIDString(collidingHash, idA); err != nil {
-		t.Fatalf("PutSymbolIDString(idA) error = %v", err)
-	}
-	if err := db.PutSymbolIDString(collidingHash, idB); err != nil {
-		t.Fatalf("PutSymbolIDString(idB) error = %v", err)
-	}
-
-	for _, id := range []string{idA, idB} {
-		ok, err := db.VerifySymbolIDString(collidingHash, id)
-		if err != nil {
-			t.Fatalf("VerifySymbolIDString(%q) error = %v", id, err)
-		}
-		if !ok {
-			t.Errorf("VerifySymbolIDString(%q) = false, want true", id)
-		}
-	}
-
-	ok, err := db.VerifySymbolIDString(collidingHash, "pkgC#C")
-	if err != nil {
-		t.Fatalf("VerifySymbolIDString(unknown) error = %v", err)
-	}
-	if ok {
-		t.Error("VerifySymbolIDString(unknown) = true, want false")
-	}
-
-	// re-putting an already-known string must not duplicate it.
-	if err := db.PutSymbolIDString(collidingHash, idA); err != nil {
-		t.Fatalf("PutSymbolIDString(idA) dup error = %v", err)
 	}
 }
 
@@ -846,9 +794,9 @@ func TestCompact_ReadOnlyHandleErrors(t *testing.T) {
 		t.Fatalf("Close() error = %v", err)
 	}
 
-	ro, err := OpenReadOnly(path)
+	ro, err := OpenReadOnlyTimeout(path, openTimeout)
 	if err != nil {
-		t.Fatalf("OpenReadOnly() error = %v", err)
+		t.Fatalf("OpenReadOnlyTimeout() error = %v", err)
 	}
 	t.Cleanup(func() { _ = ro.Close() })
 

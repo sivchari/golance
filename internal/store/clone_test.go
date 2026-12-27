@@ -33,9 +33,9 @@ func TestClonePath_CopiesReadableContent(t *testing.T) {
 		t.Fatalf("ClonePath: %v", err)
 	}
 
-	dst, err := OpenReadOnly(dstPath)
+	dst, err := OpenReadOnlyTimeout(dstPath, openTimeout)
 	if err != nil {
-		t.Fatalf("OpenReadOnly(clone): %v", err)
+		t.Fatalf("OpenReadOnlyTimeout(clone): %v", err)
 	}
 	defer func() { _ = dst.Close() }()
 

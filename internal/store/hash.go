@@ -8,8 +8,8 @@ import "hash/fnv"
 //
 // A 64-bit hash cannot be collision-free for an unbounded number of inputs.
 // Callers that need to detect a collision (e.g. resolving a SymbolID hash
-// back to its source string) should also persist the original string via
-// [DB.PutSymbolIDString] and verify with [DB.VerifySymbolIDString].
+// back to its source string) should also persist the original string (see
+// [SymStrEntry]).
 func Hash(s string) uint64 {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(s))
