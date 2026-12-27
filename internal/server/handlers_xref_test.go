@@ -16,12 +16,9 @@ import (
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 
-	"github.com/sivchari/golance/internal/index"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/rpc"
-	"github.com/sivchari/golance/internal/store"
-	"github.com/sivchari/golance/internal/xref"
 )
 
 // TestResolverOrWarn_UsesLogMessageNotShowMessage verifies that the
@@ -199,24 +196,8 @@ func TestReferences_TransitionsFromIndexUnavailableToResults(t *testing.T) {
 		t.Fatal("handleReferences before index ready: error = nil, want indexUnavailableError")
 	}
 
-	db, err := store.Open(filepath.Join(t.TempDir(), "index.db"))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("db.Close: %v", err)
-		}
-	})
-	cas, err := store.OpenCAS(filepath.Join(t.TempDir(), "cas"))
-	if err != nil {
-		t.Fatalf("store.OpenCAS: %v", err)
-	}
-	relative := RelativeIndexPaths(snap.Dir())
-	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
-		t.Fatalf("index.Build: %v", err)
-	}
-	s.idx.Store(&indexState{db: db, cas: cas, resolver: xref.New(db, cas, snap, relative)})
+	idx, _ := newIndex(t, snap, snap.Dir())
+	s.idx.Store(idx)
 
 	result, err := s.handleReferences(context.Background(), params)
 	if err != nil {
@@ -240,24 +221,8 @@ func TestWorkspaceSymbol_TransitionsFromIndexUnavailableToResults(t *testing.T) 
 		t.Fatal("handleWorkspaceSymbol before index ready: error = nil, want indexUnavailableError")
 	}
 
-	db, err := store.Open(filepath.Join(t.TempDir(), "index.db"))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("db.Close: %v", err)
-		}
-	})
-	cas, err := store.OpenCAS(filepath.Join(t.TempDir(), "cas"))
-	if err != nil {
-		t.Fatalf("store.OpenCAS: %v", err)
-	}
-	relative := RelativeIndexPaths(snap.Dir())
-	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
-		t.Fatalf("index.Build: %v", err)
-	}
-	s.idx.Store(&indexState{db: db, cas: cas, resolver: xref.New(db, cas, snap, relative)})
+	idx, _ := newIndex(t, snap, snap.Dir())
+	s.idx.Store(idx)
 
 	result, err := s.handleWorkspaceSymbol(context.Background(), params)
 	if err != nil {

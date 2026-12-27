@@ -8,10 +8,7 @@ import (
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/graph"
-	"github.com/sivchari/golance/internal/index"
 	"github.com/sivchari/golance/internal/rpc"
-	"github.com/sivchari/golance/internal/store"
-	"github.com/sivchari/golance/internal/xref"
 )
 
 // newRootExportTestServer builds a Server over testdata/rootexport (a
@@ -39,31 +36,9 @@ func newRootExportTestServerAt(t *testing.T, root string) (s *Server, casDir str
 		t.Fatalf("graph.Load: %v", err)
 	}
 
-	relative := RelativeIndexPaths(root)
-	db, err := store.Open(filepath.Join(t.TempDir(), "index.db"))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("db.Close: %v", err)
-		}
-	})
-	casDir = filepath.Join(t.TempDir(), "cas")
-	cas, err := store.OpenCAS(casDir)
-	if err != nil {
-		t.Fatalf("store.OpenCAS: %v", err)
-	}
-	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
-		t.Fatalf("index.Build: %v", err)
-	}
-
-	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-	s = New(rpcServer, Options{Logger: newTestLogger(t)})
-	s.setWorkspace(root, snap)
-	stopWorkspaceEngineOnCleanup(t, s)
-	s.idx.Store(&indexState{db: db, cas: cas, resolver: xref.New(db, cas, snap, relative)})
-
+	s = New(rpc.NewServer(rpc.WithLogger(newTestLogger(t))), Options{Logger: newTestLogger(t)})
+	idx, casDir := newIndex(t, snap, root)
+	installIndex(t, s, snap, root, idx)
 	return s, casDir
 }
 

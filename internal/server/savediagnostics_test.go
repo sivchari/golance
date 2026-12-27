@@ -12,10 +12,6 @@ import (
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/graph"
-	"github.com/sivchari/golance/internal/index"
-	"github.com/sivchari/golance/internal/rpc"
-	"github.com/sivchari/golance/internal/store"
-	"github.com/sivchari/golance/internal/xref"
 )
 
 // saveModule is a module of five packages in which dep passes a value from
@@ -41,47 +37,9 @@ func newIndexedServer(t *testing.T) (s *Server, paths map[string]string) {
 // newIndexedServerOver is newIndexedServer over module.
 func newIndexedServerOver(t *testing.T, module map[string]string) (s *Server, paths map[string]string) {
 	t.Helper()
-	return newIndexedServerWith(t, module, graph.Options{})
-}
-
-// newIndexedServerWith is newIndexedServerOver with the graph loaded under
-// opts, whose Dir it sets.
-func newIndexedServerWith(t *testing.T, module map[string]string, opts graph.Options) (s *Server, paths map[string]string) {
-	t.Helper()
-	dir := t.TempDir()
-	paths = make(map[string]string, len(module))
-	for rel, content := range module {
-		paths[rel] = writeModuleFile(t, dir, rel, content)
-	}
-	opts.Dir = dir
-	snap, err := graph.Load(opts, "./...")
-	if err != nil {
-		t.Fatalf("graph.Load: %v", err)
-	}
-	db, err := store.Open(filepath.Join(t.TempDir(), "index.db"))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("db.Close: %v", err)
-		}
-	})
-	cas, err := store.OpenCAS(filepath.Join(t.TempDir(), "cas"))
-	if err != nil {
-		t.Fatalf("store.OpenCAS: %v", err)
-	}
-	relative := RelativeIndexPaths(dir)
-	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
-		t.Fatalf("index.Build: %v", err)
-	}
-
-	s = New(rpc.NewServer(rpc.WithLogger(newTestLogger(t))), Options{Logger: newTestLogger(t)})
-	s.depExportCAS = cas // isolated from the machine-global cache
-	s.setWorkspace(dir, snap)
-	stopWorkspaceEngineOnCleanup(t, s)
-	s.idx.Store(&indexState{db: db, cas: cas, resolver: xref.New(db, cas, snap, relative)})
-	return s, paths
+	root := writeModule(t, module)
+	s, _ = newIndexedServerAt(t, graph.Options{Dir: root})
+	return s, modulePaths(root, module)
 }
 
 // openFile opens path through the didOpen handler, which also checks it.

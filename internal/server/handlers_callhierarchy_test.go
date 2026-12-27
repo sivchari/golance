@@ -11,10 +11,6 @@ import (
 	"testing"
 
 	"github.com/sivchari/golance/internal/graph"
-	"github.com/sivchari/golance/internal/index"
-	"github.com/sivchari/golance/internal/rpc"
-	"github.com/sivchari/golance/internal/store"
-	"github.com/sivchari/golance/internal/xref"
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 )
@@ -382,41 +378,11 @@ func TestFoldIncomingCalls_ResultOrder(t *testing.T) {
 	}
 }
 
-// newTestServerAtRoot is newTestServer's counterpart for a caller-supplied
-// module root instead of the shared testdata/module: used by tests that
-// need to mutate a fixture file on disk (e.g. removing one) without
-// touching the real, shared testdata tree every other test in this package
-// also reads from.
+// newTestServerAtRoot is newIndexedServerAt for the module at root, without
+// the snapshot.
 func newTestServerAtRoot(t *testing.T, root string) *Server {
 	t.Helper()
-	snap, err := graph.Load(graph.Options{Dir: root}, "./...")
-	if err != nil {
-		t.Fatalf("graph.Load: %v", err)
-	}
-
-	db, err := store.Open(filepath.Join(t.TempDir(), "index.db"))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("db.Close: %v", err)
-		}
-	})
-	cas, err := store.OpenCAS(filepath.Join(t.TempDir(), "cas"))
-	if err != nil {
-		t.Fatalf("store.OpenCAS: %v", err)
-	}
-	relative := RelativeIndexPaths(root)
-	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
-		t.Fatalf("index.Build: %v", err)
-	}
-
-	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-	s := New(rpcServer, Options{Logger: newTestLogger(t)})
-	s.setWorkspace(root, snap)
-	stopWorkspaceEngineOnCleanup(t, s)
-	s.idx.Store(&indexState{db: db, cas: cas, resolver: xref.New(db, cas, snap, relative)})
+	s, _ := newIndexedServerAt(t, graph.Options{Dir: root})
 	return s
 }
 

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,7 +12,6 @@ import (
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/index"
 	"github.com/sivchari/golance/internal/rpc"
-	"github.com/sivchari/golance/internal/store"
 	"github.com/sivchari/golance/internal/xref"
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -40,47 +40,29 @@ var unimportedFieldModule = map[string]string{
 func newReindexedServerOver(t *testing.T, module map[string]string) (s *Server, paths map[string]string) {
 	t.Helper()
 	const rel = "main.go"
-	dir := t.TempDir()
-	paths = make(map[string]string, len(module))
-	for name, content := range module {
-		paths[name] = writeModuleFile(t, dir, name, content)
-	}
-	writeModuleFile(t, dir, rel, "package main\n\nfunc main() {}\n")
-
-	db, err := store.Open(filepath.Join(t.TempDir(), "index.db"))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("db.Close: %v", err)
-		}
-	})
-	cas, err := store.OpenCAS(filepath.Join(t.TempDir(), "cas"))
-	if err != nil {
-		t.Fatalf("store.OpenCAS: %v", err)
-	}
-	relative := RelativeIndexPaths(dir)
-	build := func() *graph.Snapshot {
+	before := maps.Clone(module)
+	before[rel] = "package main\n\nfunc main() {}\n"
+	dir := writeModule(t, before)
+	load := func() *graph.Snapshot {
 		snap, err := graph.Load(graph.Options{Dir: dir}, "./...")
 		if err != nil {
 			t.Fatalf("graph.Load: %v", err)
 		}
-		if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
-			t.Fatalf("index.Build: %v", err)
-		}
 		return snap
 	}
-	build()
+	idx, _ := newIndex(t, load(), dir)
+
 	writeModuleFile(t, dir, rel, module[rel])
-	snap := build()
+	snap := load()
+	relative := RelativeIndexPaths(dir)
+	if _, err := index.Build(context.Background(), snap, idx.db, idx.cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
+		t.Fatalf("index.Build: %v", err)
+	}
+	idx.resolver = xref.New(idx.db, idx.cas, snap, relative)
 
 	s = New(rpc.NewServer(rpc.WithLogger(newTestLogger(t))), Options{Logger: newTestLogger(t)})
-	s.depExportCAS = cas // isolated from the machine-global cache
-	s.setWorkspace(dir, snap)
-	stopWorkspaceEngineOnCleanup(t, s)
-	s.idx.Store(&indexState{db: db, cas: cas, resolver: xref.New(db, cas, snap, relative)})
-	return s, paths
+	installIndex(t, s, snap, dir, idx)
+	return s, modulePaths(dir, module)
 }
 
 // markedModule is a server over a module with marked positions.

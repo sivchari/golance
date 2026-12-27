@@ -14,9 +14,6 @@ import (
 	"go.lsp.dev/uri"
 
 	"github.com/sivchari/golance/internal/graph"
-	"github.com/sivchari/golance/internal/index"
-	"github.com/sivchari/golance/internal/store"
-	"github.com/sivchari/golance/internal/xref"
 )
 
 const (
@@ -45,26 +42,11 @@ func newIndexedWorkspace(t *testing.T, files map[string]string) *indexedWorkspac
 	s, snap, out := newPublishingServer(t, root)
 	w.s, w.out = s, out
 
-	db, err := store.Open(filepath.Join(t.TempDir(), "index.db"))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	cas, err := store.OpenCAS(filepath.Join(t.TempDir(), "cas"))
-	if err != nil {
-		t.Fatalf("store.OpenCAS: %v", err)
-	}
-	relative := RelativeIndexPaths(root)
-	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
-		t.Fatalf("index.Build: %v", err)
-	}
-	s.depExportCAS = cas
-	s.idx.Store(&indexState{db: db, cas: cas, resolver: xref.New(db, cas, snap, relative)})
-	t.Cleanup(func() {
-		s.bg.Wait()
-		if err := db.Close(); err != nil {
-			t.Errorf("db.Close: %v", err)
-		}
-	})
+	idx, _ := newIndex(t, snap, root)
+	s.depExportCAS = idx.cas
+	s.idx.Store(idx)
+	// Before the database is closed.
+	t.Cleanup(s.bg.Wait)
 	return w
 }
 

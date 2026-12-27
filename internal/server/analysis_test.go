@@ -3,7 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
-	"os"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -16,10 +16,7 @@ import (
 	"go.lsp.dev/uri"
 
 	"github.com/sivchari/golance/internal/graph"
-	"github.com/sivchari/golance/internal/index"
 	"github.com/sivchari/golance/internal/rpc"
-	"github.com/sivchari/golance/internal/store"
-	"github.com/sivchari/golance/internal/xref"
 )
 
 // publishWait bounds how long a test waits for a notification.
@@ -142,40 +139,17 @@ func hasSources(want ...string) func(protocol.PublishDiagnosticsParams) bool {
 // with a short analysis delay, and returns the module root.
 func newAnalysisServer(t *testing.T, files map[string]string) (*Server, *publishLog, string) {
 	t.Helper()
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	module := map[string]string{goModName: "module example.com/m\n\ngo 1.26\n"}
+	maps.Copy(module, files)
+	root, err := filepath.EvalSymlinks(writeModule(t, module))
 	if err != nil {
 		t.Fatalf("EvalSymlinks: %v", err)
-	}
-	writeTempFile(t, root, "go.mod", "module example.com/m\n\ngo 1.26\n")
-	for name, content := range files {
-		path := filepath.Join(root, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-			t.Fatalf("MkdirAll: %v", err)
-		}
-		writeTempFile(t, filepath.Dir(path), filepath.Base(path), content)
 	}
 	snap, err := graph.Load(graph.Options{Dir: root}, "./...")
 	if err != nil {
 		t.Fatalf("graph.Load: %v", err)
 	}
-
-	db, err := store.Open(filepath.Join(t.TempDir(), "index.db"))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("db.Close: %v", err)
-		}
-	})
-	cas, err := store.OpenCAS(t.TempDir())
-	if err != nil {
-		t.Fatalf("store.OpenCAS: %v", err)
-	}
-	relative := RelativeIndexPaths(root)
-	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
-		t.Fatalf("index.Build: %v", err)
-	}
+	idx, _ := newIndex(t, snap, root)
 
 	// Served only now, so that its cleanup drains what is under way before
 	// the database is closed.
@@ -185,9 +159,7 @@ func newAnalysisServer(t *testing.T, files map[string]string) (*Server, *publish
 
 	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 	s.analyzers.quiet = 20 * time.Millisecond
-	s.setWorkspace(root, snap)
-	stopWorkspaceEngineOnCleanup(t, s)
-	s.idx.Store(&indexState{db: db, cas: cas, resolver: xref.New(db, cas, snap, relative)})
+	installIndex(t, s, snap, root, idx)
 	return s, log, root
 }
 

@@ -15,9 +15,6 @@ import (
 	"go.lsp.dev/uri"
 
 	"github.com/sivchari/golance/internal/graph"
-	"github.com/sivchari/golance/internal/index"
-	"github.com/sivchari/golance/internal/store"
-	"github.com/sivchari/golance/internal/xref"
 )
 
 const coldDep = `// Package dep is imported by the package under test.
@@ -127,25 +124,8 @@ func (f coldFixture) expect(t *testing.T, waits bool, request func(context.Conte
 // open builds the index and installs it, as the end of a cold build does.
 func (f coldFixture) open(t *testing.T) {
 	t.Helper()
-	db, err := store.Open(filepath.Join(t.TempDir(), "index.db"))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("db.Close: %v", err)
-		}
-	})
-	cas, err := store.OpenCAS(filepath.Join(t.TempDir(), "cas"))
-	if err != nil {
-		t.Fatalf("store.OpenCAS: %v", err)
-	}
-	snap := f.s.workspace().snap
-	relative := RelativeIndexPaths(f.root)
-	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
-		t.Fatalf("index.Build: %v", err)
-	}
-	f.s.installWarmIndex(&indexState{db: db, cas: cas, resolver: xref.New(db, cas, snap, relative)})
+	idx, _ := newIndex(t, f.s.workspace().snap, f.root)
+	f.s.installWarmIndex(idx)
 }
 
 // at returns the position in main.go of the text following before.
