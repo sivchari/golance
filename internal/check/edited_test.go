@@ -91,6 +91,58 @@ func D() string { strings := s{}; return strings.ToUpper }
 	}
 }
 
+func TestEngine_CompilesWith_ChangesOutsideBodies(t *testing.T) {
+	const (
+		header = "package p\n\n"
+		a      = "func A() int { return 1 }\n\n"
+		b      = "func B() int { return A() }\n\n"
+		typ    = "type T struct{}\n\n"
+		method = "func (T) M() {}\n\n"
+		c      = "func C() { T{}.M() }\n\n"
+		d      = "func D(s string) int { return len(s) }\n\n"
+		broken = "func Broken() int { return \"\" }\n"
+	)
+	var versions analysis.ModuleVersions
+	e, root := newFixtureEngine(t, map[string]string{
+		"go.mod":     "module example.com/edit\n\ngo 1.21\n",
+		"p/p.go":     header + a + b + typ + method + c + d + broken,
+		"v/v.go":     "//go:build go1.22\n\npackage v\n\nfunc A() {\n\tfor range 2 {\n\t}\n}\n\nfunc B() {}\n",
+		"len/len.go": "package len\n\nfunc F() int { return 1 }\n",
+		"r/r.go":     "package r\n\nimport _ \"example.com/edit/len\"\n",
+	}, overlay.New(), Options{GoVersion: versions.GoVersion})
+
+	tests := []struct {
+		name, file, content string
+		want                bool
+	}{
+		{"a body", "p/p.go", header + "func A() int { return 2 }\n\n" + b + typ + method + c + d + broken, true},
+		{"a result type its caller cannot take", "p/p.go", header + "func A() string { return \"\" }\n\n" + b + typ + method + c + d + broken, false},
+		{"a parameter its caller does not pass", "p/p.go", header + "func A(int) int { return 1 }\n\n" + b + typ + method + c + d + broken, false},
+		{"a type parameter its caller does not give", "p/p.go", header + "func A[P any]() int { return 1 }\n\n" + b + typ + method + c + d + broken, false},
+		{"a receiver its caller cannot address", "p/p.go", header + a + b + typ + "func (*T) M() {}\n\n" + c + d + broken, false},
+		{"the name of a called function", "p/p.go", header + "func Z() int { return 1 }\n\n" + b + typ + method + c + d + broken, false},
+		{"a called function removed", "p/p.go", header + b + typ + method + c + d + broken, false},
+		{"a called method removed", "p/p.go", header + a + b + typ + c + d + broken, false},
+		{"the signature of a function nothing calls", "p/p.go", header + a + b + typ + method + "func C(...int) { T{}.M() }\n\n" + d + broken, true},
+		{"the name of a function that had an error", "p/p.go", header + a + b + typ + method + c + d + "func Mended() int { return \"\" }\n", true},
+		{"an import that hides a builtin", "p/p.go", header + "import \"example.com/edit/len\"\n\nfunc A() int { return len.F() }\n\n" + b + typ + method + c + d + broken, false},
+		{"the language version of the file", "v/v.go", "package v\n\nfunc A() {\n\tfor range 2 {\n\t}\n}\n\nfunc B() { A() }\n", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(root, filepath.FromSlash(tt.file))
+			cp, err := e.Get(context.Background(), path)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			got, err := e.CompilesWith(context.Background(), cp, path, []byte(tt.content))
+			if err != nil || got != tt.want {
+				t.Errorf("CompilesWith = %v, %v; want %v", got, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestEngine_CompilesWith_Canceled(t *testing.T) {
 	e, root := newFixtureEngine(t, map[string]string{
 		"go.mod": "module example.com/edit\n\ngo 1.21\n",

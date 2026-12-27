@@ -65,7 +65,7 @@ func (e *Engine) compilesWith(ctx context.Context, cp *CheckedPackage, filename 
 		return false, true, nil //nolint:nilerr // content that does not parse does not compile
 	}
 
-	q := newEditCheck(cp, at,
+	q := e.newEditCheck(ctx, cp, at,
 		declSource{was, wasTok, cp.texts[filename]},
 		declSource{edited, fset.File(edited.FileStart), content},
 	)
@@ -92,27 +92,36 @@ type editCheck struct {
 	cp *CheckedPackage
 	// at is the index of the edited file in cp's unit.
 	at int
-	// checked names the functions whose bodies are checked.
+	// all has every body of the file checked.
+	all bool
+	// checked names the functions whose bodies are checked when not all are.
 	checked map[string]bool
 	// used holds the imports the bodies left out refer to.
 	used map[importUse]bool
 }
 
 // newEditCheck decides what to check of file at of cp's unit as it was and as
-// it is edited.
-func newEditCheck(cp *CheckedPackage, at int, was, edited declSource) *editCheck {
-	checked, dropped := changedBodies(was, edited)
-	q := &editCheck{cp: cp, at: at, checked: checked, used: importsUsedIn(cp.info, cp.pkg, dropped)}
-	// A body left out could not tell that an import it needs is gone.
-	if takesAway(cp.pkg, was.file, edited.file, q.used) {
-		for _, d := range edited.file.Decls {
-			if decl, ok := d.(*ast.FuncDecl); ok {
-				q.checked[funcKey(decl)] = true
-			}
-		}
-		q.used = nil
+// it is edited. The bodies the edit leaves alone are left out only when
+// nothing outside them can have changed what they mean.
+func (e *Engine) newEditCheck(ctx context.Context, cp *CheckedPackage, at int, was, edited declSource) *editCheck {
+	everything := &editCheck{cp: cp, at: at, all: true}
+	if !slices.Equal(was.outsideBodies(), edited.outsideBodies()) {
+		return everything
 	}
-	return q
+	checked, dropped := changedBodies(was, edited)
+	used := importsUsedIn(cp.info, cp.pkg, dropped)
+	imp := e.newImporter(ctx)
+	nameOf := func(path string) (string, bool) {
+		pkg, err := imp.ImportFrom(path, cp.dir, 0)
+		if err != nil {
+			return "", false
+		}
+		return pkg.Name(), true
+	}
+	if importsReach(cp.pkg, was.file, edited.file, used, nameOf) {
+		return everything
+	}
+	return &editCheck{cp: cp, at: at, checked: checked, used: used}
 }
 
 // errorsIn counts, by message, the type errors in file when it stands for the
@@ -124,10 +133,13 @@ func (e *Engine) errorsIn(ctx context.Context, q *editCheck, fset *token.FileSet
 	cp := q.cp
 	files := make([]*ast.File, len(cp.files))
 	for i, f := range cp.files {
-		if i == q.at {
-			files[i] = withoutBodies(file, q.checked)
-		} else {
+		switch {
+		case i != q.at:
 			files[i] = withoutBodies(f, nil)
+		case q.all:
+			files[i] = file
+		default:
+			files[i] = withoutBodies(file, q.checked)
 		}
 	}
 
@@ -165,41 +177,44 @@ func (s declSource) textOf(n ast.Node) string {
 	return string(s.text[s.tok.Offset(n.Pos()):s.tok.Offset(n.End())])
 }
 
-// declarations returns the file's declarations other than its functions and
-// imports.
-func (s declSource) declarations() []string {
-	var out []string
+// outsideBodies returns the language version the file asks for and what it
+// declares, but for its imports and the bodies of its functions.
+func (s declSource) outsideBodies() []string {
+	out := []string{s.file.GoVersion}
 	for _, d := range s.file.Decls {
-		if decl, ok := d.(*ast.GenDecl); ok && decl.Tok != token.IMPORT {
-			out = append(out, s.textOf(decl))
+		switch decl := d.(type) {
+		case *ast.FuncDecl:
+			end := decl.End()
+			if decl.Body != nil {
+				end = decl.Body.Lbrace
+			}
+			out = append(out, string(s.text[s.tok.Offset(decl.Pos()):s.tok.Offset(end)]))
+		case *ast.GenDecl:
+			if decl.Tok != token.IMPORT {
+				out = append(out, s.textOf(decl))
+			}
 		}
 	}
 	return out
 }
 
-// changedBodies returns the functions of edited whose bodies have to be
-// checked, and those of was that are then left out. Every body is checked when
-// another declaration changed, which may type what the functions refer to.
+// changedBodies returns the functions of edited whose bodies was does not have
+// as they are, and the functions of was that are then left unchecked.
 func changedBodies(was, edited declSource) (checked map[string]bool, dropped []*ast.FuncDecl) {
-	had, has := map[string]bool{}, map[string]bool{}
+	had := map[string]bool{}
 	for _, d := range was.file.Decls {
 		if decl, ok := d.(*ast.FuncDecl); ok {
 			had[was.textOf(decl)] = true
 		}
 	}
-	all := !slices.Equal(was.declarations(), edited.declarations())
 	checked = map[string]bool{}
 	for _, d := range edited.file.Decls {
-		if decl, ok := d.(*ast.FuncDecl); ok {
-			text := edited.textOf(decl)
-			has[text] = true
-			if all || !had[text] {
-				checked[funcKey(decl)] = true
-			}
+		if decl, ok := d.(*ast.FuncDecl); ok && !had[edited.textOf(decl)] {
+			checked[funcKey(decl)] = true
 		}
 	}
 	for _, d := range was.file.Decls {
-		if decl, ok := d.(*ast.FuncDecl); ok && !checked[funcKey(decl)] && has[was.textOf(decl)] {
+		if decl, ok := d.(*ast.FuncDecl); ok && !checked[funcKey(decl)] {
 			dropped = append(dropped, decl)
 		}
 	}
@@ -259,9 +274,11 @@ func importsUsedIn(info *types.Info, pkg *types.Package, decls []*ast.FuncDecl) 
 	return used
 }
 
-// takesAway reports whether edited no longer declares an import of was that
-// used holds.
-func takesAway(pkg *types.Package, was, edited *ast.File, used map[importUse]bool) bool {
+// importsReach reports whether the imports of edited can change what a body
+// left unchecked means: one that used holds is gone, or an added one hides a
+// predeclared name or brings in names of its own. nameOf returns the name of
+// the package at a path, and reports whether it is known.
+func importsReach(pkg *types.Package, was, edited *ast.File, used map[importUse]bool, nameOf func(string) (string, bool)) bool {
 	declared := func(spec *ast.ImportSpec) importUse {
 		at, err := strconv.Unquote(spec.Path.Value)
 		if err != nil {
@@ -269,13 +286,30 @@ func takesAway(pkg *types.Package, was, edited *ast.File, used map[importUse]boo
 		}
 		return importUse{at, importName(pkg, spec, at)}
 	}
-	has := map[importUse]bool{}
+	has, had := map[importUse]bool{}, map[importUse]bool{}
 	for _, spec := range edited.Imports {
 		has[declared(spec)] = true
 	}
-	return slices.ContainsFunc(was.Imports, func(spec *ast.ImportSpec) bool {
+	for _, spec := range was.Imports {
 		use := declared(spec)
-		return used[use] && !has[use]
+		had[use] = true
+		if used[use] && !has[use] {
+			return true
+		}
+	}
+	return slices.ContainsFunc(edited.Imports, func(spec *ast.ImportSpec) bool {
+		use := declared(spec)
+		if had[use] {
+			return false
+		}
+		if spec.Name == nil {
+			name, known := nameOf(use.path)
+			if !known {
+				return true
+			}
+			use.name = name
+		}
+		return use.name == "." || types.Universe.Lookup(use.name) != nil
 	})
 }
 
