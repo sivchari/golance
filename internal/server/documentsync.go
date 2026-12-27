@@ -261,7 +261,11 @@ func (s *Server) handleDidSave(ctx context.Context, params json.RawMessage) erro
 		// eventual drainDirty call picks pkgPath up as usual. Either way
 		// this is at most a harmless duplicate reindex, never a lost one.
 		if idx = s.idx.Load(); idx != nil {
-			s.spawn(func(ctx context.Context) { s.drainDirty(ctx, ws) })
+			s.spawn(func(ctx context.Context) {
+				s.idxMu.Lock()
+				defer s.idxMu.Unlock()
+				s.drainDirty(ctx, ws)
+			})
 		}
 		return nil
 	}
@@ -313,13 +317,15 @@ func (s *Server) takeDirty() []string {
 // ultimately drain the same underlying set, so a call from both in that
 // race window just reindexes the same package(s) twice — extra work, never
 // a lost save.
+//
+// s.idxMu must be held: it keeps the database open.
 func (s *Server) drainDirty(ctx context.Context, ws *workspace) {
 	idx := s.idx.Load()
 	if idx == nil {
 		return
 	}
 	for _, pkgPath := range s.takeDirty() {
-		_ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath)
+		_ = s.reindex(ctx, ws, idx, pkgPath)
 	}
 }
 

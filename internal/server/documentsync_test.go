@@ -572,7 +572,11 @@ func TestHandleDidSave_ReindexedOnceIndexBecomesAvailable(t *testing.T) {
 			t.Fatal("greet not recorded dirty after a save while the index was unavailable")
 		}
 
-		if s.openIndexAfterBuild(context.Background(), dbPath, nil, "", 0) {
+		// As a build does, which holds idxMu until its result is installed.
+		s.idxMu.Lock()
+		locked := s.openIndexAfterBuild(context.Background(), dbPath, nil, "", 0)
+		s.idxMu.Unlock()
+		if locked {
 			t.Fatal("openIndexAfterBuild locked = true, want false")
 		}
 		idx := s.idx.Load()
