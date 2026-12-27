@@ -7,6 +7,7 @@ import (
 
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/index"
+	"github.com/sivchari/golance/internal/store"
 )
 
 // markCheckLimit is how many packages one batch of watched changes is compared
@@ -19,6 +20,25 @@ const markCheckLimit = 32
 func (s *Server) markOutdated(ctx context.Context, pkgPath string, paths ...string) {
 	if !s.recordServes(ctx, pkgPath, paths) {
 		s.pending.mark(pkgPath)
+	}
+}
+
+// recordOutOfDate marks pkgPath, whose record was found out of date with no
+// event saying so, and has it read again: without an event nothing else does.
+func (s *Server) recordOutOfDate(pkgPath string) {
+	ws, idx := s.workspace(), s.idx.Load()
+	if ws == nil || idx == nil {
+		return
+	}
+	var record uint64
+	if idx.db != nil {
+		// A record that cannot be read is told apart from no other.
+		if pointer, err := idx.db.GetUnit(context.Background(), store.Hash(pkgPath)); err == nil {
+			record = pointer.BlobKey
+		}
+	}
+	if s.pending.observe(pkgPath, record) {
+		s.spawn(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath) })
 	}
 }
 
