@@ -65,7 +65,9 @@ type expectation struct {
 	call bool
 
 	// The remaining fields describe a position naming a type.
-	wantType       bool
+	wantType bool
+	// stars counts the "*" written before the type.
+	stars          int
 	assertableFrom types.Type
 	comparable     bool
 	seenTypes      []types.Type
@@ -251,7 +253,9 @@ func (c *completer) typePosition(i int) (expectation, bool) {
 		want.comparable = ast.Node(n.Key) == child
 		return want, true
 	case *ast.StarExpr:
-		return c.typePosition(i + 1)
+		t, ok := c.typePosition(i + 1)
+		t.stars++
+		return t, ok
 	case *ast.CompositeLit:
 		return c.literalHeadPosition(n, child, i+1)
 	case *ast.TypeAssertExpr:

@@ -31,6 +31,12 @@ func TestCompletion_OnlyWhatCompiles(t *testing.T) {
 			label: "square",
 			want:  "_ = []shape{&square{}}",
 		},
+		{
+			name:  "a type after a star takes no second one",
+			src:   scHeader + "type zzNamer interface{ Name() string }\n\ntype zzImpl struct{}\n\nfunc (*zzImpl) Name() string { return \"\" }\n\nfunc f(x zzNamer) {\n\t_ = x.(*zz<>)\n}\n",
+			label: "zzImpl",
+			want:  "_ = x.(*zzImpl)",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
