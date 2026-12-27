@@ -46,7 +46,7 @@ type Options struct {
 	// blobs and index are valid to open from any directory a caller
 	// resolves that same root to — e.g. any git worktree of the same
 	// repository (see internal/server.RelativeIndexPaths, the source of
-	// truth this should always be set from). Readers (Revalidate, and
+	// truth this should always be set from). Readers (CompareStale, and
 	// internal/xref.New) must be given the same value the database was
 	// last written with, since two writers using different values into the
 	// same database would corrupt each other's path interpretation.
@@ -67,7 +67,7 @@ type Options struct {
 	// total.
 	Progress func(done, total int)
 
-	// Checked, if non-nil, is called by Reindex and ReindexPackages after
+	// Checked, if non-nil, is called by ReindexPackages after
 	// each package they process, once what they found of it is recorded.
 	Checked func(pkgPath string, err error)
 
@@ -79,7 +79,7 @@ type Options struct {
 
 	// DecodeCacheBudget bounds, in bytes, how much decoded export data a
 	// single generation of the shared typecheck.Cache may hold (see
-	// cacheGenerations) before Build/Reindex rotates to a fresh (fset,
+	// cacheGenerations) before Build/ReindexPackages rotates to a fresh (fset,
 	// Cache) pair, exactly like internal/server's depCacheHolder bounds its
 	// own long-lived cache. Left zero, it defaults to
 	// defaultDecodeCacheBudget (512 MiB, the same threshold
@@ -110,7 +110,7 @@ func (o *Options) withDefaults() Options {
 	return d
 }
 
-// factsRebuildEpoch forces every package into RevalidateStale's wholeDBStale
+// factsRebuildEpoch forces every package into CompareStale's wholeDBStale
 // path (see internal/index/revalidate.go) without a real content or
 // dependency-export change on disk. Bump it ONLY when a release changes
 // fact-extraction semantics — what checkOnePackage records for a given
@@ -140,14 +140,14 @@ func (o *Options) withDefaults() Options {
 const factsRebuildEpoch = 4
 
 // DefaultToolchainFingerprint returns the fingerprint Build records (and
-// Revalidate/PackageChanged callers must compare against) when
+// CompareStale/PackageChanged callers must compare against) when
 // Options.ToolchainFingerprint is unset: the Go toolchain version plus
 // factsRebuildEpoch.
 func DefaultToolchainFingerprint() string {
 	return runtime.Version() + " facts-epoch/" + strconv.Itoa(factsRebuildEpoch)
 }
 
-// Stats summarizes a completed Build or Reindex run.
+// Stats summarizes a completed Build or ReindexPackages run.
 type Stats struct {
 	Processed int
 	Skipped   int
@@ -177,15 +177,15 @@ type Stats struct {
 	// buildResults.record) so the affected package is identifiable without
 	// re-running Build under a debugger.
 	Incomplete int
-	// Changed is only populated by Reindex: the changed package plus every
-	// reverse-dependency-closure hop Reindex actually reprocessed (i.e. not
+	// Changed is only populated by ReindexPackages: the changed package plus every
+	// reverse-dependency-closure hop ReindexPackages actually reprocessed (i.e. not
 	// skipped — see processUnit's unchangedOutcome path), in the order each
 	// was resolved. A skipped hop's combined blob key provably matched what
 	// db already had, so its ExportHash could not have changed either;
 	// Changed is therefore the exact subset of the walked closure whose
 	// export data may actually differ, for a caller to invalidate
 	// downstream caches (e.g. a decoded *types.Package cache) against
-	// instead of the whole closure Reindex walked to determine that.
+	// instead of the whole closure ReindexPackages walked to determine that.
 	Changed []string
 	// CacheGenerations is the number of shared typecheck.Cache generations
 	// this run created (see cacheGenerations): 1 for a run whose decoded
@@ -224,7 +224,7 @@ type Stats struct {
 // the build fingerprint (below), and so discard a mostly-successful build's
 // own trustworthiness (see buildResults.record and .flushPendingLocked): a
 // missing UnitPointer for the affected package(s) is exactly what
-// index.RevalidateStale already detects and repairs on its own, scoped to
+// index.CompareStale already detects and repairs on its own, scoped to
 // just those packages, without needing the whole database rebuilt.
 func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.CAS, opts *Options) (Stats, error) {
 	// o is Build's own private, defaulted copy of *opts (withDefaults never
@@ -309,7 +309,7 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 		stats.PeakHeapBytes>>20, stats.CacheGenerations, gens.currentBytes()>>20, o.DecodeCacheBudget>>20)
 	if err == nil {
 		// Record the toolchain this run checked db against, so a later
-		// revalidation pass (see Revalidate, used by
+		// revalidation pass (see CompareStale, used by
 		// internal/server.indexNeedsRebuild) can rule out a toolchain
 		// change with one cheap read instead of inspecting every package.
 		// Only recorded on a run with no fatal error: a canceled run's db is
@@ -327,7 +327,7 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 
 // resolveBuildFlagsFingerprint returns fp unchanged when non-empty, or
 // snap's own [graph.Snapshot.BuildFlagsFingerprint] otherwise. Every real
-// production caller of Build/Reindex/Revalidate/RevalidateStale/
+// production caller of Build/ReindexPackages/CompareStale/
 // PackageChanged leaves its own build-flags fingerprint parameter empty
 // (see the package doc), so this is what actually makes a GOFLAGS/GOOS/
 // GOARCH/CGO_ENABLED change reach the cache key in practice; an explicit fp
@@ -342,7 +342,7 @@ func resolveBuildFlagsFingerprint(snap *graph.Snapshot, fp string) string {
 
 // nonRootCount returns the number of non-root (stdlib/module-cache)
 // packages in snap — the sizing input for depcheck.RecommendedCap (see
-// Build's and Reindex's identical use).
+// Build's and ReindexPackages's identical use).
 func nonRootCount(snap *graph.Snapshot) int {
 	n := 0
 	for _, pkg := range snap.Packages {
@@ -437,7 +437,7 @@ func recorded(db *store.DB, path string, outcome *unitOutcome) []byte {
 // yet handle) degrades that single package into a processing error instead
 // of crashing the whole run mid-way, taking down every other package's
 // results with it. Both Build (via runBuildJob, always reading from disk)
-// and Reindex (via reindexOne, whose changed package may read through an
+// and ReindexPackages (via reindexOne, whose changed package may read through an
 // editor overlay) call through here with their own reader/trustStat, so
 // panic containment is identical for both without either caller's read
 // semantics changing. A recovered panic is reported exactly like any other

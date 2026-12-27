@@ -51,7 +51,7 @@ type ExportSource interface {
 // pair for new work — the same whole-pair-swap pattern internal/server's
 // depCacheHolder, internal/xref's Resolver, and internal/depcheck's
 // exportResolver already use for their own caches (see each package's own
-// doc), and internal/index's own generations type applies to Build/Reindex.
+// doc), and internal/index's own generations type applies to Build/ReindexPackages.
 // A caller that instead needs to invalidate a known set of paths without
 // discarding everything else uses Invalidate, which returns a new Cache
 // rather than mutating this one, preserving the same guarantee.

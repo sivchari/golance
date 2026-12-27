@@ -113,7 +113,7 @@ func TestReferences_ExportTestSymbolAddedLater(t *testing.T) {
 	if err := os.WriteFile(export, []byte("package p\n\nvar Added = New\n"), 0o600); err != nil {
 		t.Fatalf("write %s: %v", export, err)
 	}
-	if _, err := index.Reindex(ctx, snap, db, cas, "example.com/later/p", os.ReadFile, &index.Options{}); err != nil {
+	if _, err := index.ReindexPackages(ctx, snap, db, cas, []string{"example.com/later/p"}, os.ReadFile, &index.Options{}); err != nil {
 		t.Fatalf("index.Reindex: %v", err)
 	}
 

@@ -21,7 +21,7 @@ import (
 // pressure, memory pressure — anything, not just the literal "no space left
 // on device" this was reproduced with against a real indexer subprocess on
 // a mid-size corpus) came out of Build with NO recorded build fingerprint.
-// internal/server's revalidateIndex/index.RevalidateStale then judged the
+// internal/server's revalidateIndex/index.CompareStale then judged the
 // whole database wholeDBStale on the very next call (immediately after
 // buildIndex, see loadWorkspaceAsync) and forced a full close-and-rebuild —
 // which itself races the still-resident memory from the first build,

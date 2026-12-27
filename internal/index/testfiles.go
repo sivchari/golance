@@ -36,7 +36,7 @@ import (
 // very files pkg.GoFiles already lists.
 //
 // File content is read through reader rather than os.ReadFile directly, so
-// a Reindex run driven by an editor overlay (see FileReader's doc) sees a
+// a ReindexPackages run driven by an editor overlay (see FileReader's doc) sees a
 // file's unsaved content instead of what is on disk — consistent with every
 // other read processUnit performs through the same reader. Directory
 // listing itself is always disk-based (os.ReadDir): a didSave notification

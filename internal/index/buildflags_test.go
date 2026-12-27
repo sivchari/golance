@@ -66,7 +66,7 @@ func TestBuild_BuildFlagsFingerprintDefaultsFromSnapshot(t *testing.T) {
 }
 
 // TestReindex_BuildFlagsFingerprintDefaultsFromSnapshot mirrors the Build
-// test above for Reindex, the actual production entry point every
+// test above for ReindexPackages, the actual production entry point every
 // didSave-triggered reindex goes through (see internal/server.reindex).
 func TestReindex_BuildFlagsFingerprintDefaultsFromSnapshot(t *testing.T) {
 	ctx := context.Background()
@@ -76,7 +76,7 @@ func TestReindex_BuildFlagsFingerprintDefaultsFromSnapshot(t *testing.T) {
 	if _, err := Build(ctx, snapPlain, dbPlain, casPlain, &Options{}); err != nil {
 		t.Fatalf("initial Build(snapPlain): %v", err)
 	}
-	if _, err := Reindex(ctx, snapPlain, dbPlain, casPlain, pkgLeaf, readFileDisk, &Options{}); err != nil {
+	if _, err := ReindexPackages(ctx, snapPlain, dbPlain, casPlain, []string{pkgLeaf}, readFileDisk, &Options{}); err != nil {
 		t.Fatalf("Reindex(snapPlain): %v", err)
 	}
 
@@ -85,7 +85,7 @@ func TestReindex_BuildFlagsFingerprintDefaultsFromSnapshot(t *testing.T) {
 	if _, err := Build(ctx, snapTagged, dbTagged, casTagged, &Options{}); err != nil {
 		t.Fatalf("initial Build(snapTagged): %v", err)
 	}
-	if _, err := Reindex(ctx, snapTagged, dbTagged, casTagged, pkgLeaf, readFileDisk, &Options{}); err != nil {
+	if _, err := ReindexPackages(ctx, snapTagged, dbTagged, casTagged, []string{pkgLeaf}, readFileDisk, &Options{}); err != nil {
 		t.Fatalf("Reindex(snapTagged): %v", err)
 	}
 

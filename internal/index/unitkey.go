@@ -105,7 +105,7 @@ const factsSchemaVersion uint16 = 10
 //     package's key, so it is never forced through revalidation just
 //     because something it depends on was merely re-type-checked. This
 //     preserves the existing, tested propagation-cutoff behavior
-//     (internal/index's Reindex has always compared export data bytes for
+//     (internal/index's ReindexPackages has always compared export data bytes for
 //     exactly this reason; Build now shares the same soundness property for
 //     free, closing a gap the pre-redesign Build had against a full
 //     rebuild that skipped by content hash alone without considering
@@ -182,7 +182,7 @@ func (rec unitKeyRecord) apiHash() uint64 {
 }
 
 // keyTable resolves each root package's current unitKeyRecord, memoizing
-// lookups across one Build, Reindex, or Revalidate run: a package processed
+// lookups across one Build, ReindexPackages, or CompareStale run: a package processed
 // earlier in this same (topologically-ordered) run has its freshly computed
 // record available via set; a package this run never touches at all falls
 // back to whatever db already has recorded for it, since dependency-order
@@ -227,7 +227,7 @@ func (t *keyTable) versionEntry(pkg *graph.Package) depExportEntry {
 	return depExportEntry{path: "go version", exportHash: stringHash(t.goVersion(pkg))}
 }
 
-// newKeyTable returns a keyTable for one Build, Reindex, or Revalidate run,
+// newKeyTable returns a keyTable for one Build, ReindexPackages, or CompareStale run,
 // checked against ctx (that run's own context) on every db read (see get).
 func newKeyTable(ctx context.Context, db *store.DB) *keyTable {
 	return &keyTable{ctx: ctx, db: db, m: make(map[string]unitKeyRecord)}
@@ -267,7 +267,7 @@ func (t *keyTable) failure(path string) error {
 // been indexed at all (no [store.UnitPointer] recorded and nothing computed
 // for it yet this run) — e.g. a dependency that itself has no Go files,
 // which is never scheduled as a job of its own (see internal/index's
-// Build/Reindex; the caller filters these out before ever calling get for
+// Build/ReindexPackages; the caller filters these out before ever calling get for
 // them) — or when path was attempted this run and fail recorded it as
 // unresolved (see failure and the type doc's invariant). In the latter case
 // db is never consulted, even if it holds an older, otherwise-valid-looking

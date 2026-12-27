@@ -19,29 +19,14 @@ import (
 // FileReader reads a file's content, e.g. from disk or an editor overlay.
 type FileReader func(path string) ([]byte, error)
 
-// Reindex re-resolves changedPkg (read through reader, so unsaved editor
-// state is honored) via [processUnit], then walks its reverse-dependency
-// closure (snap.ClosureUnits) in topological order doing the same. Nothing
-// beyond this needs to decide whether to "propagate": each hop
-// independently resolves its own combined blob key from its own content
-// plus its direct dependencies' current export hashes (see the package
-// doc), so a hop whose own inputs did not actually change is a no-op skip —
-// exactly the same soundness property Build now shares, and the same
-// early-cutoff behavior this function has always had (a body-only edit
-// changes changedPkg's own content but not its export data, so nothing
-// downstream of it ever needs revisiting; a signature change does, and
-// each further hop cuts off the same way in turn).
-func Reindex(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.CAS, changedPkg string, reader FileReader, opts *Options) (Stats, error) {
-	if _, ok := snap.Package(changedPkg); !ok {
-		return Stats{}, fmt.Errorf("index: reindex: unknown package %s", changedPkg)
-	}
-	return ReindexPackages(ctx, snap, db, cas, []string{changedPkg}, reader, opts)
-}
-
-// ReindexPackages is [Reindex] for several packages changed at once, read
-// through reader like the one. Every package they affect is processed once, in
-// the order of [Affected], so that what is recorded for it never mixes the old
-// state of one change with the new state of another.
+// ReindexPackages brings db up to date after the packages in changed were
+// edited: it resolves each of them, read through reader so that unsaved editor
+// state is honored, and its reverse-dependency closure (see [Affected]). Every
+// package is processed once, so that what is recorded for it never mixes the
+// old state of one change with the new state of another. None of this decides
+// whether to propagate a change: each package resolves its own blob key from its
+// content and its direct dependencies' export hashes (see the package doc), so
+// one whose inputs did not change is skipped, and a body-only edit stops there.
 //
 // What depends on a changed package that could not be processed keeps what is
 // recorded for it.
@@ -54,7 +39,7 @@ func ReindexPackages(ctx context.Context, snap *graph.Snapshot, db *store.DB, ca
 	o.ToolchainFingerprint = withToolchain(o.ToolchainFingerprint, snap)
 	start := time.Now()
 
-	// gen orders this call's writes against every other concurrent Reindex
+	// gen orders this call's writes against every other concurrent ReindexPackages
 	// call against db (see genTable's doc): assigned once, up front, and
 	// handed to every write this call attempts, exactly like
 	// check.Engine.nextGen assigns one generation per recheck attempt before
@@ -68,7 +53,7 @@ func ReindexPackages(ctx context.Context, snap *graph.Snapshot, db *store.DB, ca
 	// graph.Snapshot.ExportFile path for non-root dependency resolution,
 	// depProvider's cap is sized via depcheck.RecommendedCap to bound worst-
 	// case memory independent of workspace size, while still giving a
-	// closure walk that touches many packages in one Reindex call enough
+	// closure walk that touches many packages in one ReindexPackages call enough
 	// headroom to avoid LRU thrashing, and MemoizeForRun closes the
 	// cross-call identity-split window that same LRU's own eviction can
 	// otherwise leave open across this one call's own separate top-level
@@ -81,7 +66,7 @@ func ReindexPackages(ctx context.Context, snap *graph.Snapshot, db *store.DB, ca
 	depExp.ReadThrough(depRead)
 	// gens rotates the shared (fset, typecheck.Cache) pair by decoded bytes
 	// exactly like Build's own does (see cacheGenerations' doc); acquired
-	// once per reindexOne call below, since Reindex's own closure walk is
+	// once per reindexOne call below, since ReindexPackages's own closure walk is
 	// single-threaded and so needs no per-call synchronization beyond that.
 	gens := newCacheGenerations(o.DecodeCacheBudget, func() *cacheGeneration {
 		fset := token.NewFileSet()
@@ -237,7 +222,7 @@ func inDependencyOrder(snap *graph.Snapshot, distance map[string]int) []string {
 //     error, or a recovered panic from a type-checker edge case facts
 //     extraction does not yet handle — is one package's problem: it counts
 //     toward stats.Errors and is returned non-fatal (fatal=false), so
-//     Reindex's closure walk keeps going past it exactly as before. A panic
+//     ReindexPackages's closure walk keeps going past it exactly as before. A panic
 //     is folded into this same case rather than treated as fatal because
 //     its cause is specific to path's own source, not to db or any package
 //     downstream of it — exactly the distinction Build's own recovery
@@ -250,10 +235,10 @@ func inDependencyOrder(snap *graph.Snapshot, distance map[string]int) []string {
 // A persist failure for the pointer-only refresh path stays best-effort,
 // not fatal — see [buildResults.flushPtrsLocked]'s identical rationale.
 //
-// gen is this Reindex call's own write-ordering generation (see genTable's
+// gen is this ReindexPackages call's own write-ordering generation (see genTable's
 // doc, distinct from cacheGenerations' decode-cache generations gens itself
 // rotates through); gt gates both persist branches below against it, so a
-// write from an older, slower-to-complete Reindex call for path never
+// write from an older, slower-to-complete ReindexPackages call for path never
 // clobbers one a newer call already committed.
 func reindexOne(ctx context.Context, gens *cacheGenerations, exp *casExportSource, db *store.DB, cas *store.CAS, keys *keyTable, snap *graph.Snapshot, opts *Options, path string, reader FileReader, trustStat bool, gt *genTable, gen uint64, stats *Stats) (fatal bool, err error) {
 	cg := gens.acquire()
@@ -280,7 +265,7 @@ func reindexOne(ctx context.Context, gens *cacheGenerations, exp *casExportSourc
 		return false, nil
 	}
 	if !gt.tryCommit(outcome.pkgHash, gen) {
-		// A later Reindex call already committed a write for path; this
+		// A later ReindexPackages call already committed a write for path; this
 		// call's own result is stale with respect to it and must not
 		// overwrite what that call wrote.
 		return false, nil

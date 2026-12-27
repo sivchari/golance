@@ -6,15 +6,16 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"testing"
 
 	"github.com/sivchari/golance/internal/store"
 )
 
-// TestRevalidate_NothingChanged verifies that a freshly built, untouched
+// TestCompareStale_NothingChanged verifies that a freshly built, untouched
 // workspace reports no changes.
-func TestRevalidate_NothingChanged(t *testing.T) {
+func TestCompareStale_NothingChanged(t *testing.T) {
 	snap := loadTestSnapshot(t)
 	db := openTestDB(t)
 	cas := openTestCAS(t)
@@ -24,19 +25,15 @@ func TestRevalidate_NothingChanged(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 
-	changed, err := Revalidate(ctx, snap, db, DefaultToolchainFingerprint(), "", false)
-	if err != nil {
-		t.Fatalf("Revalidate: %v", err)
-	}
-	if changed {
-		t.Error("Revalidate() = true, want false for an untouched workspace")
+	if stale := stalePackages(t, snap, db, false); len(stale) != 0 {
+		t.Errorf("CompareStale() = %v, want nothing stale for an untouched workspace", stale)
 	}
 }
 
-// TestRevalidate_ContentChangeDetectedWithoutWriting verifies that
-// Revalidate detects a real content change made outside of Build, and does
+// TestCompareStale_ContentChangeDetectedWithoutWriting verifies that
+// CompareStale detects a real content change made outside of Build, and does
 // not itself write anything to db while doing so.
-func TestRevalidate_ContentChangeDetectedWithoutWriting(t *testing.T) {
+func TestCompareStale_ContentChangeDetectedWithoutWriting(t *testing.T) {
 	dir := mutableTestModule(t)
 	snap := loadSnapshot(t, dir)
 	db := openTestDB(t)
@@ -57,54 +54,27 @@ func TestRevalidate_ContentChangeDetectedWithoutWriting(t *testing.T) {
 		t.Fatalf("edit leaf.go: %v", err)
 	}
 
-	changed, err := Revalidate(ctx, snap, db, DefaultToolchainFingerprint(), "", false)
-	if err != nil {
-		t.Fatalf("Revalidate: %v", err)
-	}
-	if !changed {
-		t.Error("Revalidate() = false, want true after editing leaf.go's content")
+	if stale := stalePackages(t, snap, db, false); !slices.Contains(stale, pkgLeaf) {
+		t.Errorf("CompareStale() = %v, want it to include %s after editing leaf.go's content", stale, pkgLeaf)
 	}
 
 	after, err := db.GetUnit(context.Background(), store.Hash(pkgLeaf))
 	if err != nil {
-		t.Fatalf("GetUnit(leaf) after Revalidate: %v", err)
+		t.Fatalf("GetUnit(leaf) after CompareStale: %v", err)
 	}
 	if !reflect.DeepEqual(before, after) {
-		t.Errorf("UnitPointer changed after Revalidate: before=%+v after=%+v (Revalidate must never write)", before, after)
+		t.Errorf("UnitPointer changed after CompareStale: before=%+v after=%+v (CompareStale must never write)", before, after)
 	}
 }
 
-// TestRevalidate_ToolchainMismatchShortCircuits verifies that a database
-// built under a different toolchain is reported as changed via the
-// whole-database BuildFingerprint check, without needing to inspect any
-// individual package.
-func TestRevalidate_ToolchainMismatchShortCircuits(t *testing.T) {
-	snap := loadTestSnapshot(t)
-	db := openTestDB(t)
-	cas := openTestCAS(t)
-	ctx := context.Background()
-
-	if _, err := Build(ctx, snap, db, cas, &Options{ToolchainFingerprint: "go1.0-fake"}); err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-
-	changed, err := Revalidate(ctx, snap, db, DefaultToolchainFingerprint(), "", false)
-	if err != nil {
-		t.Fatalf("Revalidate: %v", err)
-	}
-	if !changed {
-		t.Error("Revalidate() = false, want true for a mismatched toolchain fingerprint")
-	}
-}
-
-// TestRevalidate_NothingChangedWithInPackageTestFile verifies that a
+// TestCompareStale_NothingChangedWithInPackageTestFile verifies that a
 // package with an in-package _test.go file reports no changes right after
 // Build: without folding test files into the same effective file set
 // processUnit itself indexes, this would previously mismatch db's stored
 // [store.UnitPointer].Files/ContentHash (which cover the test file) against
 // pkg.GoFiles alone (which does not), reporting spurious churn on every
 // call.
-func TestRevalidate_NothingChangedWithInPackageTestFile(t *testing.T) {
+func TestCompareStale_NothingChangedWithInPackageTestFile(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "go.mod", "module example.com/revaltest\n\ngo 1.23\n")
 	writeFile(t, dir, "pkg/pkg.go", "package pkg\n\n// V returns 1.\nfunc V() int { return 1 }\n")
@@ -119,20 +89,16 @@ func TestRevalidate_NothingChangedWithInPackageTestFile(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 
-	changed, err := Revalidate(ctx, snap, db, DefaultToolchainFingerprint(), "", false)
-	if err != nil {
-		t.Fatalf("Revalidate: %v", err)
-	}
-	if changed {
-		t.Error("Revalidate() = true, want false for an untouched package with an in-package test file")
+	if stale := stalePackages(t, snap, db, false); len(stale) != 0 {
+		t.Errorf("CompareStale() = %v, want nothing stale for an untouched package with an in-package test file", stale)
 	}
 }
 
-// TestRevalidate_InPackageTestFileContentChangeDetected verifies that
-// Revalidate detects a content change to an in-package _test.go file made
-// outside of Build, the same way TestRevalidate_ContentChangeDetectedWithoutWriting
+// TestCompareStale_InPackageTestFileContentChangeDetected verifies that
+// CompareStale detects a content change to an in-package _test.go file made
+// outside of Build, the same way TestCompareStale_ContentChangeDetectedWithoutWriting
 // verifies it for an ordinary file.
-func TestRevalidate_InPackageTestFileContentChangeDetected(t *testing.T) {
+func TestCompareStale_InPackageTestFileContentChangeDetected(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "go.mod", "module example.com/revaltest2\n\ngo 1.23\n")
 	writeFile(t, dir, "pkg/pkg.go", "package pkg\n\n// V returns 1.\nfunc V() int { return 1 }\n")
@@ -153,37 +119,33 @@ func TestRevalidate_InPackageTestFileContentChangeDetected(t *testing.T) {
 		t.Fatalf("edit pkg_test.go: %v", err)
 	}
 
-	changed, err := Revalidate(ctx, snap, db, DefaultToolchainFingerprint(), "", false)
-	if err != nil {
-		t.Fatalf("Revalidate: %v", err)
-	}
-	if !changed {
-		t.Error("Revalidate() = false, want true after editing the in-package test file's content")
+	if stale := stalePackages(t, snap, db, false); !slices.Contains(stale, "example.com/revaltest2/pkg") {
+		t.Errorf("CompareStale() = %v, want it to include %s after editing the in-package test file's content", stale, "example.com/revaltest2/pkg")
 	}
 }
 
-// TestRevalidate_NewPackageNotYetInDB verifies that a package with no
-// UnitPointer at all (never indexed) is reported as changed.
-func TestRevalidate_NewPackageNotYetInDB(t *testing.T) {
+// TestCompareStale_NothingBuilt verifies that a database nothing was built in
+// is stale as a whole.
+func TestCompareStale_NothingBuilt(t *testing.T) {
 	snap := loadTestSnapshot(t)
 	db := openTestDB(t)
 	ctx := context.Background()
 
-	changed, err := Revalidate(ctx, snap, db, DefaultToolchainFingerprint(), "", false)
+	_, whole, _, err := CompareStale(ctx, snap, db, DefaultToolchainFingerprint(), "", false)
 	if err != nil {
-		t.Fatalf("Revalidate: %v", err)
+		t.Fatalf("CompareStale: %v", err)
 	}
-	if !changed {
-		t.Error("Revalidate() = false, want true for a database with nothing built yet")
+	if !whole {
+		t.Error("CompareStale() wholeDBStale = false, want true for a database with nothing built yet")
 	}
 }
 
-// TestRevalidateStale_ListsOnlyStalePackages verifies that RevalidateStale
+// TestCompareStale_ListsOnlyStalePackages verifies that CompareStale
 // returns exactly the stale root packages' import paths, leaving both an
 // unaffected sibling (leaf) and an unaffected dependent (top, which imports
 // the corrupted package but not any of its changed fields) out of the
 // result.
-func TestRevalidateStale_ListsOnlyStalePackages(t *testing.T) {
+func TestCompareStale_ListsOnlyStalePackages(t *testing.T) {
 	snap := loadTestSnapshot(t)
 	db := openTestDB(t)
 	cas := openTestCAS(t)
@@ -203,22 +165,16 @@ func TestRevalidateStale_ListsOnlyStalePackages(t *testing.T) {
 		t.Fatalf("PutUnitPointersBatch: %v", err)
 	}
 
-	pkgs, wholeDBStale, err := RevalidateStale(ctx, snap, db, DefaultToolchainFingerprint(), "", false)
-	if err != nil {
-		t.Fatalf("RevalidateStale: %v", err)
-	}
-	if wholeDBStale {
-		t.Error("RevalidateStale() wholeDBStale = true, want false")
-	}
+	pkgs := stalePackages(t, snap, db, false)
 	if want := []string{pkgMid}; !reflect.DeepEqual(pkgs, want) {
-		t.Errorf("RevalidateStale() pkgs = %v, want %v", pkgs, want)
+		t.Errorf("CompareStale() pkgs = %v, want %v", pkgs, want)
 	}
 }
 
-// TestRevalidateStale_MismatchedFingerprintReportsWholeDBStale verifies that
-// RevalidateStale reports wholeDBStale via the same whole-database
-// short-circuit Revalidate uses, without a per-package fan-out.
-func TestRevalidateStale_MismatchedFingerprintReportsWholeDBStale(t *testing.T) {
+// TestCompareStale_MismatchedFingerprintReportsWholeDBStale verifies that a
+// database built under another toolchain is stale as a whole, with no package
+// listed.
+func TestCompareStale_MismatchedFingerprintReportsWholeDBStale(t *testing.T) {
 	snap := loadTestSnapshot(t)
 	db := openTestDB(t)
 	cas := openTestCAS(t)
@@ -228,15 +184,15 @@ func TestRevalidateStale_MismatchedFingerprintReportsWholeDBStale(t *testing.T) 
 		t.Fatalf("Build: %v", err)
 	}
 
-	pkgs, wholeDBStale, err := RevalidateStale(ctx, snap, db, DefaultToolchainFingerprint(), "", false)
+	pkgs, wholeDBStale, _, err := CompareStale(ctx, snap, db, DefaultToolchainFingerprint(), "", false)
 	if err != nil {
-		t.Fatalf("RevalidateStale: %v", err)
+		t.Fatalf("CompareStale: %v", err)
 	}
 	if !wholeDBStale {
-		t.Error("RevalidateStale() wholeDBStale = false, want true for a mismatched toolchain fingerprint")
+		t.Error("CompareStale() wholeDBStale = false, want true for a mismatched toolchain fingerprint")
 	}
 	if len(pkgs) != 0 {
-		t.Errorf("RevalidateStale() pkgs = %v, want empty when wholeDBStale", pkgs)
+		t.Errorf("CompareStale() pkgs = %v, want empty when wholeDBStale", pkgs)
 	}
 }
 
@@ -269,7 +225,7 @@ func TestPackageChanged_MissingUnitPointer(t *testing.T) {
 }
 
 // TestPackageChanged_Unchanged verifies that PackageChanged reports false
-// for a package right after Build, matching Revalidate's own
+// for a package right after Build, matching CompareStale's own
 // TestRevalidate_NothingChanged.
 func TestPackageChanged_Unchanged(t *testing.T) {
 	snap := loadTestSnapshot(t)
@@ -342,12 +298,12 @@ func TestRevalidateStale_FingerprintHalves(t *testing.T) {
 				t.Fatalf("Build: %v", err)
 			}
 
-			_, wholeDBStale, err := RevalidateStale(ctx, snap, db, current, "", false)
+			_, wholeDBStale, _, err := CompareStale(ctx, snap, db, current, "", false)
 			if err != nil {
-				t.Fatalf("RevalidateStale: %v", err)
+				t.Fatalf("CompareStale: %v", err)
 			}
 			if wholeDBStale != tt.wantStale {
-				t.Errorf("RevalidateStale() wholeDBStale = %v, want %v (built with %q, revalidated against %q)", wholeDBStale, tt.wantStale, tt.builtWith, current)
+				t.Errorf("CompareStale() wholeDBStale = %v, want %v (built with %q, compared under %q)", wholeDBStale, tt.wantStale, tt.builtWith, current)
 			}
 		})
 	}

@@ -1,10 +1,8 @@
 package index
 
 import (
-	"context"
 	"sync"
 
-	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/store"
 )
 
@@ -44,12 +42,4 @@ func (r *StatRefresh) Write() (int, error) {
 		return 0, nil
 	}
 	return r.db.ReplaceUnitPointers(r.units)
-}
-
-// CompareStale is RevalidateStale, also returning the stats worth recording in
-// db. It does not write them itself.
-func CompareStale(ctx context.Context, snap *graph.Snapshot, db *store.DB, toolchainFP, buildFlagsFP string, relative bool) (stale []string, wholeDBStale bool, refresh *StatRefresh, err error) {
-	refresh = &StatRefresh{db: db}
-	stale, wholeDBStale, err = revalidateImpl(ctx, snap, db, toolchainFP, resolveBuildFlagsFingerprint(snap, buildFlagsFP), relative, refresh)
-	return stale, wholeDBStale, refresh, err
 }

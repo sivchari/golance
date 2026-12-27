@@ -299,7 +299,7 @@ func TestE2E_WorktreeSimultaneousStartup(t *testing.T) {
 // own view of heavy actually caught up with what changed on disk. This
 // intentionally no longer distinguishes a CAS hit from a genuine
 // retypecheck the way the original version of this test (subprocess STATS)
-// did — internal/index's own Build/Reindex tests already cover that
+// did — internal/index's own Build/ReindexPackages tests already cover that
 // invariant directly; what matters here is that a warm session's facts
 // self-heal without a save, exactly like TestE2E_WorktreeSelfHealsMissingPackageFacts
 // verifies for the worktree-specific shared-cache variant of the same gap.

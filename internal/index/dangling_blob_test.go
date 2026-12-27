@@ -27,7 +27,7 @@ func danglingBlobPath(casDir string, key uint64) string {
 // production bug where a package's recorded [store.UnitPointer] still
 // matched db's own bookkeeping (its content and dependencies were
 // untouched) but the blob that BlobKey named had gone missing from the
-// CAS: PackageChanged, RevalidateStale and Build's own unchanged fast path
+// CAS: PackageChanged, CompareStale and Build's own unchanged fast path
 // all used to conclude "unchanged" from the matching key alone, so the
 // dangling pointer was never repaired and every read of the package kept
 // failing forever. This verifies the repair now happens end to end: the
@@ -48,15 +48,8 @@ func TestProcessUnit_DanglingBlobKeyIsReprocessed(t *testing.T) {
 	assertPackageChanged(ctx, t, snap, db, true,
 		"PackageChanged() = false, want true for a BlobKey whose blob is missing from the CAS")
 
-	pkgs, wholeDBStale, err := RevalidateStale(ctx, snap, db, DefaultToolchainFingerprint(), "", false)
-	if err != nil {
-		t.Fatalf("RevalidateStale: %v", err)
-	}
-	if wholeDBStale {
-		t.Error("RevalidateStale() wholeDBStale = true, want false")
-	}
-	if want := []string{pkgLeaf}; !reflect.DeepEqual(pkgs, want) {
-		t.Errorf("RevalidateStale() pkgs = %v, want %v", pkgs, want)
+	if pkgs, want := stalePackages(t, snap, db, false), []string{pkgLeaf}; !reflect.DeepEqual(pkgs, want) {
+		t.Errorf("CompareStale() = %v, want %v", pkgs, want)
 	}
 
 	stats, err := Build(ctx, snap, db, cas, &Options{})
@@ -73,7 +66,7 @@ func TestProcessUnit_DanglingBlobKeyIsReprocessed(t *testing.T) {
 }
 
 // dropLeafBlob builds the index, points db at casDir the way production
-// does (see blobCAS's doc on why PackageChanged/Revalidate need this), then
+// does (see blobCAS's doc on why PackageChanged/CompareStale need this), then
 // deletes pkgLeaf's blob file directly: simulating exactly what a
 // [store.CAS.GC] pass racing an incomplete mark set leaves behind.
 func dropLeafBlob(ctx context.Context, t *testing.T, snap *graph.Snapshot, db *store.DB, cas *store.CAS, casDir string) {

@@ -180,7 +180,7 @@ func TestE2E(t *testing.T) {
 
 	// didsave_test_file_adds_new_test_only_symbol verifies the write path:
 	// saving an edited in-package test file reindexes it (internal/server's
-	// handleDidSave -> reindex -> index.Reindex), and a symbol newly added
+	// handleDidSave -> reindex -> index.ReindexPackages), and a symbol newly added
 	// only in that test file becomes findable afterward.
 	t.Run("didsave_test_file_adds_new_test_only_symbol", func(t *testing.T) {
 		checkE2EDidSaveTestFileAddsNewSymbol(t, c, &locs)

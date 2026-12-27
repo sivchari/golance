@@ -55,7 +55,7 @@ func TestReindex_APIChangeOfAPackageWithWithheldExport(t *testing.T) {
 		again func(dir string, db *store.DB, cas *store.CAS) error
 	}{
 		{"Reindex after a save", func(dir string, db *store.DB, cas *store.CAS) error {
-			_, err := Reindex(context.Background(), loadSnapshot(t, dir), db, cas, pkgA, readFileDisk, &Options{})
+			_, err := ReindexPackages(context.Background(), loadSnapshot(t, dir), db, cas, []string{pkgA}, readFileDisk, &Options{})
 			return err
 		}},
 		{"Build", func(dir string, db *store.DB, cas *store.CAS) error {

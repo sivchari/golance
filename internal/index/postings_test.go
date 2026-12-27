@@ -117,7 +117,7 @@ func TestBuild_PostingsMatchFactsRefsExactly(t *testing.T) {
 // for leaf.Hello from the reverse reference index — not merely leave it
 // alongside whatever mid's edited body now references — exactly the
 // incremental-correctness property applyPostings' manifest exists for (see
-// its doc), exercised through Reindex's real processUnit/PutUnit path
+// its doc), exercised through ReindexPackages's real processUnit/PutUnit path
 // rather than store.DB directly.
 func TestReindex_PostingsDropStaleReferenceExactly(t *testing.T) {
 	snap := loadTestSnapshot(t)
@@ -150,7 +150,7 @@ func Shout(name string) string {
 }
 `)
 	reader := overlayReader(t, midSrcPath, edited)
-	if _, err := Reindex(ctx, snap, db, cas, pkgMid, reader, &Options{}); err != nil {
+	if _, err := ReindexPackages(ctx, snap, db, cas, []string{pkgMid}, reader, &Options{}); err != nil {
 		t.Fatalf("Reindex: %v", err)
 	}
 

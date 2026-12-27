@@ -8,7 +8,7 @@ import (
 )
 
 // memExportSource holds self-authored export data blobs produced during a
-// single Build or Reindex run, keyed by import path, satisfying
+// single Build or ReindexPackages run, keyed by import path, satisfying
 // typecheck.ExportSource. It never evicts entries: unlike decoded
 // *types.Package values, raw export bytes are small enough to keep for a
 // whole run, and any not-yet-processed package may need any earlier one's
@@ -37,7 +37,7 @@ func (s *memExportSource) ExportData(pkgPath string) ([]byte, bool, error) {
 	return blob, ok, nil
 }
 
-// casExportSource resolves export data for a Build or Reindex run's shared
+// casExportSource resolves export data for a Build or ReindexPackages run's shared
 // typecheck.Importer: an eagerly-populated entry (a package freshly hit or
 // type-checked earlier in this same run, via Put) takes priority; otherwise
 // it looks up the requesting package's current CAS blob key through keys
@@ -54,7 +54,7 @@ type casExportSource struct {
 	keys *keyTable
 }
 
-// newCASExportSource returns a casExportSource for one Build or Reindex
+// newCASExportSource returns a casExportSource for one Build or ReindexPackages
 // run, checked against ctx (that run's own context) on every CAS read (see
 // ExportData) — stored once here rather than threaded through ExportData
 // itself, since it implements typecheck.ExportSource, an interface go/types'
