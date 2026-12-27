@@ -635,24 +635,6 @@ func (a *analyzerScheduler) close() {
 	a.running.Wait()
 }
 
-func (a *analyzerScheduler) unitCount() int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return len(a.units)
-}
-
-// idle reports whether no analysis is scheduled or running.
-func (a *analyzerScheduler) idle() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for _, u := range a.units {
-		if u.pending {
-			return false
-		}
-	}
-	return true
-}
-
 // actions returns the quick fixes analyzers suggested for diags, provided the
 // content they were computed for is still the current one.
 func (a *analyzerScheduler) actions(path string, text []byte, diags []protocol.Diagnostic) []protocol.CodeAction {

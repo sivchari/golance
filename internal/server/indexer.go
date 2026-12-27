@@ -160,7 +160,7 @@ func repoKey(root string) (key string, shared bool) {
 // internal/index.Options.RelativePaths) rather than as absolute paths. It
 // is root's git-repository test — the same one casDir uses to key the
 // shared CAS — exported so cmd/golance's indexer subprocess and every
-// reader (internal/xref.New, index.Revalidate) can independently recompute
+// reader (internal/xref.New, index.CompareStale) can independently recompute
 // the same answer a given database and CAS were written with, without
 // needing it threaded through an extra environment variable or stored
 // flag: a CAS blob's path format is a fixed, deterministic function of
@@ -205,41 +205,29 @@ func depExportCASDir() string {
 // contend for it. Two golance sessions for the *same* root (e.g. the same
 // folder open in two editor windows) still contend on this one file's
 // exclusive lock, exactly as the pre-redesign database did; see
-// privateIndexDBFile and switchToPrivateIndex for how a second such session
+// privateDBPath and switchToPrivateIndex for how a second such session
 // now falls back instead of losing cross-reference functionality entirely.
 func indexDBFile(root string) string {
 	return cacheDBFile("index", root)
 }
 
 // privateIndexInfix marks a per-session-private index database file (see
-// privateIndexDBFile), embedded in its filename between indexDBFile's own
+// privateDBPath), embedded in its filename between indexDBFile's own
 // name and the .db extension so cleanupOrphanedPrivateIndexes' glob can
 // recognize one without ever matching the shared file itself, whose name
 // never contains this substring.
 const privateIndexInfix = ".private-"
 
-// privateIndexDBFile returns the session-private index database path this
-// session uses for root once it has switched away from the shared one (see
-// switchToPrivateIndex): the same base name indexDBFile(root) would use,
-// with sessionID spliced in via privateIndexInfix so two sessions (or, in a
-// test binary, two Server instances sharing one process) never collide on
-// the same private path. Never shared with any other session — maintained
-// solely by this session's own indexer subprocess and didSave-triggered
-// reindexes for as long as the session lives (see Server.Stop), giving it
-// full cross-reference functionality independent of whichever session
-// currently holds the shared database's lock.
-//
-// Future work (out of scope for this fallback): golance does not attempt
-// to reconcile a session-private index back into the shared one, run any
-// daemon to arbitrate a single shared writer, or adopt the shared file
-// read-only mid-session once its lock frees up. A session that fell back
-// to a private index keeps using it for its own remaining lifetime.
-func privateIndexDBFile(root, sessionID string) string {
-	return privateDBPath(indexDBFile(root), sessionID)
-}
-
 // privateDBPath returns sessionID's private counterpart of the shared index
-// database path shared.
+// database path shared, which the session uses once it has switched away from
+// the shared one (see switchToPrivateIndex): the session ID in its name keeps
+// two sessions, or two Server instances of one test binary, off one path. Only
+// that session's indexer subprocess and didSave reindexes write it, for as long
+// as the session lives (see Server.Stop), so it has full cross-reference
+// functionality whichever session holds the shared database's lock.
+//
+// golance does not reconcile a private index back into the shared one, arbitrate
+// a single writer, or adopt the shared file once its lock frees up.
 func privateDBPath(shared, sessionID string) string {
 	return strings.TrimSuffix(shared, ".db") + privateIndexInfix + sessionID + ".db"
 }
@@ -256,7 +244,7 @@ func privateIndexGlobPattern(root string) string {
 // newSessionID returns an identifier unique to one Server instance, not
 // just one OS process: two Server values constructed within the same test
 // binary (sharing one PID) must still resolve to different private index
-// paths (see privateIndexDBFile), so a PID alone is not enough. Random
+// paths (see privateDBPath), so a PID alone is not enough. Random
 // bytes make collision effectively impossible regardless of how many
 // Server instances a given process ever creates.
 func newSessionID() string {
@@ -284,7 +272,7 @@ func cacheBaseDir() string {
 
 // dbPath returns the per-root index database path this session uses for
 // root: the shared one (indexDBFile) in the ordinary case, or this
-// session's own private one (privateIndexDBFile) once switchToPrivateIndex
+// session's own private one (privateDBPath) once switchToPrivateIndex
 // has recorded that the shared database is locked by another live session.
 // Unlike the pre-fallback design, this is no longer a pure function of root
 // alone — s.usePrivateIndex makes the switch sticky for the rest of the
@@ -304,7 +292,7 @@ func (s *Server) dbPath(root string) string {
 }
 
 // switchToPrivateIndex records that this session has fallen back to its own
-// private facts index (see privateIndexDBFile) after finding the shared one
+// private facts index (see privateDBPath) after finding the shared one
 // locked by another live session, and logs one clear informational message
 // about it — deliberately via logMessage (the client's log/output panel),
 // not showMessage's modal popup, since this is an expected, self-resolving
@@ -557,7 +545,7 @@ var indexRepairThreshold = 64
 var indexSeededRepairThreshold = 256
 
 // indexRevalidateAction is revalidateIndex's decision for what to do with a
-// staleIndexPackages result, split out via chooseIndexRevalidateAction so
+// compareIndex result, split out via chooseIndexRevalidateAction so
 // the decision itself can be unit-tested without triggering either a real
 // reindex or an indexer subprocess launch — the same "test the decision,
 // not the dispatch" split workspace.go's workspaceReadyRefreshes uses for
@@ -571,11 +559,11 @@ const (
 )
 
 // chooseIndexRevalidateAction decides revalidateIndex's branch from a
-// staleIndexPackages result: no-op when nothing is stale, a targeted
+// compareIndex result: no-op when nothing is stale, a targeted
 // in-place repair when the stale set is small enough and the whole database
 // is still trustworthy, or a full rebuild otherwise — including whenever
-// wholeDBStale is true, since Reindex never writes a build fingerprint (see
-// index.RevalidateStale's own doc) and so cannot resolve that case no
+// wholeDBStale is true, since ReindexPackages never writes a build fingerprint (see
+// index.CompareStale's own doc) and so cannot resolve that case no
 // matter how few packages came back stale. seeded selects which repair
 // ceiling applies: indexSeededRepairThreshold for an index this session
 // seeded from a sibling checkout (see trySeedFromSibling), indexRepairThreshold
@@ -624,8 +612,8 @@ func samplePkgs(pkgs []string) string {
 // warm-opened facts index (installed by a prior tryWarmOpen) is still up
 // to date — the same skip logic [index.Build] uses to decide whether a
 // package needs rechecking, minus any type-checking itself (see
-// index.RevalidateStale). This runs concurrently with query handling and
-// any in-session Reindex against the same *store.DB (bbolt supports any
+// index.CompareStale). This runs concurrently with query handling and
+// any in-session ReindexPackages against the same *store.DB (bbolt supports any
 // number of concurrent readers alongside one writer on one open handle),
 // so nothing needs to pause while it runs.
 //
@@ -652,7 +640,7 @@ func samplePkgs(pkgs []string) string {
 // either kind — ultimately runs through. s.idxMu (held for this call's
 // entire body, including any repair or rebuild it triggers) serializes all
 // of them: the second caller through the lock re-checks
-// staleIndexPackages against whatever the first one just installed, so it
+// compareIndex against whatever the first one just installed, so it
 // only acts again if still actually necessary, never races the first's own
 // Store(nil)/Close, and never runs a second indexer subprocess
 // concurrently with the first's.
@@ -693,7 +681,7 @@ func (s *Server) revalidateIndex(ctx context.Context, root string) {
 			s.repairIndexPackagesLocked(ctx, ws, idx, pkgs)
 			return
 		}
-		// idx or ws vanished under us since staleIndexPackages read them
+		// idx or ws vanished under us since compareIndex read them
 		// (e.g. a concurrent Stop): a full rebuild's own workspace()/idx
 		// re-checks handle that safely, whereas silently doing nothing
 		// would leave the stale packages unrepaired.
@@ -765,21 +753,12 @@ func (s *Server) publishVerifiedDiagnostics() {
 	s.invalidateClosedRecheck()
 }
 
-// staleIndexPackages reports which of the currently warm-opened index's
-// (if any) root packages are stale, per index.RevalidateStale — the
-// per-package detail revalidateIndex needs to decide between a targeted
-// repair and a full rebuild, rather than index.Revalidate's single
-// whole-database bool. Reports nothing stale (nil, false) whenever there is
-// nothing warm-opened to check, or the check itself fails (conservatively:
-// keep serving what is already open rather than force a rebuild on every
-// transient error).
-func (s *Server) staleIndexPackages(ctx context.Context) (pkgs []string, wholeDBStale bool) {
-	pkgs, wholeDBStale, _ = s.compareIndex(ctx)
-	return pkgs, wholeDBStale
-}
-
-// compareIndex is staleIndexPackages, also returning what the comparison has to
-// record.
+// compareIndex reports which root packages of the warm-opened index are stale,
+// per index.CompareStale, and what the comparison has to record -- the
+// per-package detail revalidateIndex needs to decide between a targeted repair
+// and a full rebuild. It reports nothing stale when nothing is open or the
+// comparison fails: what is already open keeps being served rather than being
+// rebuilt on every transient error.
 func (s *Server) compareIndex(ctx context.Context) (pkgs []string, wholeDBStale bool, refresh *index.StatRefresh) {
 	idx := s.idx.Load()
 	if idx == nil {
@@ -1206,7 +1185,7 @@ func (s *Server) logIndexerStderr(stderrText string) {
 }
 
 // closePrivateIndex closes and removes this session's own private facts
-// index database (see switchToPrivateIndex/privateIndexDBFile), if this
+// index database (see switchToPrivateIndex/privateDBPath), if this
 // session ever built one — a no-op otherwise, and it never touches the
 // shared index, which other live sessions may still be using. Called from
 // Stop, after Serve has returned and drained every in-flight query (see
@@ -1239,7 +1218,7 @@ func (s *Server) closePrivateIndex() {
 }
 
 // cleanupOrphanedPrivateIndexes removes stale session-private index
-// database files (see privateIndexDBFile) left behind by a session that
+// database files (see privateDBPath) left behind by a session that
 // crashed, or was killed, before its own Stop could remove them: a private
 // file is bound to exactly one session's lifetime, so nothing else should
 // ever hold its lock once its owning process is gone. It walks root's

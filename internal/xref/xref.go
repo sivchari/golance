@@ -8,7 +8,6 @@ import (
 	"sort"
 
 	"github.com/sivchari/golance/internal/index"
-	"github.com/sivchari/golance/internal/store"
 )
 
 // toUint32Pos converts line and col — always non-negative in practice, an
@@ -254,49 +253,6 @@ func u32pos(n int) uint32 {
 		panic(fmt.Sprintf("xref: position %d out of uint32 range", n))
 	}
 	return uint32(n)
-}
-
-// embeddedFieldSymbols returns the resolvedSymbol for the promoted field
-// implicitly declared at each of locs that names an anonymous struct field
-// -- one entry per struct that embeds the renamed type. An embedded type's
-// name doubles as that field's own name, so go/types records the same
-// identifier both as a use of the type (already among the renamed type's
-// own references, hence present in locs) and as the definition of a
-// distinct *types.Var field; the latter is what a composite-literal key or
-// selector expression using the promoted name actually resolves to, and it
-// is never itself among the type's own references (go/types records it as a field of its own).
-// Only KindType/KindInterface renames call this, since only a type name can
-// be embedded as an anonymous field.
-func (r *Resolver) embeddedFieldSymbols(ctx context.Context, locs []Location) ([]resolvedSymbol, error) {
-	var out []resolvedSymbol
-	for _, loc := range locs {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		pkgPath, ok := r.pkgPathForFile(loc.File)
-		if !ok {
-			continue
-		}
-		pkgHash := store.Hash(pkgPath)
-		u, err := r.unitBlob(ctx, pkgHash)
-		if err != nil {
-			continue
-		}
-		v, err := store.NewView(u.Facts)
-		if err != nil {
-			continue
-		}
-		fileIdx, ok := r.fileIndexOf(v, loc.File)
-		if !ok {
-			continue
-		}
-		s, ok := symbolAtPosition(v, fileIdx, loc.Line, loc.Col)
-		if !ok || s.Kind() != index.KindField {
-			continue
-		}
-		out = append(out, resolvedSymbol{PkgHash: pkgHash, IDHash: s.IDHash(), Kind: s.Kind(), Name: s.Name()})
-	}
-	return out, nil
 }
 
 func sortLocations(locs []Location) {

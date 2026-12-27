@@ -68,7 +68,7 @@ func TestSetWorkspace_WarnsOnceAboutNewerGo(t *testing.T) {
 		t.Fatalf("messages for a current binary = %q, want none", got)
 	}
 
-	s.newerGo.reset("go1.20")
+	s.newerGo = &goVersionNotice{builtWith: "go1.20"}
 	s.setWorkspace(root, snap)
 	s.setWorkspace(root, snap)
 	got := log.messages()

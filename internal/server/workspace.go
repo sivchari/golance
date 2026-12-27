@@ -231,7 +231,7 @@ func (d *depCacheHolder) importer() types.ImporterFrom {
 // paths, this is for a caller that cannot name which paths went stale — see
 // (*Server).discardStaleDepCache's own doc for the one such caller
 // (openIndexAfterBuild's rebuild path, via runIndexBuild). Safe to call
-// concurrently with importer()/decodeExport/invalidate: all four take d.mu.
+// concurrently with importer()/decodeTarget/invalidate: all four take d.mu.
 // Mutates d in place rather than replacing it, so every existing holder of
 // *d (engineImporter.depCache, baked into ws.engine's and ws.rootFallback's
 // own Importer closures at setWorkspace construction time) observes the
@@ -268,26 +268,6 @@ func (d *depCacheHolder) FileSet() *token.FileSet {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.fset
-}
-
-// decodeExport decodes data — pkgPath's already-persisted export data,
-// resolved by a caller such as rootExportSource — into d's current
-// (fset, cache) pair, via typecheck.ReadExport. Used by engineImporter.
-// decodeRoot, whose own doc explains why this must land in d's pair rather
-// than a separate one: it is the identical pair d's importer() return value
-// resolves every non-root import in the very same recheck against, so a
-// package reachable both ways keeps one consistent identity. Reads d.fset
-// and d.cache under d.mu but calls typecheck.ReadExport outside it (that
-// call takes cache's own internal lock instead): subject to the same
-// narrow, accepted pair-swap race FileSet's own doc describes, since a
-// concurrent recheck exceeding maxDepCacheBytes could swap in a fresh pair
-// between this read and importer()'s own for the SAME recheck — the same
-// tradeoff, not a new one.
-func (d *depCacheHolder) decodeExport(pkgPath string, data []byte) (*types.Package, error) {
-	d.mu.Lock()
-	fset, cache := d.fset, d.cache
-	d.mu.Unlock()
-	return typecheck.ReadExport(data, fset, pkgPath, cache)
 }
 
 // invalidate replaces d.cache with typecheck.Cache.Invalidate(pkgPaths)'s
@@ -577,7 +557,7 @@ func nonRootPackageCount(snap *graph.Snapshot) int {
 // catches an importer snap no longer even has a node for (itself removed
 // in the same reload, e.g. a package's only importer deleted alongside
 // it) — either alone can miss an importer the other still knows about.
-// Mirrors index.Reindex's own reverse-closure invalidation
+// Mirrors index.ReindexPackages's own reverse-closure invalidation
 // (internal/index/reindex.go's Affected), driven here off a
 // GoFiles diff across two snapshots rather than off one caller-supplied
 // changed package.
@@ -983,7 +963,7 @@ func (s *Server) workspaceReadyRefreshes() []func(context.Context) {
 // snapshot did not even list. Revalidating here means neither this
 // function's own callers nor any future one needs to separately remember
 // to do so; it is cheap whenever nothing is actually stale (see
-// index.RevalidateStale's own doc), so paying for it on every reload —
+// index.CompareStale's own doc), so paying for it on every reload —
 // not only the one that might have mattered — costs nothing worth
 // special-casing around.
 func (s *Server) revalidateGraph(opts graph.Options, patterns []string) {

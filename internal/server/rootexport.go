@@ -11,7 +11,7 @@ import (
 
 // rootExportSource resolves a ROOT (workspace) package's export data
 // straight from the facts index's own persisted blob — the same
-// store.UnitBlob.Export internal/index.Build/Reindex already write for
+// store.UnitBlob.Export internal/index.Build/ReindexPackages already write for
 // every root package they type-check, keyed by store.UnitPointer.BlobKey —
 // instead of a full from-source check, whenever that blob is still known
 // current for pkgPath's exact present state. This is what lets a warm
@@ -23,7 +23,7 @@ import (
 // A blob is only ever reused while index.PackageChanged reports pkgPath's
 // recorded [store.UnitPointer] still matches its current on-disk content AND
 // every direct dependency's current export hash — the same combined-key
-// comparison Revalidate itself uses, so a dependency edited (and reindexed)
+// comparison CompareStale itself uses, so a dependency edited (and reindexed)
 // elsewhere in the workspace correctly invalidates pkgPath's own stale blob
 // too, not just an edit to pkgPath's own files. Unsaved edits are not its
 // concern: engineImporter.affected routes the packages they matter to past

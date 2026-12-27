@@ -112,11 +112,6 @@ func (d *depCacheHolder) importerInto(target decodeTarget) types.ImporterFrom {
 	return typecheck.NewImporter(target.fset, nil, d.exports, target.cache)
 }
 
-// decodeCache returns the current pair's cache.
-func (d *depCacheHolder) decodeCache() *typecheck.Cache {
-	return d.decodeTarget().cache
-}
-
 // pinnedImporter returns d.importer's importer together with the pair it
 // decodes into, retrying if the pair is replaced in between.
 func (d *depCacheHolder) pinnedImporter() (types.ImporterFrom, decodeTarget) {

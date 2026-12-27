@@ -106,12 +106,6 @@ func (s *Server) codeLensEnabled(source codeLensSource) bool {
 	return defaultCodeLenses()[source]
 }
 
-// parseCodeLensSettings resolves a configuration payload into the complete
-// enabled-source set it asks for on its own.
-func parseCodeLensSettings(raw protocol.LSPAny) map[codeLensSource]bool {
-	return parseSettings(raw).settings.codeLensSet()
-}
-
 // handleCodeLens answers textDocument/codeLens. See this file's top-of-file
 // doc for the overall design; generateCodeLenses/regenerateCgoCodeLenses/
 // testCodeLenses do the actual per-source work once path's CheckedPackage

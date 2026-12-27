@@ -90,7 +90,7 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 	s.loadInBackground(root)
 
 	// Opportunistic, never blocking this request: remove any session-private
-	// index files (see privateIndexDBFile) a crashed prior session left
+	// index files (see privateDBPath) a crashed prior session left
 	// behind for this root.
 	s.rpc.Go(func(context.Context) { s.cleanupOrphanedPrivateIndexes(root) })
 
@@ -122,7 +122,7 @@ func (s *Server) loadInBackground(root string) {
 // UnitPointer ever written for it (see openIndexAfterBuild's own doc on
 // surfacing that build's stderr and errors=N count). Immediately calling
 // revalidateIndex against the database buildIndex just installed finds
-// exactly that package "stale" (index.RevalidateStale treats a missing
+// exactly that package "stale" (index.CompareStale treats a missing
 // UnitPointer as changed) and repairs it in place — self-healing a
 // transient failure (e.g. a package that only fails to type-check because
 // a sibling package's build raced ahead of a generated file) without

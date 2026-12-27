@@ -34,12 +34,12 @@ func TestBuildPkgNameIndex(t *testing.T) {
 	}
 }
 
-// TestUnimportedPackageCandidates_Cap checks that unimportedPackageCandidates
+// TestPackagesStartingWith_Cap checks that packagesStartingWith
 // never returns more than maxUnimportedPackages candidates, in
 // deterministic (name, then import path) order — computed against a
 // synthetic workspace so the assertion does not depend on how many
 // name-matching packages testdata/module happens to have.
-func TestUnimportedPackageCandidates_Cap(t *testing.T) {
+func TestPackagesStartingWith_Cap(t *testing.T) {
 	s, _, root := newTestServer(t)
 	cp, err := s.workspace().engine.Get(context.Background(), filepath.Join(root, "unimported", "unimported.go"))
 	if err != nil {
@@ -55,7 +55,7 @@ func TestUnimportedPackageCandidates_Cap(t *testing.T) {
 		"zf": {"example.com/synth/zf"},
 	}}
 
-	got := unimportedPackageCandidates(synth, cp, "z")
+	got, _ := graphLookup(synth, cp).packagesStartingWith("z")
 	if len(got) != maxUnimportedPackages {
 		t.Fatalf("len(candidates) = %d, want %d (cap)", len(got), maxUnimportedPackages)
 	}
@@ -67,10 +67,10 @@ func TestUnimportedPackageCandidates_Cap(t *testing.T) {
 	}
 }
 
-// TestUnimportedPackageCandidates_ExcludesAlreadyImported checks that a
+// TestPackagesStartingWith_ExcludesAlreadyImported checks that a
 // package cp's file already imports is never offered again as an
 // "unimported" candidate — see importedPackagePaths.
-func TestUnimportedPackageCandidates_ExcludesAlreadyImported(t *testing.T) {
+func TestPackagesStartingWith_ExcludesAlreadyImported(t *testing.T) {
 	s, _, root := newTestServer(t)
 	ws := s.workspace()
 	cp, err := ws.engine.Get(context.Background(), filepath.Join(root, "depuse", "depuse.go"))
@@ -78,7 +78,7 @@ func TestUnimportedPackageCandidates_ExcludesAlreadyImported(t *testing.T) {
 		t.Fatalf("engine.Get: %v", err)
 	}
 
-	got := unimportedPackageCandidates(ws, cp, "s")
+	got, _ := graphLookup(ws, cp).packagesStartingWith("s")
 	for _, c := range got {
 		if c.Name == "strings" {
 			t.Errorf("candidates = %+v, want \"strings\" excluded: depuse.go already imports it", got)
@@ -86,10 +86,10 @@ func TestUnimportedPackageCandidates_ExcludesAlreadyImported(t *testing.T) {
 	}
 }
 
-// TestUnimportedPackageCandidates_ExcludesOwnPackage checks that
-// unimportedPackageCandidates never suggests importing the package cp
+// TestPackagesStartingWith_ExcludesOwnPackage checks that
+// packagesStartingWith never suggests importing the package cp
 // itself belongs to, even if its name happens to match prefix.
-func TestUnimportedPackageCandidates_ExcludesOwnPackage(t *testing.T) {
+func TestPackagesStartingWith_ExcludesOwnPackage(t *testing.T) {
 	s, _, root := newTestServer(t)
 	ws := s.workspace()
 	cp, err := ws.engine.Get(context.Background(), filepath.Join(root, "depuse", "depuse.go"))
@@ -97,7 +97,7 @@ func TestUnimportedPackageCandidates_ExcludesOwnPackage(t *testing.T) {
 		t.Fatalf("engine.Get: %v", err)
 	}
 
-	got := unimportedPackageCandidates(ws, cp, "depuse")
+	got, _ := graphLookup(ws, cp).packagesStartingWith("depuse")
 	for _, c := range got {
 		if c.ImportPath == cp.PkgPath() {
 			t.Errorf("candidates = %+v, want cp's own package (%s) excluded", got, cp.PkgPath())

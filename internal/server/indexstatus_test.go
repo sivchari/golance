@@ -116,7 +116,7 @@ func TestServer_UnreadablePackage_IsNotAwaited(t *testing.T) {
 			t.Helper()
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
-			s.staleIndexPackages(ctx)
+			s.compareIndex(ctx)
 		}},
 		{"the graph cannot be loaded", func(t *testing.T, s *Server, root string) {
 			t.Helper()

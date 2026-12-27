@@ -161,7 +161,7 @@ func TestHandleDidSave_TestFileReindexesNewSymbol(t *testing.T) {
 }
 
 // TestReindex_InvalidatesDepCacheEntriesReferencingChangedHops verifies
-// Server.reindex evicts ws.depCache not only for the hops index.Reindex
+// Server.reindex evicts ws.depCache not only for the hops index.ReindexPackages
 // itself reprocessed (Stats.Changed) but also for any OTHER cached,
 // complete entry that structurally embeds one of those hops: mid exports a
 // named type, top's own exported API returns it, so a decoded, complete

@@ -139,9 +139,9 @@ func checkTestSourceLens(t *testing.T, l *protocol.CodeLens) string {
 	return l.Command.Title
 }
 
-func TestParseCodeLensSettings(t *testing.T) {
+func TestParseSettings_CodeLenses(t *testing.T) {
 	t.Run("nil settings resolve to defaults", func(t *testing.T) {
-		got := parseCodeLensSettings(nil)
+		got := parseSettings(nil).settings.codeLensSet()
 		if got[codeLensTest] {
 			t.Error("test source enabled by default, want disabled")
 		}
@@ -155,7 +155,7 @@ func TestParseCodeLensSettings(t *testing.T) {
 		// The conversion is required by the toolchain CI builds with, which
 		// rejects the implicit one; a newer local toolchain accepts it and
 		// reports the conversion as unnecessary.
-		got := parseCodeLensSettings(protocol.LSPAny(raw))
+		got := parseSettings(protocol.LSPAny(raw)).settings.codeLensSet()
 		if !got[codeLensTest] {
 			t.Error("test source not enabled by explicit override")
 		}
@@ -165,7 +165,7 @@ func TestParseCodeLensSettings(t *testing.T) {
 	})
 
 	t.Run("malformed settings resolve to defaults", func(t *testing.T) {
-		got := parseCodeLensSettings(protocol.LSPAny(`{not json`))
+		got := parseSettings(protocol.LSPAny(`{not json`)).settings.codeLensSet()
 		if got[codeLensTest] {
 			t.Error("test source enabled from malformed settings, want default (disabled)")
 		}

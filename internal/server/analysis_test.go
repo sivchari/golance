@@ -503,3 +503,21 @@ func TestAnalysis_StaticcheckSetting(t *testing.T) {
 	s.SetStaticcheck(&on)
 	log.await(t, file, "with every check's findings", hasSources("S1024", "ST1000"))
 }
+
+func (a *analyzerScheduler) unitCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.units)
+}
+
+// idle reports whether no analysis is scheduled or running.
+func (a *analyzerScheduler) idle() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, u := range a.units {
+		if u.pending {
+			return false
+		}
+	}
+	return true
+}

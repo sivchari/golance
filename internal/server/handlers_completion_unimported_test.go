@@ -188,9 +188,9 @@ func TestUnimportedMemberItems_ImportErrorIsLogged(t *testing.T) {
 	}
 
 	uctx := langfeat.UnimportedContext{Selector: bogusSelector, Prefix: ""}
-	items := s.unimportedMemberItems(ws, cf, uctx)
+	items, _ := s.unimportedMembers(context.Background(), ws, cf, uctx)
 	if items != nil {
-		t.Errorf("unimportedMemberItems = %+v, want nil (the only candidate import path does not exist)", items)
+		t.Errorf("unimportedMembers = %+v, want nil (the only candidate import path does not exist)", items)
 	}
 
 	logged := logBuf.String()

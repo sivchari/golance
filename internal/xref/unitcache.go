@@ -28,7 +28,7 @@ const unitCacheCapacity = 512
 // growth a single large query was observed to cause in the field with no
 // byte accounting at all: a query touching a few hundred candidate
 // packages, each with a multi-MB export-data blob, otherwise pins
-// gigabytes for the cache's entire lifetime. Override via WithUnitCacheBytes.
+// gigabytes for the cache's entire lifetime.
 const defaultUnitCacheBytes = 256 << 20
 
 // entrySizeOverhead is a small fixed cost added to each entry's accounted
@@ -61,7 +61,7 @@ const entrySizeOverhead = 64
 //
 // get trusts a BlobKey match with no further verification, unlike this
 // package's own SymbolID hash resolution (symbolByHash's callers, and
-// internal/store.DB.VerifySymbolIDString more generally — see
+// [store.DB.SymbolIDStrings] more generally — see
 // store.Hash's doc on why THAT one verifies): the two are not actually
 // symmetric risks. Verifying a SymbolID hash means checking it against the
 // one specific original string a caller already has in hand, out of the
@@ -69,7 +69,7 @@ const entrySizeOverhead = 64
 // worth of symbols that could plausibly share a 64-bit bucket. A BlobKey
 // collision would instead have to be a genuine collision in
 // internal/index's computeUnitKey (ownHash, deps) formula — index.Build/
-// Reindex's own write path, which unitCache never influences or
+// ReindexPackages's own write path, which unitCache never influences or
 // independently observes — and unitCache has no analogous "original" to
 // re-check a get() hit against: entry.facts/entry.export ARE what was
 // decoded from cas.Get(blobKey) at put time (see put's doc), so comparing
@@ -137,15 +137,6 @@ func (c *unitCache) get(blobKey uint64) (store.UnitBlob, bool) {
 	c.order.MoveToFront(el)
 	entry, _ := el.Value.(*unitCacheEntry)
 	return store.UnitBlob{Facts: entry.facts, Export: entry.export}, true
-}
-
-// stats returns the running hit/miss counts of every get call so far, for
-// test observability (mirroring internal/typecheck.Cache.Decodes' role of
-// asserting a warm cache avoids redundant decode work).
-func (c *unitCache) stats() (hits, misses int64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.hits, c.misses
 }
 
 // put copies blobKey's decoded UnitBlob's Facts and Export (see

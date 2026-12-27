@@ -152,7 +152,7 @@ func TestEngineImporter_Importer_DecodesIntoItsOwnCache(t *testing.T) {
 	imp := ei.importer(context.Background())
 
 	ws.depCache.invalidate([]string{"example.com/unrelated"})
-	replaced := ws.depCache.decodeCache()
+	replaced := ws.depCache.decodeTarget().cache
 
 	if _, err := imp.Import(rootDecodePkg); err != nil {
 		t.Fatalf("Import: %v", err)
@@ -175,7 +175,7 @@ func TestEngineImporter_DecodeRoot_DropsEntriesOfEarlierCaches(t *testing.T) {
 		t.Fatal("decodeRoot of c failed")
 	}
 
-	current := ei.depCache.decodeCache()
+	current := ei.depCache.decodeTarget().cache
 	for pkgPath, memo := range ei.decoded {
 		if memo.cache != current {
 			t.Errorf("memo of %s still holds an earlier decode cache", pkgPath)

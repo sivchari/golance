@@ -83,13 +83,6 @@ func release(counts map[string]int, key string) {
 	}
 }
 
-// reindexHolds reports whether a reindex under way has yet to check a package.
-func (s *Server) reindexHolds() bool {
-	s.indexDiags.mu.Lock()
-	defer s.indexDiags.mu.Unlock()
-	return len(s.indexDiags.pending) > 0
-}
-
 // pendingFilesLocked returns the files of the packages a reindex has yet to
 // check. d.mu must be held.
 func (d *indexDiagnostics) pendingFilesLocked(snap *graph.Snapshot) map[string]bool {

@@ -116,11 +116,3 @@ func (m *confirmMemo[K, V]) clear() {
 	m.order = list.New()
 	m.index = make(map[K]*list.Element)
 }
-
-// len returns the number of entries currently memoized, for test
-// observability (asserting confirmMemoCapacity eviction at fixture scale).
-func (m *confirmMemo[K, V]) len() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return len(m.index)
-}

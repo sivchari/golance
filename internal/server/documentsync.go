@@ -424,7 +424,7 @@ func (s *Server) beginReindex(idx *indexState) bool {
 // rebuild; only this call's own brief registration step does.
 //
 // Bailing out here can never silently drop a repair still needed:
-// index.PackageChanged (selfHealFactsIfStale) and index.RevalidateStale
+// index.PackageChanged (selfHealFactsIfStale) and index.CompareStale
 // (revalidateIndex) both re-derive pkgPath's staleness from its on-disk
 // content against whatever db ends up current, independent of whether this
 // particular write ran — the very rebuild that closed idx.db already
@@ -442,7 +442,7 @@ func (s *Server) reindexIfStillCurrent(ctx context.Context, ws *workspace, idx *
 }
 
 // reindexDBClosedUnderfoot reports whether err — a failure from
-// index.Reindex's own persist step — means idx.db was closed while this
+// index.ReindexPackages's own persist step — means idx.db was closed while this
 // call was still running, rather than any other write failure. reindexWG
 // (see beginReindex) makes this unreachable for the one Close call site
 // this package fully controls (revalidateIndex's rebuild branch, indexer.go),
@@ -462,7 +462,7 @@ func reindexDBClosedUnderfoot(err error) bool {
 // from its check instead (see withUnsaved), and importers read the export data
 // long after an unsaved buffer is gone. On success, it
 // also drops pkgPath and every reverse-dependency-closure hop
-// Reindex actually reprocessed (Stats.Changed) from the check engine's
+// ReindexPackages actually reprocessed (Stats.Changed) from the check engine's
 // persistent dependency cache, from ws.engine's own per-unit cache, and from
 // idx.resolver's own export-data cache, so a later recheck of an open
 // file — or a later cross-reference query, e.g. Go to Implementation —
@@ -473,14 +473,14 @@ func reindexDBClosedUnderfoot(err error) bool {
 // needs the identical treatment: its content-hash cache hit test only ever
 // looks at a unit's OWN files, so a dependency's export data changing
 // underneath it leaves a hit indefinitely stale otherwise). Narrowing to
-// Stats.Changed instead of the whole closure Reindex walked is sound: a hop
-// Reindex skipped had a combined blob key that provably matched what db
+// Stats.Changed instead of the whole closure ReindexPackages walked is sound: a hop
+// ReindexPackages skipped had a combined blob key that provably matched what db
 // already had, so its export data provably did not change either — the same
-// guarantee unchangedOutcome already relies on inside Reindex itself. If
-// Stats.Changed comes back empty (Reindex found pkgPath itself
+// guarantee unchangedOutcome already relies on inside ReindexPackages itself. If
+// Stats.Changed comes back empty (ReindexPackages found pkgPath itself
 // byte-identical too), fall back to invalidating pkgPath alone: the overlay
 // content this save just wrote may still differ from what was on disk when
-// Reindex's own trustStat check ran.
+// ReindexPackages's own trustStat check ran.
 //
 // The returned error is nil on success or on reindexDBClosedUnderfoot's own
 // benign bail-out, and non-nil for every other failure — logged here either
@@ -583,7 +583,7 @@ func withImporters(snap *graph.Snapshot, paths []string) []string {
 // closureDirs resolves each of pkgPaths (Stats.Changed, see reindex) to its
 // package directory via ws.snap, for ws.engine.InvalidateDependency — Engine
 // itself keys its cache by directory, not import path. A pkgPath ws.snap no
-// longer recognizes (removed from the workspace since Reindex last read it,
+// longer recognizes (removed from the workspace since ReindexPackages last read it,
 // vanishingly unlikely within one reindex call but not provably impossible)
 // is silently skipped: ws.engine can hold nothing cached under a directory
 // it was never told about in the first place.

@@ -119,7 +119,7 @@ func TestEngineImporter_ChangedPackage_KeepsOneIdentity(t *testing.T) {
 			s.watchedFilesChanged([]protocol.FileEvent{{URI: uri.File(path), Type: protocol.FileChangeTypeChanged}})
 		}},
 		{"found by comparing the index with the files", func(_ *testing.T, s *Server, _ string) {
-			s.staleIndexPackages(context.Background())
+			s.compareIndex(context.Background())
 		}},
 	}
 	edits := []struct {

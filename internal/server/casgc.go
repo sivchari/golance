@@ -58,7 +58,7 @@ const otherDBOpenTimeout = 50 * time.Millisecond
 //
 // ownPath is ownDB's own file path, skipped when enumerating other
 // candidates: this process already holds it open (typically in write
-// mode), so a second OpenReadOnly attempt against the very same file would
+// mode), so a second OpenReadOnlyTimeout attempt against the very same file would
 // simply time out for no benefit — ownDB's own contribution to the mark
 // set is already collected directly.
 //
