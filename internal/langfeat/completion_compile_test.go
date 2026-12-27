@@ -57,6 +57,18 @@ func TestCompletion_OnlyWhatCompiles(t *testing.T) {
 			src:   scHeader + "var depth int\n\nfunc g(func(*dep.Config)) {}\n\nfunc f() {\n\tg(func(c *de<>p.Config) {\n\t})\n}\n",
 			label: "depth",
 		},
+		{
+			name:  "a slice before an argument on a later line is not spread",
+			src:   scHeader + "func join(sep string, parts ...string) {}\n\nfunc f(names []string) {\n\tjoin(\",\", nam<>,\n\t\t\"z\")\n}\n",
+			label: "names",
+			want:  `join(",", names,`,
+		},
+		{
+			name:  "a call left open is closed though the call around it opens a line above",
+			src:   scHeader + "func g(string, string) {}\n\nfunc join(sep string, parts ...string) string { return sep }\n\nfunc f(names []string, other string) {\n\tg(\n\t\tjoin(\",\", nam<>\n\t\tother,\n\t)\n}\n",
+			label: "names",
+			want:  `join(",", names...`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
