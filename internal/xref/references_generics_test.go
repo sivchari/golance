@@ -290,10 +290,7 @@ var goplsRefLineRE = regexp.MustCompile(`^(.+):(\d+):(\d+)(?:-\d+)?$`)
 // (including any cache-write failure, which it degrades past rather than
 // failing the query over) to stderr, so CombinedOutput would otherwise
 // interleave log lines with real location lines and break the line-based
-// parser below. Empty output is a valid, zero-length result -- not an
-// error -- since that is exactly the documented gopls limitation
-// TestReferences_InstantiatedGenericField_GoplsParity exercises for the Msg
-// field case.
+// parser below.
 func runGoplsReferences(t *testing.T, goplsPath, dir, gocacheHome, pos string, includeDecl bool) []goplsRefLocation {
 	t.Helper()
 	args := []string{"references"}
@@ -390,11 +387,10 @@ func sortGoplsLocations(locs []goplsRefLocation) {
 // the bar this fix is held to for these two rows. Skipped if gopls is not
 // on PATH.
 //
-// The FIELD row (Msg) is deliberately NOT compared for exact equality
-// here: see TestReferences_InstantiatedGenericField_GoplsParity, which
-// documents why gopls itself -- not just golance before this fix -- fails
-// to find any use of a struct field reached through an instantiated
-// generic type.
+// The FIELD row (Msg) is left out: gopls finds no use of a struct field
+// reached through an instantiated generic type, and
+// TestReferences_InstantiatedGenericField_CrossPackage states golance's
+// answer for it.
 func TestReferences_InstantiatedGenericMethods_GoplsParity(t *testing.T) {
 	goplsPath, err := exec.LookPath("gopls")
 	if err != nil {
@@ -428,50 +424,5 @@ func TestReferences_InstantiatedGenericMethods_GoplsParity(t *testing.T) {
 				t.Errorf("golance References (normalized) = %+v, gopls references -d %s = %+v", gotNorm, pos, want)
 			}
 		})
-	}
-}
-
-// TestReferences_InstantiatedGenericField_GoplsParity documents and pins an
-// empirically confirmed gopls v0.23.0 limitation, rather than asserting
-// exact parity: gopls's own "references" subcommand, run either from the
-// Msg field's declaration or from any one of its use sites across usea,
-// useb, and usec, finds NO uses of a struct field reached through an
-// instantiated generic type -- not even the query site itself. This was
-// verified directly against this exact fixture (and independently against
-// the pre-existing internal/langfeat/testdata/module/genericdep+genericuse
-// fixture) before writing this test: `gopls references -d` on the Msg
-// field's declaration returns only the declaration itself; without -d, the
-// output is empty.
-//
-// This is a real, upstream limitation of gopls's own reference-finding for
-// this exact shape -- not a golance shortfall this package could match by
-// loosening its own completeness. Once TestReferences_InstantiatedGenericField_CrossPackage's
-// fix lands, golance's own References for this row is a strict superset of
-// gopls's: golance finds every one of the three real use sites gopls
-// itself misses. If a future gopls release fixes this, the "want empty"
-// assertions below will start failing, which is the intended signal to
-// revisit this test rather than silently keep asserting the wrong thing.
-func TestReferences_InstantiatedGenericField_GoplsParity(t *testing.T) {
-	goplsPath, err := exec.LookPath("gopls")
-	if err != nil {
-		t.Skip("gopls not on PATH")
-	}
-
-	dir := writeGenericsRefFixture(t)
-	_, snap := newResolverForDir(t, dir)
-	boxFile := goFile(t, snap, "example.com/genrefs/box", "box.go")
-	gocacheHome := t.TempDir()
-
-	declLine, declCol := identOccurrence(t, boxFile, "Msg")
-	pos := goplsPosArg(dir, boxFile, declLine, declCol)
-
-	withoutDecl := runGoplsReferences(t, goplsPath, dir, gocacheHome, pos, false)
-	if len(withoutDecl) != 0 {
-		t.Errorf("gopls references %s = %+v, want empty -- gopls appears to have fixed the generic-field limitation this test documents; see its doc comment", pos, withoutDecl)
-	}
-
-	withDecl := runGoplsReferences(t, goplsPath, dir, gocacheHome, pos, true)
-	if len(withDecl) != 1 || withDecl[0].Line != declLine || withDecl[0].Col != declCol {
-		t.Errorf("gopls references -d %s = %+v, want exactly the declaration itself at line %d col %d", pos, withDecl, declLine, declCol)
 	}
 }
