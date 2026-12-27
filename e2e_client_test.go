@@ -53,16 +53,12 @@ type progressNotification struct {
 }
 
 // serverRequest is one server-initiated JSON-RPC request (e.g.
-// workspace/inlayHint/refresh), timestamped at the moment readLoop decoded
-// it, for latency measurements that need to know when the server asked the
-// client for something rather than only when the client asked the server.
-// readLoop answers every such request with a null result immediately after
-// queuing it, so the server's own s.rpc.Request never blocks waiting on a
-// reply this minimal client has no other reason to send.
+// workspace/inlayHint/refresh). readLoop answers every such request
+// immediately after queuing it, so the server's own s.rpc.Request never blocks
+// waiting on a reply this minimal client has no other reason to send.
 type serverRequest struct {
-	method     string
-	params     json.RawMessage
-	receivedAt time.Time
+	method string
+	params json.RawMessage
 }
 
 // lspClient is a minimal stdio LSP client good enough to drive golance: it
@@ -426,7 +422,7 @@ func (c *lspClient) dispatchProgress(m *message) {
 // blocks the server's own s.rpc.Request waiting on a reply.
 func (c *lspClient) dispatchServerRequest(m *message) {
 	select {
-	case c.requests <- serverRequest{method: m.Method, params: m.Params, receivedAt: time.Now()}:
+	case c.requests <- serverRequest{method: m.Method, params: m.Params}:
 	default:
 	}
 	result := json.RawMessage("null")
@@ -511,8 +507,9 @@ func (c *lspClient) notify(t *testing.T, method string, params any) {
 }
 
 // initialize performs the LSP handshake and returns the decoded
-// InitializeResult.
-func (c *lspClient) initialize(t *testing.T, root string) *protocol.InitializeResult {
+// InitializeResult. configure adds what a session declares beyond its process
+// and workspace folder.
+func (c *lspClient) initialize(t *testing.T, root string, configure ...func(*protocol.InitializeParams)) *protocol.InitializeResult {
 	t.Helper()
 	gopid := os.Getpid()
 	if gopid < 0 || gopid > math.MaxInt32 {
@@ -527,6 +524,9 @@ func (c *lspClient) initialize(t *testing.T, root string) *protocol.InitializeRe
 				{URI: uri.File(root), Name: filepath.Base(root)},
 			}),
 		},
+	}
+	for _, f := range configure {
+		f(params)
 	}
 	resp := c.call(t, protocol.MethodInitialize, params, e2eIndexBudget)
 	if len(resp.Error) > 0 {

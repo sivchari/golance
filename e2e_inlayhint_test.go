@@ -1,11 +1,8 @@
 package golance_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -34,7 +31,7 @@ func Demo() int {
 	inlayFile := writeE2EFile(t, root, "inlaydemo/inlaydemo.go", inlaySrc)
 
 	c := startClient(t, root)
-	initializeWithHints(t, c, root, nil)
+	c.initialize(t, root)
 	c.openFile(t, inlayFile)
 
 	hints := requestInlayHints(t, c, inlayFile, protocol.Range{End: endOfDocument(inlaySrc)})
@@ -44,41 +41,6 @@ func Demo() int {
 	if !hasInlayHintLabel(hints, "x:") || !hasInlayHintLabel(hints, "y:") {
 		t.Errorf("inlay hints = %+v, want parameterNames %q and %q hints", hints, "x:", "y:")
 	}
-}
-
-// initializeWithHints performs the LSP handshake like lspClient.initialize,
-// with an explicit "hints" initializationOption (nil sends none, i.e.
-// golance's default of every kind enabled).
-func initializeWithHints(t *testing.T, c *lspClient, root string, hints map[string]bool) {
-	t.Helper()
-	gopid := os.Getpid()
-	if gopid < 0 || gopid > math.MaxInt32 {
-		t.Fatalf("pid %d does not fit in int32", gopid)
-		return
-	}
-	pid := int32(gopid)
-	params := &protocol.InitializeParams{
-		ProcessID: &pid,
-		WorkspaceFoldersInitializeParams: protocol.WorkspaceFoldersInitializeParams{
-			WorkspaceFolders: protocol.NewNullable([]protocol.WorkspaceFolder{
-				{URI: uri.File(root), Name: filepath.Base(root)},
-			}),
-		},
-	}
-	if hints != nil {
-		optsJSON, err := json.Marshal(struct {
-			Hints map[string]bool `json:"hints"`
-		}{Hints: hints})
-		if err != nil {
-			t.Fatalf("marshal hints initializationOptions: %v", err)
-		}
-		params.InitializationOptions = protocol.LSPAny(optsJSON)
-	}
-	resp := c.call(t, protocol.MethodInitialize, params, e2eIndexBudget)
-	if len(resp.Error) > 0 {
-		t.Fatalf("initialize failed: %s", resp.Error)
-	}
-	c.notify(t, protocol.MethodInitialized, &protocol.InitializedParams{})
 }
 
 // requestInlayHints sends textDocument/inlayHint for path over rng.

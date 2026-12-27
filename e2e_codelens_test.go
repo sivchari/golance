@@ -1,9 +1,6 @@
 package golance_test
 
 import (
-	"encoding/json"
-	"math"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -12,50 +9,9 @@ import (
 	"go.lsp.dev/uri"
 )
 
-// initializeWithCodeLenses performs the LSP handshake like
-// lspClient.initialize, with an explicit "codelenses" initializationOption
-// (nil sends none, i.e. golance's own defaults — generate/regenerate_cgo
-// on, test off, matching gopls). Copied from e2e_inlayhint_test.go's own
-// initializeWithHints for the identical reason that file's doc gives: kept
-// in its own file rather than touching e2e_client_test.go while other work
-// may be in flight there.
-func initializeWithCodeLenses(t *testing.T, c *lspClient, root string, codelenses map[string]bool) {
-	t.Helper()
-	gopid := os.Getpid()
-	if gopid < 0 || gopid > math.MaxInt32 {
-		t.Fatalf("pid %d does not fit in int32", gopid)
-		return
-	}
-	pid := int32(gopid)
-	params := &protocol.InitializeParams{
-		ProcessID: &pid,
-		WorkspaceFoldersInitializeParams: protocol.WorkspaceFoldersInitializeParams{
-			WorkspaceFolders: protocol.NewNullable([]protocol.WorkspaceFolder{
-				{URI: uri.File(root), Name: filepath.Base(root)},
-			}),
-		},
-	}
-	if codelenses != nil {
-		optsJSON, err := json.Marshal(struct {
-			Codelenses map[string]bool `json:"codelenses"`
-		}{Codelenses: codelenses})
-		if err != nil {
-			t.Fatalf("marshal codelenses initializationOptions: %v", err)
-		}
-		params.InitializationOptions = protocol.LSPAny(optsJSON)
-	}
-	resp := c.call(t, protocol.MethodInitialize, params, e2eIndexBudget)
-	if len(resp.Error) > 0 {
-		t.Fatalf("initialize failed: %s", resp.Error)
-	}
-	var initResult protocol.InitializeResult
-	if err := protocol.Unmarshal(resp.Result, &initResult); err != nil {
-		t.Fatalf("unmarshal initialize result: %v", err)
-	}
-	if initResult.Capabilities.CodeLensProvider == nil {
-		t.Error("InitializeResult.Capabilities.CodeLensProvider = nil, want non-nil")
-	}
-	c.notify(t, protocol.MethodInitialized, &protocol.InitializedParams{})
+// withTestLens asks for the "test" code lens, off by default as in gopls.
+func withTestLens(p *protocol.InitializeParams) {
+	p.InitializationOptions = protocol.LSPAny(`{"codelenses":{"test":true}}`)
 }
 
 // requestCodeLensE2E sends textDocument/codeLens for path and returns its
@@ -98,11 +54,9 @@ func findCodeLensByTitle(lenses []protocol.CodeLens, title string) (protocol.Cod
 // indexer.go) self-heals it once the facts index is ready and pushes
 // workspace/codeLens/refresh (see refreshCodeLens in
 // internal/server/diagnostics.go) — but only to a client that declared
-// workspace.codeLens.refreshSupport at initialize, which this file's own
-// initializeWithCodeLenses does not (mirroring every e2e client but
-// initializeWithInlayRefresh's own, narrower one — see its doc in
-// e2e_inlaylatency_test.go), so a caller here still needs to poll for the
-// eventual, accurate answer instead of trusting a single request.
+// workspace.codeLens.refreshSupport at initialize, which no session here
+// does, so a caller still needs to poll for the eventual, accurate answer
+// instead of trusting a single request.
 func pollCodeLensE2E(t *testing.T, c *lspClient, path string, ready func([]protocol.CodeLens) bool) []protocol.CodeLens {
 	t.Helper()
 	deadline := time.Now().Add(e2eIndexBudget)
@@ -142,7 +96,9 @@ type Kind int
 	genFile := writeE2EFile(t, root, "gen/gen.go", src)
 
 	c := startClient(t, root)
-	initializeWithCodeLenses(t, c, root, nil)
+	if c.initialize(t, root).Capabilities.CodeLensProvider == nil {
+		t.Error("InitializeResult.Capabilities.CodeLensProvider = nil, want non-nil")
+	}
 	c.openFile(t, genFile)
 
 	lenses := requestCodeLensE2E(t, c, genFile)
@@ -186,7 +142,9 @@ func TestAdd(t *testing.T) {
 	testFile := writeE2EFile(t, root, "run/run_test.go", testSrc)
 
 	c := startClient(t, root)
-	initializeWithCodeLenses(t, c, root, map[string]bool{"test": true})
+	if c.initialize(t, root, withTestLens).Capabilities.CodeLensProvider == nil {
+		t.Error("InitializeResult.Capabilities.CodeLensProvider = nil, want non-nil")
+	}
 	c.openFile(t, testFile)
 
 	lenses := pollCodeLensE2E(t, c, testFile, func(lenses []protocol.CodeLens) bool {
