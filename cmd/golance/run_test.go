@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/sivchari/golance/internal/graph"
@@ -17,30 +18,24 @@ import (
 	"github.com/sivchari/golance/internal/store"
 )
 
-func TestRunVersion(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	code := run([]string{"-version"}, strings.NewReader(""), &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("run(-version) code = %d, want 0 (stderr: %s)", code, stderr.String())
+func TestRun_Arguments(t *testing.T) {
+	tests := []struct {
+		arg    string
+		code   int
+		stdout string
+	}{
+		{arg: "-version", code: 0, stdout: "golance"},
+		{arg: "-does-not-exist", code: 2},
+		{arg: "bogus-positional-arg", code: 2},
 	}
-	if !strings.Contains(stdout.String(), "golance") {
-		t.Fatalf("run(-version) stdout = %q, want it to mention golance", stdout.String())
-	}
-}
-
-func TestRunUnknownFlag(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	code := run([]string{"-does-not-exist"}, strings.NewReader(""), &stdout, &stderr)
-	if code != 2 {
-		t.Fatalf("run(-does-not-exist) code = %d, want 2", code)
-	}
-}
-
-func TestRunUnexpectedArgs(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	code := run([]string{"bogus-positional-arg"}, strings.NewReader(""), &stdout, &stderr)
-	if code != 2 {
-		t.Fatalf("run(bogus-positional-arg) code = %d, want 2", code)
+	for _, tt := range tests {
+		t.Run(tt.arg, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run([]string{tt.arg}, strings.NewReader(""), &stdout, &stderr)
+			if code != tt.code || !strings.Contains(stdout.String(), tt.stdout) {
+				t.Errorf("run(%s) = %d with stdout %q, want %d mentioning %q (stderr: %s)", tt.arg, code, stdout.String(), tt.code, tt.stdout, stderr.String())
+			}
+		})
 	}
 }
 
@@ -53,41 +48,21 @@ func isolateUserCache(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", "")
 }
 
-func TestRunServesUntilEOF(t *testing.T) {
-	// No "initialize" sent: an empty client stream should make Serve
-	// return cleanly (EOF), and run should report exit code 0.
-	isolateUserCache(t)
-	var stdout, stderr bytes.Buffer
-	code := run(nil, strings.NewReader(""), &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("run() code = %d, want 0 (stderr: %s)", code, stderr.String())
-	}
-}
-
-// deadlineExceededReader's Read always fails with os.ErrDeadlineExceeded,
-// standing in for a real *os.File past its read deadline: since it is not a
-// *os.File, pollableStdin passes it through unchanged, letting
-// TestRun_DeadlineExceededExitsZero isolate run's own serveErr handling from
-// pollableStdin's fd rewrapping (covered separately by
-// TestPollableStdin_MakesInheritedBlockingPipeDeadlineCapable).
-type deadlineExceededReader struct{}
-
-func (deadlineExceededReader) Read([]byte) (int, error) {
-	return 0, os.ErrDeadlineExceeded
-}
-
-// TestRun_DeadlineExceededExitsZero verifies run treats stdin's own
-// SetReadDeadline-induced os.ErrDeadlineExceeded as a clean, intentional
-// disconnect (exit code 0) rather than a real I/O error: this is exactly
-// what a ClientGone callback triggers on stdin to unblock Serve's read loop
-// when the LSP client process itself has died (see server.Options.ClientGone
-// and internal/rpc.Server.Serve's read loop).
-func TestRun_DeadlineExceededExitsZero(t *testing.T) {
-	isolateUserCache(t)
-	var stdout, stderr bytes.Buffer
-	code := run(nil, deadlineExceededReader{}, &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("run() code = %d, want 0 (stderr: %s)", code, stderr.String())
+// TestRun_EndOfInputExitsZero asserts that both ways a session's input ends
+// are clean exits: EOF, and the read deadline server.Options.ClientGone sets
+// on stdin once the client process has died.
+func TestRun_EndOfInputExitsZero(t *testing.T) {
+	for name, stdin := range map[string]io.Reader{
+		"eof":           strings.NewReader(""),
+		"read deadline": iotest.ErrReader(os.ErrDeadlineExceeded),
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateUserCache(t)
+			var stdout, stderr bytes.Buffer
+			if code := run(nil, stdin, &stdout, &stderr); code != 0 {
+				t.Fatalf("run() code = %d, want 0 (stderr: %s)", code, stderr.String())
+			}
+		})
 	}
 }
 
@@ -102,56 +77,31 @@ func TestRunIndexerRequiresEnv(t *testing.T) {
 	}
 }
 
-// TestApplyDefaultMemLimit_SetsLimitWhenUnset verifies that a GOMEMLIMIT-less
-// environment gets defaultIndexerMemLimit — the case a production launch
-// with neither --mem-limit nor GOLANCE_MEM_LIMIT configured hits, which
-// otherwise leaves the indexer subprocess's heap unbounded (see
-// defaultIndexerMemLimit's own doc for the measured peak-RSS cost of that).
-func TestApplyDefaultMemLimit_SetsLimitWhenUnset(t *testing.T) {
-	t.Setenv("GOMEMLIMIT", "")
-	orig := debug.SetMemoryLimit(-1)
-	t.Cleanup(func() { debug.SetMemoryLimit(orig) })
-
-	applyDefaultMemLimit(defaultIndexerMemLimit)
-
-	if got := debug.SetMemoryLimit(-1); got != defaultIndexerMemLimit {
-		t.Fatalf("SetMemoryLimit(-1) = %d, want %d", got, defaultIndexerMemLimit)
+// TestApplyDefaultMemLimit asserts that the default applies only when
+// GOMEMLIMIT is unset: a limit the runtime already took from it, such as one
+// forwarded from --mem-limit, is never overridden.
+func TestApplyDefaultMemLimit(t *testing.T) {
+	const current = 123456789
+	tests := []struct {
+		name       string
+		gomemlimit string
+		want       int64
+	}{
+		{name: "unset", want: defaultIndexerMemLimit},
+		{name: "set", gomemlimit: "8GiB", want: current},
 	}
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("GOMEMLIMIT", tt.gomemlimit)
+			orig := debug.SetMemoryLimit(current)
+			t.Cleanup(func() { debug.SetMemoryLimit(orig) })
 
-// TestApplyDefaultMemLimit_ServerLimit verifies the SERVER path's own call
-// (run, not runIndexer) applies defaultServerMemLimit — the backstop
-// documented on that constant — via the identical, generalized
-// applyDefaultMemLimit helper.
-func TestApplyDefaultMemLimit_ServerLimit(t *testing.T) {
-	t.Setenv("GOMEMLIMIT", "")
-	orig := debug.SetMemoryLimit(-1)
-	t.Cleanup(func() { debug.SetMemoryLimit(orig) })
+			applyDefaultMemLimit(defaultIndexerMemLimit)
 
-	applyDefaultMemLimit(defaultServerMemLimit)
-
-	if got := debug.SetMemoryLimit(-1); got != defaultServerMemLimit {
-		t.Fatalf("SetMemoryLimit(-1) = %d, want %d", got, defaultServerMemLimit)
-	}
-}
-
-// TestApplyDefaultMemLimit_LeavesExistingLimitAlone verifies that a
-// GOMEMLIMIT already present in the environment (set by internal/server
-// forwarding --mem-limit/GOLANCE_MEM_LIMIT, or by a caller directly) is left
-// untouched: applyDefaultMemLimit must never override a limit the runtime
-// already applied from GOMEMLIMIT at process start.
-func TestApplyDefaultMemLimit_LeavesExistingLimitAlone(t *testing.T) {
-	t.Setenv("GOMEMLIMIT", "8GiB")
-	orig := debug.SetMemoryLimit(-1)
-	t.Cleanup(func() { debug.SetMemoryLimit(orig) })
-
-	const sentinel = 123456789
-	debug.SetMemoryLimit(sentinel)
-
-	applyDefaultMemLimit(defaultIndexerMemLimit)
-
-	if got := debug.SetMemoryLimit(-1); got != sentinel {
-		t.Fatalf("SetMemoryLimit(-1) = %d, want sentinel %d left unchanged", got, sentinel)
+			if got := debug.SetMemoryLimit(-1); got != tt.want {
+				t.Errorf("SetMemoryLimit(-1) = %d, want %d", got, tt.want)
+			}
+		})
 	}
 }
 
