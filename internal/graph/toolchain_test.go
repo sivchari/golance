@@ -38,7 +38,7 @@ func loadAndSave(t *testing.T, root string) *Snapshot {
 }
 
 func served(root string) bool {
-	_, ok := LoadCache(root, []string{"./..."}, nil)
+	_, ok := LoadCacheFor(Options{Dir: root}, []string{"./..."})
 	return ok
 }
 

@@ -9,7 +9,7 @@ import (
 // testdata/depfixture's own module graph contains: the Root package itself,
 // and its one real external (module-cache) dependency. Used by
 // repokey_test.go to verify a real, non-root module-cache dependency's
-// Dir/GoFiles round-trip correctly through SaveCache/LoadCache.
+// Dir/GoFiles round-trip correctly through SaveCache/LoadCacheFor.
 const (
 	depfixturePkg = "example.com/depfixture"
 	depfixtureDep = "golang.org/x/sync/singleflight"

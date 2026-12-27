@@ -457,7 +457,7 @@ func buildIndex(stdout, stderr io.Writer, root, dbPath, casPath, depCASPath stri
 }
 
 // loadGraph loads the import graph for opts.Dir and patterns, reusing
-// internal/graph's on-disk cache (see graph.LoadCache) whenever it is not
+// internal/graph's on-disk cache (see graph.LoadCacheFor) whenever it is not
 // stale (see graph.Stale — go.mod/go.sum/go.work/go.work.sum unchanged
 // since the cache was written), instead of unconditionally re-running
 // `go list` on every indexer run. This mirrors internal/server's own

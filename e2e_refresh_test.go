@@ -46,7 +46,7 @@ func TestE2ERefreshOnWorkspaceReady(t *testing.T) {
 	warm.stop(t)
 
 	// Bump go.mod's mtime strictly past the cache file's own mtime, so
-	// internal/graph.Stale(root) is true for the next session: LoadCache
+	// internal/graph.Stale(root) is true for the next session: LoadCacheFor
 	// still succeeds (serving the now-stale snapshot synchronously inside
 	// handleInitialize), and handleInitialize launches revalidateGraph in
 	// the background to reload and replace it — the second setWorkspace

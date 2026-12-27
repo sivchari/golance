@@ -68,7 +68,7 @@ func gitModuleRepoWithWorktree(t *testing.T) (mainRoot, otherRoot string) {
 
 // TestCache_SharedAcrossWorktrees verifies the core deliverable: a graph
 // cache SaveCache writes from one worktree of a git repository is directly
-// LoadCache-able from a DIFFERENT worktree of the same repository — same
+// LoadCacheFor-able from a DIFFERENT worktree of the same repository — same
 // package set, and every path rejoined onto the SECOND worktree's own root
 // rather than the first's (see toDiskPackages/fromDiskPackages) — so a
 // brand-new sibling worktree gets an instantly-usable graph instead of its
@@ -94,18 +94,18 @@ func TestCache_SharedAcrossWorktrees(t *testing.T) {
 		t.Fatalf("SaveCache(mainRoot): %v", err)
 	}
 
-	loaded, ok := LoadCache(otherRoot, patterns, nil)
+	loaded, ok := LoadCacheFor(Options{Dir: otherRoot}, patterns)
 	if !ok {
-		t.Fatal("LoadCache(otherRoot) = not ok, want the cache mainRoot just saved to be shared")
+		t.Fatal("LoadCacheFor(otherRoot) = not ok, want the cache mainRoot just saved to be shared")
 	}
 	if len(loaded.Packages) != len(snap.Packages) {
-		t.Fatalf("LoadCache(otherRoot) package count = %d, want %d", len(loaded.Packages), len(snap.Packages))
+		t.Fatalf("LoadCacheFor(otherRoot) package count = %d, want %d", len(loaded.Packages), len(snap.Packages))
 	}
 
 	const pkgPath = "example.com/worktreefixture/pkg"
 	pkg, ok := loaded.Package(pkgPath)
 	if !ok {
-		t.Fatalf("LoadCache(otherRoot) missing %s", pkgPath)
+		t.Fatalf("LoadCacheFor(otherRoot) missing %s", pkgPath)
 	}
 	wantDir := filepath.Join(otherRoot, "pkg")
 	if pkg.Dir != wantDir {
@@ -127,7 +127,7 @@ func TestCache_SharedAcrossWorktrees(t *testing.T) {
 // TestCache_DependencyPathsStayAbsoluteAcrossWorktrees verifies that a
 // dependency package's Dir/GoFiles — module-cache or GOROOT paths, already
 // stable across every worktree of a repository (see toDiskPackages' doc) —
-// come back byte-identical after a cross-worktree LoadCache, unlike a
+// come back byte-identical after a cross-worktree LoadCacheFor, unlike a
 // workspace-local package's paths (see TestCache_SharedAcrossWorktrees),
 // which are rejoined onto the loading root.
 func TestCache_DependencyPathsStayAbsoluteAcrossWorktrees(t *testing.T) {
@@ -149,7 +149,7 @@ func TestCache_DependencyPathsStayAbsoluteAcrossWorktrees(t *testing.T) {
 	if err != nil {
 		t.Fatalf("abs testdata root: %v", err)
 	}
-	// depfixture is not itself a git worktree; SaveCache/LoadCache's path
+	// depfixture is not itself a git worktree; SaveCache/LoadCacheFor's path
 	// treatment does not depend on Shared() being true for this particular
 	// assertion — it only depends on the dependency's Dir/GoFiles falling
 	// outside root, which relPath already leaves untouched (see
@@ -161,9 +161,9 @@ func TestCache_DependencyPathsStayAbsoluteAcrossWorktrees(t *testing.T) {
 		t.Fatalf("SaveCache: %v", err)
 	}
 
-	loaded, ok := LoadCache(root, patterns, nil)
+	loaded, ok := LoadCacheFor(Options{Dir: root}, patterns)
 	if !ok {
-		t.Fatal("LoadCache: ok=false after SaveCache")
+		t.Fatal("LoadCacheFor: ok=false after SaveCache")
 	}
 	depWant, ok := snap.Package(depfixtureDep)
 	if !ok {
@@ -171,7 +171,7 @@ func TestCache_DependencyPathsStayAbsoluteAcrossWorktrees(t *testing.T) {
 	}
 	depGot, ok := loaded.Package(depfixtureDep)
 	if !ok {
-		t.Fatalf("Package(%s) missing after LoadCache", depfixtureDep)
+		t.Fatalf("Package(%s) missing after LoadCacheFor", depfixtureDep)
 	}
 	if depGot.Dir != depWant.Dir {
 		t.Errorf("dependency Dir after round trip = %s, want unchanged %s", depGot.Dir, depWant.Dir)
@@ -213,8 +213,8 @@ func TestCache_VersionBumpDiscardsSharedSnapshot(t *testing.T) {
 		t.Fatalf("write patched cache file: %v", err)
 	}
 
-	if _, ok := LoadCache(otherRoot, patterns, nil); ok {
-		t.Error("LoadCache(otherRoot) = ok for a cache written under an old version, want a miss")
+	if _, ok := LoadCacheFor(Options{Dir: otherRoot}, patterns); ok {
+		t.Error("LoadCacheFor(otherRoot) = ok for a cache written under an old version, want a miss")
 	}
 }
 

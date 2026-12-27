@@ -18,7 +18,7 @@ import (
 // cacheVersion guards against loading a diskCache written by an older
 // golance build whose Package shape is missing a field a newer one now
 // relies on — in particular Package.Name, added for unimported-completion
-// candidates: LoadCache from an old cache would otherwise silently succeed
+// candidates: LoadCacheFor from an old cache would otherwise silently succeed
 // with every package's Name empty (a zero-value JSON field is
 // indistinguishable from "actually blank"), leaving unimported completion
 // quietly broken until something else happens to trigger a full reload
@@ -37,7 +37,7 @@ import (
 // every worktree of one git repository shares a single cache file (see
 // CacheFile's doc), and every stored Package.Dir/GoFiles/ExportFile that
 // falls under the SAVING worktree's own root is written relative to it
-// (relPath) and rejoined onto the LOADING (current) root at LoadCache time
+// (relPath) and rejoined onto the LOADING (current) root at LoadCacheFor time
 // (absPath) — see toDiskPackages/fromDiskPackages. A pre-v4 cache's paths
 // are plain absolute strings for whichever single worktree wrote them and
 // would resolve to nonsense joined onto a different root, so it cannot be
@@ -51,15 +51,15 @@ import (
 // interchangeable with a new one purely by coincidence of an unrelated
 // field being ignored.
 //
-// v6: LoadCache now additionally rejects a cache whose ModuleDigest (see
+// v6: LoadCacheFor now additionally rejects a cache whose ModuleDigest (see
 // its own doc) does not match the LOADING root's current go.mod/go.sum/
 // go.work/go.work.sum content, or whose BuildFlagsFP does not match a
 // freshly recomputed buildFlagsFingerprint for the current process — not
-// just the ones diskCache happens to remember (see LoadCache and
+// just the ones diskCache happens to remember (see LoadCacheFor and
 // moduleContentDigest's own docs for why Stale's mtime check alone is not
 // enough for a cache SHARED across worktrees on possibly different
 // branches). A pre-v6 cache's ModuleDigest unmarshals to "", which cannot
-// coincidentally equal a real digest, so LoadCache would already reject it
+// coincidentally equal a real digest, so LoadCacheFor would already reject it
 // on that check alone; bumping the version anyway makes that one guaranteed
 // reload explicit rather than incidental, per this const's own "bump
 // whenever diskCache's shape changes" policy above.
@@ -79,7 +79,7 @@ import (
 const cacheVersion = 10
 
 // diskCache is the on-disk JSON envelope for a persisted Snapshot. Patterns
-// and BuildFlags are folded into the cache key: LoadCache refuses to serve
+// and BuildFlags are folded into the cache key: LoadCacheFor refuses to serve
 // a cache built for a different pattern set or BuildFlags, since either
 // changes what packages.Load would compute.
 //
@@ -112,7 +112,7 @@ type diskCache struct {
 	ModuleFiles map[string]bool `json:"moduleFiles,omitempty"`
 	// ModuleDigest is moduleContentDigest(root) as computed by the
 	// SaveCache call that produced this cache, over the SAVING worktree's
-	// own go.mod/go.sum/go.work/go.work.sum bytes — checked by LoadCache
+	// own go.mod/go.sum/go.work/go.work.sum bytes — checked by LoadCacheFor
 	// against the LOADING worktree's own current digest before a shared
 	// cache (see CacheFile) is ever trusted, closing the gap Stale's
 	// mtime-only check leaves for two worktrees on different branches with
@@ -303,28 +303,13 @@ func CacheFile(root string) string {
 	return filepath.Join(cacheBaseDir(), "golance", fmt.Sprintf("graph-%x.json", h[:8]))
 }
 
-// LoadCache reads a Snapshot previously persisted by SaveCache, rejoined
-// onto root: every stored package path that SaveCache made relative to
-// ITS OWN (possibly different) worktree root is joined back onto root here
-// (see fromDiskPackages/absPath), so a cache another worktree of the same
-// repository saved loads correctly for this one. ok is false when there is
-// no cache file, it is corrupt, it was built for different patterns or
-// BuildFlags than requested, its ModuleDigest does not match root's current
-// go.mod/go.sum/go.work/go.work.sum content (see moduleContentDigest), its
-// toolchain is no longer the one in use (see Toolchain), or its BuildFlagsFP
-// does not match a freshly recomputed fingerprint for the CURRENT process
-// environment. The latter two checks are what let a caller
-// (see internal/server's loadWorkspaceAsync) trust a SHARED cache (see
-// CacheFile/Shared) immediately, without waiting for the background
-// revalidateGraph pass Shared/Stale alone would otherwise be the only
-// defense against serving a different worktree's (or a differently
-// configured environment's) contaminated snapshot for.
-func LoadCache(root string, patterns, buildFlags []string) (snap *Snapshot, ok bool) {
-	return LoadCacheFor(Options{Dir: root, BuildFlags: buildFlags}, patterns)
-}
-
-// LoadCacheFor is LoadCache for a configuration that may also set Env or
-// DirectoryFilters: it serves only a cache saved under the same ones.
+// LoadCacheFor reads a Snapshot previously persisted by SaveCache, with each
+// stored relative path joined onto opts.Dir, so a cache saved by another
+// worktree of the same repository loads for this one. ok is false when there is
+// no cache file, it is corrupt, or it was saved for other patterns,
+// configuration, module files (see moduleContentDigest), toolchain or
+// environment. Those checks are what let a caller serve a shared cache (see
+// CacheFile) before revalidating it, without taking another worktree's snapshot.
 func LoadCacheFor(opts Options, patterns []string) (snap *Snapshot, ok bool) {
 	root := opts.Dir
 	data, err := os.ReadFile(filepath.Clean(CacheFile(root)))
@@ -352,7 +337,7 @@ func LoadCacheFor(opts Options, patterns []string) (snap *Snapshot, ok bool) {
 	return snap, true
 }
 
-// SaveCache persists snap to disk for a later LoadCache call, from this or
+// SaveCache persists snap to disk for a later LoadCacheFor call, from this or
 // any other worktree of the same repository (see CacheFile). Every package
 // path under root is stored relative to it (see toDiskPackages); a
 // dependency path outside root (GOROOT, module cache — already stable
@@ -436,7 +421,7 @@ func toDiskPackages(pkgs map[string]*Package, root string) map[string]*Package {
 }
 
 // fromDiskPackages reverses toDiskPackages, joining every stored path back
-// onto root (absPath) — the transform LoadCache applies right after
+// onto root (absPath) — the transform LoadCacheFor applies right after
 // unmarshaling, so every consumer of the resulting Snapshot keeps seeing
 // real absolute paths exactly as a freshly-Loaded one would, regardless of
 // which worktree originally saved this cache.
