@@ -3,7 +3,7 @@ package store
 import (
 	"context"
 	"errors"
-	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,8 +12,8 @@ import (
 
 // TestClonePath_CopiesReadableContent verifies that a clone of a bbolt
 // database, taken while the source is still open (simulating a live
-// writer's exclusive lock), is readable via a fresh Open and contains
-// exactly what was written to the source before the clone.
+// writer's exclusive lock), holds what was written to the source, and that
+// the writer's own handle stays writable.
 func TestClonePath_CopiesReadableContent(t *testing.T) {
 	srcPath := filepath.Join(t.TempDir(), "shared.db")
 	src, err := Open(srcPath)
@@ -31,6 +31,9 @@ func TestClonePath_CopiesReadableContent(t *testing.T) {
 	dstPath := filepath.Join(t.TempDir(), "clone.db")
 	if err := ClonePath(srcPath, dstPath); err != nil {
 		t.Fatalf("ClonePath: %v", err)
+	}
+	if err := src.PutBuildFingerprint("still-writable-after-clone"); err != nil {
+		t.Errorf("src no longer writable after ClonePath: %v", err)
 	}
 
 	dst, err := OpenReadOnlyTimeout(dstPath, openTimeout)
@@ -62,42 +65,22 @@ func TestClonePath_MissingSourceErrors(t *testing.T) {
 	}
 }
 
-// TestClonePath_NeverModifiesSource verifies that cloning a source held
-// open by a live writer never disturbs that writer's own handle: the
-// source must still be fully writable, through the exact same handle,
-// immediately after ClonePath returns.
-func TestClonePath_NeverModifiesSource(t *testing.T) {
-	srcPath := filepath.Join(t.TempDir(), "shared.db")
-	src, err := Open(srcPath)
-	if err != nil {
-		t.Fatalf("Open(src): %v", err)
-	}
-	t.Cleanup(func() { _ = src.Close() })
-
-	dstPath := filepath.Join(t.TempDir(), "clone.db")
-	if err := ClonePath(srcPath, dstPath); err != nil {
-		t.Fatalf("ClonePath: %v", err)
-	}
-
-	if err := src.PutBuildFingerprint("still-writable-after-clone"); err != nil {
-		t.Fatalf("src no longer writable after ClonePath: %v", err)
-	}
-}
-
 // TestReplaceByCopy_FailedCopyLeavesDestination covers a copy cut short, which
 // must not leave a part of the source where a database is read from.
 func TestReplaceByCopy_FailedCopyLeavesDestination(t *testing.T) {
-	for _, existing := range []string{"", "old"} {
-		t.Run("existing="+existing, func(t *testing.T) {
+	for name, before := range map[string]map[string]string{
+		"no destination":       {},
+		"existing destination": {"clone.db": "old"},
+	} {
+		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			dst := filepath.Join(dir, "clone.db")
-			if existing != "" {
-				if err := os.WriteFile(dst, []byte(existing), 0o600); err != nil {
-					t.Fatalf("write %s: %v", dst, err)
+			for file, content := range before {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0o600); err != nil {
+					t.Fatalf("write %s: %v", file, err)
 				}
 			}
 			cut := errors.New("cut short")
-			err := replaceByCopy("unused", dst, func(_, tmp string) error {
+			err := replaceByCopy("unused", filepath.Join(dir, "clone.db"), func(_, tmp string) error {
 				if err := os.WriteFile(tmp, []byte("half"), 0o600); err != nil {
 					return err
 				}
@@ -106,36 +89,22 @@ func TestReplaceByCopy_FailedCopyLeavesDestination(t *testing.T) {
 			if !errors.Is(err, cut) {
 				t.Fatalf("replaceByCopy = %v, want %v", err, cut)
 			}
-			assertContent(t, dst, existing)
-			assertNoOtherFiles(t, dst)
+
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatalf("read %s: %v", dir, err)
+			}
+			after := map[string]string{}
+			for _, e := range entries {
+				content, err := os.ReadFile(filepath.Join(dir, e.Name()))
+				if err != nil {
+					t.Fatalf("read %s: %v", e.Name(), err)
+				}
+				after[e.Name()] = string(content)
+			}
+			if !maps.Equal(after, before) {
+				t.Errorf("directory holds %q after a failed copy, want %q", after, before)
+			}
 		})
-	}
-}
-
-// assertContent fails t unless path holds want; an empty want means no file.
-func assertContent(t *testing.T, path, want string) {
-	t.Helper()
-	got, err := os.ReadFile(filepath.Clean(path))
-	switch {
-	case want == "":
-		if !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("read %s = %q, %v; want no file", path, got, err)
-		}
-	case string(got) != want:
-		t.Errorf("read %s = %q, %v; want %q", path, got, err, want)
-	}
-}
-
-// assertNoOtherFiles fails t if path's directory holds anything but path.
-func assertNoOtherFiles(t *testing.T, path string) {
-	t.Helper()
-	entries, err := os.ReadDir(filepath.Dir(path))
-	if err != nil {
-		t.Fatalf("read %s: %v", filepath.Dir(path), err)
-	}
-	for _, e := range entries {
-		if e.Name() != filepath.Base(path) {
-			t.Errorf("left %s behind", e.Name())
-		}
 	}
 }

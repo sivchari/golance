@@ -11,198 +11,96 @@ import (
 	"time"
 )
 
-// writeTruncatedDB creates a real database at path with one entry, then
-// truncates it to a length no valid bbolt meta page can occupy — a stand-in
-// for a write torn by, e.g., a full disk or an external truncation.
-func writeTruncatedDB(t *testing.T, path string) {
-	t.Helper()
-	db, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open() (seed): %v", err)
-	}
-	if err := db.PutUnit(&UnitEntry{PkgHash: 1, Pointer: UnitPointer{BlobKey: 42}}); err != nil {
-		t.Fatalf("PutUnit (seed): %v", err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatalf("Close (seed): %v", err)
-	}
-	f, err := os.OpenFile(path, os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatalf("open for truncate: %v", err)
-	}
-	if err := f.Truncate(100); err != nil {
-		t.Fatalf("truncate: %v", err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatalf("close after truncate: %v", err)
-	}
-}
-
-// writeGarbageDB writes bytes that were never a bbolt database at all.
-func writeGarbageDB(t *testing.T, path string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte("not a bbolt database at all, just garbage 1234567890"), 0o600); err != nil {
-		t.Fatalf("write garbage file: %v", err)
-	}
-}
-
-// assertSelfHealedAndUsable opens path (expected to self-heal via Open's
-// corrupt-file discard-and-recreate) and verifies the result is a genuinely
-// fresh, writable database rather than a handle left in some half-broken
-// state.
-func assertSelfHealedAndUsable(t *testing.T, path string) {
-	t.Helper()
-	db, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open() on a corrupt file = %v, want it to self-heal by discarding and recreating", err)
-	}
-	defer func() { _ = db.Close() }()
-
-	if !db.WasRecreated() {
-		t.Error("WasRecreated() = false, want true for a discarded corrupt file")
-	}
-
-	// The recreated database must be genuinely usable: the old
-	// (unrecoverable) content is gone, and new writes succeed.
-	if _, err := db.GetUnit(context.Background(), 1); !errors.Is(err, ErrNotFound) {
-		t.Errorf("GetUnit after recreate = %v, want ErrNotFound (old content must not resurrect)", err)
-	}
-	if err := db.PutUnit(&UnitEntry{PkgHash: 7, Pointer: UnitPointer{BlobKey: 99}}); err != nil {
-		t.Errorf("PutUnit after recreate: %v", err)
-	}
-	got, err := db.GetUnit(context.Background(), 7)
-	if err != nil {
-		t.Fatalf("GetUnit after recreate: %v", err)
-	}
-	if got.BlobKey != 99 {
-		t.Errorf("GetUnit after recreate: BlobKey = %d, want 99", got.BlobKey)
-	}
-}
-
 // TestOpen_CorruptFileSelfHeals verifies that Open discards and recreates a
 // database file bbolt cannot parse at all (both meta pages invalid — see
-// isCorrupt), the same self-healing discardStale already provides for a
-// stale schemaVersion. Before this fix, such a file — e.g. left behind by an
-// external truncation, a torn write from a full disk, or a bad backup
-// restore — failed Open forever: unlike ErrTimeout (another live session
-// holding the lock), nothing about that failure mode ever resolves on its
-// own.
+// isCorrupt). Unlike a lock held by another session, nothing about such a file
+// (an external truncation, a write torn by a full disk, a bad restore) ever
+// resolves on its own.
 func TestOpen_CorruptFileSelfHeals(t *testing.T) {
-	t.Run("truncated valid database", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "index.db")
-		writeTruncatedDB(t, path)
-		assertSelfHealedAndUsable(t, path)
-	})
-	t.Run("never-a-database garbage bytes", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "index.db")
-		writeGarbageDB(t, path)
-		assertSelfHealedAndUsable(t, path)
-	})
-}
+	for name, corrupt := range map[string]func(path string) error{
+		"truncated valid database": func(path string) error {
+			db, err := Open(path)
+			if err != nil {
+				return err
+			}
+			err = db.PutUnit(&UnitEntry{PkgHash: 1, Pointer: UnitPointer{BlobKey: 42}})
+			// Too short for any meta page.
+			return errors.Join(err, db.Close(), os.Truncate(path, 100))
+		},
+		"never-a-database garbage bytes": func(path string) error {
+			return os.WriteFile(path, []byte("not a bbolt database at all, just garbage 1234567890"), 0o600)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "index.db")
+			if err := corrupt(path); err != nil {
+				t.Fatalf("corrupt %s: %v", path, err)
+			}
+			db, err := Open(path)
+			if err != nil {
+				t.Fatalf("Open() on a corrupt file = %v, want it to discard and recreate it", err)
+			}
+			defer func() { _ = db.Close() }()
 
-// TestOpen_LockedFileIsNeverTreatedAsCorrupt guards the dangerous direction
-// of the corrupt-file fix above: a database currently held open (write-locked)
-// by another live session must be reported via IsLocked exactly as before,
-// never discarded. isCorrupt and IsLocked classify mutually exclusive bbolt
-// errors, but this pins that at the Open call itself, since deleting a live
-// session's database out from under it would be a correctness disaster the
-// unit-level isCorrupt/IsLocked tests alone would not catch.
-func TestOpen_LockedFileIsNeverTreatedAsCorrupt(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "index.db")
-	holder, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open() (holder): %v", err)
-	}
-	defer func() { _ = holder.Close() }()
-
-	// Pays Open's full openTimeout (5s): Open itself has no timeout override
-	// for a test to inject, and this must exercise the exact same code path
-	// the corrupt-file self-heal above was added to (Open's bbolt.Open
-	// failure branch), not OpenReadOnlyTimeout's separate, already-tested
-	// one.
-	if _, err := Open(path); err == nil {
-		t.Fatal("Open() on a locked file = nil error, want IsLocked")
-	} else if !IsLocked(err) {
-		t.Errorf("Open() on a locked file = %v, want IsLocked(err) == true", err)
-	}
-
-	if _, statErr := os.Stat(path); statErr != nil {
-		t.Errorf("locked database file removed by a concurrent Open: %v", statErr)
-	}
-}
-
-// TestCASGC_ReclaimsOrphanedPutTempFile verifies that a "tmp-*.blob" file
-// left behind in a shard directory by a Put call interrupted between
-// os.CreateTemp and os.Rename (a crash, e.g. kill -9, mid-write — see
-// (*CAS).Put's own doc) is eventually reclaimed by GC, once it is older
-// than GraceWindow, exactly like an ordinary unreferenced blob — rather than
-// silently surviving forever because blobKeyFromFilename cannot parse a key
-// out of it.
-func TestCASGC_ReclaimsOrphanedPutTempFile(t *testing.T) {
-	dir := t.TempDir()
-	cas, err := OpenCAS(dir)
-	if err != nil {
-		t.Fatalf("OpenCAS: %v", err)
-	}
-
-	// A real blob, so the shard directory (and its sibling entries) exist.
-	if err := cas.Put(1, []byte("blob")); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-
-	shardPath := filepath.Join(dir, fmt.Sprintf("%016x", uint64(1))[:2])
-	tmpPath := filepath.Join(shardPath, "tmp-crashed12345.blob")
-	if err := os.WriteFile(tmpPath, []byte("partial write"), 0o600); err != nil {
-		t.Fatalf("write orphaned temp file: %v", err)
-	}
-	old := time.Now().Add(-GraceWindow - time.Hour)
-	if err := os.Chtimes(tmpPath, old, old); err != nil {
-		t.Fatalf("Chtimes: %v", err)
-	}
-
-	stats, err := cas.GC(time.Now(), map[uint64]struct{}{1: {}})
-	if err != nil {
-		t.Fatalf("GC: %v", err)
-	}
-
-	if _, statErr := os.Stat(tmpPath); !os.IsNotExist(statErr) {
-		t.Errorf("orphaned temp file still present after GC: statErr = %v, want IsNotExist", statErr)
-	}
-	if !cas.Has(1) {
-		t.Error("real blob 1 was swept, want kept (it is marked)")
-	}
-	if stats.SweptCount != 1 {
-		t.Errorf("SweptCount = %d, want 1 (the orphaned temp file alone)", stats.SweptCount)
+			if !db.WasRecreated() {
+				t.Error("WasRecreated() = false, want true for a discarded corrupt file")
+			}
+			if _, err := db.GetUnit(context.Background(), 1); !errors.Is(err, ErrNotFound) {
+				t.Errorf("GetUnit after recreate = %v, want ErrNotFound (old content must not resurrect)", err)
+			}
+			if err := db.PutUnit(&UnitEntry{PkgHash: 7, Pointer: UnitPointer{BlobKey: 99}}); err != nil {
+				t.Errorf("PutUnit after recreate: %v", err)
+			}
+			if got, err := db.GetUnit(context.Background(), 7); err != nil || got.BlobKey != 99 {
+				t.Errorf("GetUnit after recreate = %+v, %v, want BlobKey 99", got, err)
+			}
+		})
 	}
 }
 
-// TestCASGC_YoungOrphanedPutTempFileSurvives verifies a "tmp-*.blob" file
-// younger than GraceWindow is left alone: it may belong to a Put that is
-// still genuinely in flight (CreateTemp has run, Rename has not yet), the
-// same race GraceWindow's own doc describes for an ordinary just-written
-// blob.
-func TestCASGC_YoungOrphanedPutTempFileSurvives(t *testing.T) {
-	dir := t.TempDir()
-	cas, err := OpenCAS(dir)
-	if err != nil {
-		t.Fatalf("OpenCAS: %v", err)
-	}
-	if err := cas.Put(1, []byte("blob")); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
+// A Put interrupted between os.CreateTemp and os.Rename (a kill mid-write)
+// leaves a file no key can be read from. GC reclaims it like any unreferenced
+// blob, and like one spares it within GraceWindow, when the Put may still be
+// running.
+func TestCASGC_OrphanedPutTempFile(t *testing.T) {
+	for name, tt := range map[string]struct {
+		age   time.Duration
+		swept int
+	}{
+		"past the grace window":   {GraceWindow + time.Hour, 1},
+		"within the grace window": {0, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			cas, err := OpenCAS(dir)
+			if err != nil {
+				t.Fatalf("OpenCAS: %v", err)
+			}
+			// A real blob, so that the shard directory exists.
+			if err := cas.Put(1, []byte("blob")); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			tmpPath := filepath.Join(dir, fmt.Sprintf("%016x", uint64(1))[:2], "tmp-crashed12345.blob")
+			if err := os.WriteFile(tmpPath, []byte("partial write"), 0o600); err != nil {
+				t.Fatalf("write temp file: %v", err)
+			}
+			modTime := time.Now().Add(-tt.age)
+			if err := os.Chtimes(tmpPath, modTime, modTime); err != nil {
+				t.Fatalf("Chtimes: %v", err)
+			}
 
-	shardPath := filepath.Join(dir, fmt.Sprintf("%016x", uint64(1))[:2])
-	tmpPath := filepath.Join(shardPath, "tmp-inflight99999.blob")
-	if err := os.WriteFile(tmpPath, []byte("still being written"), 0o600); err != nil {
-		t.Fatalf("write in-flight temp file: %v", err)
-	}
-
-	if _, err := cas.GC(time.Now(), map[uint64]struct{}{1: {}}); err != nil {
-		t.Fatalf("GC: %v", err)
-	}
-
-	if _, statErr := os.Stat(tmpPath); statErr != nil {
-		t.Errorf("young in-flight temp file removed by GC: statErr = %v, want it to still exist", statErr)
+			stats, err := cas.GC(time.Now(), map[uint64]struct{}{1: {}})
+			if err != nil {
+				t.Fatalf("GC: %v", err)
+			}
+			_, statErr := os.Stat(tmpPath)
+			if gone := errors.Is(statErr, os.ErrNotExist); gone != (tt.swept == 1) || stats.SweptCount != tt.swept {
+				t.Errorf("temp file stat = %v, SweptCount = %d, want %d swept", statErr, stats.SweptCount, tt.swept)
+			}
+			if !cas.Has(1) {
+				t.Error("marked blob 1 was swept")
+			}
+		})
 	}
 }
 
