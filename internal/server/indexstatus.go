@@ -174,16 +174,6 @@ func (p *indexStatus) build() {
 	})
 }
 
-// stopOpening records that the open of the index on disk is taking too long to
-// hold queries for.
-func (p *indexStatus) stopOpening() {
-	p.update(func() {
-		if p.phase == indexOpening {
-			p.phase = indexRebuilding
-		}
-	})
-}
-
 // state returns the phase.
 func (p *indexStatus) state() indexPhase {
 	p.mu.Lock()
