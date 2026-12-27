@@ -139,24 +139,31 @@ func (x *Index) Changed(path string) {
 	x.stale[path] = true
 }
 
-// refresh parses the files a search is to see and has not. x.mu is held.
-func (x *Index) refresh(ctx context.Context) error {
+// refresh parses the files a search is to see, those sees selects, and has
+// not, leaving the others pending. x.mu is held.
+func (x *Index) refresh(ctx context.Context, sees func(*entry) bool) error {
 	x.apply()
-	if len(x.pending) == 0 {
+	var due []int
+	for _, i := range x.pending {
+		if sees(&x.entries[i]) {
+			due = append(due, i)
+		}
+	}
+	if len(due) == 0 {
 		return nil
 	}
-	short, err := x.load(ctx)
+	short, err := x.load(ctx, due)
 	if err != nil {
 		return err
 	}
-	if err := x.parse(ctx); err != nil {
+	if err := x.parse(ctx, due); err != nil {
 		return err
 	}
 	x.store(short)
-	for _, i := range x.pending {
+	for _, i := range due {
 		x.entries[i].queued = false
 	}
-	x.pending = x.pending[:0]
+	x.pending = slices.DeleteFunc(x.pending, func(i int) bool { return !x.entries[i].queued })
 	return nil
 }
 
@@ -191,15 +198,15 @@ func (x *Index) apply() {
 	}
 }
 
-// load gives the pending entries what the cache has of them. For each key with
-// an entry the cache has nothing of, it returns the files kept under the key.
+// load gives the entries due what the cache has of them. For each key with an
+// entry the cache has nothing of, it returns the files kept under the key.
 // x.mu is held.
-func (x *Index) load(ctx context.Context) (map[uint64]map[string]*file, error) {
+func (x *Index) load(ctx context.Context, due []int) (map[uint64]map[string]*file, error) {
 	if x.cache == nil {
 		return nil, nil
 	}
 	wanted := map[uint64][]int{}
-	for _, i := range x.pending {
+	for _, i := range due {
 		// Those a canceled search parsed are wanted too, for them to be stored.
 		if e := &x.entries[i]; e.pkg.key != 0 && !e.uncached {
 			wanted[e.pkg.key] = append(wanted[e.pkg.key], i)
@@ -231,10 +238,10 @@ func (x *Index) load(ctx context.Context) (map[uint64]map[string]*file, error) {
 	return short, err
 }
 
-// parse parses the pending entries that have no file. x.mu is held.
-func (x *Index) parse(ctx context.Context) error {
-	return each(ctx, len(x.pending), func(n int) {
-		e := &x.entries[x.pending[n]]
+// parse parses the entries due that have no file. x.mu is held.
+func (x *Index) parse(ctx context.Context, due []int) error {
+	return each(ctx, len(due), func(n int) {
+		e := &x.entries[due[n]]
 		if e.file != nil {
 			return
 		}
