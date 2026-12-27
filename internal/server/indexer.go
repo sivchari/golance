@@ -958,11 +958,11 @@ func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild
 	cmd.Stderr = &stderr
 
 	var statsErrors int
-	var began bool
+	var progress *workProgress
 	var summary string
 	reports := s.startBuildReports()
 	wait, err := startRelayed(cmd, func(stdout io.Reader) {
-		statsErrors, began, summary = s.relayIndexOutput(stdout, reports.add)
+		statsErrors, progress, summary = s.relayIndexOutput(stdout, reports.add)
 	})
 	if err != nil {
 		reports.end()
@@ -975,21 +975,16 @@ func (s *Server) runIndexBuild(ctx context.Context, root, dbPath string, rebuild
 	if ctx.Err() != nil {
 		// Canceled by a configuration switch or shutdown: there is no result
 		// to install and no failure to report.
-		s.notifyIndexProgressEnd(began, summary)
+		progress.end(summary)
 		return false
 	}
-	// openIndexAfterBuild (which installs s.idx) runs to completion BEFORE
-	// the $/progress "end" notification goes out, not after: a client that
-	// treats "end" as "the index is now queryable" — e.g. an E2E test's own
-	// waitForIndexReady, or a real editor firing a hover the instant it
-	// sees this notification — must never observe "end" while s.idx is
-	// still nil. See notifyIndexProgressEnd's own doc for the race this
-	// closes.
+	// The progress ends only once openIndexAfterBuild has installed s.idx: a
+	// client takes "end" to mean the index answers queries.
 	locked = s.openIndexAfterBuild(ctx, dbPath, waitErr, stderr.String(), statsErrors)
 	if shouldDiscardDepCache(rebuild, locked, s.idx.Load()) {
 		s.discardStaleDepCache()
 	}
-	s.notifyIndexProgressEnd(began, summary)
+	progress.end(summary)
 	return locked
 }
 
@@ -1325,7 +1320,7 @@ func (s *Server) logMessage(msg string) {
 // progressPercent returns done/total as a percentage in [0, 100], or 0 if
 // total is not yet known (<= 0) or either value is out of the range this
 // computation can trust — "PROGRESS done total" lines come from golance's
-// own indexer subprocess (see relayIndexProgress), so this is defensive
+// own indexer subprocess (see relayIndexOutput), so this is defensive
 // against a malformed line, not untrusted external input.
 func progressPercent(done, total int) uint32 {
 	if total <= 0 {
@@ -1344,48 +1339,18 @@ func progressPercent(done, total int) uint32 {
 	return uint32(p)
 }
 
-// indexProgressToken is the $/progress token relayIndexProgress and
-// notifyIndexProgressEnd report the indexer subprocess's build progress
-// under. Each module other than the opened root appends its directory, as
-// builds of different sessions may be reported at once.
-const indexProgressToken = "golance/index"
+// indexProgressName begins the token of an index build's progress. A module
+// other than the opened root appends its directory.
+const indexProgressName = "golance/index"
 
-// relayIndexProgress reads "PROGRESS done total" lines written by the
-// indexer subprocess's stdout (see cmd/golance's indexer entry point) and
-// relays them as $/progress "begin"/"report" notifications. It deliberately
-// does NOT send the matching "end" notification itself — see
-// notifyIndexProgressEnd, which runIndexBuild calls once openIndexAfterBuild
-// has actually installed (or failed to install) the result, and why that
-// ordering matters.
+// relayIndexOutput reads what the indexer subprocess writes to its standard
+// output: it reports "PROGRESS done total" lines as progress, and passes the
+// report of each package on to report.
 //
-// The subprocess's final "STATS ..." summary line (see indexStatsMessage)
-// is returned as summary, to become the "end" notification's own Message
-// once notifyIndexProgressEnd sends it, so a client — including the E2E
-// suite, which asserts on it directly instead of on wall-clock build time —
-// can tell how many packages this build actually type-checked versus
-// resolved via a CAS hit or an unchanged-content skip. statsErrors is that
-// line's own errors=N count, so runIndexBuild's caller can additionally log
-// a warning many clients would otherwise never surface (see
-// openIndexAfterBuild) instead of relying solely on the "end" message,
-// which many clients ignore. began reports whether any progress was ever
-// relayed at all — notifyIndexProgressEnd's own "was there a 'begin' to
-// match" gate, since a "PROGRESS" line only appears once actual per-package
-// work starts.
-//
-// This does not implement the full window/workDoneProgress/create
-// handshake: internal/rpc.Server has no mechanism for a server-initiated
-// outbound request awaiting a client response, so indexProgressToken is
-// sent unsolicited rather than created first. Clients that strictly
-// require a create round-trip before accepting $/progress will ignore
-// these notifications; this is a known v0.1 limitation of the transport
-// layer, not a bug in the relay itself.
-func (s *Server) relayIndexProgress(r io.Reader) (statsErrors int, began bool, summary string) {
-	return s.relayIndexOutput(r, func([]byte) {})
-}
-
-// relayIndexOutput is relayIndexProgress, which also passes on the report of
-// each package the subprocess writes out to report.
-func (s *Server) relayIndexOutput(r io.Reader, report func([]byte)) (statsErrors int, began bool, summary string) {
+// The progress, nil if no package was counted, is left for the caller to end
+// once what was built is installed, with summary, the subprocess's "STATS"
+// line as text. statsErrors is that line's count of packages with errors.
+func (s *Server) relayIndexOutput(r io.Reader, report func([]byte)) (statsErrors int, progress *workProgress, summary string) {
 	// maxProgressLine bounds a single line of the subprocess's stdout.
 	// "PROGRESS %d %d" and "STATS ..." lines are always a few dozen bytes;
 	// this is a generous, explicit safety margin rather than
@@ -1404,17 +1369,15 @@ func (s *Server) relayIndexOutput(r io.Reader, report func([]byte)) (statsErrors
 		}
 		var done, total int
 		if _, err := fmt.Sscanf(line, "PROGRESS %d %d", &done, &total); err == nil {
-			if !began {
-				began = true
-				title := "golance: building index"
+			if progress == nil {
+				name, title := indexProgressName, "golance: building index"
 				if s.key.root != "" {
+					name += ":" + s.key.root
 					title += " of " + s.key.root
 				}
-				s.notifyProgress(s.progressToken(), &protocol.WorkDoneProgressBegin{Kind: "begin", Title: title})
+				progress = s.startProgress(name, title, nil)
 			}
-			pct := progressPercent(done, total)
-			msg := fmt.Sprintf("%d/%d packages", done, total)
-			s.notifyProgress(s.progressToken(), &protocol.WorkDoneProgressReport{Kind: "report", Percentage: &pct, Message: &msg})
+			progress.report(progressPercent(done, total), fmt.Sprintf("%d/%d packages", done, total))
 			continue
 		}
 		if msg, errs, ok := indexStatsMessage(line); ok {
@@ -1435,43 +1398,14 @@ func (s *Server) relayIndexOutput(r io.Reader, report func([]byte)) (statsErrors
 			s.logger.Printf("golance: read indexer progress: %v", err)
 		}
 	}
-	return statsErrors, began, summary
-}
-
-// notifyIndexProgressEnd sends the $/progress "end" notification matching
-// relayIndexProgress's own "begin" (a no-op if began is false — nothing to
-// end), with summary as its Message if non-empty.
-//
-// Callers must send this only once whatever this build's own progress
-// stream reported is actually true of the server's state — in practice,
-// only after openIndexAfterBuild has finished installing (or failing to
-// install) s.idx. relayIndexProgress used to send "end" itself, the instant
-// the indexer subprocess's stdout stream closed — which is always strictly
-// BEFORE openIndexAfterBuild even starts, since runIndexBuild only calls it
-// after both cmd.Wait() and the progress relay have returned. A client that
-// treats "end" as "the index is now usable" (the E2E suite's own
-// waitForIndexReady, and any real editor doing the equivalent) could then
-// issue a cross-package hover, typeDefinition, or call/type hierarchy query
-// that read s.idx while it was still nil — a successful, silently empty (or,
-// for typeDefinition/call/type hierarchy, now correctly erroring) answer for
-// a query that would have found something moments later, purely because of
-// this ordering gap.
-func (s *Server) notifyIndexProgressEnd(began bool, summary string) {
-	if !began {
-		return
-	}
-	end := &protocol.WorkDoneProgressEnd{Kind: "end"}
-	if summary != "" {
-		end.Message = &summary
-	}
-	s.notifyProgress(s.progressToken(), end)
+	return statsErrors, progress, summary
 }
 
 // indexStatsMessage turns one "STATS processed=P skipped=S errors=E
 // typechecked=T" line (see cmd/golance's indexer entry point) into a
-// human-readable summary for the $/progress "end" notification's Message
-// plus that line's own errors=N count, reporting ok=false for anything else
-// relayIndexProgress reads off the subprocess's stdout.
+// human-readable summary for the progress's end plus that line's own errors=N
+// count, reporting ok=false for anything else relayIndexOutput reads off the
+// subprocess's stdout.
 func indexStatsMessage(line string) (msg string, errs int, ok bool) {
 	var processed, skipped, typeChecked int
 	if _, err := fmt.Sscanf(line, "STATS processed=%d skipped=%d errors=%d typechecked=%d", &processed, &skipped, &errs, &typeChecked); err != nil {
@@ -1479,27 +1413,4 @@ func indexStatsMessage(line string) (msg string, errs int, ok bool) {
 	}
 	casHits := processed - typeChecked
 	return fmt.Sprintf("%d type-checked, %d resolved from cache, %d unchanged, %d error(s)", typeChecked, casHits, skipped, errs), errs, true
-}
-
-// progressToken is the $/progress token of s's index builds.
-func (s *Server) progressToken() string {
-	if s.key.root == "" {
-		return indexProgressToken
-	}
-	return indexProgressToken + ":" + s.key.root
-}
-
-func (s *Server) notifyProgress(token string, value any) {
-	b, err := protocol.Marshal(value)
-	if err != nil {
-		s.logger.Printf("server: marshal progress value: %v", err)
-		return
-	}
-	err = s.rpc.Notify(protocol.MethodProgress, &protocol.ProgressParams{
-		Token: protocol.String(token),
-		Value: protocol.LSPAny(b),
-	})
-	if err != nil {
-		s.logger.Printf("server: notify progress: %v", err)
-	}
 }

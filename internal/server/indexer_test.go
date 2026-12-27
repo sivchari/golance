@@ -772,7 +772,7 @@ func TestSpawnIndexer_BoundToContext(t *testing.T) {
 // TestIndexStatsMessage verifies indexStatsMessage's parsing of the
 // indexer subprocess's final "STATS ..." stdout line (see cmd/golance's
 // indexer entry point), including that it rejects anything else
-// relayIndexProgress might read off the same stream.
+// relayIndexOutput might read off the same stream.
 func TestIndexStatsMessage(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -858,116 +858,77 @@ func newNotifyCaptureServer(t *testing.T) (*Server, *bytes.Buffer) {
 	return s, &out
 }
 
-// TestRelayIndexProgress_DoesNotSendEndNotification is a regression test for
-// the informational audit's Finding 2 (the hover/completion-doc race): the
-// $/progress "end" notification must never come from relayIndexProgress
-// itself — only from notifyIndexProgressEnd, called by runIndexBuild once
-// openIndexAfterBuild has actually installed s.idx. relayIndexProgress used
-// to send "end" the instant the indexer subprocess's stdout stream closed,
-// which is always strictly before openIndexAfterBuild even starts (see
-// notifyIndexProgressEnd's own doc) — a client that treated that "end" as
-// "the index is now queryable" could read s.idx while it was still nil.
-func TestRelayIndexProgress_DoesNotSendEndNotification(t *testing.T) {
+// The progress of a build is left open for the caller, which ends it once the
+// index is installed: ended when the indexer's output closes, a client would
+// ask an index that is not there yet.
+func TestRelayIndexOutput_LeavesTheProgressOpen(t *testing.T) {
 	s, out := newNotifyCaptureServer(t)
 
 	r := strings.NewReader("PROGRESS 1 2\nPROGRESS 2 2\nSTATS processed=2 skipped=0 errors=0 typechecked=2\n")
-	statsErrors, began, summary := s.relayIndexProgress(r)
-	if statsErrors != 0 || !began || summary == "" {
-		t.Fatalf("relayIndexProgress() = (%d, %v, %q), want (0, true, non-empty)", statsErrors, began, summary)
+	statsErrors, progress, summary := s.relayIndexOutput(r, func([]byte) {})
+	if statsErrors != 0 || progress == nil || summary == "" {
+		t.Fatalf("relayIndexOutput() = (%d, %v, %q), want (0, non-nil, non-empty)", statsErrors, progress, summary)
 	}
-
-	written := out.String()
-	if !strings.Contains(written, `"kind":"begin"`) {
-		t.Errorf("relayIndexProgress() did not send a begin notification: %q", written)
-	}
-	if !strings.Contains(written, `"kind":"report"`) {
-		t.Errorf("relayIndexProgress() did not send a report notification: %q", written)
-	}
-	if strings.Contains(written, `"kind":"end"`) {
-		t.Errorf("relayIndexProgress() sent an end notification itself, want none (only notifyIndexProgressEnd may): %q", written)
+	if strings.Contains(out.String(), summary) {
+		t.Errorf("relayIndexOutput() ended the progress: %q", out.String())
 	}
 }
 
-// TestNotifyIndexProgressEnd_SendsEndWithSummary verifies
-// notifyIndexProgressEnd's own half of the contract
-// TestRelayIndexProgress_DoesNotSendEndNotification pins the other half of:
-// given relayIndexProgress's own (began, summary) result, it sends exactly
-// one $/progress "end" carrying summary as its Message, and is a no-op when
-// began is false (nothing to end).
-func TestNotifyIndexProgressEnd_SendsEndWithSummary(t *testing.T) {
-	s, out := newNotifyCaptureServer(t)
-
-	s.notifyIndexProgressEnd(true, "2 type-checked, 0 error(s)")
-	written := out.String()
-	if !strings.Contains(written, `"kind":"end"`) {
-		t.Errorf("notifyIndexProgressEnd(true, ...) did not send an end notification: %q", written)
-	}
-	if !strings.Contains(written, "2 type-checked, 0 error(s)") {
-		t.Errorf("notifyIndexProgressEnd(true, ...) end notification missing its summary Message: %q", written)
-	}
-
-	out.Reset()
-	s.notifyIndexProgressEnd(false, "should not appear")
-	if out.Len() != 0 {
-		t.Errorf("notifyIndexProgressEnd(false, ...) sent %q, want nothing (no matching begin)", out.String())
-	}
-}
-
-// TestRelayIndexProgress_ReturnsStatsErrors verifies relayIndexProgress
+// TestRelayIndexOutput_ReturnsStatsErrors verifies relayIndexOutput
 // plumbs the "STATS ... errors=N" line's own count back to its caller
 // (runIndexBuild, which passes it on to openIndexAfterBuild), not just into
 // the $/progress "end" notification's Message.
-func TestRelayIndexProgress_ReturnsStatsErrors(t *testing.T) {
+func TestRelayIndexOutput_ReturnsStatsErrors(t *testing.T) {
 	s := newWorkspaceOnlyServer(t)
 
 	r := strings.NewReader("PROGRESS 1 2\nPROGRESS 2 2\nSTATS processed=2 skipped=0 errors=4 typechecked=2\n")
-	if got, _, _ := s.relayIndexProgress(r); got != 4 {
-		t.Errorf("relayIndexProgress() = %d, want 4", got)
+	if got, _, _ := s.relayIndexOutput(r, func([]byte) {}); got != 4 {
+		t.Errorf("relayIndexOutput() = %d, want 4", got)
 	}
 }
 
-// TestRelayIndexProgress_NoStatsLineReturnsZero verifies the converse: no
+// TestRelayIndexOutput_NoStatsLineReturnsZero verifies the converse: no
 // "STATS ..." line at all (e.g. the subprocess died before ever writing
 // one) must not be mistaken for a package error count.
-func TestRelayIndexProgress_NoStatsLineReturnsZero(t *testing.T) {
+func TestRelayIndexOutput_NoStatsLineReturnsZero(t *testing.T) {
 	s := newWorkspaceOnlyServer(t)
 
 	r := strings.NewReader("PROGRESS 1 2\n")
-	if got, _, _ := s.relayIndexProgress(r); got != 0 {
-		t.Errorf("relayIndexProgress() = %d, want 0", got)
+	if got, _, _ := s.relayIndexOutput(r, func([]byte) {}); got != 0 {
+		t.Errorf("relayIndexOutput() = %d, want 0", got)
 	}
 }
 
-// TestRelayIndexProgress_LineLargerThanOldDefaultBufferStillParses is a
-// regression test for Finding L12: relayIndexProgress used to build its
+// TestRelayIndexOutput_LineLargerThanOldDefaultBufferStillParses is a
+// regression test for Finding L12: relayIndexOutput used to build its
 // bufio.Scanner with no explicit buffer size, relying on the package's
 // unstated default (bufio.MaxScanTokenSize, 64KiB). A line past that but
 // still well within the new explicit maxProgressLine bound (1 MiB) used to
 // kill the whole scan — dropping every later line, including the STATS line
 // statsErrors depends on — and must not anymore.
-func TestRelayIndexProgress_LineLargerThanOldDefaultBufferStillParses(t *testing.T) {
+func TestRelayIndexOutput_LineLargerThanOldDefaultBufferStillParses(t *testing.T) {
 	s := newWorkspaceOnlyServer(t)
 
 	long := strings.Repeat("x", 100*1024) // > 64KiB, < maxProgressLine
 	r := strings.NewReader(long + "\nPROGRESS 1 2\nSTATS processed=2 skipped=0 errors=4 typechecked=2\n")
-	if got, _, _ := s.relayIndexProgress(r); got != 4 {
-		t.Errorf("relayIndexProgress() = %d, want 4 (a line past the old implicit default must not drop the rest of the stream)", got)
+	if got, _, _ := s.relayIndexOutput(r, func([]byte) {}); got != 4 {
+		t.Errorf("relayIndexOutput() = %d, want 4 (a line past the old implicit default must not drop the rest of the stream)", got)
 	}
 }
 
-// TestRelayIndexProgress_OversizedLineIsLoggedByName is a regression test
+// TestRelayIndexOutput_OversizedLineIsLoggedByName is a regression test
 // for Finding L12: a line past maxProgressLine still ends the scan (a
 // bufio.Scanner cannot resume past a too-long token), but must name the
 // cause explicitly — not the same generic "read indexer progress" message
 // every other read failure gets — since it specifically means the STATS
 // line statsErrors depends on was likely never reached.
-func TestRelayIndexProgress_OversizedLineIsLoggedByName(t *testing.T) {
+func TestRelayIndexOutput_OversizedLineIsLoggedByName(t *testing.T) {
 	s, logs := newWorkspaceOnlyServerWithLogBuffer(t)
 
 	huge := strings.Repeat("x", 2<<20) // > maxProgressLine (1 MiB)
 	r := strings.NewReader("PROGRESS 1 2\n" + huge + "\nSTATS processed=2 skipped=0 errors=4 typechecked=2\n")
-	if got, _, _ := s.relayIndexProgress(r); got != 0 {
-		t.Errorf("relayIndexProgress() = %d, want 0 (the STATS line after the oversized one must never be reached)", got)
+	if got, _, _ := s.relayIndexOutput(r, func([]byte) {}); got != 0 {
+		t.Errorf("relayIndexOutput() = %d, want 0 (the STATS line after the oversized one must never be reached)", got)
 	}
 	if !strings.Contains(logs.String(), "progress line exceeded") {
 		t.Errorf("log output = %q, want a message naming the oversized-line cause", logs.String())

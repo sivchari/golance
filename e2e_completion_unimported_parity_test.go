@@ -97,7 +97,7 @@ func initializeWithSnippets(t *testing.T, c *lspClient, root string) {
 		WorkspaceFoldersInitializeParams: protocol.WorkspaceFoldersInitializeParams{
 			WorkspaceFolders: protocol.NewNullable([]protocol.WorkspaceFolder{{URI: uri.File(root), Name: filepath.Base(root)}}),
 		},
-		Capabilities: protocol.ClientCapabilities{TextDocument: &protocol.TextDocumentClientCapabilities{
+		Capabilities: protocol.ClientCapabilities{Window: showsProgress(), TextDocument: &protocol.TextDocumentClientCapabilities{
 			Completion: &protocol.CompletionClientCapabilities{CompletionItem: &protocol.ClientCompletionItemOptions{SnippetSupport: &yes}},
 		}},
 	}

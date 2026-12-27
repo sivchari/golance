@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -64,7 +63,7 @@ func moduleCommandNames() []string {
 }
 
 // execModuleCommand runs a module command from its LSP arguments.
-func (s *Server) execModuleCommand(ctx context.Context, action modfeat.Action, p *protocol.ExecuteCommandParams) error {
+func (s *Server) execModuleCommand(ctx context.Context, action modfeat.Action, p *protocol.ExecuteCommandParams) (err error) {
 	var args modfeat.Args
 	if err := decodeCommandArg(p.Arguments, &args); err != nil {
 		return err
@@ -80,9 +79,14 @@ func (s *Server) execModuleCommand(ctx context.Context, action modfeat.Action, p
 	ctx, cancel := context.WithTimeout(ctx, moduleCommandTimeout)
 	defer cancel()
 	if title := moduleCommands[action]; title != "" {
-		token := s.commandToken(p)
-		s.notifyProgress(token, &protocol.WorkDoneProgressBegin{Kind: "begin", Title: title})
-		defer s.notifyProgress(token, &protocol.WorkDoneProgressEnd{Kind: "end"})
+		progress := s.startProgress("golance/command", title, p.WorkDoneToken)
+		defer func() {
+			outcome := ""
+			if err != nil {
+				outcome = "failed"
+			}
+			progress.end(outcome)
+		}()
 	}
 
 	for _, file := range files {
@@ -100,13 +104,6 @@ func (s *Server) execModuleCommand(ctx context.Context, action modfeat.Action, p
 		}
 	}
 	return nil
-}
-
-func (s *Server) commandToken(p *protocol.ExecuteCommandParams) string {
-	if t, ok := p.WorkDoneToken.(protocol.String); ok {
-		return string(t)
-	}
-	return "golance/command:" + strconv.FormatInt(s.modules.commandSeq.Add(1), 10)
 }
 
 // commandModule returns the directory of the module of the workspace that the

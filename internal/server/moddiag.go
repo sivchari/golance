@@ -19,7 +19,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"go.lsp.dev/protocol"
@@ -67,7 +66,6 @@ type moduleState struct {
 	// saves counts saved Go files, which may change what a module imports.
 	saves int
 
-	commandSeq     atomic.Int64
 	goPrivateOnce  sync.Once
 	goPrivateValue string
 }

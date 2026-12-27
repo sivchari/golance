@@ -109,7 +109,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // import graph for server.EnvRoot, type-checks every workspace package,
 // and persists the result to server.EnvDB, reporting build progress as
 // "PROGRESS done total" lines followed by one final "STATS ..." summary
-// line on stdout (see internal/server's relayIndexProgress, which reads
+// line on stdout (see internal/server's relayIndexOutput, which reads
 // them back from the subprocess it launches).
 //
 // Exit code contract: runIndexer returns non-zero only when
@@ -400,7 +400,7 @@ func buildIndex(stdout, stderr io.Writer, root, dbPath, casPath, depCASPath stri
 		_, _ = fmt.Fprintf(stderr, "golance: indexer: %d package(s) failed to type-check\n", stats.Errors)
 	}
 	// A final summary line, read back by internal/server's
-	// relayIndexProgress and folded into the $/progress "end" notification's
+	// relayIndexOutput and folded into the $/progress "end" notification's
 	// message: unlike the per-package "PROGRESS done total" lines above,
 	// which only count packages resolved (by any means), this distinguishes
 	// how many of them required an actual parse/type-check from how many

@@ -17,6 +17,12 @@ import (
 
 // notified records the notifications the tests assert on.
 func (c *sessionClient) notified(method string, params json.RawMessage) {
+	if method == protocol.MethodProgress || method == protocol.MethodWindowShowMessage || method == protocol.MethodWindowLogMessage {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.tellLocked(method, params)
+		return
+	}
 	if method != protocol.MethodTextDocumentPublishDiagnostics {
 		return
 	}

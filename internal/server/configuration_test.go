@@ -42,6 +42,9 @@ type sessionClient struct {
 	diagnostics   map[string][]string   // uri to the last published messages
 	publishedLog  map[string][][]string // uri to every publication
 	edits         []string              // workspace/applyEdit params
+	createReply   string                // to window/workDoneProgress/create: "" accepts, "error", or "none"
+	told          []string              // what work was reported, see tell
+	tokens        []string              // of those, the progress tokens
 }
 
 func newSessionClient(t *testing.T) *sessionClient {
@@ -150,6 +153,17 @@ func (c *sessionClient) answer(id json.RawMessage, method string, params json.Ra
 	case protocol.MethodWorkspaceApplyEdit:
 		c.edits = append(c.edits, string(params))
 		result = `{"applied":true}`
+	case protocol.MethodWindowWorkDoneProgressCreate:
+		c.tellLocked(method, params)
+		switch c.createReply {
+		case "error":
+			c.mu.Unlock()
+			go c.write(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"no progress"}}`, id))
+			return
+		case "none":
+			c.mu.Unlock()
+			return
+		}
 	}
 	c.mu.Unlock()
 	go c.write(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":%s}`, id, result))

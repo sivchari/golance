@@ -76,6 +76,7 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 	s.inlayHintRefreshSupport.Store(clientSupportsInlayHintRefresh(&p))
 	s.semanticTokensRefreshSupport.Store(clientSupportsSemanticTokensRefresh(&p))
 	s.codeLensRefreshSupport.Store(clientSupportsCodeLensRefresh(&p))
+	s.workDoneProgress.Store(p.Capabilities.Window != nil && isTrue(p.Capabilities.Window.WorkDoneProgress))
 	s.actionClient.Store(codeActionClientFrom(&p))
 	s.flatSymbols.Store(!clientOutlines(&p))
 	s.foldLinesOnly.Store(clientFoldsLinesOnly(&p))
