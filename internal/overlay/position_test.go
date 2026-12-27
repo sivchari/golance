@@ -124,18 +124,6 @@ func TestUTF16PositionConverter_MatchesUTF16PositionForByteOffset(t *testing.T) 
 		}
 	})
 
-	t.Run("out of order offset", func(t *testing.T) {
-		conv := NewUTF16PositionConverter(text)
-		if _, ok := conv.Position(40); !ok {
-			t.Fatalf("Position(40): not ok")
-		}
-		got, gotOK := conv.Position(5) // earlier than the cursor's current position
-		want, wantOK := UTF16PositionForByteOffset(text, 5)
-		if gotOK != wantOK || got != want {
-			t.Fatalf("Position(5) after Position(40) = %+v, %v; want %+v, %v", got, gotOK, want, wantOK)
-		}
-	})
-
 	t.Run("every offset in any order", func(t *testing.T) {
 		conv := NewUTF16PositionConverter(text)
 		// Alternating between both ends jumps between lines and into the
