@@ -30,6 +30,14 @@ func TestDocumentSymbols_Shapes(t *testing.T) {
 			},
 		},
 		{
+			name: "a constructor stays beside its type",
+			src:  "type W struct{}\n\nfunc NewW() *W { return nil }\n",
+			want: []string{
+				"W Struct struct{} | W struct{} | W",
+				"NewW Function func() *W | func NewW() *W { return nil } | NewW",
+			},
+		},
+		{
 			name: "a type's range is its spec, a field's its whole line",
 			src:  "type (\n\tS struct {\n\t\ta, b int `j`\n\t\t*io.Reader\n\t}\n\tF func(int)\n)\n",
 			want: []string{

@@ -33,6 +33,17 @@ func TestFoldingRanges_Shapes(t *testing.T) {
 			want: []string{"3:11-4:11 "},
 		},
 		{
+			name: "struct body",
+			src:  "package p\n\ntype S struct {\n\tA int\n}\n",
+			want: []string{"3:16-5:1 "},
+		},
+		{
+			name: "a //line directive, as generated files have, moves no fold",
+			src:  "package p\n\n//line gen.y:900\nfunc F() {\n\tprintln(1,\n\t\t2)\n}\n",
+			opts: []langfeat.FoldingOption{langfeat.LineFoldingOnly()},
+			want: []string{"4:11-6:5 "},
+		},
+		{
 			name: "call and composite literal arguments",
 			src:  "package p\n\nvar x = append([]int{\n\t1,\n},\n\t2)\n",
 			want: []string{"3:16-6:3 ", "3:22-5:1 "},
