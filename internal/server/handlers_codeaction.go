@@ -121,7 +121,8 @@ func kindRequested(only []protocol.CodeActionKind, kind protocol.CodeActionKind)
 // version — so a proper fix needs a Diagnostic.Data round-trip; out of
 // scope here.
 func (s *Server) quickFixActions(ctx context.Context, path string, text []byte, diags []protocol.Diagnostic) []protocol.CodeAction {
-	var out []protocol.CodeAction
+	// As in gopls, a missing import comes before the other fixes.
+	out := s.qualifierImports(ctx, path, text, diags)
 	for i := range diags {
 		d := &diags[i]
 		offset, ok := byteOffsetForPosition(text, d.Range.Start)
@@ -134,6 +135,40 @@ func (s *Server) quickFixActions(ctx context.Context, path string, text []byte, 
 		}
 		for _, a := range s.quickFixesForMessage(ctx, path, text, offset, msg) {
 			out = append(out, s.toProtocolCodeAction(path, text, d, a))
+		}
+	}
+	return out
+}
+
+// qualifierImports returns, for each undefined name of diags that the file
+// qualifies with, the one import organizing imports would add for it,
+// resolving all of the name's diagnostics.
+func (s *Server) qualifierImports(ctx context.Context, path string, text []byte, diags []protocol.Diagnostic) []protocol.CodeAction {
+	var names []string // in the order reported
+	resolved := map[string][]protocol.Diagnostic{}
+	for i := range diags {
+		msg, ok := diagnosticMessage(&diags[i])
+		if name, undefined := strings.CutPrefix(msg, "undefined: "); ok && undefined {
+			if resolved[name] == nil {
+				names = append(names, name)
+			}
+			resolved[name] = append(resolved[name], diags[i])
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	choose := s.importChooser(ctx, path)
+	var out []protocol.CodeAction
+	for _, name := range names {
+		a, ok, err := langfeat.QualifierImportFix(path, text, name, choose)
+		if err != nil {
+			s.logger.Printf("server: add-import code action for %s: %v", path, err)
+		}
+		if ok {
+			action := s.toProtocolCodeAction(path, text, nil, a)
+			action.Diagnostics = resolved[name]
+			out = append(out, action)
 		}
 	}
 	return out
