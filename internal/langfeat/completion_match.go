@@ -42,6 +42,16 @@ const (
 	opSlice                 // "[:]"
 )
 
+// fitKey is all that fitValue's answer depends on once the expectation is
+// set.
+type fitKey struct {
+	t           types.Type
+	isFunc      bool // the value is a function or method, not what holds one
+	universe    bool // an untyped constant declared by the language
+	addressable bool
+	far         bool
+}
+
 // fitValue reports how the value of obj, of type t, satisfies the
 // expectation, as it is or once an operator, a call or an index is applied.
 // addressable says whether "&" may be applied to it, and far that it is
@@ -64,10 +74,21 @@ func (c *completer) fitValue(obj types.Object, t types.Type, addressable, far bo
 	if e := &c.exp; !e.hasType() && e.kinds == 0 && len(e.mods) == 0 && e.convertTo == nil {
 		return c.fitResults(obj, t)
 	}
-	if f := c.derive(obj, t, addressable, far, maxDerivations); f.weight > 0 {
-		return f
+	// The deep search asks about the same few types thousands of times, and
+	// telling assignability and convertibility apart is most of its work.
+	_, isFunc := obj.(*types.Func)
+	key := fitKey{t: t, isFunc: isFunc, universe: obj.Parent() == types.Universe, addressable: addressable, far: far}
+	f, ok := c.fits[key]
+	if !ok {
+		if f = c.derive(obj, t, addressable, far, maxDerivations); f.weight == 0 {
+			f = c.fitResults(obj, t)
+		}
+		if c.fits == nil {
+			c.fits = map[fitKey]fit{}
+		}
+		c.fits[key] = f
 	}
-	return c.fitResults(obj, t)
+	return f
 }
 
 // fitResults rates a call returning other than one result against the values

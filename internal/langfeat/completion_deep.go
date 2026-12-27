@@ -171,7 +171,7 @@ func (s *deepSearch) visit(node *deepNode, obj types.Object, addressable bool, b
 		return
 	}
 	cand := candidate{
-		obj: obj, label: node.chain + name, kind: kindForObject(obj),
+		obj: obj, kind: kindForObject(obj),
 		member: true, viaPackage: node.viaPackage, edits: node.edits, from: node.from,
 	}
 	if !c.weigh(&cand, base, addressable) {
@@ -181,6 +181,7 @@ func (s *deepSearch) visit(node *deepNode, obj types.Object, addressable bool, b
 	if !s.keeps(cand.score) {
 		return
 	}
+	cand.label = node.chain + name
 	match := c.match(cand.label)
 	if match == 0 {
 		return

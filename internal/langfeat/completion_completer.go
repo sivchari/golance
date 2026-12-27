@@ -46,6 +46,7 @@ type completer struct {
 	scope   *types.Scope
 	imports map[string]string // import path to its name in this file, "" for dot imports
 	exp     expectation
+	fits    map[fitKey]fit // of exp
 
 	matcher    *fuzzyMatcher // of prefix, built on first use
 	candidates []candidate
