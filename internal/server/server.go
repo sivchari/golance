@@ -193,6 +193,8 @@ type Server struct {
 
 	// loadMu serializes import graph loads (see reloadGraph).
 	loadMu sync.Mutex
+	// loads kills the go and git commands under way.
+	loads graphLoads
 	// configSwitching is true while installSnapshot waits to replace the
 	// workspace with one of a different configuration.
 	configSwitching atomic.Bool

@@ -36,7 +36,7 @@ func TestLoadCache_RejectsModuleFilesOtherThanThoseSaved(t *testing.T) {
 			if err := SaveCache(root, patterns, nil, snap); err != nil {
 				t.Fatalf("SaveCache: %v", err)
 			}
-			if _, ok := LoadCacheFor(Options{Dir: root}, patterns); !ok {
+			if _, ok := LoadCacheFor(t.Context(), Options{Dir: root}, patterns); !ok {
 				t.Fatal("LoadCacheFor = not ok before the module files changed, want a hit")
 			}
 
@@ -48,7 +48,7 @@ func TestLoadCache_RejectsModuleFilesOtherThanThoseSaved(t *testing.T) {
 			if err := os.Chtimes(path, past, past); err != nil {
 				t.Fatalf("chtimes %s: %v", tt.file, err)
 			}
-			if _, ok := LoadCacheFor(Options{Dir: root}, patterns); ok {
+			if _, ok := LoadCacheFor(t.Context(), Options{Dir: root}, patterns); ok {
 				t.Errorf("LoadCacheFor = ok with %s changed, want a miss", tt.file)
 			}
 		})
@@ -70,7 +70,7 @@ func TestLoadCache_RejectsBuildFlagsFingerprintMismatch(t *testing.T) {
 	if err := SaveCache(root, patterns, nil, snap); err != nil {
 		t.Fatalf("SaveCache: %v", err)
 	}
-	if _, ok := LoadCacheFor(Options{Dir: root}, patterns); !ok {
+	if _, ok := LoadCacheFor(t.Context(), Options{Dir: root}, patterns); !ok {
 		t.Fatal("LoadCacheFor = not ok immediately after SaveCache with the environment unchanged, want a hit")
 	}
 
@@ -80,7 +80,7 @@ func TestLoadCache_RejectsBuildFlagsFingerprintMismatch(t *testing.T) {
 	}
 	t.Setenv("GOARCH", goarch)
 
-	if _, ok := LoadCacheFor(Options{Dir: root}, patterns); ok {
+	if _, ok := LoadCacheFor(t.Context(), Options{Dir: root}, patterns); ok {
 		t.Error("LoadCacheFor = ok despite GOARCH differing from the environment SaveCache ran under, want a miss")
 	}
 }

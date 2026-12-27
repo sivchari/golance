@@ -35,7 +35,7 @@ const allPackagesPattern = "./..."
 // test can substitute a blocking (or failing) fake without needing a
 // synthetic, monorepo-sized module to reproduce a slow cold-worktree load —
 // see TestHandleInitialize_ReturnsBeforeGraphLoadCompletes.
-var graphLoad = graph.Load
+var graphLoad = graph.LoadContext
 
 // handleInitialize resolves the workspace root from params and returns
 // golance's server capabilities immediately; the import graph load and
@@ -163,24 +163,38 @@ func (s *Server) loadWorkspaceAsync(ctx context.Context, root string) {
 }
 
 // loadInitialWorkspace loads root's import graph, from the graph cache if it
-// can, and installs it, reporting whether it succeeded.
+// can, and installs it, reporting whether it succeeded. A load that a change
+// stops begins again, under the configuration then current.
 func (s *Server) loadInitialWorkspace(root string) bool {
 	s.loadMu.Lock()
 	defer s.loadMu.Unlock()
-	loadOpts := s.configured(graph.Options{Dir: root, Offline: s.opts.Offline})
-	patterns := graph.WorkspacePatterns(loadOpts)
 
-	snap, ok := graph.LoadCacheFor(loadOpts, patterns)
-	if !ok {
-		var err error
-		snap, err = graphLoad(loadOpts, patterns...)
-		if err != nil {
-			s.logger.Printf("server: initialize: load import graph: %v", err)
-			// Logging alone leaves every waitWorkspace caller parked until the
-			// client gives up and none the wiser; see failWorkspaceLoad.
-			s.failWorkspaceLoad(root, err)
-			return false
+	var (
+		loadOpts graph.Options
+		patterns []string
+		snap     *graph.Snapshot
+		cached   bool
+		err      error
+	)
+	if !s.runLoad(func(ctx context.Context) {
+		loadOpts = s.configured(graph.Options{Dir: root, Offline: s.opts.Offline})
+		patterns = graph.WorkspacePatterns(ctx, loadOpts)
+		if snap, cached = graph.LoadCacheFor(ctx, loadOpts, patterns); cached {
+			err = nil
+			return
 		}
+		snap, err = graphLoad(ctx, loadOpts, patterns...)
+	}) {
+		return false
+	}
+	if err != nil {
+		s.logger.Printf("server: initialize: load import graph: %v", err)
+		// Logging alone leaves every waitWorkspace caller parked until the
+		// client gives up and none the wiser; see failWorkspaceLoad.
+		s.failWorkspaceLoad(root, err)
+		return false
+	}
+	if !cached {
 		s.warnIfUntidyGoMod(snap)
 		if err := graph.SaveCache(root, patterns, loadOpts.BuildFlags, snap); err != nil {
 			s.logger.Printf("server: save graph cache: %v", err)
@@ -194,7 +208,7 @@ func (s *Server) loadInitialWorkspace(root string) bool {
 	s.status.enter(indexOpening)
 	s.status.ask()
 	s.setWorkspace(root, snap)
-	s.imports.prime(s.workspace())
+	s.imports.prime(s.loads.under(s.context()), s.workspace())
 	return true
 }
 

@@ -25,6 +25,7 @@ package graph
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"go/build"
 	"hash/fnv"
@@ -211,8 +212,15 @@ type Options struct {
 // `go mod download` under the hood (the same as `go build`/gopls); pass
 // Offline to forbid that.
 func Load(opts Options, patterns ...string) (*Snapshot, error) {
+	return LoadContext(context.Background(), opts, patterns...)
+}
+
+// LoadContext is Load with its go commands killed once ctx is done, which it
+// then fails with.
+func LoadContext(ctx context.Context, opts Options, patterns ...string) (*Snapshot, error) {
 	started := time.Now()
 	cfg := &packages.Config{
+		Context:    ctx,
 		Mode:       loadMode,
 		Dir:        opts.Dir,
 		BuildFlags: opts.BuildFlags,
@@ -229,7 +237,7 @@ func Load(opts Options, patterns ...string) (*Snapshot, error) {
 	// from what the result is recorded as loaded from.
 	modules := readModuleState(opts.Dir)
 	found := make(chan Toolchain, 1)
-	go func(dir string, env []string) { found <- findToolchain(dir, env) }(cfg.Dir, cfg.Env)
+	go func(dir string, env []string) { found <- findToolchain(ctx, dir, env) }(cfg.Dir, cfg.Env)
 	roots, err := packages.Load(cfg, patterns...)
 	usedTempModFile := false
 	if err != nil {
@@ -270,6 +278,10 @@ func Load(opts Options, patterns ...string) (*Snapshot, error) {
 	// opts.BuildFlags, not the temp-file flags the fallback added: those carry
 	// a per-call temp path and would change the fingerprint on every Load.
 	snap.toolchain = <-found
+	// A snapshot that lacks what a killed command was to tell is not one.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("graph: load packages: %w", err)
+	}
 	snap.modules = modules
 	snap.buildFlagsFP = opts.fingerprint(cfg.Env)
 	snap.UsedTempModFile = usedTempModFile

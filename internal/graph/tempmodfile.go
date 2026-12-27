@@ -2,6 +2,7 @@ package graph
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,7 +38,11 @@ func isUntidyGoModError(err error) bool {
 // GOFLAGS comes from here rather than the process environment because
 // `go env -w` can set it in a config file the environment does not show.
 func loadGoEnv(cfg *packages.Config) (goEnvInfo, error) {
-	cmd := exec.Command("go", "env", "-json", "GOMOD", "GOWORK", envGOFLAGS)
+	ctx := cfg.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmd := exec.CommandContext(ctx, "go", "env", "-json", "GOMOD", "GOWORK", envGOFLAGS)
 	cmd.Dir = cfg.Dir
 	cmd.Env = cfg.Env
 	var stderr bytes.Buffer

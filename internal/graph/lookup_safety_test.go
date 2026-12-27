@@ -91,7 +91,7 @@ func TestFinder_ReadsGoEnvOncePerConfiguration(t *testing.T) {
 	var f Finder
 	flags := func(opts Options, wantReads int, want ...string) {
 		t.Helper()
-		got, err := f.goFlags(&opts)
+		got, err := f.goFlags(t.Context(), &opts)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -100,7 +100,7 @@ func TestFinder_ReadsGoEnvOncePerConfiguration(t *testing.T) {
 		}
 	}
 
-	if err := f.Prime(opts); err != nil {
+	if err := f.Prime(t.Context(), opts); err != nil {
 		t.Fatal(err)
 	}
 	flags(opts, 1)

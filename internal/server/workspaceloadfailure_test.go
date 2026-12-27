@@ -126,10 +126,10 @@ func newLoadFixture(t *testing.T, setup func(*loadFailureFixture)) *loadFailureF
 	}
 	orig := graphLoad
 	t.Cleanup(func() { graphLoad = orig })
-	graphLoad = func(graph.Options, ...string) (*graph.Snapshot, error) {
+	graphLoad = func(ctx context.Context, _ graph.Options, _ ...string) (*graph.Snapshot, error) {
 		if f.succeed.Load() {
 			if f.untidy.Load() {
-				flagged, err := orig(graph.Options{Dir: root}, "./...")
+				flagged, err := orig(ctx, graph.Options{Dir: root}, "./...")
 				if err != nil {
 					return nil, err
 				}

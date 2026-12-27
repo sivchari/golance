@@ -302,8 +302,9 @@ func (s *Server) editorChanged(paths ...string) {
 }
 
 // listEditorDirs asks the go command about the directories queued and installs
-// the packages it finds.
-func (s *Server) listEditorDirs(ctx context.Context) {
+// the packages it finds. It asks again, under the configuration then current,
+// if a change stops it (see Server.runLoad).
+func (s *Server) listEditorDirs(context.Context) {
 	s.editor.listing.Lock()
 	defer s.editor.listing.Unlock()
 	ws := s.workspace()
@@ -317,18 +318,26 @@ func (s *Server) listEditorDirs(ctx context.Context) {
 			unsaved[path] = src
 		}
 	}
-	pkgs, err := s.editor.list(ctx, s.imports.options(ws), dirs, unsaved)
+	var (
+		opts graph.Options
+		pkgs map[string]*graph.Package
+		err  error
+	)
+	if !s.runLoad(func(ctx context.Context) {
+		opts = s.configured(s.imports.options(ws))
+		pkgs, err = s.editor.list(ctx, opts, dirs, unsaved)
+	}) {
+		return
+	}
 	if err != nil {
-		if ctx.Err() == nil {
-			s.logger.Printf("server: list %s: %v", strings.Join(dirs, " "), err)
-		}
+		s.logger.Printf("server: list %s: %v", strings.Join(dirs, " "), err)
 		return
 	}
 	deps := s.editor.answered(dirs, pkgs)
 	// A reload would otherwise install over this, or this over a reload.
 	s.loadMu.Lock()
 	defer s.loadMu.Unlock()
-	if cur := s.workspace(); cur.snap.ConfigKey() != ws.snap.ConfigKey() {
+	if cur := s.workspace(); cur.snap.ConfigKey() != opts.ConfigKey() {
 		deps = nil
 	}
 	s.installEditorGraph(dirs, deps)

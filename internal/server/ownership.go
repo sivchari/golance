@@ -5,6 +5,7 @@ package server
 // command would resolve it from the file's own directory.
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,7 +45,7 @@ func moduleKey(dir, gowork string) (sessionKey, bool) {
 	if work == "" {
 		return sessionKey{root: mod}, true
 	}
-	if slices.Contains(graph.WorkModuleDirs(work), mod) {
+	if slices.Contains(graph.WorkModuleDirs(context.Background(), work), mod) {
 		return sessionKey{root: filepath.Dir(work)}, true
 	}
 	return sessionKey{root: mod, ignoreWork: true}, true
@@ -77,7 +78,7 @@ func isVendored(dir string) bool { return vendoringDir(dir) != dir }
 // module root belongs to. It is zero for a root in neither.
 func rootSessionKey(root, gowork string) sessionKey {
 	work := graph.FindWorkFile(root, gowork)
-	covered := slices.ContainsFunc(graph.WorkModuleDirs(work), func(m string) bool {
+	covered := slices.ContainsFunc(graph.WorkModuleDirs(context.Background(), work), func(m string) bool {
 		return graph.Within(m, root) || graph.Within(root, m)
 	})
 	if covered {

@@ -303,7 +303,7 @@ func loadIndexerGraph(root string, stderr io.Writer) (snap *graph.Snapshot, from
 	if err := server.DecodeLoadConfig(os.Getenv(server.EnvLoadConfig), &opts); err != nil {
 		return nil, false, err
 	}
-	return loadGraph(opts, graph.WorkspacePatterns(opts), stderr)
+	return loadGraph(opts, graph.WorkspacePatterns(context.Background(), opts), stderr)
 }
 
 // maxReportLine bounds the report of a package the indexer writes out.
@@ -475,7 +475,7 @@ func buildIndex(stdout, stderr io.Writer, root, dbPath, casPath, depCASPath stri
 // fromCache reports which path was taken, for the caller's own logging.
 func loadGraph(opts graph.Options, patterns []string, stderr io.Writer) (snap *graph.Snapshot, fromCache bool, err error) {
 	if !graph.Shared(opts.Dir) && !graph.Stale(opts.Dir) {
-		if cached, ok := graph.LoadCacheFor(opts, patterns); ok {
+		if cached, ok := graph.LoadCacheFor(context.Background(), opts, patterns); ok {
 			return cached, true, nil
 		}
 	}

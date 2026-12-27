@@ -117,7 +117,7 @@ func TestWatchClientProcess_StopsOnContextCancel(t *testing.T) {
 func TestHandleInitialize_NoProcessIDNoWatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		orig := graphLoad
-		graphLoad = func(graph.Options, ...string) (*graph.Snapshot, error) {
+		graphLoad = func(context.Context, graph.Options, ...string) (*graph.Snapshot, error) {
 			return nil, errIntentionalTestGraphLoadFailure
 		}
 		t.Cleanup(func() { graphLoad = orig })
@@ -158,7 +158,7 @@ func TestHandleInitialize_NoProcessIDNoWatch(t *testing.T) {
 func TestHandleInitialize_StartsWatcherForProcessID(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		orig := graphLoad
-		graphLoad = func(graph.Options, ...string) (*graph.Snapshot, error) {
+		graphLoad = func(context.Context, graph.Options, ...string) (*graph.Snapshot, error) {
 			return nil, errIntentionalTestGraphLoadFailure
 		}
 		t.Cleanup(func() { graphLoad = orig })

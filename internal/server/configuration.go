@@ -114,6 +114,10 @@ func (s *Server) applyClientSettings(ticket uint64, settings userSettings) {
 			s.set.rebalance()
 		}
 		for _, sess := range s.sessions() {
+			// reloadForConfig waits for a first load still under way, which
+			// begins again under the new configuration instead of ending under
+			// the old one, if it ends at all.
+			sess.loads.stop()
 			sess.spawn(sess.reloadForConfig)
 		}
 	}

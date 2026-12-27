@@ -129,7 +129,7 @@ func TestLoadCacheFor_RejectsOtherConfiguration(t *testing.T) {
 	if err := SaveCache(root, patterns, opts.BuildFlags, snap); err != nil {
 		t.Fatalf("SaveCache: %v", err)
 	}
-	if cached, ok := LoadCacheFor(opts, patterns); !ok || cached.ConfigKey() != opts.ConfigKey() {
+	if cached, ok := LoadCacheFor(t.Context(), opts, patterns); !ok || cached.ConfigKey() != opts.ConfigKey() {
 		t.Errorf("LoadCacheFor(same config) ok = %v, want the saved snapshot", ok)
 	}
 	filters := DirectoryFilters{"-p"}
@@ -138,7 +138,7 @@ func TestLoadCacheFor_RejectsOtherConfiguration(t *testing.T) {
 		"env":     {Dir: root, Env: map[string]string{"GOWORK": "off", "X": "1"}},
 		"filters": {Dir: root, Env: opts.Env, DirectoryFilters: &filters},
 	} {
-		if _, ok := LoadCacheFor(other, patterns); ok {
+		if _, ok := LoadCacheFor(t.Context(), other, patterns); ok {
 			t.Errorf("LoadCacheFor(%s) served a cache of another configuration", name)
 		}
 	}
@@ -174,7 +174,7 @@ func TestWorkspacePatterns(t *testing.T) {
 			t.Setenv("GOWORK", "")
 			tt.opts.Dir = filepath.Join(root, filepath.FromSlash(tt.opts.Dir))
 			want := slices.Sorted(slices.Values(tt.want))
-			if got := WorkspacePatterns(tt.opts); !slices.Equal(got, want) {
+			if got := WorkspacePatterns(t.Context(), tt.opts); !slices.Equal(got, want) {
 				t.Errorf("WorkspacePatterns = %q, want %q", got, want)
 			}
 		})
@@ -192,7 +192,7 @@ func TestLoad_GoWorkRootUsingItselfAndNestedModule(t *testing.T) {
 		"nested/n.go":   "package n\n",
 	})
 	opts := Options{Dir: root}
-	snap, err := Load(opts, WorkspacePatterns(opts)...)
+	snap, err := Load(opts, WorkspacePatterns(t.Context(), opts)...)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -213,7 +213,7 @@ func TestLoad_GoWorkRootWithOutsideModule(t *testing.T) {
 		"out/o.go":    "package out\n",
 	})
 	opts := Options{Dir: filepath.Join(root, "ws")}
-	snap, err := Load(opts, WorkspacePatterns(opts)...)
+	snap, err := Load(opts, WorkspacePatterns(t.Context(), opts)...)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}

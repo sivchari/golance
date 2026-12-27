@@ -94,7 +94,7 @@ func TestCache_SharedAcrossWorktrees(t *testing.T) {
 		t.Fatalf("SaveCache(mainRoot): %v", err)
 	}
 
-	loaded, ok := LoadCacheFor(Options{Dir: otherRoot}, patterns)
+	loaded, ok := LoadCacheFor(t.Context(), Options{Dir: otherRoot}, patterns)
 	if !ok {
 		t.Fatal("LoadCacheFor(otherRoot) = not ok, want the cache mainRoot just saved to be shared")
 	}
@@ -161,7 +161,7 @@ func TestCache_DependencyPathsStayAbsoluteAcrossWorktrees(t *testing.T) {
 		t.Fatalf("SaveCache: %v", err)
 	}
 
-	loaded, ok := LoadCacheFor(Options{Dir: root}, patterns)
+	loaded, ok := LoadCacheFor(t.Context(), Options{Dir: root}, patterns)
 	if !ok {
 		t.Fatal("LoadCacheFor: ok=false after SaveCache")
 	}
@@ -213,7 +213,7 @@ func TestCache_VersionBumpDiscardsSharedSnapshot(t *testing.T) {
 		t.Fatalf("write patched cache file: %v", err)
 	}
 
-	if _, ok := LoadCacheFor(Options{Dir: otherRoot}, patterns); ok {
+	if _, ok := LoadCacheFor(t.Context(), Options{Dir: otherRoot}, patterns); ok {
 		t.Error("LoadCacheFor(otherRoot) = ok for a cache written under an old version, want a miss")
 	}
 }
@@ -239,7 +239,7 @@ func TestRepoKey_LogsOnUnexpectedGitFailure(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(prevOut) })
 
 	root := t.TempDir()
-	key, shared := RepoKey(root)
+	key, shared := RepoKey(t.Context(), root)
 	if shared {
 		t.Errorf("RepoKey(%s) shared = true, want false when git cannot even be invoked", root)
 	}
@@ -265,7 +265,7 @@ func TestRepoKey_DoesNotLogForOrdinaryNonGitDir(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(prevOut) })
 
 	root := t.TempDir()
-	if _, shared := RepoKey(root); shared {
+	if _, shared := RepoKey(t.Context(), root); shared {
 		t.Errorf("RepoKey(%s) shared = true, want false for a non-git directory", root)
 	}
 	if buf.Len() != 0 {
@@ -301,7 +301,7 @@ func TestRepoKey_AsksGitOncePerRoot(t *testing.T) {
 	}
 	ask := func() (out [3]answer) {
 		for i, root := range []string{mainRoot, otherRoot, plain} {
-			out[i].key, out[i].shared = RepoKey(root)
+			out[i].key, out[i].shared = RepoKey(t.Context(), root)
 		}
 		return out
 	}

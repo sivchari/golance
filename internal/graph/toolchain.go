@@ -42,10 +42,10 @@ func (t Toolchain) fingerprintSuffix() string {
 
 // findToolchain asks the go command run in dir under env which toolchain it
 // uses, returning the zero Toolchain if it cannot say.
-func findToolchain(dir string, env []string) Toolchain {
+func findToolchain(ctx context.Context, dir string, env []string) Toolchain {
 	// Read first, so that a change made meanwhile is noticed next time.
 	selection := selectionState(dir, env)
-	root, err := goRoot(dir, env)
+	root, err := goRoot(ctx, dir, env)
 	if err != nil || root == "" {
 		return Toolchain{}
 	}
@@ -55,7 +55,7 @@ func findToolchain(dir string, env []string) Toolchain {
 // current reports whether the go command run in dir under env still uses t,
 // which an unknown toolchain cannot contradict. It runs the go command only if
 // what that chooses from has changed.
-func (t Toolchain) current(dir string, env []string) bool {
+func (t Toolchain) current(ctx context.Context, dir string, env []string) bool {
 	if t.GOROOT == "" {
 		return true
 	}
@@ -65,12 +65,12 @@ func (t Toolchain) current(dir string, env []string) bool {
 	if t.Selection != "" && selectionState(dir, env) == t.Selection {
 		return true
 	}
-	root, err := goRoot(dir, env)
+	root, err := goRoot(ctx, dir, env)
 	return err == nil && root == t.GOROOT
 }
 
-func goRoot(dir string, env []string) (string, error) {
-	cmd := exec.CommandContext(context.Background(), "go", "env", "GOROOT")
+func goRoot(ctx context.Context, dir string, env []string) (string, error) {
+	cmd := exec.CommandContext(ctx, "go", "env", "GOROOT")
 	cmd.Dir = dir
 	cmd.Env = env
 	out, err := cmd.Output()

@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -47,8 +48,9 @@ func FindWorkFile(dir, gowork string) string {
 }
 
 // WorkModuleDirs returns the absolute module directories workFile lists in
-// its use directives, or nil if it cannot be read or parsed.
-func WorkModuleDirs(workFile string) []string {
+// its use directives, or nil if it cannot be read or parsed, or if ctx is done
+// before the go command says.
+func WorkModuleDirs(ctx context.Context, workFile string) []string {
 	if workFile == "" {
 		return nil
 	}
@@ -63,7 +65,7 @@ func WorkModuleDirs(workFile string) []string {
 	if dirs, ok := workDirsMemo[key]; ok {
 		return dirs
 	}
-	dirs, ok := readWorkModuleDirs(workFile)
+	dirs, ok := readWorkModuleDirs(ctx, workFile)
 	if ok {
 		workDirsMemo[key] = dirs
 	}
@@ -86,8 +88,8 @@ var (
 
 // readWorkModuleDirs parses workFile with "go work edit -json", the go
 // command's own parser.
-func readWorkModuleDirs(workFile string) ([]string, bool) {
-	cmd := exec.Command("go", "work", "edit", "-json")
+func readWorkModuleDirs(ctx context.Context, workFile string) ([]string, bool) {
+	cmd := exec.CommandContext(ctx, "go", "work", "edit", "-json")
 	cmd.Args = append(cmd.Args, filepath.Clean(workFile))
 	out, err := cmd.Output()
 	if err != nil {
@@ -120,12 +122,14 @@ func Within(dir, path string) bool {
 // Under a go.work that includes opts.Dir, that is one pattern per used
 // module, as gopls loads them: "./..." alone matches only modules below
 // opts.Dir and fails outright at a go.work root that is not itself a module.
-func WorkspacePatterns(opts Options) []string {
+// Once ctx is done the go command is not waited for, and the answer is not to
+// be used.
+func WorkspacePatterns(ctx context.Context, opts Options) []string {
 	gowork := opts.Env["GOWORK"]
 	if gowork == "" {
 		gowork = os.Getenv("GOWORK")
 	}
-	moduleDirs := WorkModuleDirs(FindWorkFile(opts.Dir, gowork))
+	moduleDirs := WorkModuleDirs(ctx, FindWorkFile(opts.Dir, gowork))
 	dir := filepath.Clean(opts.Dir)
 	covered := slices.ContainsFunc(moduleDirs, func(m string) bool {
 		return Within(m, dir) || Within(dir, m)

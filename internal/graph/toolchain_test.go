@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -38,7 +39,7 @@ func loadAndSave(t *testing.T, root string) *Snapshot {
 }
 
 func served(root string) bool {
-	_, ok := LoadCacheFor(Options{Dir: root}, []string{"./..."})
+	_, ok := LoadCacheFor(context.Background(), Options{Dir: root}, []string{"./..."})
 	return ok
 }
 
