@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"slices"
@@ -36,8 +37,15 @@ func TestAddImportFixes_OffersDeclaringPackages(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A canceled request parses nothing, so it has no candidates to offer.
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := s.addImportFixes(canceled, path, text, bytes.Index(text, []byte("New")), "New"); got != nil {
+		t.Errorf("addImportFixes of a canceled request = %v, want nil", got)
+	}
+
 	var titles []string
-	for _, a := range s.addImportFixes(path, text, bytes.Index(text, []byte("New")), "New") {
+	for _, a := range s.addImportFixes(t.Context(), path, text, bytes.Index(text, []byte("New")), "New") {
 		titles = append(titles, a.Title)
 	}
 	if want := []string{`Import "example.com/imp/dep" as dep`}; !slices.Equal(titles, want) {

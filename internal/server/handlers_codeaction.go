@@ -71,7 +71,7 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 	}
 	refactored := s.refactorActions(ctx, &p, only, sites)
 	if kindRequested(only, protocol.CodeActionKindQuickFix) {
-		out = append(out, unrepeated(s.quickFixActions(path, text, p.Context.Diagnostics), refactored)...)
+		out = append(out, unrepeated(s.quickFixActions(ctx, path, text, p.Context.Diagnostics), refactored)...)
 		out = append(out, unrepeated(s.analyzers.actions(path, text, p.Context.Diagnostics), refactored)...)
 		out = append(out, s.fixActions(path, text, p.Range, s.importDiagnostics(path, text))...)
 		out = append(out, s.goGetActions(path, p.Context.Diagnostics)...)
@@ -120,7 +120,7 @@ func kindRequested(only []protocol.CodeActionKind, kind protocol.CodeActionKind)
 // LSP-protocol structural limit — protocol.Diagnostic carries no document
 // version — so a proper fix needs a Diagnostic.Data round-trip; out of
 // scope here.
-func (s *Server) quickFixActions(path string, text []byte, diags []protocol.Diagnostic) []protocol.CodeAction {
+func (s *Server) quickFixActions(ctx context.Context, path string, text []byte, diags []protocol.Diagnostic) []protocol.CodeAction {
 	var out []protocol.CodeAction
 	for i := range diags {
 		d := &diags[i]
@@ -132,7 +132,7 @@ func (s *Server) quickFixActions(path string, text []byte, diags []protocol.Diag
 		if !ok {
 			continue
 		}
-		for _, a := range s.quickFixesForMessage(path, text, offset, msg) {
+		for _, a := range s.quickFixesForMessage(ctx, path, text, offset, msg) {
 			out = append(out, s.toProtocolCodeAction(path, text, d, a))
 		}
 	}
@@ -152,7 +152,7 @@ func diagnosticMessage(d *protocol.Diagnostic) (string, bool) {
 // fix that handles it, recognized by the fixed substrings the Go compiler
 // uses for these diagnostics (see internal/check.Diagnostics, which
 // reports go/types errors verbatim).
-func (s *Server) quickFixesForMessage(path string, text []byte, offset int, msg string) []langfeat.CodeAction {
+func (s *Server) quickFixesForMessage(ctx context.Context, path string, text []byte, offset int, msg string) []langfeat.CodeAction {
 	switch {
 	case strings.Contains(msg, "imported and not used"):
 		if a, ok, err := langfeat.UnusedImportFix(path, text, offset); err == nil && ok {
@@ -164,7 +164,7 @@ func (s *Server) quickFixesForMessage(path string, text []byte, offset int, msg 
 		}
 	default:
 		if name, ok := strings.CutPrefix(msg, "undefined: "); ok {
-			return s.addImportFixes(path, text, offset, name)
+			return s.addImportFixes(ctx, path, text, offset, name)
 		}
 	}
 	return nil
@@ -172,7 +172,7 @@ func (s *Server) quickFixesForMessage(path string, text []byte, offset int, msg 
 
 // addImportFixes returns one AddImportFix CodeAction per package of the
 // workspace declaring name at package level, or nil if none does.
-func (s *Server) addImportFixes(path string, text []byte, offset int, name string) []langfeat.CodeAction {
+func (s *Server) addImportFixes(ctx context.Context, path string, text []byte, offset int, name string) []langfeat.CodeAction {
 	ws := s.workspace()
 	// Only an exported name can be qualified, and most undefined ones are not.
 	if ws == nil || !token.IsExported(name) {
@@ -186,7 +186,7 @@ func (s *Server) addImportFixes(path string, text []byte, offset int, name strin
 	if !ok {
 		return nil
 	}
-	candidates := s.importCandidates(ws, pkgPath, name)
+	candidates := s.importCandidates(ctx, ws, pkgPath, name)
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -200,9 +200,9 @@ func (s *Server) addImportFixes(path string, text []byte, offset int, name strin
 
 // importCandidates returns one langfeat.ImportCandidate per package of ws
 // that pkgPath can import and that declares name at package level.
-func (s *Server) importCandidates(ws *workspace, pkgPath, name string) []langfeat.ImportCandidate {
+func (s *Server) importCandidates(ctx context.Context, ws *workspace, pkgPath, name string) []langfeat.ImportCandidate {
 	// Only its context can fail the lookup.
-	paths, _ := s.symbolIndex().Declaring(context.Background(), name)
+	paths, _ := s.symbolIndex().Declaring(ctx, name)
 	var out []langfeat.ImportCandidate
 	for _, path := range paths {
 		if pkg, ok := ws.snap.Packages[path]; ok && path != pkgPath && pkg.Root && pkg.Name != mainPackage && importableFrom(pkgPath, path) {
