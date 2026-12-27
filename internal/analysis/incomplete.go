@@ -3,17 +3,20 @@ package analysis
 import (
 	"go/ast"
 	"go/types"
-	"iter"
 	"slices"
 )
 
-// lacksTypes reports whether go/types left a value or type of pkg invalid.
+// illTyped reports whether pkg is unfit for the analyzers that need correct
+// types: it has errors, or go/types left a value or type of it invalid.
 //
-// It reports no error for a use of what a dependency that does not type-check
-// failed to declare, and analyzers needing correct types panic on it. A
-// package using cgo is full of such uses, as cgo is not run, and is left to
-// the recovery from those panics: most analyzers still work on it.
-func lacksTypes(pkg *Package) bool {
+// go/types reports no error for a use of what a dependency that does not
+// type-check failed to declare, and those analyzers panic on it. A package
+// using cgo is full of such uses, as cgo is not run, and is left to the
+// recovery from those panics: most analyzers still work on it.
+func illTyped(pkg *Package) bool {
+	if pkg.Broken {
+		return true
+	}
 	if slices.ContainsFunc(pkg.Files, importsC) {
 		return false
 	}
@@ -24,31 +27,23 @@ func lacksTypes(pkg *Package) bool {
 		}
 	}
 	// A value of an invalid type has no entry of its own in Types.
-	return declaresInvalid(pkg.Info.Defs) || declaresInvalid(pkg.Info.Uses)
-}
-
-func declaresInvalid(objects map[*ast.Ident]types.Object) bool {
-	for _, obj := range objects {
-		if invalidObject(obj) {
-			return true
+	for _, objects := range []map[*ast.Ident]types.Object{pkg.Info.Defs, pkg.Info.Uses} {
+		for _, obj := range objects {
+			// Other objects, such as package names and labels, have no type.
+			switch obj.(type) {
+			case *types.Var, *types.Const, *types.Func, *types.TypeName:
+				if invalidType(obj.Type()) {
+					return true
+				}
+			}
 		}
 	}
 	return false
 }
 
-// invalidObject reports whether obj, which may be nil, is declared with an
-// invalid type.
-func invalidObject(obj types.Object) bool {
-	switch obj.(type) {
-	case *types.Var, *types.Const, *types.Func, *types.TypeName:
-		return invalidType(obj.Type())
-	default:
-		// Other objects, such as package names and labels, have no type.
-		return false
-	}
-}
-
-// invalidType reports whether t is, or is made of, the invalid type.
+// invalidType reports whether t is, or is made of, the invalid type. Of a
+// named type only the underlying type itself and the type arguments are looked
+// at, which also keeps a recursive type from looping.
 func invalidType(t types.Type) bool {
 	switch t := types.Unalias(t).(type) {
 	case *types.Basic:
@@ -60,35 +55,20 @@ func invalidType(t types.Type) bool {
 	case *types.Signature:
 		return invalidType(t.Params()) || invalidType(t.Results())
 	case *types.Tuple:
-		return invalidVars(t.Variables())
+		for v := range t.Variables() {
+			if invalidType(v.Type()) {
+				return true
+			}
+		}
 	case *types.Struct:
-		return invalidVars(t.Fields())
+		for v := range t.Fields() {
+			if invalidType(v.Type()) {
+				return true
+			}
+		}
 	case *types.Named:
-		return invalidNamed(t)
-	default:
-		return false
-	}
-}
-
-func invalidVars(vars iter.Seq[*types.Var]) bool {
-	for v := range vars {
-		if invalidType(v.Type()) {
-			return true
-		}
-	}
-	return false
-}
-
-// invalidNamed looks no further into t than its type arguments and whether it
-// has an underlying type, which also keeps a recursive type from looping.
-func invalidNamed(t *types.Named) bool {
-	if u, ok := t.Underlying().(*types.Basic); ok && u.Kind() == types.Invalid {
-		return true
-	}
-	for arg := range t.TypeArgs().Types() {
-		if invalidType(arg) {
-			return true
-		}
+		return t.Underlying() == types.Typ[types.Invalid] ||
+			slices.ContainsFunc(slices.Collect(t.TypeArgs().Types()), invalidType)
 	}
 	return false
 }
