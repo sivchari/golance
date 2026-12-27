@@ -2,10 +2,14 @@ package langfeat
 
 import (
 	"bytes"
+	"go/ast"
+	"go/token"
 	"go/types"
+	"iter"
 	"regexp"
 	"strings"
 
+	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/typecheck"
 )
 
@@ -62,15 +66,8 @@ func (v *tokenVisitor) comment(toks []Token, start, end int) []Token {
 // docLinks adds the names that the doc links of line, which starts at the
 // offset start, refer to, each after the comment before it.
 func (v *tokenVisitor) docLinks(start int, line string, add func(int, TokenKind, TokenModifier)) {
-	if strings.IndexByte(line, '[') < 0 {
-		return
-	}
-	for _, m := range docLink.FindAllStringSubmatchIndex(line, -1) {
-		if isLinkDefinition(line[m[1]:]) {
-			continue
-		}
-		name := line[m[2]:m[3]]
-		offset := start + m[2]
+	for at, name := range linkedNames(line) {
+		offset := start + at
 		for i, obj := range v.lookupLink(name) {
 			part, rest, _ := strings.Cut(name, ".")
 			name = rest
@@ -84,6 +81,59 @@ func (v *tokenVisitor) docLinks(start int, line string, add func(int, TokenKind,
 			offset += len(part)
 		}
 	}
+}
+
+// linkedNames yields the name each doc link of text refers to, without its
+// brackets and "*", and where in text it starts.
+func linkedNames(text string) iter.Seq2[int, string] {
+	return func(yield func(int, string) bool) {
+		if strings.IndexByte(text, '[') < 0 {
+			return
+		}
+		for _, m := range docLink.FindAllStringSubmatchIndex(text, -1) {
+			if !isLinkDefinition(text[m[1]:]) && !yield(m[2], text[m[2]:m[3]]) {
+				return
+			}
+		}
+	}
+}
+
+// DocLink is the part of a comment's doc link at a position.
+type DocLink struct {
+	// Names are those of the link up to the one at the position, such as
+	// "fmt" and "Stringer".
+	Names []string
+	Range Range // of the name at the position
+	File  *ast.File
+}
+
+// DocLinkAt returns the doc link whose name at offset is in file, ok=false if
+// offset is on none. A name ends where its "." or "]" begins, and offset may
+// be there.
+func DocLinkAt(cp *check.CheckedPackage, file string, offset int) (DocLink, bool) {
+	astFile, pos, tf, err := locate(cp, file, offset)
+	if err != nil {
+		return DocLink{}, false
+	}
+	for _, group := range astFile.Comments {
+		for _, c := range group.List {
+			if pos < c.Pos() || pos > c.End() {
+				continue
+			}
+			at := int(pos - c.Pos())
+			for start, name := range linkedNames(c.Text) {
+				names := strings.Split(name, ".")
+				for i, part := range names {
+					if at >= start && at <= start+len(part) {
+						from := c.Pos() + token.Pos(start)
+						return DocLink{Names: names[:i+1], Range: rangeOf(tf, from, from+token.Pos(len(part))), File: astFile}, true
+					}
+					start += len(part) + len(".")
+				}
+			}
+		}
+	}
+	return DocLink{}, false
 }
 
 // isLinkDefinition reports whether rest, what follows a "]", makes it the

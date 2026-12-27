@@ -18,6 +18,7 @@ import (
 	"github.com/sivchari/golance/internal/depcheck"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/typecheck"
+	"github.com/sivchari/golance/internal/xref"
 )
 
 // pkgGoDev is where a doc link points when the name it spells has no
@@ -323,12 +324,61 @@ func (d *docScope) importSpec(path string) (token.Position, bool) {
 	return d.fset.Position(spec.Pos()), true
 }
 
-// docScopeOf returns what text, the doc comment of what info describes as
-// hovered in cp, resolves its links against. find supplies the source that
-// declares it.
-func (s *Server) docScopeOf(ctx context.Context, cp *check.CheckedPackage, info *langfeat.HoverInfo, find func(types.Object) (langfeat.Declaration, bool), style hoverStyle) *docScope {
-	d := &docScope{
-		base:   style.docLinkBase(),
+// docLinkName is what a name of a comment's doc link means.
+type docLinkName struct {
+	scope *docScope
+	obj   types.Object    // nil for a package
+	spec  *ast.ImportSpec // of the package, in the comment's file
+	at    langfeat.Range  // of the name
+}
+
+// docLinkAt returns what the doc link name at cf means, ok=false if cf is on
+// no name of a comment's link that means something, as gopls requires.
+func (s *Server) docLinkAt(ctx context.Context, cf checkedFileResult) (docLinkName, bool) {
+	link, ok := langfeat.DocLinkAt(cf.cp, cf.path, cf.offset)
+	if !ok {
+		return docLinkName{}, false
+	}
+	d := s.docResolver(ctx, cf.cp)
+	d.pkg, d.fset, d.file = cf.cp.Package(), cf.cp.FileSet(), link.File
+	obj, path, n := d.meaning(link.Names)
+	if n != len(link.Names) {
+		return docLinkName{}, false
+	}
+	name := docLinkName{scope: d, obj: obj, at: link.Range}
+	if obj == nil {
+		name.spec = d.fileImport(path)
+	}
+	return name, true
+}
+
+// predeclared reports whether n means what no source of the module declares.
+func (n docLinkName) predeclared() bool {
+	return n.obj != nil && (n.obj.Pkg() == nil || n.obj.Pkg() == types.Unsafe)
+}
+
+// declaration returns where what n means is declared.
+func (n docLinkName) declaration() (xref.Location, bool) {
+	if n.obj == nil {
+		var named ast.Node = n.spec.Path
+		if n.spec.Name != nil {
+			named = n.spec.Name
+		}
+		return spanLocation(n.scope.fset.Position(named.Pos()), n.scope.fset.Position(named.End()))
+	}
+	start, ok := n.scope.locate(n.obj)
+	if !ok {
+		return xref.Location{}, false
+	}
+	end := start
+	end.Column += len(n.obj.Name())
+	return spanLocation(start, end)
+}
+
+// docResolver returns a docScope that finds declarations as seen from cp,
+// still without what names resolve against.
+func (s *Server) docResolver(ctx context.Context, cp *check.CheckedPackage) *docScope {
+	return &docScope{
 		locate: func(o types.Object) (token.Position, bool) { return s.declarationPosition(ctx, cp, o) },
 		load: func(path string) *types.Package {
 			ws := s.workspace()
@@ -342,6 +392,14 @@ func (s *Server) docScopeOf(ctx context.Context, cp *check.CheckedPackage, info 
 			return dep.Types()
 		},
 	}
+}
+
+// docScopeOf returns what text, the doc comment of what info describes as
+// hovered in cp, resolves its links against. find supplies the source that
+// declares it.
+func (s *Server) docScopeOf(ctx context.Context, cp *check.CheckedPackage, info *langfeat.HoverInfo, find func(types.Object) (langfeat.Declaration, bool), style hoverStyle) *docScope {
+	d := s.docResolver(ctx, cp)
+	d.base = style.docLinkBase()
 	// Only a doc link needs anything to resolve against.
 	if !strings.Contains(info.Doc, "[") {
 		return d

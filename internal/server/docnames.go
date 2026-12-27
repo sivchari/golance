@@ -74,46 +74,57 @@ func standsAlone(before, after string) bool {
 // resolveName returns where name, a dotted one, leads: the declaration of the
 // longest leading part of it that means anything here.
 func (d *docScope) resolveName(name string) (token.Position, bool) {
-	if d.pkg == nil {
+	obj, path, n := d.meaning(strings.Split(name, "."))
+	switch {
+	case n == 0:
 		return token.Position{}, false
+	case obj == nil:
+		return d.importSpec(path)
 	}
-	parts := strings.Split(name, ".")
-	if path, ok := d.lookupPackage(parts[0]); ok && d.fileImport(path) != nil {
-		return d.resolveImported(path, parts[1:])
-	}
-	obj := lookupName(d.pkg, parts[0])
-	if obj == nil {
-		return token.Position{}, false
-	}
-	return d.locate(deepestMember(obj, parts[1:]))
+	return d.locate(obj)
 }
 
-// resolveImported is resolveName for the names after that of the package at
-// path, which the declaring file imports.
-func (d *docScope) resolveImported(path string, names []string) (token.Position, bool) {
-	if len(names) > 0 {
-		if pkg := d.linked(path); pkg != nil {
-			if obj := scopeLookup(pkg, names[0]); obj != nil {
-				return d.locate(deepestMember(obj, names[1:]))
+// meaning returns what the longest leading part of names, those of a dotted
+// name, means here and how many of them it has: an object, or nil for the
+// declaring file's import of path. n is 0 if not even the first means
+// anything.
+func (d *docScope) meaning(names []string) (obj types.Object, path string, n int) {
+	if d.pkg == nil {
+		return nil, "", 0
+	}
+	if path, ok := d.lookupPackage(names[0]); ok && d.fileImport(path) != nil {
+		var member types.Object
+		if len(names) > 1 {
+			if pkg := d.linked(path); pkg != nil {
+				member = scopeLookup(pkg, names[1])
 			}
 		}
+		if member != nil {
+			obj, n = deepestMember(member, names[2:])
+			return obj, path, n + 2
+		}
+		return nil, path, 1
 	}
-	return d.importSpec(path)
+	if first := lookupName(d.pkg, names[0]); first != nil {
+		obj, n = deepestMember(first, names[1:])
+		return obj, "", n + 1
+	}
+	return nil, "", 0
 }
 
 // deepestMember follows names from the type obj through its fields and methods
-// for as far as they exist.
-func deepestMember(obj types.Object, names []string) types.Object {
-	for _, name := range names {
+// for as far as they exist, and returns how many it followed.
+func deepestMember(obj types.Object, names []string) (types.Object, int) {
+	for i, name := range names {
 		typ, ok := obj.(*types.TypeName)
 		if !ok {
-			break
+			return obj, i
 		}
 		member, _, _ := types.LookupFieldOrMethod(typ.Type(), true, typ.Pkg(), name)
 		if member == nil {
-			break
+			return obj, i
 		}
 		obj = member
 	}
-	return obj
+	return obj, len(names)
 }
