@@ -237,7 +237,7 @@ func (d *direct) unseenSafe(obj types.Object, refs []*ast.Ident) bool {
 	if !d.declared(obj) || d.spelled(d.next) || d.embedded(d.old) || d.reliedOn(obj) || d.testMethod() {
 		return false
 	}
-	return len(refs) > 0 && d.otherFilesSilent(d.old, d.next) && !d.namedOutsideGo(obj)
+	return len(refs) > 0 && d.otherFilesSilent(d.old, d.next) && !d.namedOutsideGo(obj, refs)
 }
 
 // testMethod reports whether a test file declares a method of either name:
@@ -347,48 +347,29 @@ func (d *direct) untyped(obj types.Object) bool {
 	})
 }
 
-// namedByDirective reports whether a checked file may have a linker directive
-// naming obj, or declares it without a body or exports it to C.
-func (d *direct) namedByDirective(obj types.Object) bool {
+// namedOutsideGo reports whether assembly, C or a linker directive may refer
+// to obj, which refs denote, by name, or whether that cannot be told.
+func (d *direct) namedOutsideGo(obj types.Object, refs []*ast.Ident) bool {
+	at := d.cp.Fset.PositionFor(obj.Pos(), false)
+	// What the full analysis would find of obj, which has no key here.
+	found := &renamed{
+		edits:      make(map[string]map[int]bool),
+		uses:       []ref{{file: at.Filename, declares: obj}},
+		targets:    map[objectKey]Position{{}: {File: at.Filename, Offset: at.Offset}},
+		declaredIn: map[objectKey]string{{}: d.cp.Package.Path()},
+	}
+	for _, id := range refs {
+		p := d.cp.Fset.PositionFor(id.Pos(), false)
+		found.add(p.Filename, p.Offset)
+	}
+	checked := &unit{asts: d.cp.Files, info: d.cp.Info}
 	for _, f := range d.cp.Files {
-		content, ok := d.cp.Content(d.cp.filename(f.Package))
-		if !ok || linknameOf(d.old).Match(content) {
+		path := d.cp.filename(f.Package)
+		content, ok := d.cp.Content(path)
+		if !ok {
 			return true
 		}
-		for _, decl := range f.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if ok && fn.Name.Name == d.old && d.cp.Info.Defs[fn.Name] == obj && (fn.Body == nil || exportsToC(fn.Doc)) {
-				return true
-			}
-		}
+		checked.files = append(checked.files, &sourceFile{path: path, data: content})
 	}
-	return false
-}
-
-// namedByAssembly reports whether assembly may refer to obj by name, or
-// whether that cannot be told.
-func (d *direct) namedByAssembly(obj types.Object) bool {
-	names := map[string][]string{d.cp.Dir: append([]string{asmSymbol(d.old)}, asmMacros(obj)...)}
-	if file, err := assemblyNaming(d.src, names); err != nil || file != "" {
-		return true
-	}
-	v, ok := obj.(*types.Var)
-	if !ok || !v.IsField() {
-		return false
-	}
-	file, err := borrowedFieldMacro(scan(d.src), d.old)
-	return err != nil || file != ""
-}
-
-// namedOutsideGo reports whether assembly, C or a linker directive may refer
-// to the object by name, or whether that cannot be told.
-func (d *direct) namedOutsideGo(obj types.Object) bool {
-	if d.namedByDirective(obj) || d.namedByAssembly(obj) {
-		return true
-	}
-	if !pullable(obj) {
-		return false
-	}
-	file, err := linkPulling(scan(d.src), []string{d.cp.Package.Path()}, d.old)
-	return err != nil || file != ""
+	return scan(d.src).unnamedOutsideGo(d.old, d.cp.Fset, []*unit{checked}, found) != nil
 }
