@@ -64,6 +64,9 @@ func (c *completer) addObject(obj types.Object, label string, base float64, addr
 	if match == 0 || obj.Name() == "_" || c.hidden(obj) {
 		return nil
 	}
+	if _, isPackage := obj.(*types.PkgName); c.exp.qualifier && !isPackage {
+		return nil
+	}
 	cand := candidate{obj: obj, label: label, kind: kindForObject(obj), score: base * match}
 	if c.exp.wantType {
 		if !c.scoreTypeName(&cand) {
