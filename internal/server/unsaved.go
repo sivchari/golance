@@ -93,31 +93,52 @@ func (s *Server) withUnsaved(ctx context.Context) context.Context {
 	})
 }
 
-// addUnsaved adds to units, by package hash, the facts of the checks that stand
-// in for what s's index records. A package whose facts cannot be built is left
-// as recorded.
+// noFacts stands for a package whose content cannot be turned into facts: what
+// the index records of it would be answered at lines that content may not have.
+var noFacts = sync.OnceValue(func() *unsavedUnit {
+	// Building nothing cannot fail.
+	facts, _ := store.NewBuilder().Build()
+	return &unsavedUnit{facts: store.UnitBlob{Facts: facts}}
+})
+
+// addUnsaved adds to units, by package hash, the facts that stand in for what
+// s's index records.
 func (s *Server) addUnsaved(ctx context.Context, units map[uint64]*unsavedUnit) {
 	ws, idx := s.workspace(), s.idx.Load()
 	if ws == nil || idx == nil {
 		return
 	}
-	failed := func(unit string, err error) {
-		if ctx.Err() == nil {
-			s.logger.Printf("server: index unsaved content of %s: %v", unit, err)
-		}
-	}
 	files := s.unrecordedUnits(ctx, ws, idx)
-
 	s.unsavedIdx.mu.Lock()
 	last := s.unsavedIdx.built
 	s.unsavedIdx.mu.Unlock()
-	checks := make(map[*check.CheckedPackage]*unsavedUnit, len(files))
-	// Every package's renames come first: each refers to the others' members.
-	renamed := make(map[string]string)
+	// Every package is checked before any facts are written: each refers to
+	// the others' members by the names their renames give.
+	checks, renamed := s.checkUnsaved(ctx, ws, idx, files, last, units)
+	built := s.writeUnsaved(ctx, ws, checks, renamed, units)
+	s.unsavedIdx.mu.Lock()
+	s.unsavedIdx.built = built
+	s.unsavedIdx.mu.Unlock()
+}
+
+// checkUnsaved returns the check of each of files, a file to check by package,
+// with what last built from it, and the renames of them all. A package that
+// cannot be checked gets noFacts in units.
+func (s *Server) checkUnsaved(ctx context.Context, ws *workspace, idx *indexState, files map[string]string, last map[weak.Pointer[check.CheckedPackage]]*unsavedUnit, units map[uint64]*unsavedUnit) (checks map[*check.CheckedPackage]*unsavedUnit, renamed map[string]string) {
+	checks, renamed = make(map[*check.CheckedPackage]*unsavedUnit, len(files)), make(map[string]string)
 	for unit, file := range files {
 		cp, err := ws.engine.Get(ctx, file)
+		// A check begun before the index opened lacks what it could not yet
+		// import, and so would the facts.
+		for range joinedChecks {
+			if err != nil || !cp.Partial() {
+				break
+			}
+			cp, err = ws.engine.Get(ctx, file)
+		}
 		if err != nil {
-			failed(unit, err)
+			s.logUnsaved(ctx, unit, err)
+			units[store.Hash(unit)] = noFacts()
 			continue
 		}
 		// An unrecorded package has no blob, and nothing to rename.
@@ -129,17 +150,23 @@ func (s *Server) addUnsaved(ctx context.Context, units map[uint64]*unsavedUnit) 
 			// nothing imports it.
 			if pointer.BlobKey != 0 && cp.PkgPath() == unit {
 				if err := memberRenames(ctx, idx, u, cp); err != nil {
-					failed(unit, err)
+					s.logUnsaved(ctx, unit, err)
 				}
 			}
 		}
 		checks[cp] = u
 		maps.Copy(renamed, u.renames)
 	}
+	return checks, renamed
+}
 
+// writeUnsaved adds to units the facts of checks, written with renamed, and
+// returns what it took from each check.
+func (s *Server) writeUnsaved(ctx context.Context, ws *workspace, checks map[*check.CheckedPackage]*unsavedUnit, renamed map[string]string, units map[uint64]*unsavedUnit) map[weak.Pointer[check.CheckedPackage]]*unsavedUnit {
 	built := make(map[weak.Pointer[check.CheckedPackage]]*unsavedUnit, len(checks))
 	imports := ws.imports(ctx)
 	for cp, u := range checks {
+		hash := store.Hash(check.ImportPath(cp.PkgPath()))
 		if u.facts.Facts == nil || !maps.Equal(u.renamed, renamed) {
 			enc := &typecheck.PathEncoder{Declaring: ws.graphSrc.DeclaringPath, Renamed: renamed, Import: func(path string) (*types.Package, error) {
 				if path == cp.PkgPath() {
@@ -149,17 +176,23 @@ func (s *Server) addUnsaved(ctx context.Context, units map[uint64]*unsavedUnit) 
 			}}
 			facts, err := index.Unsaved(cp.FileSet(), cp.Package(), cp.Info(), cp.Files(), enc)
 			if err != nil {
-				failed(cp.PkgPath(), err)
+				s.logUnsaved(ctx, cp.PkgPath(), err)
+				units[hash] = noFacts()
 				continue
 			}
 			u = &unsavedUnit{saved: u.saved, renames: u.renames, renamed: renamed, facts: facts}
 		}
-		built[weak.Make(cp)] = u
-		units[store.Hash(check.ImportPath(cp.PkgPath()))] = u
+		built[weak.Make(cp)], units[hash] = u, u
 	}
-	s.unsavedIdx.mu.Lock()
-	s.unsavedIdx.built = built
-	s.unsavedIdx.mu.Unlock()
+	return built
+}
+
+// logUnsaved logs why the content of pkgPath is not in the answer of a query
+// still wanted.
+func (s *Server) logUnsaved(ctx context.Context, pkgPath string, err error) {
+	if ctx.Err() == nil {
+		s.logger.Printf("server: index unsaved content of %s: %v", pkgPath, err)
+	}
 }
 
 // memberRenames fills u.renames by comparing cp with the export data the index

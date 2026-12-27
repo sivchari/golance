@@ -1,8 +1,8 @@
 package server
 
 import (
+	"cmp"
 	"context"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -12,6 +12,26 @@ import (
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 )
+
+// unsavedCase is what a case of TestUnsavedContent leaves the editor and the
+// disk holding, and what it asks.
+type unsavedCase struct {
+	name string
+	// buffer is a/a.go in the editor, "" for what was indexed.
+	buffer string
+	// disk is the files written since they were indexed, changed those of them
+	// the server is told of.
+	disk    map[string]string
+	changed []string
+	// stopped asks with no check left to come.
+	stopped bool
+	ask     func(*testing.T, *Server, protocol.TextDocumentPositionParams) protocol.LocationSlice
+	// The identifier asked about is the occurrence-th ident in file.
+	file, ident string
+	occurrence  int
+	// want is each answer's file, line and the text there, as held then.
+	want []string
+}
 
 // TestUnsavedContent asks about a module holding other content, in the editor
 // or on disk, than what was indexed. The answers are those of gopls v0.24.0.
@@ -93,18 +113,6 @@ var _ = a.Third
 	})); err != nil {
 		t.Fatal(err)
 	}
-	change := func(t *testing.T, version int32, content string) {
-		t.Helper()
-		if err := s.handleDidChange(context.Background(), mustMarshal(t, &protocol.DidChangeTextDocumentParams{
-			TextDocument: protocol.VersionedTextDocumentIdentifier{
-				TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: uri.File(opened)},
-				Version:                version,
-			},
-			ContentChanges: []protocol.TextDocumentContentChangeEvent{&protocol.TextDocumentContentChangeWholeDocument{Text: content}},
-		})); err != nil {
-			t.Fatal(err)
-		}
-	}
 
 	edit := func(oldNew ...string) string {
 		return strings.NewReplacer(oldNew...).Replace(a)
@@ -113,26 +121,9 @@ var _ = a.Third
 	// changed.
 	moved := edit("package a\n", "package a\n\n// one\n// two\n", "}\n\nfunc First", "}\nfunc First",
 		"func Use() int {", "// three\n// four\n// five\nfunc Use() int {", "p.Right + First()", "p.Right + First() // changed")
-	type state int
-	const (
-		unsaved state = iota // the open document only
-		saved                // the disk too, the index not yet
-		written              // the disk of a file that is not open, the index not yet
-	)
-	tests := []struct {
-		name string
-		// content is what a/a.go holds, or, for written, d/d.go.
-		content string
-		state   state
-		method  string
-		// The identifier asked about is the occurrence-th ident in file.
-		file, ident string
-		occurrence  int
-		// want is each answer's file, line and the text there, as held now.
-		want []string
-	}{
+	tests := []unsavedCase{
 		{
-			name: "references after several edits", content: moved, method: "references",
+			name: "references after several edits", buffer: moved, ask: askReferences,
 			file: "a/a.go", ident: "First", occurrence: 3,
 			want: []string{
 				"a/a.go:10: First() int { return 1 }",
@@ -141,22 +132,22 @@ var _ = a.Third
 			},
 		},
 		{
-			name: "incoming calls after several edits", content: moved, method: "incomingCalls",
+			name: "incoming calls after several edits", buffer: moved, ask: askIncomingCalls,
 			file: "a/a.go", ident: "First", occurrence: 1,
 			want: []string{"a/a.go:12: First() + 1 }", "a/a.go:19: First() // changed"},
 		},
 		{
-			name: "definition after several edits", content: moved, method: "definition",
+			name: "definition after several edits", buffer: moved, ask: askDefinition,
 			file: "b/b.go", ident: "Second", occurrence: 1,
 			want: []string{"a/a.go:12: Second() int { return First() + 1 }"},
 		},
 		{
-			name: "references to a field below a new one", content: edit("\tRight int", "\tMiddle int\n\tRight int"), method: "references",
+			name: "references to a field below a new one", buffer: edit("\tRight int", "\tMiddle int\n\tRight int"), ask: askReferences,
 			file: "a/a.go", ident: "Right", occurrence: 1,
 			want: []string{"a/a.go:15: Right + First()", "a/a.go:6: Right int", "b/b.go:9: Right + a.Second()"},
 		},
 		{
-			name: "an added use", content: edit("func Use() int {", "var _ = First\n\nfunc Use() int {"), method: "references",
+			name: "an added use", buffer: edit("func Use() int {", "var _ = First\n\nfunc Use() int {"), ask: askReferences,
 			file: "a/a.go", ident: "First", occurrence: 1,
 			want: []string{
 				"a/a.go:10: First() + 1 }",
@@ -166,41 +157,41 @@ var _ = a.Third
 			},
 		},
 		{
-			name: "a removed use", content: edit("p.Right + First()", "p.Right"), method: "references",
+			name: "a removed use", buffer: edit("p.Right + First()", "p.Right"), ask: askReferences,
 			file: "a/a.go", ident: "First", occurrence: 1,
 			want: []string{"a/a.go:10: First() + 1 }", "a/a.go:8: First() int { return 1 }"},
 		},
 		{
-			name:    "a use saved ahead of its declaration",
-			content: edit("func Use() int {", "func Third() {}\n\nfunc Use() int {"), method: "references",
+			name:   "a use saved ahead of its declaration",
+			buffer: edit("func Use() int {", "func Third() {}\n\nfunc Use() int {"), ask: askReferences,
 			file: "a/a.go", ident: "Third", occurrence: 1,
 			want: []string{"a/a.go:12: Third() {}", "c/c.go:5: Third"},
 		},
 		{
-			name:    "implementations after a type is renamed",
-			content: edit("type Square struct{}\n\nfunc (Square)", "type Circle struct{}\n\nfunc (Circle)"), method: "implementation",
+			name:   "implementations after a type is renamed",
+			buffer: edit("type Square struct{}\n\nfunc (Square)", "type Circle struct{}\n\nfunc (Circle)"), ask: askImplementation,
 			file: "a/a.go", ident: "Shape", occurrence: 1,
 			want: []string{"a/a.go:21: Circle struct{}"},
 		},
 		{
-			name:    "implementations of a method declared where it was embedded",
-			content: edit("type Named interface {\n\tBase\n}", "type Named interface {\n\tName() string\n}"), method: "implementation",
+			name:   "implementations of a method declared where it was embedded",
+			buffer: edit("type Named interface {\n\tBase\n}", "type Named interface {\n\tName() string\n}"), ask: askImplementation,
 			file: "a/a.go", ident: "Name", occurrence: 2,
 			want: []string{"a/a.go:26: Name() string", `a/a.go:35: Name() string { return "" }`},
 		},
 		{
-			name:    "definition of a method whose receiver was named",
-			content: edit("func (Thing)", "func (thingWithALongName Thing)"), method: "definition",
+			name:   "definition of a method whose receiver was named",
+			buffer: edit("func (Thing)", "func (thingWithALongName Thing)"), ask: askDefinition,
 			file: "b/b.go", ident: "Name", occurrence: 1,
 			want: []string{`a/a.go:35: Name() string { return "" }`},
 		},
 		{
-			name: "definition right after a save", content: moved, state: saved, method: "definition",
+			name: "definition right after a save", buffer: moved, disk: map[string]string{"a/a.go": moved}, ask: askDefinition,
 			file: "b/b.go", ident: "Second", occurrence: 1,
 			want: []string{"a/a.go:12: Second() int { return First() + 1 }"},
 		},
 		{
-			name: "references right after a save", content: moved, state: saved, method: "references",
+			name: "references right after a save", buffer: moved, disk: map[string]string{"a/a.go": moved}, ask: askReferences,
 			file: "a/a.go", ident: "First", occurrence: 1,
 			want: []string{
 				"a/a.go:10: First() int { return 1 }",
@@ -210,101 +201,126 @@ var _ = a.Third
 		},
 		{
 			name:    "definition right after a closed file was written",
-			content: "package d\n\n// one\n\n// two\nfunc  Closed() {}\n", state: written, method: "definition",
+			disk:    map[string]string{"d/d.go": "package d\n\n// one\n\n// two\nfunc  Closed() {}\n"},
+			changed: []string{"d/d.go"}, ask: askDefinition,
 			file: "b/b.go", ident: "Closed", occurrence: 1,
 			want: []string{"d/d.go:6: Closed() {}"},
+		},
+		{
+			name:    "a package that cannot be checked",
+			buffer:  edit("package a\n", "package a\n\n// never checked\n"),
+			stopped: true, ask: askReferences,
+			file: "b/b.go", ident: "Second", occurrence: 1,
+			// What is recorded of a is at lines the buffer does not have.
+			want: []string{"b/b.go:9: Second()"},
 		},
 	}
 	version := int32(1)
 	for _, tt := range tests {
 		version++
 		t.Run(tt.name, func(t *testing.T) {
-			write := func(path, content string) {
-				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-					t.Fatal(err)
-				}
+			if err := s.handleDidChange(context.Background(), mustMarshal(t, &protocol.DidChangeTextDocumentParams{
+				TextDocument: protocol.VersionedTextDocumentIdentifier{
+					TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: uri.File(opened)},
+					Version:                version,
+				},
+				ContentChanges: []protocol.TextDocumentContentChangeEvent{&protocol.TextDocumentContentChangeWholeDocument{Text: cmp.Or(tt.buffer, a)}},
+			})); err != nil {
+				t.Fatal(err)
 			}
-			switch tt.state {
-			case unsaved:
-				change(t, version, tt.content)
-			case saved:
-				change(t, version, tt.content)
-				write(opened, tt.content)
-				defer write(opened, a)
-			case written:
-				closed := filepath.Join(root, "d", "d.go")
-				write(closed, tt.content)
-				defer write(closed, d)
-				s.markChanged([]protocol.FileEvent{{URI: uri.File(closed), Type: protocol.FileChangeTypeChanged}})
+			for name, content := range tt.disk {
+				writeModuleFile(t, root, name, content)
+				t.Cleanup(func() { writeModuleFile(t, root, name, files[name]) })
 			}
+			for _, name := range tt.changed {
+				s.markChanged([]protocol.FileEvent{{URI: uri.File(filepath.Join(root, name)), Type: protocol.FileChangeTypeChanged}})
+			}
+			if tt.stopped {
+				s.workspace().engine.Stop()
+				s.workspace().engine.Wait()
+			}
+
 			asked := filepath.Join(root, tt.file)
 			text, err := s.overlay.ReadFile(asked)
 			if err != nil {
 				t.Fatal(err)
 			}
-			pos := protocol.TextDocumentPositionParams{
+			got := answerLines(t, s, root, tt.ask(t, s, protocol.TextDocumentPositionParams{
 				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(asked)},
 				Position:     identPositionIn(t, asked, text, tt.ident, tt.occurrence),
-			}
-
-			var (
-				handle sessionRequest
-				params any
-			)
-			switch tt.method {
-			case "references":
-				handle, params = (*Server).handleReferences, &protocol.ReferenceParams{
-					TextDocumentPositionParams: pos, Context: protocol.ReferenceContext{IncludeDeclaration: true},
-				}
-			case "definition":
-				handle, params = (*Server).handleDefinition, &protocol.DefinitionParams{TextDocumentPositionParams: pos}
-			case "implementation":
-				handle, params = (*Server).handleImplementation, &protocol.ImplementationParams{TextDocumentPositionParams: pos}
-			case "incomingCalls":
-				prepared, err := overUnsaved((*Server).handlePrepareCallHierarchy)(s, context.Background(),
-					mustMarshal(t, &protocol.CallHierarchyPrepareParams{TextDocumentPositionParams: pos}))
-				items, ok := prepared.([]protocol.CallHierarchyItem)
-				if err != nil || !ok || len(items) != 1 {
-					t.Fatalf("prepareCallHierarchy = %#v, %v", prepared, err)
-				}
-				handle, params = (*Server).handleIncomingCalls, &protocol.CallHierarchyIncomingCallsParams{Item: items[0]}
-			}
-			result, err := overUnsaved(handle)(s, context.Background(), mustMarshal(t, params))
-			if err != nil {
-				t.Fatalf("%s: %v", tt.method, err)
-			}
-			locs, ok := result.(protocol.LocationSlice)
-			if calls, incoming := result.([]protocol.CallHierarchyIncomingCall); incoming {
-				ok = true
-				for _, call := range calls {
-					for _, r := range call.FromRanges {
-						locs = append(locs, protocol.Location{URI: call.From.URI, Range: r})
-					}
-				}
-			}
-			if !ok {
-				t.Fatalf("%s: result = %#v, want locations", tt.method, result)
-			}
-			var got []string
-			for _, loc := range locs {
-				path := loc.URI.FsPath()
-				held, err := s.overlay.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				rel, err := filepath.Rel(root, path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				line := strings.Split(string(held), "\n")[loc.Range.Start.Line]
-				// The test's lines are ASCII: a UTF-16 column is a byte's.
-				from := line[min(int(loc.Range.Start.Character), len(line)):]
-				got = append(got, filepath.ToSlash(rel)+":"+strconv.Itoa(int(loc.Range.Start.Line)+1)+": "+from)
-			}
-			slices.Sort(got)
+			}))
 			if !slices.Equal(got, tt.want) {
-				t.Errorf("%s of %s =\n%s\nwant\n%s", tt.method, tt.ident, strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+				t.Errorf("answers about %s =\n%s\nwant\n%s", tt.ident, strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
 			}
 		})
 	}
+}
+
+// answerOf returns what handle answers params from the content s holds.
+func answerOf[T any](t *testing.T, s *Server, handle sessionRequest, params any) T {
+	t.Helper()
+	result, err := overUnsaved(handle)(s, context.Background(), mustMarshal(t, params))
+	answer, ok := result.(T)
+	if err != nil || !ok {
+		t.Fatalf("answer = %#v, %v, want a %T", result, err, answer)
+	}
+	return answer
+}
+
+func askDefinition(t *testing.T, s *Server, at protocol.TextDocumentPositionParams) protocol.LocationSlice {
+	t.Helper()
+	return answerOf[protocol.LocationSlice](t, s, (*Server).handleDefinition, &protocol.DefinitionParams{TextDocumentPositionParams: at})
+}
+
+func askReferences(t *testing.T, s *Server, at protocol.TextDocumentPositionParams) protocol.LocationSlice {
+	t.Helper()
+	return answerOf[protocol.LocationSlice](t, s, (*Server).handleReferences, &protocol.ReferenceParams{
+		TextDocumentPositionParams: at, Context: protocol.ReferenceContext{IncludeDeclaration: true},
+	})
+}
+
+func askImplementation(t *testing.T, s *Server, at protocol.TextDocumentPositionParams) protocol.LocationSlice {
+	t.Helper()
+	return answerOf[protocol.LocationSlice](t, s, (*Server).handleImplementation, &protocol.ImplementationParams{TextDocumentPositionParams: at})
+}
+
+// askIncomingCalls returns where the callers of what is at at call it.
+func askIncomingCalls(t *testing.T, s *Server, at protocol.TextDocumentPositionParams) protocol.LocationSlice {
+	t.Helper()
+	items := answerOf[[]protocol.CallHierarchyItem](t, s, (*Server).handlePrepareCallHierarchy, &protocol.CallHierarchyPrepareParams{TextDocumentPositionParams: at})
+	if len(items) != 1 {
+		t.Fatalf("prepareCallHierarchy = %d items, want 1", len(items))
+	}
+	var sites protocol.LocationSlice
+	calls := answerOf[[]protocol.CallHierarchyIncomingCall](t, s, (*Server).handleIncomingCalls, &protocol.CallHierarchyIncomingCallsParams{Item: items[0]})
+	for i := range calls {
+		for _, r := range calls[i].FromRanges {
+			sites = append(sites, protocol.Location{URI: calls[i].From.URI, Range: r})
+		}
+	}
+	return sites
+}
+
+// answerLines returns, sorted, the file under root, line and text of each of
+// locs in the content s holds.
+func answerLines(t *testing.T, s *Server, root string, locs protocol.LocationSlice) []string {
+	t.Helper()
+	var lines []string
+	for _, loc := range locs {
+		path := loc.URI.FsPath()
+		held, err := s.overlay.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := strings.Split(string(held), "\n")[loc.Range.Start.Line]
+		// The test's lines are ASCII: a UTF-16 column is a byte's.
+		from := line[min(int(loc.Range.Start.Character), len(line)):]
+		lines = append(lines, filepath.ToSlash(rel)+":"+strconv.Itoa(int(loc.Range.Start.Line)+1)+": "+from)
+	}
+	slices.Sort(lines)
+	return lines
 }
