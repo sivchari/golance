@@ -8,7 +8,6 @@ import (
 
 	"go.lsp.dev/protocol"
 
-	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/xref"
 )
 
@@ -134,11 +133,8 @@ func TestChSourceFileRangeAndOffset_MatchesOracle(t *testing.T) {
 	for name, text := range equivalenceFixtures {
 		t.Run(name, func(t *testing.T) {
 			b := []byte(text)
-			sf := &chSourceFile{
-				text:       b,
-				lineStarts: buildLineStarts(b),
-				conv:       overlay.NewUTF16PositionConverter(b),
-			}
+			s := &Server{overlay: newTestOverlay(), logger: newTestLogger(t)}
+			sf := s.chSourceFileFor(writeTempFile(t, t.TempDir(), "a.go", text), map[string]*chSourceFile{})
 			maxLine := sweepBound(t, len(sf.lineStarts))
 			maxCol := sweepBound(t, len(b))
 			for line := uint32(0); line <= maxLine; line++ {
