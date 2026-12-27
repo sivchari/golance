@@ -247,7 +247,7 @@ func (s *Server) handleDidSave(ctx context.Context, params json.RawMessage) erro
 	idx := s.idx.Load()
 	if idx == nil {
 		// Read once there is an index, see openIndexAfterBuild.
-		if s.indexGivenUp.Load() {
+		if s.status.state() == indexNone {
 			// No reindex is going to tell the importers.
 			s.discardDerived(ws, ws.snap.ClosureUnits(pkgPath))
 		}

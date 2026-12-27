@@ -78,8 +78,7 @@ func newAwaitFixture(t *testing.T) *awaitFixture {
 	}
 	f.s = newWorkspaceOnlyServerAt(t, root, snap)
 	openDoc(t, f.s, f.main, awaitMain)
-	f.s.buildingCold.Store(true)
-	f.s.indexBuild.begin()
+	f.s.status.enter(indexBuilding)
 	return f
 }
 

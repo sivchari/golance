@@ -60,7 +60,7 @@ func (s *Server) spanOf(ctx context.Context, resolver *xref.Resolver, path strin
 	}
 	span.sym = sym
 	// A module still being indexed would leave its uses out.
-	if err := s.awaitIndexes(ctx); err != nil {
+	if err := s.awaitIndexes(ctx, needCurrent); err != nil {
 		return symbolSpan{}, false, err
 	}
 	sessions := s.sessions()
@@ -203,13 +203,6 @@ func (span *symbolSpan) counterparts(ctx context.Context) ([]sessionCounterparts
 // referenceLocations is xref.Resolver.References over every session that has
 // the symbol.
 func (s *Server) referenceLocations(ctx context.Context, resolver *xref.Resolver, path string, line, col int, includeDecl bool) ([]xref.Location, error) {
-	return s.onceRecorded(ctx, func() ([]xref.Location, error) {
-		return s.recordedReferences(ctx, resolver, path, line, col, includeDecl)
-	})
-}
-
-// recordedReferences is referenceLocations over what the index records now.
-func (s *Server) recordedReferences(ctx context.Context, resolver *xref.Resolver, path string, line, col int, includeDecl bool) ([]xref.Location, error) {
 	locs, err := resolver.References(ctx, path, line, col, includeDecl)
 	if err != nil {
 		return nil, err
@@ -238,14 +231,6 @@ func (s *Server) recordedReferences(ctx context.Context, resolver *xref.Resolver
 // implementationLocations is xref.Resolver.Implementation over every session
 // that has the symbol.
 func (s *Server) implementationLocations(ctx context.Context, resolver *xref.Resolver, path string, line, col int) ([]xref.Location, error) {
-	return s.onceRecorded(ctx, func() ([]xref.Location, error) {
-		return s.recordedImplementations(ctx, resolver, path, line, col)
-	})
-}
-
-// recordedImplementations is implementationLocations over what the index
-// records now.
-func (s *Server) recordedImplementations(ctx context.Context, resolver *xref.Resolver, path string, line, col int) ([]xref.Location, error) {
 	span, ok, err := s.spanOf(ctx, resolver, path, line, col)
 	if err != nil {
 		return nil, err
@@ -301,7 +286,7 @@ func (set *sessionSet) completeForRename() error {
 			root = openedRoot
 		}
 		switch {
-		case s.wsLoadErr.Load() != nil:
+		case s.status.loadError() != nil:
 			return refusal(fmt.Sprintf("golance: cannot rename: module %s failed to load, so its uses would be missed; fix it or close its files", root))
 		case s.resolver() == nil:
 			return refusal(fmt.Sprintf("golance: cannot rename yet: module %s has no cross-reference index, retry once it is built", root))
@@ -328,7 +313,7 @@ func sortedLocations(locs []xref.Location) []xref.Location {
 // was. The search reads sources, so it needs no index.
 func (s *Server) workspaceSymbols(ctx context.Context, query string) (found []symbols.Symbol, ok bool, err error) {
 	for _, session := range s.sessions() {
-		if err := session.awaitWorkspace(ctx); err != nil {
+		if _, _, err := session.view(ctx, needWorkspace); err != nil {
 			return nil, false, nil //nolint:nilerr // the handler reports what ended ctx
 		}
 		ok = ok || session.workspace() != nil

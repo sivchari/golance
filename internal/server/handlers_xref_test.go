@@ -19,39 +19,39 @@ import (
 	"github.com/sivchari/golance/internal/rpc"
 )
 
-// TestResolverOrWarn_UsesLogMessageNotShowMessage verifies that the
-// one-time notice resolverOrWarn sends while the index is still building
+// TestResolverFor_UsesLogMessageNotShowMessage verifies that the
+// one-time notice resolverFor sends while the index is still building
 // goes out as window/logMessage, never window/showMessage: some clients
 // (e.g. a terminal-based editor) render showMessage as a blocking modal the
 // user must dismiss, which must not happen for a routine "still indexing"
 // state — see logMessage's doc in indexer.go.
-func TestResolverOrWarn_UsesLogMessageNotShowMessage(t *testing.T) {
+func TestResolverFor_UsesLogMessageNotShowMessage(t *testing.T) {
 	var out bytes.Buffer
 	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
 	serveOpen(t, rpcServer, &out)
 
 	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 
-	if _, ok := s.resolverOrWarn(t.Context()); ok {
-		t.Fatal("resolverOrWarn() ok = true, want false: no index has been built yet")
+	if _, ok := s.resolverFor(t.Context(), needOpened); ok {
+		t.Fatal("resolverFor() ok = true, want false: no index has been built yet")
 	}
 
 	written := out.String()
 	if strings.Contains(written, protocol.MethodWindowShowMessage) {
-		t.Errorf("resolverOrWarn() sent %s; want only %s while the index is building (showMessage can block on a modal in some editors): %q",
+		t.Errorf("resolverFor() sent %s; want only %s while the index is building (showMessage can block on a modal in some editors): %q",
 			protocol.MethodWindowShowMessage, protocol.MethodWindowLogMessage, written)
 	}
 	if !strings.Contains(written, protocol.MethodWindowLogMessage) {
-		t.Errorf("resolverOrWarn() did not send %s: %q", protocol.MethodWindowLogMessage, written)
+		t.Errorf("resolverFor() did not send %s: %q", protocol.MethodWindowLogMessage, written)
 	}
 
-	// A second call must not repeat the notice (see indexBuildingWarned).
+	// A second call must not repeat the notice (see indexStatus.notice).
 	out.Reset()
-	if _, ok := s.resolverOrWarn(t.Context()); ok {
-		t.Fatal("resolverOrWarn() second call ok = true, want false")
+	if _, ok := s.resolverFor(t.Context(), needOpened); ok {
+		t.Fatal("resolverFor() second call ok = true, want false")
 	}
 	if out.Len() != 0 {
-		t.Errorf("resolverOrWarn() second call sent %q, want nothing (one-time notice already sent)", out.String())
+		t.Errorf("resolverFor() second call sent %q, want nothing (one-time notice already sent)", out.String())
 	}
 }
 
@@ -117,7 +117,7 @@ func TestIndexUnavailable_ReturnsDistinctErrorNotEmptyResult(t *testing.T) {
 // not that it is "still building" (which would wrongly suggest a retry is
 // already under way and will eventually succeed on its own), once
 // warnIndexUnavailable has recorded a build attempt that left no index
-// open at all (s.indexFailedWarned) — see its own doc.
+// open at all (indexStatus.failBuild) — see its own doc.
 func TestIndexUnavailableError_DistinguishesFailedFromBuilding(t *testing.T) {
 	s, _ := newTestServerNoIndex(t)
 
@@ -127,14 +127,14 @@ func TestIndexUnavailableError_DistinguishesFailedFromBuilding(t *testing.T) {
 		t.Errorf("indexUnavailableError() before any failure = %q, want it to mention the build is still in progress", err.Error())
 	}
 
-	s.indexFailedWarned.Store(true)
+	s.status.failBuild()
 
 	err := s.indexUnavailableError(t.Context(), "references")
 	if !strings.Contains(err.Error(), "failed") {
-		t.Errorf("indexUnavailableError() after indexFailedWarned = %q, want it to describe a failed build, not a routine still-building state", err.Error())
+		t.Errorf("indexUnavailableError() after a failed build = %q, want it to describe a failed build, not a routine still-building state", err.Error())
 	}
 	if strings.Contains(err.Error(), "still building") {
-		t.Errorf("indexUnavailableError() after indexFailedWarned = %q, want it not to claim the index is still building", err.Error())
+		t.Errorf("indexUnavailableError() after a failed build = %q, want it not to claim the index is still building", err.Error())
 	}
 }
 

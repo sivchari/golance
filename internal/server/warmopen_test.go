@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/rpc"
@@ -33,7 +32,7 @@ func TestWarmOpen_ChecksWaitForTheIndexBeingOpened(t *testing.T) {
 	indexReady := s.workspace().depCache.indexReady
 
 	synctest.Test(t, func(t *testing.T) {
-		s.warmOpen.begin()
+		s.status.enter(indexOpening)
 		answered, ready := false, false
 		go func() {
 			ready = indexReady()
@@ -48,39 +47,6 @@ func TestWarmOpen_ChecksWaitForTheIndexBeingOpened(t *testing.T) {
 		if !answered || !ready {
 			t.Fatalf("after the index was installed: answered=%v ready=%v, want both", answered, ready)
 		}
-	})
-}
-
-func TestWarmOpenGate_ReleaseAfter(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var g warmOpenGate
-		if err := g.wait(t.Context()); err != nil { // nothing pending
-			t.Fatalf("wait: %v", err)
-		}
-
-		g.begin()
-		start := time.Now()
-		g.releaseAfter(time.Second)
-		_ = g.wait(t.Context())
-		if waited := time.Since(start); waited != time.Second {
-			t.Fatalf("waited %v, want %v", waited, time.Second)
-		}
-		g.release() // the open ending later is harmless
-
-		g.begin()
-		stop := g.releaseAfter(time.Second)
-		stop()
-		released := false
-		go func() {
-			_ = g.wait(t.Context())
-			released = true
-		}()
-		time.Sleep(2 * time.Second)
-		synctest.Wait()
-		if released {
-			t.Fatal("gate released by a stopped timer")
-		}
-		g.release()
 	})
 }
 
@@ -104,7 +70,7 @@ func TestTryWarmOpen_LockedIndexReleasesWaitingQueries(t *testing.T) {
 		}
 	})
 
-	s.warmOpen.begin()
+	s.status.enter(indexOpening)
 	opened := make(chan struct{})
 	go func() {
 		defer close(opened)
@@ -115,7 +81,7 @@ func TestTryWarmOpen_LockedIndexReleasesWaitingQueries(t *testing.T) {
 		}
 	}()
 	// Let tryWarmOpen get to the lock it cannot take before asking.
-	_ = s.warmOpen.wait(t.Context())
+	_, _, _ = s.view(t.Context(), needOpened)
 	select {
 	case <-opened:
 		t.Error("queries were held until the open of a locked index was over")

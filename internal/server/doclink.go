@@ -455,7 +455,7 @@ func (s *Server) declarationPosition(ctx context.Context, cp *check.CheckedPacka
 	// Without an index a package of the workspace is read from its source,
 	// as a dependency is.
 	if pkg, ok := ws.snap.Packages[pkgPath]; ok && pkg.Root {
-		if resolver, ok := s.resolverOrWarn(ctx); ok {
+		if resolver, ok := s.resolverFor(ctx, needOpened); ok {
 			if pathErr != nil {
 				return token.Position{}, false
 			}
