@@ -10,7 +10,7 @@ import (
 // by (pkgPath, objPath) — an objectpath.Path string computed the same way
 // internal/index's facts extraction computes it (see store.BuildSymbolID)
 // — for resolving textDocument/typeDefinition when the type lives in a
-// different package than the query (see internal/langfeat.TypeDefinition).
+// different package than the query (see internal/langfeat.TypeDefinitions).
 // ok is false if pkgPath's facts are not indexed, no symbol in them
 // matches, or ctx is canceled.
 func (r *Resolver) TypeDeclaration(ctx context.Context, pkgPath, objPath string) (Location, bool) {

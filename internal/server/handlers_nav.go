@@ -108,7 +108,7 @@ func (s *Server) typeDefinitionAt(ctx context.Context, info *langfeat.TypeDefInf
 }
 
 // typeDefinitionBuiltin converts a predeclared named type's BuiltinDefInfo
-// (TypeDefInfo.Builtin, langfeat.TypeDefinition's resolution for e.g.
+// (TypeDefInfo.Builtin, langfeat.TypeDefinitions' resolution for e.g.
 // error or int) into an LSP location in builtin.go, reusing
 // builtinDefLocation -- the same conversion handleDefinition's own
 // builtinDefinition fallback uses (handlers_xref.go).

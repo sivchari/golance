@@ -1271,7 +1271,7 @@ func (p *Provider) Decl(ctx context.Context, pkgPath string, obj types.Object) (
 // pkgPath's source-checked package (resolving and checking it on demand via
 // Package). Unlike Decl, this needs no live types.Object from the caller's
 // own, separately-resolved *types.Package instance: a caller that already
-// computed objPath itself (e.g. internal/langfeat.TypeDefinition, whose
+// computed objPath itself (e.g. internal/langfeat.TypeDefinitions, whose
 // cross-package result already carries objPath for the workspace facts
 // index's own [xref.Resolver.TypeDeclaration] — this is that same lookup's
 // fallback when the target is a dependency the facts index does not cover)
