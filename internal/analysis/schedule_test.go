@@ -154,3 +154,9 @@ func TestPassesFor_SourcesDecideAnalyzers(t *testing.T) {
 		})
 	}
 }
+
+// WithFactWorkers computes the facts of n dependencies at once, whatever the
+// processors.
+func WithFactWorkers(n int) Option {
+	return func(d *Driver) { d.factWorkers = n }
+}

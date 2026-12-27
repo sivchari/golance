@@ -139,13 +139,6 @@ func WithArch(goarch string) Option {
 	}
 }
 
-// WithFactWorkers sets how many dependencies' facts are computed at once. The
-// default is a quarter of the processors, so requests are never starved and
-// few packages' syntax and types are held at a time.
-func WithFactWorkers(n int) Option {
-	return func(d *Driver) { d.factWorkers = n }
-}
-
 // maxFactWorkers bounds the default number of fact workers: each holds the
 // syntax and types of one package.
 const maxFactWorkers = 4
