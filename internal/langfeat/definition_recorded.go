@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/sivchari/golance/internal/check"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // RecordedDependencyDefinition answers as DependencyDefinition does from the
@@ -25,8 +26,8 @@ func RecordedDependencyDefinition(cp *check.CheckedPackage, file string, offset 
 		return nil, false
 	}
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, at.Filename, nil, parser.SkipObjectResolution)
-	if err != nil {
+	f, _ := typecheck.ParseDependency(fset, at.Filename, nil, parser.SkipObjectResolution)
+	if f == nil {
 		return nil, false
 	}
 	id := recordedIdent(fset, f, obj, at.Line)

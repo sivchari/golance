@@ -486,7 +486,7 @@ func (b *factBatch) typeCheck(pkgPath, dir string, goFiles []string, sources map
 		if !ok {
 			continue
 		}
-		file, err := parser.ParseFile(b.fset, path, content, parser.ParseComments|parser.SkipObjectResolution)
+		file, err := typecheck.ParseDependency(b.fset, path, content, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
 			broken = true
 		}

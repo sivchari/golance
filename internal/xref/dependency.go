@@ -873,7 +873,7 @@ func (a arityReader) at(loc Location) uint32 {
 func methodArities(path string) map[[2]int]uint32 {
 	out := make(map[[2]int]uint32)
 	fset := token.NewFileSet()
-	file, _ := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+	file, _ := typecheck.ParseDependency(fset, path, nil, parser.SkipObjectResolution)
 	if file == nil {
 		return out
 	}

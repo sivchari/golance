@@ -782,7 +782,7 @@ func (p *Provider) check(ctx context.Context, pkgPath string, withBodies bool, s
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	dir, files, err := p.parsePackage(pkgPath, p.fset, parser.ParseComments, p.readFile)
+	dir, files, syntaxErr, err := p.parsePackage(pkgPath, p.fset, parser.ParseComments, p.readFile)
 	if err != nil {
 		return nil, err
 	}
@@ -838,6 +838,9 @@ func (p *Provider) check(ctx context.Context, pkgPath string, withBodies bool, s
 	if usesCgo(files) {
 		// See CheckDecls on why a cgo package's own type errors do not count.
 		hadErr, firstErr = false, imp.failedImportErr
+	}
+	if syntaxErr != nil {
+		hadErr, firstErr = true, syntaxErr.Error()
 	}
 	return &CheckedPackage{
 		pkgPath: pkgPath, dir: dir, files: files, pkg: pkg, info: info,

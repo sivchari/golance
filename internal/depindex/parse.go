@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // refMark delimits a reference to a named type, "path.Name", in a signature
@@ -100,8 +101,8 @@ func parseFiles(fset *token.FileSet, paths []string, read func(string) ([]byte, 
 		if err != nil {
 			continue
 		}
-		// A syntax error still yields the declarations before it.
-		if f, _ := parser.ParseFile(fset, path, src, parser.SkipObjectResolution); f != nil {
+		// A syntax error still yields what could be read.
+		if f, _ := typecheck.ParseDependency(fset, path, src, parser.SkipObjectResolution); f != nil {
 			files = append(files, f)
 		}
 	}

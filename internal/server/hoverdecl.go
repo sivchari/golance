@@ -119,8 +119,8 @@ func (s *Server) declarationAt(site declSite, files map[string]parsedFile) (lang
 	return decl, true
 }
 
-// parseSource parses path as it is currently open, nil if it cannot be read
-// or parsed.
+// parseSource parses path as it is currently open, as far as it can be, nil if
+// it cannot be read.
 func (s *Server) parseSource(fset *token.FileSet, path string, mode parser.Mode) *ast.File {
 	text, err := s.overlay.ReadFile(path)
 	if err != nil {
@@ -129,12 +129,9 @@ func (s *Server) parseSource(fset *token.FileSet, path string, mode parser.Mode)
 	return parseText(fset, path, text, mode)
 }
 
-// parseText parses text as the content of path, nil if it cannot be parsed.
+// parseText parses text as the content of path, as far as it can be.
 func parseText(fset *token.FileSet, path string, text []byte, mode parser.Mode) *ast.File {
-	file, err := parser.ParseFile(fset, path, text, mode|parser.SkipObjectResolution)
-	if err != nil {
-		return nil
-	}
+	file, _ := typecheck.ParseDependency(fset, path, text, mode|parser.SkipObjectResolution)
 	return file
 }
 

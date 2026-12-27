@@ -566,7 +566,7 @@ func (r *Resolver) declaringEntry(ctx context.Context, target resolvedSymbol, en
 // interface type listing it. It is empty if the file cannot be parsed there.
 func declaringTypeName(loc Location) string {
 	fset := token.NewFileSet()
-	file, _ := parser.ParseFile(fset, loc.File, nil, parser.SkipObjectResolution)
+	file, _ := typecheck.ParseDependency(fset, loc.File, nil, parser.SkipObjectResolution)
 	if file == nil {
 		return ""
 	}
