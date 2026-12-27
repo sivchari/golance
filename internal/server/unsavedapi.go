@@ -247,8 +247,8 @@ func (ei *engineImporter) affected(pkgPath string) (sig [sha256.Size]byte, ok bo
 		return sig, false
 	}
 	for _, path := range paths {
-		changedPkg, _, goFiles, found := ei.graphSrc.PackageForFile(path)
-		if found && ei.graphSrc.IsRoot(changedPkg) && slices.Contains(goFiles, path) && ei.closure(changedPkg)[pkgPath] {
+		changedPkg, _, _, found := ei.graphSrc.PackageForFile(path)
+		if found && ei.graphSrc.IsRoot(changedPkg) && !strings.HasSuffix(path, "_test.go") && ei.closure(changedPkg)[pkgPath] {
 			return sig, true
 		}
 	}
@@ -330,13 +330,17 @@ func (ei *engineImporter) source(ctx context.Context, pkgPath string, view *sour
 // checkSource is source without the memo: it type-checks pkgPath's
 // declarations from the editor's content, resolving its imports through imp.
 func (ei *engineImporter) checkSource(ctx context.Context, pkgPath string, imp types.ImporterFrom) (*types.Package, error) {
-	dir, goFiles, ok := ei.graphSrc.PackageDir(pkgPath)
+	dir, _, ok := ei.graphSrc.PackageDir(pkgPath)
 	if !ok {
 		return nil, fmt.Errorf("server: %s is not a known package", pkgPath)
 	}
+	files, err := ei.fallback.SourceFiles(pkgPath)
+	if err != nil {
+		return nil, err
+	}
 	fset := token.NewFileSet()
-	asts := make([]*ast.File, 0, len(goFiles))
-	for _, path := range goFiles {
+	asts := make([]*ast.File, 0, len(files))
+	for _, path := range files {
 		src, err := ei.rootExport.overlay.ReadFile(path)
 		if err != nil {
 			return nil, err

@@ -11,6 +11,8 @@ import (
 	"go/scanner"
 	"go/token"
 	"math"
+	"slices"
+	"strings"
 )
 
 // maxTokenBase is the highest token base handed out before the allocator
@@ -35,6 +37,21 @@ type unitSource struct {
 	clauseless []sourceFile
 	goVersion  string
 	hash       string
+}
+
+// SourceFiles returns the files of the package pkgPath that are built outside
+// tests, as the editor has them: a check of the package reads the same ones,
+// including those not saved yet.
+func (e *Engine) SourceFiles(pkgPath string) ([]string, error) {
+	dir, goFiles, ok := e.snap.PackageDir(pkgPath)
+	if !ok {
+		return nil, fmt.Errorf("check: %s is not a known package", pkgPath)
+	}
+	files, _, err := e.resolveFiles(pkgInfo{pkgPath: pkgPath, goFiles: goFiles}, dir, e.newUnitReader())
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(files, func(path string) bool { return strings.HasSuffix(path, "_test.go") }), nil
 }
 
 // readUnit reads pi's files in dir (see resolveFiles) and hashes their

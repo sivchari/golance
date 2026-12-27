@@ -72,13 +72,13 @@ func TestEngineImporter_UnsavedSourceSizesFollowTheArch(t *testing.T) {
 	}
 	ov := overlay.New()
 	graphSrc := check.NewGraphSource(snap, ov)
-	// What setWorkspace sets, but for the engine behind root imports, which w
-	// makes none of.
+	// What setWorkspace sets.
 	ei := &engineImporter{
 		depCache:   newDepCacheHolder(nil, nil, nil, func() bool { return true }),
 		graphSrc:   graphSrc,
 		rootExport: newRootExportSource(graphSrc, ov, func() *indexState { return nil }, false),
 		unsaved:    newUnsavedAPI(ov),
+		fallback:   check.New(graphSrc, ov, nil, check.Options{}),
 	}
 
 	// go/types leaves even "unsafe" to the importer.
