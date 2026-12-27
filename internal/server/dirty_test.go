@@ -1,57 +1,66 @@
 package server
 
-import "testing"
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
 
-func TestDirtyLineMap(t *testing.T) {
-	saved := "package p\n\nfunc A() {}\n\nfunc B() {}\n"
-	// dirty inserts two lines before "func B() {}".
-	dirty := "package p\n\nfunc A() {}\n\n// new comment\n// another\nfunc B() {}\n"
+	"go.lsp.dev/protocol"
+	"go.lsp.dev/uri"
+)
 
-	tests := []struct {
-		name     string
-		from, to string
-		line     uint32
-		want     uint32
-		wantOK   bool
-	}{
-		{"above the edit, unchanged", saved, dirty, 1, 1, true},
-		{"still above the edit (blank line)", saved, dirty, 4, 4, true},
-		{"at/below the edit, shifted by +2", saved, dirty, 5, 7, true},
-		{"reverse direction, shifted by -2", dirty, saved, 7, 5, true},
-		{"identical content, no shift", saved, saved, 3, 3, true},
-		{"line zero is invalid", saved, dirty, 0, 0, false},
+// The index numbers the lines of what is saved. With a buffer changed in several
+// places, a query on it and what is answered in it keep to the buffer's lines.
+func TestHandlers_UnsavedEditsInSeveralPlaces_KeepLines(t *testing.T) {
+	const (
+		saved = "package p\n\nfunc Above() {}\n\n// Deleted from\n// the buffer.\nfunc Target() {}\n\nfunc use() {\n\tTarget()\n}\n"
+		// Lines added above and below Target, two deleted, and the line of
+		// the query changed.
+		buffer = "package p\n\n// Added\n// above.\n\nfunc Above() {}\n\nfunc Target() {}\n\n// Added\n// below.\n\nfunc use() {\n\tTarget() // changed\n}\n"
+		q      = "package q\n\nimport \"example.com/m/p\"\n\nfunc use() { p.Target() }\n"
+	)
+	s, paths := newAnsweringServerOver(t, map[string]string{
+		goModName: "module example.com/m\n\ngo 1.26\n",
+		"p/p.go":  saved,
+		"q/q.go":  q,
+	})
+	indexWorkspace(t, s)
+	openDoc(t, s, paths["p/p.go"], buffer)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	at := func(name, text string, occurrence int) protocol.TextDocumentPositionParams {
+		return protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(paths[name])},
+			Position:     identPositionIn(t, paths[name], []byte(text), "Target", occurrence),
+		}
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, ok := dirtyLineMap([]byte(tt.from), []byte(tt.to), tt.line)
-			if ok != tt.wantOK {
-				t.Fatalf("dirtyLineMap(line=%d) ok = %v, want %v", tt.line, ok, tt.wantOK)
-			}
-			if ok && got != tt.want {
-				t.Fatalf("dirtyLineMap(line=%d) = %d, want %d", tt.line, got, tt.want)
-			}
-		})
-	}
-}
-
-// TestDirtyLineMapDeletion covers the shrink case (dirty has fewer lines
-// than saved) and the "shift lands out of range" unmappable case.
-func TestDirtyLineMapDeletion(t *testing.T) {
-	saved := "package p\n\nfunc A() {}\n\n// comment\n// another\nfunc B() {}\n"
-	dirty := "package p\n\nfunc A() {}\n\nfunc B() {}\n"
-
-	// "func B() {}" is saved line 7, dirty line 5 (shift -2).
-	got, ok := dirtyLineMap([]byte(saved), []byte(dirty), 7)
-	if !ok || got != 5 {
-		t.Fatalf("dirtyLineMap(7) = (%d,%v), want (5,true)", got, ok)
+	answers := func(method string, got any, err error, want ...string) {
+		t.Helper()
+		locs, ok := got.(protocol.LocationSlice)
+		if err != nil || !ok {
+			t.Fatalf("%s = %T, %v, want locations", method, got, err)
+		}
+		var lines []string
+		for _, loc := range locs {
+			lines = append(lines, fmt.Sprintf("%s:%d", filepath.Base(loc.URI.FsPath()), loc.Range.Start.Line+1))
+		}
+		slices.Sort(lines)
+		if !slices.Equal(lines, want) {
+			t.Errorf("%s = %v, want %v", method, lines, want)
+		}
 	}
 
-	// Mapping a saved line that only existed inside the deleted region
-	// (e.g. line 5, "// comment") into dirty content has no sensible
-	// target; it must be reported as unmappable, not silently wrong.
-	if _, ok := dirtyLineMap([]byte(saved), []byte(dirty), 5); ok {
-		t.Fatalf("dirtyLineMap(5): expected ok=false for a line inside the deleted region")
-	}
+	got, err := s.handleDefinition(ctx, mustMarshal(t, &protocol.DefinitionParams{TextDocumentPositionParams: at("q/q.go", q, 1)}))
+	answers("definition", got, err, "p.go:8")
+	got, err = s.handleReferences(ctx, mustMarshal(t, &protocol.ReferenceParams{
+		TextDocumentPositionParams: at("p/p.go", buffer, 2),
+		Context:                    protocol.ReferenceContext{IncludeDeclaration: true},
+	}))
+	answers("references", got, err, "p.go:14", "p.go:8", "q.go:5")
 }
 
 func TestDirtyLines(t *testing.T) {

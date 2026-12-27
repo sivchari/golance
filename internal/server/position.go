@@ -7,6 +7,7 @@ import (
 
 	"go.lsp.dev/protocol"
 
+	"github.com/sivchari/golance/internal/diff"
 	"github.com/sivchari/golance/internal/overlay"
 )
 
@@ -209,7 +210,7 @@ func offsetForLineCol(lineStarts []int, textLen int, line, col uint32) (int, boo
 // xrefFileEntry is toLSPLocations' per-file cache entry: text (read once,
 // preferring dirtyLines' already-read overlay content over a second
 // overlay.ReadFile call), a line-start table and UTF16PositionConverter
-// built once from it, and the dirty-buffer line-correction inputs --
+// built once from it, and the dirty-buffer line correction --
 // everything correctResultRange/xrefRangeToLSP otherwise recompute from
 // byte 0 on every single location. Mirrors chSourceFile's
 // (handlers_callhierarchy.go) lifecycle: built fresh for one
@@ -220,9 +221,7 @@ type xrefFileEntry struct {
 	text       []byte
 	lineStarts []int
 	conv       *overlay.UTF16PositionConverter
-	saved      []byte
-	dirty      []byte
-	dirtyOK    bool
+	toBuffer   func(line uint32) uint32
 }
 
 // xrefFileEntryFor returns file's cached xrefFileEntry from cache, building
@@ -248,9 +247,7 @@ func (s *Server) xrefFileEntryFor(file string, cache map[string]*xrefFileEntry) 
 		text:       text,
 		lineStarts: buildLineStarts(text),
 		conv:       overlay.NewUTF16PositionConverter(text),
-		saved:      saved,
-		dirty:      dirty,
-		dirtyOK:    dirtyOK,
+		toBuffer:   diff.LineMap(saved, dirty),
 	}
 	cache[file] = e
 	return e
@@ -261,11 +258,7 @@ func (s *Server) xrefFileEntryFor(file string, cache map[string]*xrefFileEntry) 
 // correction first -- e's own cached counterpart to
 // correctResultRange/xrefRangeToLSP.
 func (e *xrefFileEntry) rangeFor(line, col, endCol uint32) (protocol.Range, bool) {
-	if e.dirtyOK {
-		if mapped, ok := dirtyLineMap(e.saved, e.dirty, line); ok {
-			line = mapped
-		}
-	}
+	line = e.toBuffer(line)
 	startOff, ok := offsetForLineCol(e.lineStarts, len(e.text), line, col)
 	if !ok {
 		return protocol.Range{}, false

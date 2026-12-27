@@ -33,6 +33,7 @@ import (
 	"golang.org/x/tools/go/ast/astutil"
 
 	"github.com/sivchari/golance/internal/check"
+	"github.com/sivchari/golance/internal/diff"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/xref"
@@ -320,22 +321,19 @@ func (s *Server) handleIncomingCalls(ctx context.Context, params json.RawMessage
 // parsed AST (current overlay content if open, disk otherwise -- see
 // s.overlay.ReadFile), a line-start table and UTF16PositionConverter built
 // once from it (mirroring xrefFileEntry's identical pair for the plain
-// references path, see position.go), plus the dirty-buffer line correction
-// inputs (correctResultRange's identical dirtyLines/dirtyLineMap pair) --
+// references path, see position.go), plus the dirty-buffer line correction --
 // all computed once and reused for every reference the file contributes,
 // rather than once per reference the way rangeAndOffset's own predecessor
 // (xrefRangeToLSP + byteOffsetForPosition) otherwise recomputes from byte 0
 // every time.
 type chSourceFile struct {
-	text         []byte
-	fset         *token.FileSet
-	astFile      *ast.File // nil if file could not be parsed at all
-	pkgPath      string
-	lineStarts   []int
-	conv         *overlay.UTF16PositionConverter
-	saved        []byte
-	dirty        []byte
-	dirtyLinesOK bool
+	text       []byte
+	fset       *token.FileSet
+	astFile    *ast.File // nil if file could not be parsed at all
+	pkgPath    string
+	lineStarts []int
+	conv       *overlay.UTF16PositionConverter
+	toBuffer   func(line uint32) uint32
 }
 
 // rangeAndOffset converts a facts-index span (line, [col, endCol) 1-based
@@ -348,11 +346,7 @@ type chSourceFile struct {
 // returning the start offset since enclosingCallItem needs it directly
 // rather than re-deriving it from the Range just computed.
 func (sf *chSourceFile) rangeAndOffset(line, col, endCol uint32) (protocol.Range, int, bool) {
-	if sf.dirtyLinesOK {
-		if mapped, ok := dirtyLineMap(sf.saved, sf.dirty, line); ok {
-			line = mapped
-		}
-	}
+	line = sf.toBuffer(line)
 	startOff, ok := offsetForLineCol(sf.lineStarts, len(sf.text), line, col)
 	if !ok {
 		return protocol.Range{}, 0, false
@@ -516,15 +510,13 @@ func (s *Server) chSourceFileFor(path string, cache map[string]*chSourceFile) *c
 	}
 	pkgPath, _ := s.pkgPathForFile(path)
 	sf := &chSourceFile{
-		text:         text,
-		fset:         fset,
-		astFile:      astFile,
-		pkgPath:      pkgPath,
-		lineStarts:   buildLineStarts(text),
-		conv:         overlay.NewUTF16PositionConverter(text),
-		saved:        saved,
-		dirty:        dirty,
-		dirtyLinesOK: dirtyOK,
+		text:       text,
+		fset:       fset,
+		astFile:    astFile,
+		pkgPath:    pkgPath,
+		lineStarts: buildLineStarts(text),
+		conv:       overlay.NewUTF16PositionConverter(text),
+		toBuffer:   diff.LineMap(saved, dirty),
 	}
 	cache[path] = sf
 	return sf
