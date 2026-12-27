@@ -1,7 +1,9 @@
 package overlay
 
 import (
+	"bytes"
 	"fmt"
+	"slices"
 	"unicode/utf8"
 
 	"go.lsp.dev/protocol"
@@ -81,16 +83,8 @@ func UTF16PositionForByteOffset(text []byte, offset int) (protocol.Position, boo
 	if offset < 0 || offset > len(text) {
 		return protocol.Position{}, false
 	}
-	line := uint32(0)
-	lineStart := 0
-	for i := 0; i < offset; {
-		r, size := utf8.DecodeRune(text[i:])
-		i += size
-		if r == '\n' {
-			line++
-			lineStart = i
-		}
-	}
+	line := uint32(bytes.Count(text[:offset], newline)) //nolint:gosec // a text has far fewer than 2^32 lines
+	lineStart := bytes.LastIndexByte(text[:offset], '\n') + 1
 	col := uint32(0)
 	for i := lineStart; i < offset; {
 		r, size := utf8.DecodeRune(text[i:])
@@ -100,51 +94,76 @@ func UTF16PositionForByteOffset(text []byte, offset int) (protocol.Position, boo
 	return protocol.Position{Line: line, Character: col}, true
 }
 
-// UTF16PositionConverter converts a series of byte offsets into text to LSP
-// UTF-16 Positions like UTF16PositionForByteOffset, but in amortized O(1)
-// per call (O(n) total across the whole series) when the offsets are
-// non-decreasing, by resuming the scan from wherever the previous call left
-// off instead of rescanning text from byte 0 every time. A caller
-// converting many offsets already sorted ascending — e.g. one per inlay
-// hint, as langfeat.InlayHints returns them — should use this instead of
-// calling UTF16PositionForByteOffset in a loop, which costs O(n*m) for n
-// offsets across an m-byte file. An offset lower than the previous one is
-// still handled correctly, by falling back to a rescan from the start.
+// UTF16PositionConverter converts byte offsets into one text to LSP UTF-16
+// Positions like UTF16PositionForByteOffset, for a caller that converts many
+// offsets of the same text.
+//
+// Offsets may come in any order. It finds an offset's line in a table built
+// once, so a conversion costs at most the length of that line, and offsets
+// ascending along a line cost its length only once.
 type UTF16PositionConverter struct {
-	text []byte
-	pos  int
-	line uint32
-	col  uint32
+	text   []byte
+	starts []int // the offset each line starts at, built on first use
+	pos    int
+	line   int
+	col    uint32
 }
 
-// NewUTF16PositionConverter returns a converter for text, positioned at the
-// start of the file.
+// NewUTF16PositionConverter returns a converter for text.
 func NewUTF16PositionConverter(text []byte) *UTF16PositionConverter {
 	return &UTF16PositionConverter{text: text}
 }
 
-// Position converts offset to its UTF-16 line/character Position, advancing
-// the converter's cursor to offset. It returns false for an offset outside
-// [0, len(text)].
+// Position converts offset to its UTF-16 line/character Position. It returns
+// false for an offset outside [0, len(text)].
 func (c *UTF16PositionConverter) Position(offset int) (protocol.Position, bool) {
 	if offset < 0 || offset > len(c.text) {
 		return protocol.Position{}, false
 	}
-	if offset < c.pos {
-		c.pos, c.line, c.col = 0, 0, 0
+	if c.starts == nil {
+		c.starts = lineStarts(c.text)
+	}
+	line, found := slices.BinarySearch(c.starts, offset)
+	if !found {
+		line--
+	}
+	if line != c.line || offset < c.pos {
+		c.line, c.pos, c.col = line, c.starts[line], 0
 	}
 	for c.pos < offset {
 		r, size := utf8.DecodeRune(c.text[c.pos:])
 		c.pos += size
-		if r == '\n' {
-			c.line++
-			c.col = 0
-		} else {
-			c.col += utf16Units(r)
-		}
+		c.col += utf16Units(r)
 	}
-	return protocol.Position{Line: c.line, Character: c.col}, true
+	return protocol.Position{Line: uint32(c.line), Character: c.col}, true //nolint:gosec // a text has far fewer than 2^32 lines
 }
+
+// Range converts the offsets [start, end) to an LSP Range.
+func (c *UTF16PositionConverter) Range(start, end int) (protocol.Range, bool) {
+	s, ok := c.Position(start)
+	if !ok {
+		return protocol.Range{}, false
+	}
+	e, ok := c.Position(end)
+	if !ok {
+		return protocol.Range{}, false
+	}
+	return protocol.Range{Start: s, End: e}, true
+}
+
+func lineStarts(text []byte) []int {
+	starts := make([]int, 1, bytes.Count(text, newline)+1)
+	for i := 0; ; {
+		next := bytes.IndexByte(text[i:], '\n')
+		if next < 0 {
+			return starts
+		}
+		i += next + 1
+		starts = append(starts, i)
+	}
+}
+
+var newline = []byte{'\n'}
 
 func utf16Units(r rune) uint32 {
 	if r > 0xffff {

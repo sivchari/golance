@@ -48,6 +48,10 @@ func (r *buildResults) record(path string, outcome *unitOutcome, skipped, typeCh
 	case err != nil:
 		r.stats.Errors++
 		log.Printf("index: failed to process package %s: %v", path, err)
+		// What was recorded may no longer hold.
+		if delErr := r.db.DeleteReport(store.Hash(path)); delErr != nil {
+			log.Printf("index: drop the report of %s: %v", path, delErr)
+		}
 	case skipped:
 		r.stats.Skipped++
 	default:

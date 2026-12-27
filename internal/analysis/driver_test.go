@@ -1,0 +1,131 @@
+package analysis
+
+import (
+	"context"
+	"errors"
+	"go/ast"
+	"slices"
+	"testing"
+
+	goanalysis "golang.org/x/tools/go/analysis"
+)
+
+// funcAnalyzer wraps run as an analyzer reporting at SeverityWarning.
+func funcAnalyzer(name string, run func(*goanalysis.Pass) (any, error), requires ...*goanalysis.Analyzer) *Analyzer {
+	return &Analyzer{
+		Pass:     &goanalysis.Analyzer{Name: name, Doc: name, Run: run, Requires: requires},
+		Severity: SeverityWarning,
+	}
+}
+
+// reportDecls reports every function declaration as "<name>: <func>".
+func reportDecls(pass *goanalysis.Pass) (any, error) {
+	for _, f := range pass.Files {
+		for _, d := range f.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok {
+				pass.ReportRangef(fn.Name, "%s: %s", pass.Analyzer.Name, fn.Name.Name)
+			}
+		}
+	}
+	return nil, nil
+}
+
+func TestAnalyze_PanicIsolation(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, map[string]string{"a.go": "package m\n\nfunc F() {}\n", "b/b.go": "package b\n\nfunc G() {}\n"})
+
+	runs := 0
+	boom := funcAnalyzer("boom", func(*goanalysis.Pass) (any, error) {
+		runs++
+		panic("boom")
+	})
+	dependent := funcAnalyzer("dependent", reportDecls, boom.Pass)
+	healthy := funcAnalyzer("healthy", reportDecls)
+	analyzers := []*Analyzer{boom, dependent, healthy}
+
+	d := newTestDriver(t, f)
+	pkg := f.check("")
+	for range 2 {
+		diags, err := d.Analyze(context.Background(), pkg, analyzers)
+		if err != nil {
+			t.Fatalf("Analyze: %v", err)
+		}
+		assertDiagnostics(t, diags, []string{"3: healthy: F"})
+	}
+	if runs != 1 {
+		t.Errorf("the panicking analyzer ran %d times on one package, want 1", runs)
+	}
+	if _, err := d.Analyze(context.Background(), f.check("b"), analyzers); err != nil {
+		t.Fatalf("Analyze: %v", err)
+	}
+	if runs != 2 {
+		t.Errorf("the panicking analyzer ran %d times after a second package, want 2", runs)
+	}
+}
+
+func TestAnalyze_CancellationStopsRemainingAnalyzers(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, map[string]string{"a.go": "package m\n\nfunc F() {}\n"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ran := false
+	first := funcAnalyzer("first", func(*goanalysis.Pass) (any, error) { cancel(); return nil, nil })
+	second := funcAnalyzer("second", func(*goanalysis.Pass) (any, error) { ran = true; return nil, nil }, first.Pass)
+
+	diags, err := newTestDriver(t, f).Analyze(ctx, f.check(""), []*Analyzer{first, second})
+	if !errors.Is(err, context.Canceled) || diags != nil {
+		t.Errorf("Analyze = %v, %v, want no diagnostics and context.Canceled", diags, err)
+	}
+	if ran {
+		t.Error("an analyzer ran after cancellation")
+	}
+}
+
+func TestAnalyze_OrderedByPosition(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, map[string]string{
+		"a.go": "package m\n\nfunc A() {}\n\nfunc B() {}\n",
+		"c.go": "package m\n\nfunc C() {}\n",
+	})
+	diags, err := newTestDriver(t, f).Analyze(context.Background(), f.check(""),
+		[]*Analyzer{funcAnalyzer("z", reportDecls), funcAnalyzer("y", reportDecls)})
+	if err != nil {
+		t.Fatalf("Analyze: %v", err)
+	}
+	want := []string{"a.go:3: y: A", "a.go:3: z: A", "a.go:5: y: B", "a.go:5: z: B", "c.go:3: y: C", "c.go:3: z: C"}
+	if got := describe(diags); !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestAnalyze_DropsUnsafeFixes(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, map[string]string{"a.go": "package m\n\nfunc F() {}\n"})
+	overlapping := funcAnalyzer("overlapping", func(pass *goanalysis.Pass) (any, error) {
+		pos := pass.Files[0].Name.Pos()
+		pass.Report(goanalysis.Diagnostic{Pos: pos, Message: "m", SuggestedFixes: []goanalysis.SuggestedFix{
+			{Message: "overlap", TextEdits: []goanalysis.TextEdit{{Pos: pos, End: pos + 1}, {Pos: pos, End: pos + 1}}},
+			{Message: "no edits"},
+			{Message: "good", TextEdits: []goanalysis.TextEdit{{Pos: pos, End: pos + 1, NewText: []byte("n")}}},
+		}})
+		return nil, nil
+	})
+	diags, err := newTestDriver(t, f).Analyze(context.Background(), f.check(""), []*Analyzer{overlapping})
+	if err != nil {
+		t.Fatalf("Analyze: %v", err)
+	}
+	if len(diags) != 1 || len(diags[0].Fixes) != 1 || diags[0].Fixes[0].Title != "good" {
+		t.Fatalf("got %+v, want one diagnostic with only the good fix", diags)
+	}
+}
+
+// What fits an int is judged for the architecture being built.
+func TestAnalyze_SizesFollowTheArch(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, map[string]string{"a.go": "package m\n\nfunc shift(x int) int { return x << 40 }\n\nvar _ = shift\n"})
+
+	assertDiagnostics(t, analyze(t, newTestDriver(t, f, WithArch("386")), f.check(""), "shift"),
+		[]string{"3: x (32 bits) too small for shift of 40"})
+	assertDiagnostics(t, analyze(t, newTestDriver(t, f, WithArch("amd64")), f.check(""), "shift"), nil)
+}

@@ -1,6 +1,7 @@
 package langfeat
 
 import (
+	"context"
 	"go/ast"
 	"go/token"
 	"go/types"
@@ -8,8 +9,8 @@ import (
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
 	"github.com/sivchari/golance/internal/overlay"
+	"github.com/sivchari/golance/internal/typecheck"
 	"golang.org/x/tools/go/ast/astutil"
-	"golang.org/x/tools/go/types/objectpath"
 )
 
 // CompletionDocKey identifies a completionItem/resolve request's originating
@@ -63,7 +64,10 @@ func ResolveCompletionDoc(cp *check.CheckedPackage, reader overlay.FileReader, k
 	}
 	path, _ := astutil.PathEnclosingInterval(astFile, ctxPos, ctxPos)
 
-	obj, unimportedSelector := objectForLabel(cp, ctxPos, path, key.Label)
+	obj, unimportedSelector := candidateObject(cp, text, key), ""
+	if obj == nil {
+		obj, unimportedSelector = objectForLabel(cp, ctxPos, path, key.Label)
+	}
 	if obj == nil {
 		if unimportedSelector != "" {
 			return &CompletionDocInfo{UnimportedSelector: unimportedSelector}, nil
@@ -80,11 +84,29 @@ func ResolveCompletionDoc(cp *check.CheckedPackage, reader overlay.FileReader, k
 	// instantiated generic type to its origin declaration -- see its doc for
 	// why objectpath.For cannot encode a path for the synthetic,
 	// as-instantiated object directly.
-	objPath, err := objectpath.For(depcheck.OriginObject(obj))
+	objPath, err := typecheck.ObjectPath(depcheck.OriginObject(obj))
 	if err == nil {
 		return &CompletionDocInfo{PkgPath: obj.Pkg().Path(), ObjPath: string(objPath)}, nil
 	}
 	return nil, nil
+}
+
+// candidateObject collects the completion candidates at key's position again
+// and returns the object behind the one labeled key.Label, or nil. Labels
+// such as a struct literal's field names or "a.b.c" are not names any scope
+// holds.
+func candidateObject(cp *check.CheckedPackage, text []byte, key CompletionDocKey) types.Object {
+	c, err := newCompleter(context.Background(), cp, text, key.File, key.Offset, CompletionOptions{})
+	if err != nil {
+		return nil
+	}
+	c.collect()
+	for i := range c.candidates {
+		if c.candidates[i].label == key.Label && c.candidates[i].obj != nil {
+			return c.candidates[i].obj
+		}
+	}
+	return nil
 }
 
 // objectForLabel re-resolves the same completion context Completion uses

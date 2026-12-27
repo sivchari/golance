@@ -9,6 +9,8 @@ import (
 	"math"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.etcd.io/bbolt"
@@ -35,9 +37,10 @@ var (
 	bucketSymStr             = []byte("symstr")          // symbolIDHash original SymbolID string -> nil (see symStrKey)
 	bucketRefPostings        = []byte("refposting")      // (targetPkgHash, targetIDHash, srcPkgHash) -> []PostingLocation (see PostingsFor)
 	bucketRefPostingManifest = []byte("refpostmanifest") // srcPkgHash -> [](targetPkgHash, targetIDHash), for exact incremental delete (see applyPostings)
+	bucketReport             = []byte("report")          // pkgPathHash -> UnitEntry.Report, only for packages that have one
 )
 
-var allBuckets = [][]byte{bucketUnit, bucketMeta, bucketName, bucketMethod, bucketSymStr, bucketRefPostings, bucketRefPostingManifest}
+var allBuckets = [][]byte{bucketUnit, bucketMeta, bucketName, bucketMethod, bucketSymStr, bucketRefPostings, bucketRefPostingManifest, bucketReport}
 
 // buildFingerprintKey is a reserved bucketMeta key for the whole
 // database's build fingerprint (see PutBuildFingerprint).
@@ -56,6 +59,9 @@ var buildFingerprintKey = []byte("\x00golance:fingerprint")
 // the same build that wrote this database — see casDir's doc in
 // internal/server). A decode-error check alone cannot catch that; this
 // version marker can.
+//
+// Bumped to 5 for the report bucket: a database written before it records
+// nothing wrong with any package until each is checked again.
 //
 // Bumped to 4 for one key per entry in the name/method/symstr buckets (see
 // nameKey): each bucket used to hold one list value per name or hash, and a
@@ -80,7 +86,7 @@ var buildFingerprintKey = []byte("\x00golance:fingerprint")
 // internal/index's factsSchemaVersion for the matching CAS-side key bump
 // (this field alone does not force a rebuild of the [CAS] blobs a discarded
 // database's fresh Open would otherwise point right back at).
-const schemaVersion uint16 = 4
+const schemaVersion uint16 = 5
 
 // schemaVersionKey is a reserved bucketMeta key recording the schemaVersion
 // the database's buckets were last (re)written under.
@@ -115,6 +121,12 @@ type DB struct {
 	// replaces the underlying file, which only the exclusive writer this
 	// handle represents may safely do.
 	readOnly bool
+
+	// unitWrites orders the writes of unit records with the changes of
+	// withheld, see updateUnits.
+	unitWrites sync.Mutex
+	withheld   atomic.Pointer[UnitSet]
+	unitReads  atomic.Uint64
 }
 
 // Open opens (creating if necessary) the index database at path and ensures
@@ -190,7 +202,12 @@ func Open(path string) (*DB, error) {
 		_ = bdb.Close()
 		return nil, fmt.Errorf("store: init buckets: %w", err)
 	}
-	return &DB{bolt: bdb, path: path, recreated: recreated}, nil
+	db := &DB{bolt: bdb, path: path, recreated: recreated}
+	if err := db.loadWithheld(); err != nil {
+		_ = bdb.Close()
+		return nil, err
+	}
+	return db, nil
 }
 
 // resetStale discards every top-level bucket bdb currently has — whatever
@@ -271,7 +288,12 @@ func openReadOnlyTimeout(path string, timeout time.Duration) (*DB, error) {
 	if err != nil {
 		return nil, wrapOpenErr(path, err)
 	}
-	return &DB{bolt: bdb, path: path, readOnly: true}, nil
+	db := &DB{bolt: bdb, path: path, readOnly: true}
+	if err := db.loadWithheld(); err != nil {
+		_ = bdb.Close()
+		return nil, err
+	}
+	return db, nil
 }
 
 // wrapOpenErr wraps a bbolt.Open failure for path with context, calling out
@@ -439,7 +461,7 @@ func (db *DB) CollectBlobKeys(marks map[uint64]struct{}) (skipped int, err error
 }
 
 // PutRawUnitRecord writes raw directly as pkgHash's "unit" bucket entry,
-// bypassing encodeUnitPointer entirely — something no production caller
+// bypassing encodeUnitPointer entirely, and [DB.Withheld] with it — something no production caller
 // ever has a reason to do (every real writer goes through
 // PutUnit/PutUnitsBatch/PutUnitPointersBatch, which always encode a valid
 // UnitPointer). Test-only, exported so internal/server's CAS GC tests can
@@ -573,11 +595,14 @@ type FileStat struct {
 //     core, see plan-feat-v0.1.md).
 //   - ContentHash, the package's own source content hash BlobKey was last
 //     derived from.
-//   - ExportHash, a hash of the package's current export data bytes —
+//   - ExportHash, a hash of what the package's current export data says apart
+//     from the positions in it (of the data itself where that is not known) —
 //     folded into a *dependent's* BlobKey computation (not this package's
-//     own), so a body-only edit (ContentHash changes, ExportHash does not)
-//     never forces a dependent to recheck, while an API-changing edit
-//     (ExportHash changes) always does.
+//     own), so a body-only edit, even one that moves declarations, never
+//     forces a dependent to recheck, while an API-changing edit (ExportHash
+//     changes) always does. A dependent's export data may therefore hold
+//     positions its dependency has since left.
+//     [NoExportHash] says there is no export data.
 //   - ToolchainFingerprint, the Go toolchain BlobKey was last computed
 //     under, invalidating any of the above on an upgrade.
 //   - Files, a per-file stat snapshot letting a revalidation pass skip
@@ -589,18 +614,41 @@ type UnitPointer struct {
 	ExportHash           uint64
 	ToolchainFingerprint string
 	Files                []FileStat
+	// SourceKey is BlobKey as it would be without the dependencies outside
+	// the workspace, which a change of leaves the package's export data
+	// usable. Zero when BlobKey covers none.
+	SourceKey uint64
+	// DeclHash changes with what the files of the export data declare, and not
+	// with their function bodies or comments. Zero when that is not known.
+	DeclHash uint64
+}
+
+// optionalKeys returns what ends p's record: SourceKey if either of the two is
+// set, followed by DeclHash if that is.
+func (p *UnitPointer) optionalKeys() []byte {
+	if p.SourceKey == 0 && p.DeclHash == 0 {
+		return nil
+	}
+	b := binary.LittleEndian.AppendUint64(nil, p.SourceKey)
+	if p.DeclHash != 0 {
+		b = binary.LittleEndian.AppendUint64(b, p.DeclHash)
+	}
+	return b
 }
 
 // encodeUnitPointer serializes p as:
 //
 //	[8]BlobKey [8]ContentHash [8]ExportHash [4]tcLen [tcLen]toolchain fingerprint [4]fileCount
 //
-// then per file [4]pathLen [pathLen]path [8]size [8]modTimeNanos.
-func encodeUnitPointer(p UnitPointer) []byte {
+// then per file [4]pathLen [pathLen]path [8]size [8]modTimeNanos, and last
+// [UnitPointer.optionalKeys].
+func encodeUnitPointer(p *UnitPointer) []byte {
 	size := 32 + len(p.ToolchainFingerprint) // +4: fileCount, following the toolchain fingerprint bytes
 	for _, f := range p.Files {
 		size += 4 + len(f.Path) + 16
 	}
+	trailer := p.optionalKeys()
+	size += len(trailer)
 	b := make([]byte, size)
 	binary.LittleEndian.PutUint64(b[0:8], p.BlobKey)
 	binary.LittleEndian.PutUint64(b[8:16], p.ContentHash)
@@ -630,6 +678,7 @@ func encodeUnitPointer(p UnitPointer) []byte {
 		binary.LittleEndian.PutUint64(b[off:], uint64(mtime))
 		off += 8
 	}
+	copy(b[off:], trailer)
 	return b
 }
 
@@ -676,7 +725,57 @@ func decodeUnitPointer(b []byte) (UnitPointer, error) {
 		files = append(files, FileStat{Path: path, Size: int64(rawSize), ModTimeNanos: int64(rawMtime)})
 	}
 	p.Files = files
+	if len(b)-off >= 8 {
+		p.SourceKey = binary.LittleEndian.Uint64(b[off:])
+	}
+	if len(b)-off >= 16 {
+		p.DeclHash = binary.LittleEndian.Uint64(b[off+8:])
+	}
 	return p, nil
+}
+
+func putReport(tx *bbolt.Tx, pkgHash uint64, report []byte) error {
+	b := tx.Bucket(bucketReport)
+	if len(report) == 0 {
+		return b.Delete(hashKey(pkgHash))
+	}
+	return b.Put(hashKey(pkgHash), report)
+}
+
+// Reports returns every recorded UnitEntry.Report.
+func (db *DB) Reports() ([][]byte, error) {
+	var out [][]byte
+	err := db.bolt.View(func(tx *bbolt.Tx) error {
+		b := tx.Bucket(bucketReport)
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(_, v []byte) error {
+			out = append(out, bytes.Clone(v))
+			return nil
+		})
+	})
+	return out, err
+}
+
+// Report returns what is recorded as wrong with a package, nil if nothing is.
+func (db *DB) Report(pkgHash uint64) ([]byte, error) {
+	var out []byte
+	err := db.bolt.View(func(tx *bbolt.Tx) error {
+		if b := tx.Bucket(bucketReport); b != nil {
+			out = bytes.Clone(b.Get(hashKey(pkgHash)))
+		}
+		return nil
+	})
+	return out, err
+}
+
+// DeleteReport removes what is recorded as wrong with a package, for one that
+// could not be checked again.
+func (db *DB) DeleteReport(pkgHash uint64) error {
+	return db.bolt.Update(func(tx *bbolt.Tx) error {
+		return putReport(tx, pkgHash, nil)
+	})
 }
 
 // GetUnit returns the stored UnitPointer for pkgHash. It returns
@@ -687,6 +786,7 @@ func (db *DB) GetUnit(ctx context.Context, pkgHash uint64) (UnitPointer, error) 
 	if err := ctx.Err(); err != nil {
 		return UnitPointer{}, err
 	}
+	db.unitReads.Add(1)
 	var p UnitPointer
 	err := db.bolt.View(func(tx *bbolt.Tx) error {
 		v := tx.Bucket(bucketUnit).Get(hashKey(pkgHash))
@@ -710,6 +810,9 @@ type UnitEntry struct {
 	PkgHash uint64
 	Pointer UnitPointer
 	Index   PackageIndexEntries
+	// Report replaces what was recorded as wrong with the package; nil
+	// records nothing.
+	Report []byte
 }
 
 // PutUnit atomically stores e's pointer and index entries in a single
@@ -722,14 +825,16 @@ func (db *DB) PutUnit(e *UnitEntry) error {
 // a single transaction. Use this for index-build time bulk writes instead of
 // calling PutUnit in a loop, to avoid one commit per package.
 func (db *DB) PutUnitsBatch(entries []UnitEntry) error {
-	return db.bolt.Update(func(tx *bbolt.Tx) error {
-		unitB := tx.Bucket(bucketUnit)
+	return db.updateUnits(func(tx *bbolt.Tx, put func(uint64, UnitPointer) error) error {
 		for i := range entries {
 			e := &entries[i]
-			if err := unitB.Put(hashKey(e.PkgHash), encodeUnitPointer(e.Pointer)); err != nil {
+			if err := put(e.PkgHash, e.Pointer); err != nil {
 				return err
 			}
 			if err := applyIndexEntries(tx, e.PkgHash, &e.Index); err != nil {
+				return err
+			}
+			if err := putReport(tx, e.PkgHash, e.Report); err != nil {
 				return err
 			}
 		}
@@ -745,10 +850,9 @@ func (db *DB) PutUnitsBatch(entries []UnitEntry) error {
 // stat mismatch — see internal/index), since its blob's index entries are
 // already correctly recorded from when that BlobKey was first written.
 func (db *DB) PutUnitPointersBatch(entries map[uint64]UnitPointer) error {
-	return db.bolt.Update(func(tx *bbolt.Tx) error {
-		unitB := tx.Bucket(bucketUnit)
+	return db.updateUnits(func(_ *bbolt.Tx, put func(uint64, UnitPointer) error) error {
 		for hash, p := range entries {
-			if err := unitB.Put(hashKey(hash), encodeUnitPointer(p)); err != nil {
+			if err := put(hash, p); err != nil {
 				return err
 			}
 		}
@@ -864,17 +968,14 @@ func (db *DB) LookupNamePrefix(ctx context.Context, prefix string) (map[string][
 //     no export data involved. These differ from PkgHash/TypeSymbolIDHash
 //     for a promoted method (one the receiver type gets via struct
 //     embedding): MethodPkgHash is then the EMBEDDED type's defining
-//     package, since that is where the method is actually declared (see
-//     internal/xref's methodFuncSymbol, whose decode-time computation this
-//     mirrors at index time instead).
+//     package, since that is where the method is actually declared.
 //   - Fingerprint is a hash of the method's canonical, fully-package-
 //     qualified signature (see internal/index's registerMethodSet/
 //     MethodFingerprint) — comparable across independently-indexed packages
-//     without decoding either side's export data. It is 0 for a method
-//     whose receiver has type parameters (a generic type is not indexed
-//     with a fingerprint at all; see registerMethodSet's doc), the sentinel
-//     internal/xref's confirmation step treats as "must fall back to
-//     decoding this candidate instead."
+//     without decoding either side's export data. A signature mentioning
+//     type parameters is marked as such in its fingerprint and matched
+//     through its text instead (see internal/sigmatch). 0 is an unknown
+//     signature.
 type MethodEntry struct {
 	PkgHash          uint64
 	TypeSymbolIDHash uint64

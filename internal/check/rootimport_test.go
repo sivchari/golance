@@ -165,7 +165,7 @@ func (t thrashRootImporterFrom) ImportFrom(path, dir string, mode types.ImportMo
 // e.cache produces once a single import closure exceeds the cache's own
 // entry-count cap: testdata/module/thrash/top imports leafa (which resolves
 // shared first), then seven filler packages, then shared again directly —
-// nine distinct units besides top itself, one more than defaultMaxLRU (6).
+// nine distinct units besides top itself, one more than defaultMaxClosed (6).
 // The seven filler packages committed between shared's two uses evict
 // shared's own cache entry once the cache is too small to hold all nine,
 // forcing top's own later direct import to recheck it — and shared's
@@ -202,14 +202,14 @@ func TestEngine_Get_RootImportCacheThrashingIsACacheSizingProblem(t *testing.T) 
 		wantThrash  bool
 		description string
 	}{
-		{name: "cap too small for the nine-unit closure", maxLRU: defaultMaxLRU, wantThrash: true},
+		{name: "cap too small for the nine-unit closure", maxLRU: defaultMaxClosed, wantThrash: true},
 		{name: "cap large enough for the nine-unit closure", maxLRU: 32, wantThrash: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var pkgcountCalls int64
 			ri := &thrashRootImporter{pkgcountCalls: &pkgcountCalls}
-			e, root := newTestEngineWithImporterHook(t, overlay.New(), Options{MaxLRU: tt.maxLRU}, func(imp Importer) Importer {
+			e, root := newTestEngineWithImporterHook(t, overlay.New(), Options{Limits: &Limits{Closed: tt.maxLRU}}, func(imp Importer) Importer {
 				ri.base = imp
 				return ri.importer
 			})
@@ -221,10 +221,10 @@ func TestEngine_Get_RootImportCacheThrashingIsACacheSizingProblem(t *testing.T) 
 			}
 			got := atomic.LoadInt64(&pkgcountCalls)
 			if tt.wantThrash && got <= 1 {
-				t.Errorf("pkgcount resolved via shared %d times with MaxLRU=%d, want more than 1 (this cap is too small to hold the closure, so this case should reproduce the thrash — if it no longer does, MaxLRU=%d silently grew large enough to hide the failure mode this test pins, or Engine's eviction algorithm changed)", got, tt.maxLRU, tt.maxLRU)
+				t.Errorf("pkgcount resolved via shared %d times with Limits.Closed=%d, want more than 1 (this cap is too small to hold the closure, so this case should reproduce the thrash — if it no longer does, Limits.Closed=%d silently grew large enough to hide the failure mode this test pins, or Engine's eviction algorithm changed)", got, tt.maxLRU, tt.maxLRU)
 			}
 			if !tt.wantThrash && got != 1 {
-				t.Errorf("pkgcount resolved via shared %d times with MaxLRU=%d, want exactly 1 (shared must stay cached across top's whole closure, not be evicted and rechecked)", got, tt.maxLRU)
+				t.Errorf("pkgcount resolved via shared %d times with Limits.Closed=%d, want exactly 1 (shared must stay cached across top's whole closure, not be evicted and rechecked)", got, tt.maxLRU)
 			}
 		})
 	}

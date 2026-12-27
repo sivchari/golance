@@ -113,7 +113,7 @@ func Get() int { return 1 }
 		return nil, fmt.Errorf("not found: %s", path)
 	}
 
-	result, err := checkOnePackage(fset, imp, pkgPath, []string{"consumer.go"}, nil, readFile, "", false)
+	result, err := checkOnePackage(fset, imp, pkgPath, []string{"consumer.go"}, nil, readFile, "", false, "")
 	if err != nil {
 		t.Fatalf("checkOnePackage returned an error (want a graceful Incomplete degradation instead): %v", err)
 	}
@@ -159,7 +159,7 @@ var _ = consumer.Get
 		return nil, fmt.Errorf("not found: %s", path)
 	}
 
-	result, err := checkOnePackage(fset, imp, "example.com/exportsafety/dependent", []string{"dependent.go"}, nil, readFile, "", false)
+	result, err := checkOnePackage(fset, imp, "example.com/exportsafety/dependent", []string{"dependent.go"}, nil, readFile, "", false, "")
 	if err != nil {
 		t.Fatalf("checkOnePackage returned an error (want a graceful Incomplete degradation instead): %v", err)
 	}

@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"runtime"
 	"sort"
 	"testing"
-	"time"
 )
 
 // sortRecordsBySrc returns recs sorted by SrcPkgHash, so assertions do not
@@ -263,21 +263,19 @@ func TestDBPutUnitPointersBatchLeavesPostingsUntouched(t *testing.T) {
 	}
 }
 
-// TestApplyPostingsManyTargetsCompletesQuickly pins appendManifestEntry's
-// fix: applyPostings used to rebuild srcPkgHash's whole manifest from
-// scratch (make + copy the entire growing list) on every single target it
-// wrote, an O(targets²) cost — real, measured against a package with a few
-// thousand distinct referenced symbols (a large generated file is well
-// within that range) as gigabytes of copying and seconds of wall time for
-// ONE package's own facts write. A single srcPkgHash with a large,
-// generated-file-scale number of distinct targets must still commit in
-// comfortably sub-second time; the pre-fix implementation does not (see this
-// test's own red-then-green verification in the fix's commit).
-func TestApplyPostingsManyTargetsCompletesQuickly(t *testing.T) {
+// TestApplyPostingsManyTargetsAllocatesLinearly pins appendManifestEntry's
+// fix: applyPostings used to rebuild srcPkgHash's whole manifest on every
+// target it wrote, copying O(targets²) bytes — gigabytes for one package with
+// a large generated file. Allocation is measured rather than time, which
+// depends on the machine and its load.
+func TestApplyPostingsManyTargetsAllocatesLinearly(t *testing.T) {
 	db := openTestDB(t)
 	const (
 		srcPkg     = 1
-		numTargets = 150_000
+		numTargets = 20_000
+		// The linear write allocates under 2 KiB per target; recopying the
+		// manifest would add 16 bytes per earlier target, 160 KiB on average.
+		maxBytesPerTarget = 8 << 10
 	)
 	postings := make([]PostingEntry, numTargets)
 	for i := range postings {
@@ -291,19 +289,19 @@ func TestApplyPostingsManyTargetsCompletesQuickly(t *testing.T) {
 		}
 	}
 
-	start := time.Now()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
 	err := db.PutUnit(&UnitEntry{
 		PkgHash: srcPkg,
 		Pointer: UnitPointer{BlobKey: 1, ContentHash: 1},
 		Index:   PackageIndexEntries{Postings: postings},
 	})
-	elapsed := time.Since(start)
+	runtime.ReadMemStats(&after)
 	if err != nil {
 		t.Fatalf("PutUnit() error = %v", err)
 	}
-	const budget = 5 * time.Second
-	if elapsed > budget {
-		t.Errorf("PutUnit() with %d distinct posting targets took %s, want under %s (O(targets²) manifest growth regression)", numTargets, elapsed, budget)
+	if perTarget := (after.TotalAlloc - before.TotalAlloc) / numTargets; perTarget > maxBytesPerTarget {
+		t.Errorf("PutUnit() with %d distinct posting targets allocated %d bytes per target, want at most %d (O(targets²) manifest growth regression)", numTargets, perTarget, maxBytesPerTarget)
 	}
 
 	recs, err := db.PostingsFor(context.Background(), 0, 0)

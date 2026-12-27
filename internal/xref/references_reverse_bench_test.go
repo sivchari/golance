@@ -19,7 +19,7 @@ const refsBenchModuleName = "example.com/benchrefsrev"
 // candidate-interface side instead of the candidate-implementer side: only
 // every stride-th generated interface consists of Common alone (so
 // target.Concrete actually satisfies it); the rest also require an Extra
-// method Concrete does not have, so interfacesSatisfiedByMethod's
+// method Concrete does not have, so interfacesSatisfiedByMethodByKey's
 // types.Implements confirmation must reject them despite each one
 // surfacing as a same-name "Common" candidate.
 const refsBenchSatisfierStride = 4
@@ -28,7 +28,7 @@ const refsBenchSatisfierStride = 4
 // candidate interfaces plus one "target" package declaring a concrete type
 // with a Common method, reproducing the shape References on a concrete
 // method hits in a large workspace: a single-name LookupMethod("Common")
-// lookup (see interfacesSatisfiedByMethod's doc for why this stays bounded
+// lookup (see interfacesSatisfiedByMethodByKey's doc for why this stays bounded
 // to one name, unlike Implementation's own concrete -> interfaces
 // direction) against many same-name interface candidates, most of which
 // the concrete type does not actually satisfy.
@@ -91,7 +91,7 @@ func refsBenchTargetFile(tb testing.TB, snap *graph.Snapshot) string {
 // References at a concrete method's own declaration against a synthetic
 // workspace of N same-method-name candidate interfaces, only
 // refsBenchSatisfierStride of which the queried concrete type actually
-// satisfies -- the pathological case interfacesSatisfiedByMethod's own doc
+// satisfies -- the pathological case interfacesSatisfiedByMethodByKey's own doc
 // calls out: many decoys sharing a common method name (Close, String, ...
 // modeled here as Common) must not blow up References' cost, since the
 // candidate list is bounded by a single LookupMethod("Common") posting

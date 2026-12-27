@@ -37,7 +37,7 @@ func isUntidyGoModError(err error) bool {
 // GOFLAGS comes from here rather than the process environment because
 // `go env -w` can set it in a config file the environment does not show.
 func loadGoEnv(cfg *packages.Config) (goEnvInfo, error) {
-	cmd := exec.Command("go", "env", "-json", "GOMOD", "GOWORK", "GOFLAGS")
+	cmd := exec.Command("go", "env", "-json", "GOMOD", "GOWORK", envGOFLAGS)
 	cmd.Dir = cfg.Dir
 	cmd.Env = cfg.Env
 	var stderr bytes.Buffer
@@ -65,7 +65,7 @@ func tempModFileAllowed(buildFlags []string, env goEnvInfo) bool {
 	if hasModFlag(buildFlags) || hasModFlag(strings.Fields(env.GOFLAGS)) {
 		return false
 	}
-	if env.GOWORK != "" && env.GOWORK != "off" {
+	if env.GOWORK != "" && env.GOWORK != goWorkOff {
 		return false
 	}
 	return env.GOMOD != "" && env.GOMOD != os.DevNull
@@ -106,7 +106,7 @@ func loadWithTempModFile(cfg *packages.Config, goMod string, patterns []string) 
 		src, name string
 		required  bool
 	}{
-		{goMod, "go.mod", true},
+		{goMod, goModFile, true},
 		{strings.TrimSuffix(goMod, ".mod") + ".sum", "go.sum", false},
 	} {
 		b, found, err := readModuleFile(f.src, f.required)
@@ -122,7 +122,7 @@ func loadWithTempModFile(cfg *packages.Config, goMod string, patterns []string) 
 	}
 
 	c := *cfg
-	c.BuildFlags = append(append([]string(nil), cfg.BuildFlags...), "-modfile="+filepath.Join(tmp, "go.mod"), "-mod=mod")
+	c.BuildFlags = append(append([]string(nil), cfg.BuildFlags...), "-modfile="+filepath.Join(tmp, goModFile), "-mod=mod")
 	return packages.Load(&c, patterns...)
 }
 

@@ -108,9 +108,8 @@ func runeSizeAt(b []byte, offset int) int {
 // UTF16PositionConverter's incremental result to the non-incremental
 // UTF16PositionForByteOffset it is a faster substitute for, both for a
 // realistic ascending sequence of offsets (its intended use: converting
-// hints already sorted by offset) and for an out-of-order offset (which
-// must fall back to rescanning from the start rather than returning a
-// wrong position computed from the wrong cursor).
+// hints already sorted by offset) and for offsets in any other order, which
+// must not be computed from the wrong cursor.
 func TestUTF16PositionConverter_MatchesUTF16PositionForByteOffset(t *testing.T) {
 	text := []byte("package main\n\nfunc main() {\n\tprintln(\"héllo, 世界 \U0001F600\")\n}\n")
 
@@ -125,7 +124,7 @@ func TestUTF16PositionConverter_MatchesUTF16PositionForByteOffset(t *testing.T) 
 		}
 	})
 
-	t.Run("out of order offset falls back correctly", func(t *testing.T) {
+	t.Run("out of order offset", func(t *testing.T) {
 		conv := NewUTF16PositionConverter(text)
 		if _, ok := conv.Position(40); !ok {
 			t.Fatalf("Position(40): not ok")
@@ -134,6 +133,20 @@ func TestUTF16PositionConverter_MatchesUTF16PositionForByteOffset(t *testing.T) 
 		want, wantOK := UTF16PositionForByteOffset(text, 5)
 		if gotOK != wantOK || got != want {
 			t.Fatalf("Position(5) after Position(40) = %+v, %v; want %+v, %v", got, gotOK, want, wantOK)
+		}
+	})
+
+	t.Run("every offset in any order", func(t *testing.T) {
+		conv := NewUTF16PositionConverter(text)
+		// Alternating between both ends jumps between lines and into the
+		// middle of runes.
+		for i := range len(text) + 1 {
+			for _, offset := range []int{i, len(text) - i} {
+				want, _ := UTF16PositionForByteOffset(text, offset)
+				if got, ok := conv.Position(offset); !ok || got != want {
+					t.Fatalf("Position(%d) = %+v, %v; want %+v", offset, got, ok, want)
+				}
+			}
 		}
 	})
 

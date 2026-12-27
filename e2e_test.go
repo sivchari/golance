@@ -1,7 +1,6 @@
 package golance_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -503,43 +502,23 @@ func checkE2ETestingTHover(t *testing.T, c *lspClient, locs *e2eLocs) {
 
 // checkE2EWorkspaceSymbolBeforeIndexReady queries workspace/symbol for a
 // known symbol (Sum, declared in lib/util) in the window between
-// "initialize" and the indexer subprocess completing its build, pinning
-// the unavailable-vs-empty contract (internal/server's
-// indexUnavailableError) end to end: whichever way the race against the
-// real indexer subprocess resolves, the response must never be an
-// ordinary "0 results" success — either the build is still in flight and
-// the server answers with a distinguishable LSPErrorCodesRequestFailed
-// error, or the build already finished, in which case it must answer with
-// Sum for real. A silent empty success read as "this symbol does not
-// exist" is exactly the field-reported misread this guards against.
+// "initialize" and the indexer subprocess completing its build: the request
+// waits for the build and answers with Sum, whichever way the race against the
+// real indexer subprocess resolves. Neither an error nor an empty success,
+// which a client reads as "this symbol does not exist" — the field-reported
+// misread this guards against.
 func checkE2EWorkspaceSymbolBeforeIndexReady(t *testing.T, c *lspClient) {
 	t.Helper()
 	resp := c.call(t, protocol.MethodWorkspaceSymbol, &protocol.WorkspaceSymbolParams{Query: "Sum"}, e2eRequestBudget)
-
 	if len(resp.Error) > 0 {
-		var rpcErr struct {
-			Code    int32  `json:"code"`
-			Message string `json:"message"`
-		}
-		if err := json.Unmarshal(resp.Error, &rpcErr); err != nil {
-			t.Fatalf("unmarshal workspace/symbol error: %v (%s)", err, resp.Error)
-		}
-		if rpcErr.Code != int32(protocol.LSPErrorCodesRequestFailed) {
-			t.Errorf("workspace/symbol before index ready: error code = %d, want %d (LSPErrorCodesRequestFailed): %q", rpcErr.Code, protocol.LSPErrorCodesRequestFailed, rpcErr.Message)
-		}
-		return
+		t.Fatalf("workspace/symbol before index ready: error %s, want it to wait for the index", resp.Error)
 	}
-
-	// The race resolved the other way: the build finished before this
-	// request landed. The response must then be a genuine answer, never an
-	// empty result masquerading as "no matches" — that ambiguity is exactly
-	// what the RequestFailed error above exists to rule out.
 	var syms protocol.SymbolInformationSlice
 	if err := protocol.Unmarshal(resp.Result, &syms); err != nil {
 		t.Fatalf("unmarshal workspace/symbol result: %v (%s)", err, resp.Result)
 	}
 	if len(syms) == 0 {
-		t.Fatal("workspace/symbol before index ready succeeded with 0 results: want either a RequestFailed error or a real match, never an ambiguous empty success")
+		t.Fatal("workspace/symbol before index ready succeeded with 0 results, want Sum")
 	}
 }
 

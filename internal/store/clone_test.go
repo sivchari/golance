@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -79,5 +81,61 @@ func TestClonePath_NeverModifiesSource(t *testing.T) {
 
 	if err := src.PutBuildFingerprint("still-writable-after-clone"); err != nil {
 		t.Fatalf("src no longer writable after ClonePath: %v", err)
+	}
+}
+
+// TestReplaceByCopy_FailedCopyLeavesDestination covers a copy cut short, which
+// must not leave a part of the source where a database is read from.
+func TestReplaceByCopy_FailedCopyLeavesDestination(t *testing.T) {
+	for _, existing := range []string{"", "old"} {
+		t.Run("existing="+existing, func(t *testing.T) {
+			dir := t.TempDir()
+			dst := filepath.Join(dir, "clone.db")
+			if existing != "" {
+				if err := os.WriteFile(dst, []byte(existing), 0o600); err != nil {
+					t.Fatalf("write %s: %v", dst, err)
+				}
+			}
+			cut := errors.New("cut short")
+			err := replaceByCopy("unused", dst, func(_, tmp string) error {
+				if err := os.WriteFile(tmp, []byte("half"), 0o600); err != nil {
+					return err
+				}
+				return cut
+			})
+			if !errors.Is(err, cut) {
+				t.Fatalf("replaceByCopy = %v, want %v", err, cut)
+			}
+			assertContent(t, dst, existing)
+			assertNoOtherFiles(t, dst)
+		})
+	}
+}
+
+// assertContent fails t unless path holds want; an empty want means no file.
+func assertContent(t *testing.T, path, want string) {
+	t.Helper()
+	got, err := os.ReadFile(filepath.Clean(path))
+	switch {
+	case want == "":
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("read %s = %q, %v; want no file", path, got, err)
+		}
+	case string(got) != want:
+		t.Errorf("read %s = %q, %v; want %q", path, got, err, want)
+	}
+}
+
+// assertNoOtherFiles fails t if path's directory holds anything but path.
+func assertNoOtherFiles(t *testing.T, path string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatalf("read %s: %v", filepath.Dir(path), err)
+	}
+	for _, e := range entries {
+		if e.Name() != filepath.Base(path) {
+			t.Errorf("left %s behind", e.Name())
+		}
 	}
 }

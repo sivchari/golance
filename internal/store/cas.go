@@ -49,6 +49,9 @@ func OpenCAS(dir string) (*CAS, error) {
 // CAS by reading its content either.
 const membersDirName = ".members"
 
+// memberTempPrefix names a marker still being written.
+const memberTempPrefix = "tmp-"
+
 // recordCASMember marks dbPath as an index database currently claiming dir
 // as its own CAS directory, called by DB.PutCASDir right after it records
 // the same fact inside dbPath's own database file. The marker file's name
@@ -66,10 +69,32 @@ func recordCASMember(dir, dbPath string) error {
 	}
 	h := sha256.Sum256([]byte(dbPath))
 	markerPath := filepath.Join(membersDir, fmt.Sprintf("%x", h[:16]))
-	if err := os.WriteFile(markerPath, []byte(dbPath), 0o600); err != nil {
+	if err := writeMember(membersDir, markerPath, dbPath); err != nil {
 		return fmt.Errorf("store: write CAS member marker %s: %w", markerPath, err)
 	}
 	return nil
+}
+
+// writeMember writes dbPath to a temporary file in dir and renames it to
+// markerPath: a marker cut short would name no database, and the GC would
+// sweep what the real one refers to.
+func writeMember(dir, markerPath, dbPath string) (err error) {
+	tmp, err := os.CreateTemp(dir, memberTempPrefix+"*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.Remove(tmp.Name()))
+		}
+	}()
+	if _, err := tmp.WriteString(dbPath); err != nil {
+		return errors.Join(err, tmp.Close())
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), markerPath)
 }
 
 // CASMembers returns the on-disk path of every index database that has ever
@@ -99,7 +124,7 @@ func CASMembers(dir string) ([]string, error) {
 	}
 	paths := make([]string, 0, len(entries))
 	for _, e := range entries {
-		if e.IsDir() {
+		if e.IsDir() || strings.HasPrefix(e.Name(), memberTempPrefix) {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Clean(filepath.Join(dir, membersDirName, e.Name())))

@@ -31,13 +31,13 @@
               nixpkgs-intel-darwin.legacyPackages.${system}
             else
               nixpkgs.legacyPackages.${system};
-          golance = pkgs.buildGo126Module {
+          golance = pkgs.buildGo127Module {
             pname = "golance";
             inherit version;
             src = self;
             subPackages = [ "cmd/golance" ];
             goSum = ./go.sum;
-            vendorHash = "sha256-OnKWmhW4HmLX8ryZGwOhN6vFDUJvvZtZ3L5arUfb1/A=";
+            vendorHash = "sha256-Y8uRnZyn1O5M1XM1KDgUxk38WmR/ZDz3Er6VvU8GTIs=";
             env.CGO_ENABLED = "0";
 
             meta = {

@@ -339,3 +339,23 @@ func TestCASMaybeGCAgedRespectsInterval(t *testing.T) {
 		t.Error("Has(1) = false after a MaybeGCAged call within interval, want true (must not have re-walked)")
 	}
 }
+
+// TestCASMembers_SkipsUnfinishedMarker covers a process that ended while
+// writing its marker.
+func TestCASMembers_SkipsUnfinishedMarker(t *testing.T) {
+	dir := t.TempDir()
+	if err := recordCASMember(dir, "/some/index.db"); err != nil {
+		t.Fatalf("recordCASMember: %v", err)
+	}
+	unfinished := filepath.Join(dir, membersDirName, memberTempPrefix+"123")
+	if err := os.WriteFile(unfinished, []byte("/some/ot"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", unfinished, err)
+	}
+	got, err := CASMembers(dir)
+	if err != nil {
+		t.Fatalf("CASMembers: %v", err)
+	}
+	if len(got) != 1 || got[0] != "/some/index.db" {
+		t.Errorf("CASMembers = %q, want [/some/index.db]", got)
+	}
+}

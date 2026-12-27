@@ -49,6 +49,7 @@ type watchDebouncer struct {
 	rerun       bool
 	rerunRoot   string
 	rerunReload bool
+	stopped     bool
 
 	// runWG tracks fire's in-flight run loop (one running=true..false span
 	// at a time, regardless of how many reruns it folds in), so Stop can
@@ -96,6 +97,10 @@ func (w *watchDebouncer) fire() {
 	w.mu.Unlock()
 
 	w.execMu.Lock()
+	if w.stopped {
+		w.execMu.Unlock()
+		return
+	}
 	if w.running {
 		w.rerun = true
 		w.rerunRoot = root
@@ -128,13 +133,17 @@ func (w *watchDebouncer) fire() {
 // any run loop already in flight finishes — which, since run (see
 // Server.revalidateWorkspace) is expected to observe the same shutdown
 // signal via context cancellation, should be prompt rather than a wait for
-// a full rebuild. Safe to call more than once.
+// a full rebuild. No pass starts afterwards, not even for a timer that had
+// already fired. Safe to call more than once.
 func (w *watchDebouncer) Stop() {
 	w.mu.Lock()
 	if w.timer != nil {
 		w.timer.Stop()
 	}
 	w.mu.Unlock()
+	w.execMu.Lock()
+	w.stopped = true
+	w.execMu.Unlock()
 	w.runWG.Wait()
 }
 

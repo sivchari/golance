@@ -45,11 +45,11 @@ func TestInlayHints_AssignVariableTypes(t *testing.T) {
 	if len(hints) != 2 {
 		t.Fatalf("InlayHints = %+v, want 2 hints", hints)
 	}
-	if hints[0].Label != ": int" || hints[0].Kind != langfeat.AssignVariableTypes || hints[0].Render != langfeat.RenderType {
-		t.Errorf("hints[0] = %+v, want label %q, kind AssignVariableTypes, render RenderType", hints[0], ": int")
+	if hints[0].Label != "int" || hints[0].Kind != langfeat.AssignVariableTypes || hints[0].Render != langfeat.RenderType {
+		t.Errorf("hints[0] = %+v, want label %q, kind AssignVariableTypes, render RenderType", hints[0], "int")
 	}
-	if hints[1].Label != ": string" {
-		t.Errorf("hints[1].Label = %q, want %q", hints[1].Label, ": string")
+	if hints[1].Label != "string" {
+		t.Errorf("hints[1].Label = %q, want %q", hints[1].Label, "string")
 	}
 	if hints[0].Offset >= hints[1].Offset {
 		t.Errorf("hints not in source order: %+v", hints)
@@ -82,7 +82,7 @@ func TestInlayHints_RangeVariableTypes(t *testing.T) {
 	}
 
 	got := labelsOf(hintsOfKind(hints, langfeat.RangeVariableTypes))
-	want := []string{": string", ": int"}
+	want := []string{"string", "int"}
 	if !slices.Equal(got, want) {
 		t.Errorf("rangeVariableTypes labels = %v, want %v (k is string, v is int)", got, want)
 	}
@@ -167,7 +167,7 @@ func TestInlayHints_PackageQualifier(t *testing.T) {
 	}
 
 	got := labelsOf(hintsOfKind(hints, langfeat.AssignVariableTypes))
-	want := []string{": Local", ": typedefdep.Remote"}
+	want := []string{"Local", "typedefdep.Remote"}
 	if !slices.Equal(got, want) {
 		t.Errorf("assignVariableTypes labels = %v, want %v (a same-package type renders unqualified, and a type from another package renders by its short package name only, never the full module path)", got, want)
 	}
@@ -234,7 +234,7 @@ func TestInlayHints_RangeFiltersHints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InlayHints (narrowed range): %v", err)
 	}
-	if len(narrowed) != 1 || narrowed[0].Label != ": int" {
-		t.Errorf("InlayHints (narrowed range) = %+v, want exactly the %q hint", narrowed, ": int")
+	if len(narrowed) != 1 || narrowed[0].Label != "int" {
+		t.Errorf("InlayHints (narrowed range) = %+v, want exactly the %q hint", narrowed, "int")
 	}
 }

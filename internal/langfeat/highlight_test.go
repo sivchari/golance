@@ -20,15 +20,20 @@ func TestDocumentHighlight_ReadAndWrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DocumentHighlight: %v", err)
 	}
-	if len(got) != 3 {
-		t.Fatalf("DocumentHighlight returned %d occurrences, want 3: %+v", len(got), got)
+	// The cursor is on a return operand, so the result it fills is related
+	// too, as in gopls.
+	if len(got) != 4 {
+		t.Fatalf("DocumentHighlight returned %d occurrences, want 4: %+v", len(got), got)
 	}
 
 	declOffset := mustIndex(t, text, "total := 0")
 	assignOffset := mustIndex(t, text, "total += v")
 	returnOffset := mustIndex(t, text, "return total") + len("return ")
 
+	resultOffset := mustIndex(t, text, "[]int) int") + len("[]int) ")
+
 	wantKind := map[int]langfeat.HighlightKind{
+		resultOffset: langfeat.HighlightText,
 		declOffset:   langfeat.HighlightWrite,
 		assignOffset: langfeat.HighlightWrite,
 		returnOffset: langfeat.HighlightRead,

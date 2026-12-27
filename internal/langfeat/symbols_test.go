@@ -32,9 +32,9 @@ func TestDocumentSymbols_Hierarchy(t *testing.T) {
 	if widget.Kind != langfeat.SymbolType {
 		t.Errorf("Widget.Kind = %v, want SymbolType", widget.Kind)
 	}
-	describe := findSymbol(widget.Children, "Describe")
+	describe := findSymbol(syms, "(*Widget).Describe")
 	if describe == nil {
-		t.Fatal("Widget.Describe method not nested under Widget")
+		t.Fatal("Widget.Describe method not listed at top level")
 	}
 	if describe.Kind != langfeat.SymbolMethod {
 		t.Errorf("Describe.Kind = %v, want SymbolMethod", describe.Kind)

@@ -58,7 +58,7 @@ func CallDirect() []int {
 // covers the same unexported-receiver bug queried from the CONCRETE method's
 // own declaration, where the correct result also depends on resolving the
 // interface it satisfies (Fetcher.BatchGet) -- the direction
-// interfacesSatisfiedByMethod used to require decoding the unexported
+// interfacesSatisfiedByMethodByKey used to require decoding the unexported
 // receiver's own export data for (via methodReceiver/resolveMethodFunc),
 // which is structurally impossible for an unexported type. The fix derives
 // the receiver's identity from the facts index instead, so this must find

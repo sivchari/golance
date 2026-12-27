@@ -6,12 +6,16 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 )
+
+// linkTarget matches the target of a markdown link, keeping its text as $1.
+var linkTarget = regexp.MustCompile(`(\[[^\]]*\])\([^)]*\)`)
 
 // identOccurrencePosition returns the LSP position of the occurrence-th
 // (1-based) plain *ast.Ident named name in path, read and parsed fresh from
@@ -311,7 +315,10 @@ func NewBuilder() strings.Builder {
 	}
 
 	md := hoverMarkdown(t, c, appFile, builderPos)
-	if !strings.Contains(md, wantFirstLine) {
+	// A doc link renders as a markdown link whose target is a file of this
+	// machine's GOROOT, so targets are dropped before comparing: "[X](url)"
+	// reads "[X]", and a link rendered as text ("\[X]") still does not.
+	if !strings.Contains(linkTarget.ReplaceAllString(md, "$1"), wantFirstLine) {
 		t.Errorf("hover(strings.Builder) = %q, want it to contain %q (strings.Builder's own real GOROOT doc comment, read from %s)", md, wantFirstLine, builderFile)
 	}
 }

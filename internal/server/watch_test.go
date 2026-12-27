@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -531,4 +532,32 @@ func newWorkspaceOnlyServerAt(t *testing.T, root string, snap *graph.Snapshot) *
 	s.setWorkspace(root, snap)
 	stopWorkspaceEngineOnCleanup(t, s)
 	return s
+}
+
+// The import rules and the go command's complaints follow from the graph, so a
+// package clause changed on disk reloads it.
+func TestNeedsGraphReload_PackageRenamed(t *testing.T) {
+	root := t.TempDir()
+	tests := []struct {
+		name, src string
+		want      bool
+	}{
+		{"same package", "package pkg\n\nconst A = 1\n", false},
+		{"another package", "package main\n", true},
+		{"clause half typed", "packag", false},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeModuleFile(t, root, fmt.Sprintf("p%d/a.go", i), tt.src)
+			snap := &graph.Snapshot{Packages: map[string]*graph.Package{
+				"example.com/mod/pkg": {ImportPath: "example.com/mod/pkg", Name: "pkg", Dir: filepath.Dir(path), GoFiles: []string{path}},
+			}}
+			ws := &workspace{snap: snap, fileToPkg: map[string]string{path: "example.com/mod/pkg"}}
+
+			ch := protocol.FileEvent{URI: uri.File(path), Type: protocol.FileChangeTypeChanged}
+			if got := needsGraphReload(ws, packageDirs(snap), ch); got != tt.want {
+				t.Errorf("needsGraphReload = %v, want %v", got, tt.want)
+			}
+		})
+	}
 }

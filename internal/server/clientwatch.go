@@ -2,9 +2,7 @@ package server
 
 import (
 	"context"
-	"errors"
 	"os"
-	"syscall"
 	"time"
 )
 
@@ -28,27 +26,10 @@ func clientWatchIntervalFromEnv() time.Duration {
 	return defaultClientWatchInterval
 }
 
-// processAlive reports whether the OS process pid still exists. Indirected
-// through a var, like lifecycle.go's graphLoad, so tests can substitute a
-// fake without spawning and killing a real process for every case.
-//
-// Dead is reported ONLY for os.ErrProcessDone or syscall.ESRCH; every other
-// outcome (permission denied signaling a process owned by another user, an
-// unsupported platform) is treated as alive. golance would rather run
-// forever as an orphan on a platform or permission edge case it cannot
-// positively confirm than shut itself down while its client is actually
-// still running.
-var processAlive = func(pid int) bool {
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return true
-	}
-	err = proc.Signal(syscall.Signal(0))
-	if err == nil {
-		return true
-	}
-	return !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH)
-}
+// watchProcess is openProcessWatch, indirected like lifecycle.go's graphLoad
+// so tests can substitute a fake without spawning and killing a real process
+// for every case.
+var watchProcess = openProcessWatch
 
 // watchClientProcess polls whether pid — the parent process that started
 // this session, per initialize's processId — is still alive, calling
@@ -64,6 +45,8 @@ var processAlive = func(pid int) bool {
 // internal/store's package doc) for every other session on this root. The
 // LSP spec requires exactly this behavior for initialize's processId.
 func (s *Server) watchClientProcess(ctx context.Context, pid int) {
+	alive, release := watchProcess(pid)
+	defer release()
 	ticker := time.NewTicker(clientWatchInterval)
 	defer ticker.Stop()
 	for {
@@ -72,7 +55,7 @@ func (s *Server) watchClientProcess(ctx context.Context, pid int) {
 			return
 		case <-ticker.C:
 		}
-		if !processAlive(pid) {
+		if !alive() {
 			s.logger.Printf("golance: client process %d is gone; shutting down", pid)
 			if s.opts.ClientGone != nil {
 				s.opts.ClientGone()

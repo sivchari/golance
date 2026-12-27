@@ -272,3 +272,43 @@ func TestRepoKey_DoesNotLogForOrdinaryNonGitDir(t *testing.T) {
 		t.Errorf("RepoKey log output = %q, want none for the routine non-git-directory case", buf.String())
 	}
 }
+
+// Two modules of one repository keep separate caches, while each shares its
+// own with the same module of another worktree.
+func TestCacheFile_PerDirectoryOfARepository(t *testing.T) {
+	mainRoot, otherRoot := gitModuleRepoWithWorktree(t)
+	withTestCacheDir(t)
+
+	if CacheFile(mainRoot) == CacheFile(filepath.Join(mainRoot, "pkg")) {
+		t.Error("a directory below the top level shares the top level's cache file")
+	}
+	for _, rel := range []string{".", "pkg"} {
+		got, want := CacheFile(filepath.Join(otherRoot, rel)), CacheFile(filepath.Join(mainRoot, rel))
+		if got != want {
+			t.Errorf("CacheFile(%s) differs between worktrees: %s and %s", rel, got, want)
+		}
+	}
+}
+
+// Starting git costs a process on every document open and every location the
+// server converts, and the answer is fixed for the server's lifetime.
+func TestRepoKey_AsksGitOncePerRoot(t *testing.T) {
+	mainRoot, otherRoot := gitModuleRepoWithWorktree(t)
+	plain := t.TempDir()
+	type answer struct {
+		key    string
+		shared bool
+	}
+	ask := func() (out [3]answer) {
+		for i, root := range []string{mainRoot, otherRoot, plain} {
+			out[i].key, out[i].shared = RepoKey(root)
+		}
+		return out
+	}
+
+	first := ask()
+	t.Setenv("PATH", t.TempDir()) // git can no longer be started
+	if again := ask(); again != first {
+		t.Errorf("RepoKey answers = %+v after git ran once, want %+v", again, first)
+	}
+}

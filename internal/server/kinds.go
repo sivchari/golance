@@ -24,6 +24,10 @@ func completionItemKind(k langfeat.CompletionKind) protocol.CompletionItemKind {
 		return protocol.CompletionItemKindStruct
 	case langfeat.KindPackage:
 		return protocol.CompletionItemKindModule
+	case langfeat.KindKeyword:
+		return protocol.CompletionItemKindKeyword
+	case langfeat.KindSnippet:
+		return protocol.CompletionItemKindSnippet
 	default:
 		return protocol.CompletionItemKindText
 	}
@@ -51,6 +55,8 @@ func documentSymbolKind(k langfeat.SymbolKind) protocol.SymbolKind {
 		return protocol.SymbolKindConstant
 	case langfeat.SymbolField:
 		return protocol.SymbolKindField
+	case langfeat.SymbolClass:
+		return protocol.SymbolKindClass
 	default:
 		return protocol.SymbolKindVariable
 	}

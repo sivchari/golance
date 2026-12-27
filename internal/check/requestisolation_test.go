@@ -30,7 +30,6 @@ func TestEngine_Get_NotCanceledByBackgroundRecheck(t *testing.T) {
 		var bgResults int
 
 		e, root := newTestEngine(t, gr, Options{
-			DebounceDelay: 20 * time.Millisecond,
 			OnResult: func(*Result) {
 				mu.Lock()
 				bgResults++

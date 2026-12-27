@@ -24,9 +24,10 @@ func TestFoldingRanges_NestedBlocks(t *testing.T) {
 	ifLbrace := mustIndex(t, text, "{\n\t\tfor _, item")
 	forLbrace := mustIndex(t, text, "{\n\t\t\ttotal += len(item)")
 
-	funcRange := findFoldingRangeStartingAt(t, got, funcLbrace)
-	ifRange := findFoldingRangeStartingAt(t, got, ifLbrace)
-	forRange := findFoldingRangeStartingAt(t, got, forLbrace)
+	// A block's range starts after its "{".
+	funcRange := findFoldingRangeStartingAt(t, got, funcLbrace+1)
+	ifRange := findFoldingRangeStartingAt(t, got, ifLbrace+1)
+	forRange := findFoldingRangeStartingAt(t, got, forLbrace+1)
 
 	if funcRange.Range.StartOffset >= ifRange.Range.StartOffset || ifRange.Range.EndOffset >= funcRange.Range.EndOffset {
 		t.Errorf("if-range %+v is not nested inside func-range %+v", ifRange, funcRange)
@@ -68,7 +69,7 @@ func TestFoldingRanges_StructBody(t *testing.T) {
 		t.Fatalf("FoldingRanges: %v", err)
 	}
 	structLbrace := mustIndex(t, text, "{\n\tWidth  int")
-	fr := findFoldingRangeStartingAt(t, got, structLbrace)
+	fr := findFoldingRangeStartingAt(t, got, structLbrace+1)
 	if fr.Kind != langfeat.FoldRegion {
 		t.Errorf("struct body folding kind = %v, want FoldRegion", fr.Kind)
 	}

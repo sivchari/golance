@@ -12,7 +12,7 @@ import (
 )
 
 // writeTempFile writes content to dir/name and returns its absolute path.
-func writeTempFile(t *testing.T, dir, name, content string) string {
+func writeTempFile(t testing.TB, dir, name, content string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"maps"
 
 	"golang.org/x/tools/go/gcexportdata"
 )
@@ -50,6 +51,10 @@ func WriteExport(pkg *types.Package, fset *token.FileSet) ([]byte, error) {
 // exported declarations can possibly reference, without needing to walk
 // tpkg's declarations/types directly.
 func DuplicateImportPath(tpkg *types.Package) string {
+	// The imports of a package only referred to so far are set by the decode
+	// that completes it.
+	scopes.Lock()
+	defer scopes.Unlock()
 	seen := map[string]*types.Package{tpkg.Path(): tpkg}
 	queue := tpkg.Imports()
 	for len(queue) > 0 {
@@ -65,6 +70,26 @@ func DuplicateImportPath(tpkg *types.Package) string {
 		queue = append(queue, pkg.Imports()...)
 	}
 	return ""
+}
+
+// VerifyExport reports why data, the export data of pkgPath written from a
+// package checked against cache's packages, does not decode, or nil. pkgPath is
+// not added to cache.
+//
+// Declarations cache already holds are not decoded again, so the cost follows
+// pkgPath's own declarations rather than everything they reference.
+func VerifyExport(data []byte, fset *token.FileSet, pkgPath string, cache *Cache) error {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	imports := maps.Clone(cache.pkgs)
+	delete(imports, pkgPath)
+	scopes.RLock()
+	_, err := gcexportdata.Read(bytes.NewReader(data), fset, imports, pkgPath)
+	scopes.RUnlock()
+	if err != nil {
+		return fmt.Errorf("typecheck: verify export data for %s: %w", pkgPath, err)
+	}
+	return nil
 }
 
 // ReadExport decodes a blob written by WriteExport back into a
@@ -101,7 +126,9 @@ func ReadExport(data []byte, fset *token.FileSet, pkgPath string, cache *Cache) 
 	if err, ok := cache.failed[pkgPath]; ok {
 		return nil, err
 	}
+	scopes.RLock()
 	pkg, err := gcexportdata.Read(bytes.NewReader(data), fset, cache.pkgs, pkgPath)
+	scopes.RUnlock()
 	if err != nil {
 		wrapped := fmt.Errorf("typecheck: decode export data for %s: %w", pkgPath, err)
 		cache.failed[pkgPath] = wrapped

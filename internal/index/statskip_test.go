@@ -35,6 +35,8 @@ func TestBuild_UnchangedStatSkipsWithoutReadingContent(t *testing.T) {
 	cas := openTestCAS(t)
 	ctx := context.Background()
 
+	// The stats of files just written are not recorded as proof.
+	touchGoFiles(t, dir)
 	if _, err := Build(ctx, snap, db, cas, &Options{}); err != nil {
 		t.Fatalf("first Build: %v", err)
 	}

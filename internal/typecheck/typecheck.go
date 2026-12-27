@@ -12,11 +12,14 @@ package typecheck
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
+	"slices"
 	"sync"
 
 	"golang.org/x/sync/singleflight"
@@ -59,7 +62,10 @@ type ExportSource interface {
 // fset for every decode against it, and must discard the Cache and its
 // fset together, never independently.
 type Cache struct {
-	mu      sync.Mutex
+	// mu is one mutex for a Cache and every Cache Invalidate derives from it:
+	// they share *types.Package values, and a decode through any of them
+	// writes into the placeholders among those.
+	mu      *sync.Mutex
 	pkgs    map[string]*types.Package
 	sizes   map[string]int64 // pkgPath -> its decode's size, the same value summed into bytes below
 	failed  map[string]error // pkgPath -> ReadExport's error, see ReadExport's doc
@@ -70,36 +76,38 @@ type Cache struct {
 // NewCache returns an empty Cache.
 func NewCache() *Cache {
 	return &Cache{
+		mu:     &sync.Mutex{},
 		pkgs:   make(map[string]*types.Package),
 		sizes:  make(map[string]int64),
 		failed: make(map[string]error),
 	}
 }
 
-// Invalidate returns a new Cache for callers that must treat changed's
+// Invalidate returns a Cache for callers that must treat changed's
 // paths as stale (e.g. Resolver.Invalidate, depCacheHolder.invalidate,
 // after a reindex changes their export data), sharing every surviving
-// entry — not the underlying map — with c. It drops:
+// entry — not the underlying map — with c.
 //
-//   - every path in changed itself, and any cached ReadExport failure for
-//     it, so a later decode re-reads fresh export data instead of serving
-//     a stale success or a stale failure;
-//   - every COMPLETE entry whose Imports() contains a path in changed: a
-//     decoded, complete package's Imports() is the deep export data's own
-//     full manifest, i.e. every package its declarations can reference
-//     (see x/tools/internal/gcimporter/iimport.go's
-//     SetImports(pkgList[1:])), so one-level membership is enough to find
-//     every entry that could still embed the stale package;
-//   - every INCOMPLETE entry, regardless of changed: gcexportdata inserts
-//     an incomplete placeholder for a manifest path it has not yet been
-//     asked to decode as a top-level package, and other entries' own
-//     declarations can be decoded straight into that placeholder's scope
-//     without ever completing it — references invisible to Imports() and
-//     so impossible to find by walking it. Dropping every incomplete entry
-//     unconditionally is cheap (decode recreates it from data already
-//     available) and closes that blind spot instead of trying to track it.
+// No surviving entry refers to a dropped one: its path would be decoded again
+// into a second *types.Package beside the one the survivor still refers to,
+// and go/types would treat the two packages' types as unrelated. So besides
+// every path in changed, and any cached ReadExport failure for it, it drops:
 //
-// The returned Cache MUST be paired with the SAME *token.FileSet as c: a
+//   - every complete entry whose Imports() contains a dropped path: a decoded,
+//     complete package's Imports() is the deep export data's own full
+//     manifest, i.e. every package its declarations can reference (see
+//     x/tools/internal/gcimporter/iimport.go's SetImports(pkgList[1:]));
+//   - every incomplete entry whose declarations name a dropped path:
+//     gcexportdata inserts a placeholder for a manifest path it has not been
+//     asked to decode as a top-level package and can decode other entries'
+//     references straight into its scope. It has no Imports(), so what it
+//     refers to is read from those declarations.
+//
+// Both rules apply until nothing more follows. A placeholder referring to
+// nothing dropped stays, however many dropped entries name it.
+//
+// With nothing in changed it returns c itself. Otherwise the returned Cache
+// is a new one, which MUST be paired with the SAME *token.FileSet as c: a
 // surviving entry's positions were registered into that fset by decode and
 // nowhere else. c itself is left untouched, so a check or query already
 // holding it (e.g. one pinned via a caller's own context, mirroring
@@ -109,21 +117,22 @@ func NewCache() *Cache {
 // which discards every entry, Invalidate keeps every entry changed does
 // not implicate.
 func (c *Cache) Invalidate(changed []string) *Cache {
+	if len(changed) == 0 {
+		return c
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	stale := make(map[string]bool, len(changed))
-	for _, p := range changed {
-		stale[p] = true
-	}
-
+	stale := c.staleLocked(changed)
 	next := &Cache{
+		mu:     c.mu,
 		pkgs:   make(map[string]*types.Package, len(c.pkgs)),
 		sizes:  make(map[string]int64, len(c.sizes)),
 		failed: make(map[string]error, len(c.failed)),
 	}
 	for path, pkg := range c.pkgs {
-		if stale[path] || !pkg.Complete() || embedsAny(pkg, stale) {
+		if stale[path] {
 			continue
 		}
 		next.pkgs[path] = pkg
@@ -132,26 +141,82 @@ func (c *Cache) Invalidate(changed []string) *Cache {
 			next.bytes += size
 		}
 	}
-	for path, err := range c.failed {
-		if stale[path] {
-			continue
-		}
-		next.failed[path] = err
+	maps.Copy(next.failed, c.failed)
+	for _, path := range changed {
+		delete(next.failed, path)
 	}
 	next.decodes = c.decodes
 	return next
 }
 
-// embedsAny reports whether pkg's manifest (Imports()) contains any path in
-// stale — see Invalidate's doc for why one-level membership over a
-// complete package's Imports() is sufficient.
-func embedsAny(pkg *types.Package, stale map[string]bool) bool {
-	for _, imp := range pkg.Imports() {
-		if stale[imp.Path()] {
-			return true
+// staleLocked returns the paths in changed and those of every entry that
+// refers to one of them, directly or through other entries. Callers must hold
+// c.mu.
+func (c *Cache) staleLocked(changed []string) map[string]bool {
+	referrers := make(map[string][]string, len(c.pkgs))
+	for path, pkg := range c.pkgs {
+		for _, ref := range references(pkg) {
+			referrers[ref] = append(referrers[ref], path)
 		}
 	}
-	return false
+	stale := make(map[string]bool, len(changed))
+	queue := slices.Clone(changed)
+	for _, path := range changed {
+		stale[path] = true
+	}
+	for len(queue) > 0 {
+		path := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		for _, referrer := range referrers[path] {
+			if !stale[referrer] {
+				stale[referrer] = true
+				queue = append(queue, referrer)
+			}
+		}
+	}
+	return stale
+}
+
+// references returns the paths of the packages pkg refers to: a complete
+// package's Imports(), or, for a placeholder, which has none, the packages its
+// decoded declarations name.
+func references(pkg *types.Package) []string {
+	if pkg.Complete() {
+		paths := make([]string, len(pkg.Imports()))
+		for i, imp := range pkg.Imports() {
+			paths[i] = imp.Path()
+		}
+		return paths
+	}
+
+	named := make(map[string]bool)
+	// types.ObjectString asks its qualifier about every package it has to
+	// name, which covers all a declaration's types refer to.
+	note := func(p *types.Package) string {
+		named[p.Path()] = true
+		return p.Path()
+	}
+	scope := pkg.Scope()
+	for _, name := range scope.Names() {
+		obj := scope.Lookup(name)
+		types.ObjectString(obj, note)
+		if t, ok := obj.Type().(*types.Named); ok && t.Obj() == obj {
+			for method := range t.Methods() {
+				types.ObjectString(method, note)
+			}
+		}
+	}
+	delete(named, pkg.Path())
+	return slices.Collect(maps.Keys(named))
+}
+
+// Lookup returns path's fully decoded package, if c holds one, so a caller
+// can skip even reading its export data.
+func (c *Cache) Lookup(path string) (*types.Package, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pkg, ok := c.pkgs[path]
+	return pkg, ok && pkg.Complete()
 }
 
 // Len returns the number of *types.Package values currently cached.
@@ -215,6 +280,16 @@ func NewImporter(fset *token.FileSet, src, fallback ExportSource, cache *Cache) 
 	return &Importer{fset: fset, src: src, fallback: fallback, cache: cache}
 }
 
+// FileSet returns the set holding the positions of what imp decodes.
+func (imp *Importer) FileSet() *token.FileSet { return imp.fset }
+
+// Decoded reports whether pkg is one of the packages of imp's cache.
+func (imp *Importer) Decoded(pkg *types.Package) bool {
+	imp.cache.mu.Lock()
+	defer imp.cache.mu.Unlock()
+	return pkg != nil && imp.cache.pkgs[pkg.Path()] == pkg
+}
+
 // Import implements types.Importer.
 func (imp *Importer) Import(path string) (*types.Package, error) {
 	return imp.ImportFrom(path, "", 0)
@@ -234,6 +309,32 @@ func (imp *Importer) Import(path string) (*types.Package, error) {
 // unconditionally trying to serialize it (iexporter.pushDecl: "cannot
 // export package unsafe").
 const unsafePkgPath = "unsafe"
+
+// prefetcher is implemented by an ExportSource that can prepare several
+// packages' export data at once, in parallel.
+type prefetcher interface {
+	Prefetch(ctx context.Context, pkgPaths []string)
+}
+
+// Prefetch asks the fallback source, if it can, to prepare export data for
+// those of paths not yet decoded, ahead of the ImportFrom calls that will
+// need them one at a time. It is best effort and returns early once ctx is
+// done.
+func (imp *Importer) Prefetch(ctx context.Context, paths []string) {
+	p, ok := imp.fallback.(prefetcher)
+	if !ok {
+		return
+	}
+	var missing []string
+	for _, path := range paths {
+		if _, ok := imp.cacheGet(path); !ok {
+			missing = append(missing, path)
+		}
+	}
+	if len(missing) > 0 {
+		p.Prefetch(ctx, missing)
+	}
+}
 
 // ImportFrom implements types.ImporterFrom. dir and mode are accepted for
 // interface compliance but unused: export data resolution here is keyed
@@ -317,7 +418,14 @@ func (imp *Importer) resolve(path string) (*types.Package, error) {
 func (imp *Importer) decode(data []byte, path string, size int64) (*types.Package, error) {
 	imp.cache.mu.Lock()
 	defer imp.cache.mu.Unlock()
+	// Another Importer sharing this cache may have decoded path meanwhile;
+	// reading it again would rewrite a package already in use.
+	if pkg, ok := imp.cache.pkgs[path]; ok && pkg.Complete() {
+		return pkg, nil
+	}
+	scopes.RLock()
 	pkg, err := gcexportdata.Read(bytes.NewReader(data), imp.fset, imp.cache.pkgs, path)
+	scopes.RUnlock()
 	if err != nil {
 		return nil, fmt.Errorf("typecheck: decode export data for %s: %w", path, err)
 	}
@@ -330,17 +438,46 @@ func (imp *Importer) decode(data []byte, path string, size int64) (*types.Packag
 // CheckPackage type-checks files as pkgPath using imp to resolve
 // dependencies, collecting every type error instead of stopping at the
 // first one. info is populated with Defs, Uses, Selections, Types, Scopes,
-// Instances, and Implicits.
-func CheckPackage(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom) (*types.Package, *types.Info, []types.Error) {
+// Instances, and Implicits. Cgo files are checked without preprocessing: a
+// declaration that depends on C gets an invalid type, and the errors that
+// can follow from that are not returned (see dropCgoFollowUps). opts adjust
+// the configuration, which by default allows every language feature this
+// binary knows.
+func CheckPackage(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom, opts ...Option) (pkg *types.Package, info *types.Info, errs []types.Error) {
+	RetryTornImports(func() {
+		pkg, info, errs = checkPackage(newConfig(imp, opts), fset, files, pkgPath)
+	})
+	return pkg, info, errs
+}
+
+// CheckDeclarations is CheckPackage for a package needed only by its
+// importers: function bodies are not checked, so neither are their errors.
+func CheckDeclarations(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom, opts ...Option) (pkg *types.Package, info *types.Info, errs []types.Error) {
+	RetryTornImports(func() {
+		conf := newConfig(imp, opts)
+		conf.IgnoreFuncBodies = true
+		pkg, info, errs = checkPackage(conf, fset, files, pkgPath)
+	})
+	return pkg, info, errs
+}
+
+// newConfig returns the configuration CheckPackage checks with.
+func newConfig(imp types.ImporterFrom, opts []Option) *types.Config {
+	conf := &types.Config{Importer: imp, FakeImportC: true}
+	for _, opt := range opts {
+		opt(conf)
+	}
+	return conf
+}
+
+// checkPackage is one attempt of CheckPackage, under conf.
+func checkPackage(conf *types.Config, fset *token.FileSet, files []*ast.File, pkgPath string) (*types.Package, *types.Info, []types.Error) {
 	var errs []types.Error
-	conf := types.Config{
-		Importer: imp,
-		Error: func(err error) {
-			var terr types.Error
-			if errors.As(err, &terr) {
-				errs = append(errs, terr)
-			}
-		},
+	conf.Error = func(err error) {
+		var terr types.Error
+		if errors.As(err, &terr) {
+			errs = append(errs, terr)
+		}
 	}
 	info := &types.Info{
 		Defs:       make(map[*ast.Ident]types.Object),
@@ -352,5 +489,8 @@ func CheckPackage(fset *token.FileSet, files []*ast.File, pkgPath string, imp ty
 		Implicits:  make(map[ast.Node]types.Object),
 	}
 	pkg, _ := conf.Check(pkgPath, fset, files, info)
+	if pkg != nil {
+		errs = dropCgoFollowUps(pkg, errs)
+	}
 	return pkg, info, errs
 }

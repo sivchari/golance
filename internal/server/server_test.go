@@ -3,9 +3,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -29,15 +31,38 @@ import (
 
 // testLogWriter forwards log output to t.Logf so it appears alongside the
 // test's own output only when the test fails or -v is set.
-type testLogWriter struct{ t *testing.T }
+type testLogWriter struct{ t testing.TB }
 
 func (w testLogWriter) Write(p []byte) (int, error) {
 	w.t.Logf("%s", p)
 	return len(p), nil
 }
 
-func newTestLogger(t *testing.T) *log.Logger {
+func newTestLogger(t testing.TB) *log.Logger {
 	return log.New(testLogWriter{t}, "", 0)
+}
+
+// serveOpen serves rpcServer's output to out for the rest of the test. Its
+// input stays open, since a connection that has ended starts nothing in the
+// background.
+func serveOpen(t testing.TB, rpcServer *rpc.Server, out io.Writer) {
+	t.Helper()
+	pr, pw := io.Pipe()
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_ = rpcServer.Serve(context.Background(), pr, out)
+	}()
+	t.Cleanup(func() {
+		_ = pw.Close()
+		<-served
+	})
+	// Returns once Serve has read it, by when out is installed, so that what
+	// the test sends afterwards does not race with that.
+	const ignored = `{"jsonrpc":"2.0","method":"$/setTrace"}`
+	if _, err := fmt.Fprintf(pw, "Content-Length: %d\r\n\r\n%s", len(ignored), ignored); err != nil {
+		t.Fatalf("write to the server: %v", err)
+	}
 }
 
 // newTestServer builds a Server wired over testdata/module, with its
@@ -57,9 +82,11 @@ func newTestLogger(t *testing.T) *log.Logger {
 // goroutine after Test... has completed". Reads s.workspace() at cleanup
 // time, not a captured pointer, since a later setWorkspace call in the same
 // test may have swapped it.
-func stopWorkspaceEngineOnCleanup(t *testing.T, s *Server) {
+func stopWorkspaceEngineOnCleanup(t testing.TB, s *Server) {
 	t.Helper()
 	t.Cleanup(func() {
+		// First: a running analysis resolves packages through the engine.
+		s.analyzers.close()
 		if ws := s.workspace(); ws != nil {
 			ws.engine.Stop()
 			ws.engine.Wait()
@@ -107,7 +134,7 @@ func newTestServer(t *testing.T) (*Server, *graph.Snapshot, string) {
 		t.Fatalf("store.OpenCAS: %v", err)
 	}
 	relative := RelativeIndexPaths(root)
-	if _, err := index.Build(context.Background(), snap, db, cas, &index.Options{RelativePaths: relative}); err != nil {
+	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
 		t.Fatalf("index.Build: %v", err)
 	}
 
@@ -134,6 +161,12 @@ func newTestServerNoIndex(t *testing.T) (*Server, *graph.Snapshot) {
 	if err != nil {
 		t.Fatalf("abs testdata root: %v", err)
 	}
+	return newServerNoIndexOver(t, root)
+}
+
+// newServerNoIndexOver is newTestServerNoIndex over the module at root.
+func newServerNoIndexOver(t *testing.T, root string) (*Server, *graph.Snapshot) {
+	t.Helper()
 	snap, err := graph.Load(graph.Options{Dir: root}, "./...")
 	if err != nil {
 		t.Fatalf("graph.Load: %v", err)
@@ -188,7 +221,7 @@ func identPositionIn(t *testing.T, path string, data []byte, name string, occurr
 	return pos
 }
 
-func mustMarshal(t *testing.T, v any) json.RawMessage {
+func mustMarshal(t testing.TB, v any) json.RawMessage {
 	t.Helper()
 	b, err := protocol.Marshal(v)
 	if err != nil {

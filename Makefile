@@ -1,4 +1,4 @@
-.PHONY: build test test-e2e lint lint-fix lint-local bench
+.PHONY: build test test-e2e lint lint-fix lint-local bench bench-gopls
 
 BINARY_NAME=golance
 
@@ -25,6 +25,27 @@ test-e2e:
 
 bench:
 	go test -bench=. -benchmem -run=^$$ ./internal/store/...
+
+# bench-gopls measures golance against gopls on the module at CORPUS (see
+# internal/bench/goplsbench). GOLANCE defaults to a build of this tree. Both
+# servers get their own home directory, so no existing cache is touched.
+# BENCH_FLAGS is passed through, e.g. BENCH_FLAGS=-check.
+CORPUS ?=
+GOPLS ?= gopls
+GOLANCE ?=
+POSITIONS ?= 40
+SEED ?= 1
+BENCH_OUT ?= $(CURDIR)/bin/bench-gopls.json
+BENCH_FLAGS ?=
+
+bench-gopls:
+	@test -n "$(CORPUS)" || { echo "usage: make bench-gopls CORPUS=/path/to/module"; exit 2; }
+	@mkdir -p bin
+	go build -o bin/goplsbench ./internal/bench/goplsbench
+	$(if $(GOLANCE),,go build -o bin/$(BINARY_NAME) ./cmd/$(BINARY_NAME))
+	bin/goplsbench -corpus "$(CORPUS)" \
+		-server gopls="$(GOPLS)" -server golance="$(or $(GOLANCE),$(CURDIR)/bin/$(BINARY_NAME))" \
+		-positions $(POSITIONS) -seed $(SEED) -out "$(BENCH_OUT)" $(BENCH_FLAGS)
 
 lint:
 	golangci-lint run ./...

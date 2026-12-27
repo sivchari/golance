@@ -221,6 +221,32 @@ func TestUnusedVarFix_VarDecl(t *testing.T) {
 	}
 }
 
+func TestUnusedVarFix_BlankingTheDeclarationWouldBreak(t *testing.T) {
+	for _, tc := range []struct{ name, src string }{
+		{"assigned again", "package p\n\nfunc f() {\n\tx := 1\n\tx = 2\n}\n"},
+		{"type switch guard", "package p\n\nfunc f(v any) {\n\tswitch x := v.(type) {\n\t}\n}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, ok, err := langfeat.UnusedVarFix("p.go", []byte(tc.src), strings.Index(tc.src, "x :="))
+			if err != nil {
+				t.Fatalf("UnusedVarFix: %v", err)
+			}
+			if ok {
+				t.Error("offered a fix that does not compile")
+			}
+		})
+	}
+}
+
+// A field named like the variable is not another mention of it.
+func TestUnusedVarFix_FieldKeyOfTheSameName(t *testing.T) {
+	src := "package p\n\ntype T struct{ x int }\n\nfunc f() {\n\tx := g()\n\t_ = T{x: 1}\n}\n"
+	_, ok, err := langfeat.UnusedVarFix("p.go", []byte(src), strings.Index(src, "x :="))
+	if err != nil || !ok {
+		t.Fatalf("UnusedVarFix = %v, %v, want a fix", ok, err)
+	}
+}
+
 func TestUnusedVarFix_RangeLoopVarNotHandled(t *testing.T) {
 	file := t.TempDir() + "/foo.go"
 	src := "package foo\n\nfunc F(m map[string]int) {\n\tfor k, v := range m {\n\t\t_ = k\n\t\t_ = v\n\t}\n}\n"

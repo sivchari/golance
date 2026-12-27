@@ -7,8 +7,8 @@ import (
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
+	"github.com/sivchari/golance/internal/typecheck"
 	"golang.org/x/tools/go/ast/astutil"
-	"golang.org/x/tools/go/types/objectpath"
 	"golang.org/x/tools/go/types/typeutil"
 )
 
@@ -35,7 +35,7 @@ func CallHierarchyFuncAt(cp *check.CheckedPackage, file string, offset int) (*ty
 	if id == nil {
 		return nil, false
 	}
-	fn, ok := cp.Info().ObjectOf(id).(*types.Func)
+	fn, ok := cp.Declared(cp.Info().ObjectOf(id)).(*types.Func)
 	if !ok || fn.Pkg() == nil {
 		return nil, false
 	}
@@ -87,7 +87,7 @@ func FuncDeclaration(cp *check.CheckedPackage, fn *types.Func) (*FuncDeclInfo, e
 	// instantiated generic type (a call site on Box[Concrete], say) to its
 	// origin declaration -- see its doc for why objectpath.For cannot encode
 	// a path for the synthetic, as-instantiated *types.Func directly.
-	if objPath, err := objectpath.For(depcheck.OriginObject(fn)); err == nil {
+	if objPath, err := typecheck.ObjectPath(depcheck.OriginObject(fn)); err == nil {
 		return &FuncDeclInfo{PkgPath: fn.Pkg().Path(), ObjPath: string(objPath)}, nil
 	}
 	return nil, nil
@@ -151,7 +151,7 @@ func OutgoingCalls(cp *check.CheckedPackage, fn *types.Func) ([]OutgoingCall, er
 		if !ok {
 			return true
 		}
-		callee, ok := typeutil.Callee(cp.Info(), call).(*types.Func)
+		callee, ok := cp.Declared(typeutil.Callee(cp.Info(), call)).(*types.Func)
 		if !ok || callee.Pkg() == nil {
 			return true
 		}

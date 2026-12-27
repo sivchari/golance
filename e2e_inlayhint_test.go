@@ -47,8 +47,8 @@ func Demo() int {
 		c.openFile(t, inlayFile)
 
 		hints := requestInlayHints(t, c, inlayFile, fullRange)
-		if !hasInlayHintLabel(hints, ": int") {
-			t.Errorf("inlay hints = %+v, want an assignVariableTypes %q hint", hints, ": int")
+		if !hasInlayHintLabel(hints, "int") {
+			t.Errorf("inlay hints = %+v, want an assignVariableTypes %q hint", hints, "int")
 		}
 		if !hasInlayHintLabel(hints, "x:") || !hasInlayHintLabel(hints, "y:") {
 			t.Errorf("inlay hints = %+v, want parameterNames %q and %q hints", hints, "x:", "y:")
@@ -65,7 +65,7 @@ func Demo() int {
 		// parameterNames hint should appear.
 		narrow := protocol.Range{End: protocol.Position{Line: 3, Character: 0}}
 		hints := requestInlayHints(t, c, inlayFile, narrow)
-		if hasInlayHintLabel(hints, ": int") || hasInlayHintLabel(hints, "x:") {
+		if hasInlayHintLabel(hints, "int") || hasInlayHintLabel(hints, "x:") {
 			t.Errorf("inlay hints in narrowed range = %+v, want none of Demo's hints", hints)
 		}
 	})
@@ -79,7 +79,7 @@ func Demo() int {
 		if hasInlayHintLabel(hints, "x:") || hasInlayHintLabel(hints, "y:") {
 			t.Errorf("inlay hints = %+v, want no parameterNames hints (disabled)", hints)
 		}
-		if !hasInlayHintLabel(hints, ": int") {
+		if !hasInlayHintLabel(hints, "int") {
 			t.Errorf("inlay hints = %+v, want assignVariableTypes still enabled", hints)
 		}
 	})
@@ -149,11 +149,7 @@ func hasInlayHintLabel(hints []protocol.InlayHint, label string) bool {
 }
 
 // endOfDocument returns src's end position, in the 0-based line/character
-// coordinates textDocument/inlayHint's Range.End takes: a Range whose end
-// is past the document's actual last line fails to resolve to a byte
-// offset (see internal/server.byteOffsetForPosition), so this is what a
-// "whole document" query needs to send instead of an arbitrarily large
-// sentinel.
+// coordinates textDocument/inlayHint's Range.End takes.
 func endOfDocument(src string) protocol.Position {
 	lines := strings.Split(src, "\n")
 	last := len(lines) - 1

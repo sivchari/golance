@@ -42,6 +42,16 @@ func TestUnitBlobRoundTrip(t *testing.T) {
 	assertBytesEqual(t, "Export", got.Export, want.Export)
 	assertFilesEqual(t, got.Files, want.Files)
 	assertIndexEqual(t, &got.Index, &want.Index)
+
+	facts, export, err := UnitFactsAndExport(encoded)
+	if err != nil {
+		t.Fatalf("UnitFactsAndExport() error = %v", err)
+	}
+	assertBytesEqual(t, "facts alone", facts, want.Facts)
+	assertBytesEqual(t, "export alone", export, want.Export)
+	if _, _, err := UnitFactsAndExport(encoded[:unitHeaderSize+len(want.Facts)]); err == nil {
+		t.Error("UnitFactsAndExport() of a blob cut before its export data succeeded")
+	}
 }
 
 // assertBytesEqual reports a t.Errorf for field if got and want differ.

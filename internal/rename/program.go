@@ -1,0 +1,440 @@
+package rename
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"go/ast"
+	"go/token"
+	"go/types"
+	"runtime"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/typecheck"
+)
+
+type unitKind uint8
+
+const (
+	unitBase     unitKind = iota // a package's non-test files
+	unitTest                     // the same with its in-package test files
+	unitExternal                 // its _test package
+	unitExcluded                 // an excluded file and what is built with it
+)
+
+// unit is one set of files type-checked together.
+type unit struct {
+	pkg   *dirPackage
+	kind  unitKind
+	path  string // of the types.Package
+	files []*sourceFile
+	// bodies reports whether function bodies are checked and the unit's
+	// identifiers examined; otherwise the unit only serves its importers.
+	bodies bool
+
+	done     chan struct{}
+	asts     []*ast.File
+	types    *types.Package
+	info     *types.Info
+	errs     []types.Error
+	parseErr error
+}
+
+// excludedUnits returns a unit for every excluded file of p not already part
+// of an earlier one.
+func excludedUnits(src *Source, p *dirPackage) []*unit {
+	var units []*unit
+	covered := make(map[string]bool)
+	for _, f := range p.files {
+		if !f.excluded || covered[f.path] {
+			continue
+		}
+		u := &unit{pkg: p, kind: unitExcluded, path: p.path, files: []*sourceFile{f}}
+		if f.isTest() && f.clause == p.name+"_test" {
+			u.path = p.path + "_test"
+		}
+		if ctx, ok := p.meta.SatisfyingContext(f.path, src.ReadFile); ok {
+			for _, other := range p.files {
+				if other != f && other.clause == f.clause && graph.Matches(ctx, other.path, src.ReadFile) {
+					u.files = append(u.files, other)
+				}
+			}
+		}
+		for _, file := range u.files {
+			covered[file.path] = true
+		}
+		units = append(units, u)
+	}
+	return units
+}
+
+// selection says which units a rename examines.
+type selection struct {
+	// all examines every unit of the closure: a method or field can be
+	// reached without being named.
+	all bool
+	// names are the old and new name; a unit mentioning neither is otherwise
+	// only checked as far as its importers need it.
+	names []string
+	// only says no other package can name the objects.
+	only bool
+	// files restricts the units examined to those holding one of them, for
+	// objects only their own file can name.
+	files []string
+	// whole, if set, are the only packages whose every function body is
+	// checked: elsewhere the bodies mentioning neither name are left out. It
+	// is set only for an object such a body can neither refer to nor rely on:
+	// one that is no member, or a member confined to its package.
+	whole map[string]bool
+}
+
+// examines reports whether the unit of files is one the rename looks into.
+func (s selection) examines(files []*sourceFile) bool {
+	if len(s.files) > 0 {
+		return slices.ContainsFunc(files, func(f *sourceFile) bool { return slices.Contains(s.files, f.path) })
+	}
+	return s.all || s.only || s.mentions(files)
+}
+
+func (s selection) mentions(files []*sourceFile) bool {
+	for _, f := range files {
+		for _, name := range s.names {
+			if name != "" && bytes.Contains(f.data, []byte(name)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// program is the units of a set of packages, type-checked against each other.
+type program struct {
+	src   *Source
+	ws    *workspace
+	sel   selection
+	fset  *token.FileSet
+	paths map[string]bool // the packages checked from source
+	units []*unit
+	base  map[string]*unit
+	test  map[string]*unit
+
+	// impMu serializes the source's importer, and ownMu guards own.
+	impMu sync.Mutex
+	ownMu sync.Mutex
+	// own has every types.Package checked from source into fset.
+	own map[*types.Package]bool
+}
+
+// load type-checks the packages in paths, or returns the program already
+// checked for the same units of ws.
+func load(ctx context.Context, src *Source, ws *workspace, paths map[string]bool, sel selection) (*program, error) {
+	paths = ws.withTestImports(paths)
+	p := &program{
+		src: src, ws: ws, sel: sel, fset: ws.parses.fset, paths: paths,
+		base: make(map[string]*unit), test: make(map[string]*unit),
+		own: make(map[*types.Package]bool),
+	}
+	for _, path := range sortedKeys(paths) {
+		p.addUnits(ws.pkg(path), sel)
+	}
+	p.requireDeps()
+	key := p.key()
+	if checked := ws.checked[key]; checked != nil {
+		return checked, nil
+	}
+	if err := p.check(ctx); err != nil {
+		return nil, err
+	}
+	ws.checked[key] = p
+	return p, nil
+}
+
+// key identifies what p checks of its workspace.
+func (p *program) key() string {
+	var key strings.Builder
+	for _, u := range p.units {
+		_, _ = fmt.Fprintf(&key, "%s\x00%t\x00%t\x00", u.id(), u.bodies, p.pruned(u))
+	}
+	return key.String()
+}
+
+// pruned reports whether the function bodies of u that mention neither name
+// are left out.
+func (p *program) pruned(u *unit) bool { return p.sel.whole != nil && !p.sel.whole[u.pkg.path] }
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func (p *program) addUnits(dp *dirPackage, sel selection) {
+	base, inTest, external := dp.base(), dp.inTest(), dp.externalTest()
+	full := sel.examines
+	add := func(kind unitKind, path string, files []*sourceFile, bodies bool) *unit {
+		u := &unit{pkg: dp, kind: kind, path: path, files: files, bodies: bodies}
+		p.units = append(p.units, u)
+		return u
+	}
+	if len(inTest) > 0 {
+		all := append(slices.Clone(base), inTest...)
+		p.test[dp.path] = add(unitTest, dp.path, all, full(all))
+	}
+	if len(base) > 0 {
+		// The test unit examines the same files, and resolves them as this
+		// one does unless a test file adds a method.
+		// A method a test file adds changes nothing for a name local to one
+		// file.
+		bodies := full(base) && (p.test[dp.path] == nil || len(sel.files) == 0 && p.ws.declaresMethods(inTest))
+		p.base[dp.path] = add(unitBase, dp.path, base, bodies)
+	}
+	if len(external) > 0 {
+		add(unitExternal, dp.path+"_test", external, full(external))
+	}
+	for _, u := range excludedUnits(p.src, dp) {
+		if sel.examines(u.files) && (sel.all || sel.mentions(u.files)) {
+			u.bodies = true
+			p.units = append(p.units, u)
+		}
+	}
+}
+
+func (w *workspace) declaresMethods(files []*sourceFile) bool {
+	for _, f := range files {
+		parsed := w.parses.parse(f)
+		if parsed.file == nil {
+			continue
+		}
+		for _, decl := range parsed.file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// deps returns the units u's imports resolve to among those checked from
+// source.
+func (p *program) deps(u *unit) []*unit {
+	var out []*unit
+	if u.path != u.pkg.path && p.test[u.pkg.path] != nil {
+		// A test package sees the variant under test through any import.
+		out = append(out, p.test[u.pkg.path])
+	}
+	for _, f := range u.files {
+		for _, imp := range f.imports {
+			dep := p.base[imp]
+			if imp == u.pkg.path {
+				if u.path == imp {
+					continue
+				}
+				if t := p.test[imp]; t != nil {
+					dep = t
+				}
+			}
+			if dep != nil {
+				out = append(out, dep)
+			}
+		}
+	}
+	return out
+}
+
+// requireDeps drops the units nothing needs: those without bodies to examine
+// that no examined unit imports, directly or not.
+func (p *program) requireDeps() {
+	needed := make(map[*unit]bool)
+	var visit func(u *unit)
+	visit = func(u *unit) {
+		if needed[u] {
+			return
+		}
+		needed[u] = true
+		for _, d := range p.deps(u) {
+			visit(d)
+		}
+	}
+	for _, u := range p.units {
+		if u.bodies {
+			visit(u)
+		}
+	}
+	p.units = slices.DeleteFunc(p.units, func(u *unit) bool { return !needed[u] })
+	for path, u := range p.base {
+		if !needed[u] {
+			delete(p.base, path)
+		}
+	}
+	for path, u := range p.test {
+		if !needed[u] {
+			delete(p.test, path)
+		}
+	}
+}
+
+// check type-checks every unit, dependencies first and in parallel.
+func (p *program) check(ctx context.Context) error {
+	order := make([]*unit, 0, len(p.units))
+	position := make(map[*unit]int)
+	visiting := make(map[*unit]bool)
+	var visit func(u *unit)
+	visit = func(u *unit) {
+		if _, ok := position[u]; ok || visiting[u] {
+			return
+		}
+		visiting[u] = true
+		for _, d := range p.deps(u) {
+			visit(d)
+		}
+		position[u] = len(order)
+		order = append(order, u)
+	}
+	for _, u := range p.units {
+		visit(u)
+	}
+	for _, u := range order {
+		u.done = make(chan struct{})
+	}
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for i, u := range order {
+		wg.Go(func() {
+			defer close(u.done)
+			for _, d := range p.deps(u) {
+				// A dependency later in the order closes an import cycle.
+				if position[d] < i {
+					<-d.done
+				}
+			}
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			if ctx.Err() == nil {
+				p.checkUnit(u, position, i)
+			}
+		})
+	}
+	wg.Wait()
+	return ctx.Err()
+}
+
+func (p *program) checkUnit(u *unit, position map[*unit]int, index int) {
+	for _, f := range u.files {
+		parsed := p.ws.parses.parse(f)
+		if parsed.err != nil && u.parseErr == nil {
+			u.parseErr = parsed.err
+		}
+		file := parsed.file
+		if file == nil {
+			continue
+		}
+		if p.pruned(u) {
+			file = prune(p.fset, file, f.data, p.sel.names)
+		}
+		u.asts = append(u.asts, file)
+	}
+	imp := &unitImporter{p: p, resolved: make(map[string]*types.Package)}
+	for _, d := range p.deps(u) {
+		if position[d] < index && d.types != nil {
+			imp.resolved[d.path] = d.types
+		}
+	}
+	// With no other package checked from source there is nothing to check
+	// again.
+	if u.path != u.pkg.path && p.test[u.pkg.path] != nil && len(p.paths) > 1 {
+		imp.under = u.pkg.path
+		imp.resolved[imp.under] = p.test[imp.under].types
+		imp.rebase = p.ws.closure(imp.under)
+		delete(imp.rebase, imp.under)
+		imp.copies = make(map[string]*types.Package)
+	}
+	check := typecheck.CheckPackage
+	if !u.bodies {
+		check = typecheck.CheckDeclarations
+	}
+	u.types, u.info, u.errs = check(p.fset, u.asts, u.path, imp, p.goVersion(u.pkg.dir), p.arch())
+	p.record(u.types)
+}
+
+// arch returns the option sizing a package for the architecture the workspace
+// is built for.
+func (p *program) arch() typecheck.Option {
+	return typecheck.WithArch(p.src.Snapshot.BuildContext().GOARCH)
+}
+
+// goVersion returns the option checking the package in dir with the Go
+// version its module declares.
+func (p *program) goVersion(dir string) typecheck.Option {
+	var version string
+	if p.src.GoVersion != nil {
+		version = typecheck.LangVersion(p.src.GoVersion(dir))
+	}
+	return typecheck.WithGoVersion(version)
+}
+
+func (p *program) record(pkg *types.Package) {
+	p.ownMu.Lock()
+	defer p.ownMu.Unlock()
+	p.own[pkg] = true
+}
+
+// unitImporter resolves one unit's imports: a workspace package to the one
+// checked from source, any other through the source's importer. For a test
+// package, every package depending on the package under test is checked
+// again against its test variant, as go test builds it.
+type unitImporter struct {
+	p        *program
+	resolved map[string]*types.Package
+	under    string                    // the package under test, if rebasing
+	rebase   map[string]bool           // the packages depending on it
+	copies   map[string]*types.Package // those checked again; nil while checking
+}
+
+// Import implements types.Importer.
+func (i *unitImporter) Import(path string) (*types.Package, error) { return i.ImportFrom(path, "", 0) }
+
+// ImportFrom implements types.ImporterFrom.
+func (i *unitImporter) ImportFrom(path, _ string, _ types.ImportMode) (*types.Package, error) {
+	if i.rebase[path] && i.p.paths[path] {
+		return i.rebased(path)
+	}
+	if pkg := i.resolved[path]; pkg != nil {
+		return pkg, nil
+	}
+	if i.under != "" {
+		// Reached through a rebased package: the test variant under test
+		// depends on it, so it was checked before this unit.
+		if u := i.p.base[path]; u != nil && u.types != nil {
+			return u.types, nil
+		}
+	}
+	i.p.impMu.Lock()
+	defer i.p.impMu.Unlock()
+	return i.p.src.Importer.ImportFrom(path, "", 0)
+}
+
+// rebased returns path's package checked against the variant under test.
+func (i *unitImporter) rebased(path string) (*types.Package, error) {
+	if pkg, ok := i.copies[path]; ok {
+		if pkg == nil {
+			return nil, fmt.Errorf("rename: import cycle through %s", path)
+		}
+		return pkg, nil
+	}
+	u := i.p.base[path]
+	if u == nil || u.types == nil {
+		return nil, fmt.Errorf("rename: package %s is not checked", path)
+	}
+	i.copies[path] = nil
+	pkg, _, _ := typecheck.CheckDeclarations(i.p.fset, u.asts, path, i, i.p.goVersion(u.pkg.dir), i.p.arch())
+	i.p.record(pkg)
+	i.copies[path] = pkg
+	return pkg, nil
+}

@@ -8,7 +8,7 @@ import (
 )
 
 // TestImplementation_EmptyInterfaceReturnsNoResults pins the intentional
-// behavior documented on implementationsOfInterface/interfacesImplementedBy:
+// behavior documented on implementationsOfInterfaceTarget/interfacesImplementedByTarget:
 // "Go to Implementations" on interface{}/any (and symmetrically, on a
 // zero-method concrete type) always returns no results, rather than
 // enumerating every type in the workspace. Uses its own synthetic module

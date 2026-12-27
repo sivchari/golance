@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/format"
 	"go/parser"
+	"go/printer"
 	"go/token"
 	"go/types"
 	"log"
@@ -129,12 +129,16 @@ func loadBuiltinFile() (*ast.File, *token.FileSet, error) {
 // false if obj is not actually a builtin, or GOROOT/builtin.go could not be
 // resolved or parsed (a missing or corrupt toolchain install).
 func resolveBuiltinIdent(obj types.Object) (id *ast.Ident, file *ast.File, fset *token.FileSet, ok bool) {
-	file, fset, err := loadBuiltinFile()
+	load := loadBuiltinFile
+	if obj.Pkg() == types.Unsafe {
+		load = loadUnsafeFile
+	}
+	file, fset, err := load()
 	if err != nil {
 		return nil, nil, nil, false
 	}
 	switch {
-	case obj.Parent() == types.Universe:
+	case obj.Parent() == types.Universe || obj.Pkg() == types.Unsafe:
 		id = topLevelBuiltinIdent(file, obj.Name())
 	case obj.Name() == "Error":
 		id = errorMethodIdent(file)
@@ -143,6 +147,57 @@ func resolveBuiltinIdent(obj types.Object) (id *ast.Ident, file *ast.File, fset 
 		return nil, nil, nil, false
 	}
 	return id, file, fset, true
+}
+
+// BuiltinPosition returns where obj, a predeclared object or the error
+// interface's Error method, is declared in the toolchain's builtin.go.
+func BuiltinPosition(obj types.Object) (token.Position, bool) {
+	id, _, fset, ok := resolveBuiltinIdent(obj)
+	if !ok {
+		return token.Position{}, false
+	}
+	return fset.Position(id.Pos()), true
+}
+
+// hoverBuiltin fills in info.Signature/Doc for obj, a universe
+// (predeclared) object or the error interface's Error method
+// (obj.Pkg() == nil) — mirrors gopls's own hoverBuiltin (gopls@v0.23.0's
+// internal/golang/hover.go): the Error method keeps info's
+// already-computed types.ObjectString signature and gets no doc (gopls's
+// own simplification for that one case — see its TODO — mirrored here
+// rather than improved on, for parity); every other builtin gets its
+// builtin.go declaration (rendered with its doc comment stripped out) as
+// Signature, and that doc comment as Doc. info.Signature is left as its
+// already-computed types.ObjectString fallback if GOROOT/builtin.go cannot
+// be resolved or parsed (a missing or corrupt toolchain install).
+func hoverBuiltin(obj types.Object, info *HoverInfo) {
+	if obj.Name() == "Error" {
+		return
+	}
+	id, file, fset, ok := resolveBuiltinIdent(obj)
+	if !ok {
+		return
+	}
+	signature, doc := builtinDeclText(fset, file, id)
+	if signature != "" {
+		info.Signature = signature
+	}
+	info.Doc = doc
+}
+
+// loadUnsafeFile parses the toolchain's unsafe.go, which documents the
+// declarations of package unsafe.
+func loadUnsafeFile() (*ast.File, *token.FileSet, error) {
+	root := goroot()
+	if root == "" {
+		return nil, nil, errors.New("langfeat: GOROOT could not be determined")
+	}
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filepath.Join(root, "src", "unsafe", "unsafe.go"), nil, parser.ParseComments)
+	if err != nil {
+		return nil, nil, fmt.Errorf("langfeat: parse unsafe.go: %w", err)
+	}
+	return file, fset, nil
 }
 
 // topLevelBuiltinIdent returns the declaring identifier named name among
@@ -194,7 +249,7 @@ func errorMethodIdent(file *ast.File) *ast.Ident {
 		}
 		for _, spec := range gd.Specs {
 			ts, ok := spec.(*ast.TypeSpec)
-			if !ok || ts.Name.Name != "error" {
+			if !ok || ts.Name.Name != errorName {
 				continue
 			}
 			iface, ok := ts.Type.(*ast.InterfaceType)
@@ -218,14 +273,11 @@ var builtinTypeReplacer = strings.NewReplacer(
 )
 
 // builtinDeclText renders the nearest enclosing *ast.GenDecl or
-// *ast.FuncDecl around id — found by walking file's AST up from id's own
-// position, exactly like gopls's hoverBuiltin (gopls@v0.23.0's
-// internal/golang/hover.go) — as a signature (the declaration with its doc
-// comment stripped out, formatted through go/format like every other
-// AST-to-text rendering in this package; see codeaction.go) and doc (that
-// stripped doc comment's own text). Both are "" if id has no enclosing
-// GenDecl/FuncDecl (unreachable for any real builtin.go declaration) or
-// formatting fails.
+// *ast.FuncDecl around id as a signature, the declaration without its doc
+// comment, printed with tabs as gopls prints it (unlike gofmt), and doc, that
+// comment's text. Both are "" if id has no enclosing GenDecl/FuncDecl
+// (unreachable for any real builtin.go declaration), and signature alone if
+// printing fails.
 func builtinDeclText(fset *token.FileSet, file *ast.File, id *ast.Ident) (signature, doc string) {
 	path, _ := astutil.PathEnclosingInterval(file, id.Pos(), id.Pos())
 	for _, n := range path {
@@ -246,7 +298,7 @@ func builtinDeclText(fset *token.FileSet, file *ast.File, id *ast.Ident) (signat
 			continue
 		}
 		var buf bytes.Buffer
-		if err := format.Node(&buf, fset, decl); err != nil {
+		if err := (&printer.Config{Tabwidth: 8}).Fprint(&buf, fset, decl); err != nil {
 			return "", docGroup.Text()
 		}
 		return builtinTypeReplacer.Replace(buf.String()), docGroup.Text()

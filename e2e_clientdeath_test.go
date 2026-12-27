@@ -1,3 +1,5 @@
+//go:build unix
+
 package golance_test
 
 import (
@@ -26,9 +28,7 @@ const clientDeathWatchInterval = 1 * time.Second
 
 // clientDeathExitBudget bounds how long this test waits for golance to
 // exit after its watched client process dies: a generous CI margin over
-// clientDeathWatchInterval, but comfortably under cmd/golance's own 30s
-// os.Exit backstop (clientGoneExitTimeout) — this test's whole point is
-// proving the graceful path fires well before that backstop would.
+// clientDeathWatchInterval.
 const clientDeathExitBudget = 20 * time.Second
 
 // clientDeathInitializeID is the JSON-RPC id this test's own initialize
@@ -89,10 +89,7 @@ func TestE2E_ServerExitsWhenClientProcessDies(t *testing.T) {
 		t.Fatalf("start golance: %v", err)
 	}
 	t.Cleanup(func() {
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		_ = cmd.Wait()
+		killGroup(t, cmd)
 		if t.Failed() {
 			logFileContent(t, "golance stderr", stderrPath)
 		}
@@ -211,7 +208,7 @@ func drainClientDeathStdout(r *bufio.Reader, done chan<- error) {
 // within clientDeathExitBudget of killedAt, then asserts golance's stderr
 // log (at stderrPath) recorded the graceful client-death shutdown path
 // (internal/server/clientwatch.go's "client process ... is gone" line)
-// rather than cmd/golance's 30s os.Exit backstop ("forcing exit").
+// rather than cmd/golance's os.Exit backstop ("forcing exit").
 func awaitClientDeathExitAndAssertLogs(t *testing.T, cmd *exec.Cmd, stderrPath string, killedAt time.Time) {
 	t.Helper()
 
@@ -234,6 +231,6 @@ func awaitClientDeathExitAndAssertLogs(t *testing.T, cmd *exec.Cmd, stderrPath s
 		t.Fatalf("expected golance's stderr to log the client process going away, got:\n%s", stderr)
 	}
 	if strings.Contains(stderr, "forcing exit") {
-		t.Fatalf("golance hit its 30s os.Exit backstop instead of the graceful shutdown path:\n%s", stderr)
+		t.Fatalf("golance hit its os.Exit backstop instead of the graceful shutdown path:\n%s", stderr)
 	}
 }
