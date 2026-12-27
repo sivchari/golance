@@ -3,17 +3,17 @@ package server
 // This file drives the real gopls v0.23.0 binary -- the oracle for the
 // golance-vs-gopls navigation parity audit (see navaudit_parity_test.go and
 // ../../audit-navigation.md) -- two ways: a single, long-lived `gopls
-// serve` session, driven directly over LSP stdio using the same
-// go.lsp.dev/jsonrpc2 and go.lsp.dev/protocol dependencies golance itself
-// already uses to speak the protocol (see sharedGopls's doc for why this
-// suite shares one session across every case and file instead of spawning
-// a fresh `gopls <subcommand>` process per case); and, only where a second,
-// independently-driven fixture needs its own throwaway process (external
-// test package rename, see externaltest_test.go) or a physical on-disk
-// rename to `go build`/`go vet` against, the CLI subcommands this file
+// serve` session, driven directly over LSP stdio with the go.lsp.dev/protocol
+// types golance itself speaks the protocol with (see sharedGopls's doc for
+// why this suite shares one session across every case and file instead of
+// spawning a fresh `gopls <subcommand>` process per case); and, only where a
+// second, independently-driven fixture needs its own throwaway process
+// (external test package rename, see externaltest_test.go) or a physical
+// on-disk rename to `go build`/`go vet` against, the CLI subcommands this file
 // still exposes (definition, references, rename).
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -29,7 +29,6 @@ import (
 	"testing"
 	"time"
 
-	"go.lsp.dev/jsonrpc2"
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 )
@@ -286,28 +285,96 @@ func jsonSpanToLoc(s goplsJSONSpan) navLoc {
 // case (definition, typeDefinition, references, prepareRename, rename,
 // implementation, call hierarchy, type hierarchy). ---
 
-// stdioRWC adapts a subprocess's stdin/stdout pipes into the single
-// io.ReadWriteCloser jsonrpc2's header framing wants; Close closes both
-// ends so the child sees stdin EOF and stops holding stdout open.
-type stdioRWC struct {
-	io.ReadCloser
-	io.WriteCloser
-}
-
-func (s stdioRWC) Close() error {
-	werr := s.WriteCloser.Close()
-	rerr := s.ReadCloser.Close()
-	if werr != nil {
-		return werr
-	}
-	return rerr
-}
-
 // goplsLSP is a live `gopls serve` subprocess driven directly over LSP.
 type goplsLSP struct {
 	cmd    *exec.Cmd
-	client *jsonrpc2.SingleClient
+	stdin  io.WriteCloser
+	stdout io.ReadCloser
+	in     *bufio.Reader // reads stdout
 	root   string
+
+	mu  sync.Mutex // one message exchange at a time
+	seq int        // last request id
+}
+
+// goplsMessage is a JSON-RPC message sent to or read from gopls.
+type goplsMessage struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
+}
+
+// send writes one message; a nil params sends no parameters.
+func (g *goplsLSP) send(id json.RawMessage, method string, params any) error {
+	msg := goplsMessage{JSONRPC: "2.0", ID: id, Method: method}
+	if params != nil {
+		raw, err := protocol.Marshal(params)
+		if err != nil {
+			return fmt.Errorf("marshal %s params: %w", method, err)
+		}
+		msg.Params = raw
+	}
+	body, err := json.Marshal(msg)
+	if err != nil {
+		return fmt.Errorf("marshal %s: %w", method, err)
+	}
+	if _, err := fmt.Fprintf(g.stdin, "Content-Length: %d\r\n\r\n%s", len(body), body); err != nil {
+		return fmt.Errorf("write %s: %w", method, err)
+	}
+	return nil
+}
+
+func (g *goplsLSP) notify(method string, params any) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.send(nil, method, params)
+}
+
+// call sends a request and decodes its result into result, which may be nil.
+// Everything gopls sends before the response is skipped, and ctx is checked
+// between messages only.
+func (g *goplsLSP) call(ctx context.Context, method string, params, result any) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.seq++
+	id := strconv.Itoa(g.seq)
+	if err := g.send(json.RawMessage(id), method, params); err != nil {
+		return err
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		body, err := readContentLengthFrame(g.in)
+		if err != nil {
+			return fmt.Errorf("read response to %s: %w", method, err)
+		}
+		var msg goplsMessage
+		if err := json.Unmarshal(body, &msg); err != nil {
+			return fmt.Errorf("decode response to %s: %w", method, err)
+		}
+		if msg.Method != "" || string(msg.ID) != id {
+			continue
+		}
+		if msg.Error != nil {
+			return fmt.Errorf("%s (code %d)", msg.Error.Message, msg.Error.Code)
+		}
+		switch result := result.(type) {
+		case nil:
+			return nil
+		case *json.RawMessage:
+			*result = msg.Result
+			return nil
+		default:
+			return protocol.Unmarshal(msg.Result, result)
+		}
+	}
 }
 
 // newGoplsLSP launches `gopls serve` rooted at root and completes the
@@ -331,13 +398,7 @@ func newGoplsLSP(cacheDir, root string) (*goplsLSP, error) {
 		return nil, fmt.Errorf("gopls serve start: %w", err)
 	}
 
-	stream := jsonrpc2.NewHeaderStream(stdioRWC{ReadCloser: stdout, WriteCloser: stdin})
-	client, err := jsonrpc2.NewSingleClient(stream)
-	if err != nil {
-		return nil, fmt.Errorf("jsonrpc2.NewSingleClient: %w", err)
-	}
-
-	g := &goplsLSP{cmd: cmd, client: client, root: root}
+	g := &goplsLSP{cmd: cmd, stdin: stdin, stdout: stdout, in: bufio.NewReader(stdout), root: root}
 	if err := g.initialize(); err != nil {
 		return nil, err
 	}
@@ -346,16 +407,17 @@ func newGoplsLSP(cacheDir, root string) (*goplsLSP, error) {
 
 // close shuts the session down: shutdown/exit over LSP, then waits for the
 // child to exit, killing it if it does not within 10s. Only that timeout
-// case is reported as an error -- gopls exiting from our own Notify(exit)
-// races harmlessly against g.client.Close() tearing down its stdio pipes
-// right after, which routinely surfaces as a broken-pipe Wait() error and
-// is not a real failure.
+// case is reported as an error -- gopls exiting on our own exit notification
+// races harmlessly against its stdio pipes being closed right after, which
+// routinely surfaces as a broken-pipe Wait() error and is not a real failure.
 func (g *goplsLSP) close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_, _ = g.client.Call(ctx, protocol.MethodShutdown, nil, nil)
-	_ = g.client.Notify(ctx, protocol.MethodExit, nil)
-	_ = g.client.Close()
+	_ = g.call(ctx, protocol.MethodShutdown, nil, nil)
+	_ = g.notify(protocol.MethodExit, nil)
+	// Both ends, so that gopls sees stdin end and is not left writing to stdout.
+	_ = g.stdin.Close()
+	_ = g.stdout.Close()
 	done := make(chan error, 1)
 	go func() { done <- g.cmd.Wait() }()
 	select {
@@ -375,9 +437,8 @@ func (g *goplsLSP) close() error {
 // initialize/initialized handshake. Capabilities are otherwise left
 // minimal and workspace/configuration support is not declared, so gopls
 // has no reason to make a server-to-client request this suite's
-// SingleClient (which only ever reads its own call's matching response,
-// silently skipping anything else -- see go.lsp.dev/jsonrpc2's
-// SyncClient.Call) could never answer. linkSupport and
+// client (which only ever reads its own call's matching response, silently
+// skipping anything else -- see call) could never answer. linkSupport and
 // workspaceEdit.documentChanges are also left undeclared, so gopls answers
 // definition/references/implementation as Location|Location[] (never
 // LocationLink[]) and rename as a plain "changes" map (never
@@ -402,10 +463,10 @@ func (g *goplsLSP) initialize() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	var result protocol.InitializeResult
-	if _, err := g.client.Call(ctx, protocol.MethodInitialize, params, &result); err != nil {
+	if err := g.call(ctx, protocol.MethodInitialize, params, &result); err != nil {
 		return fmt.Errorf("gopls initialize: %w", err)
 	}
-	if err := g.client.Notify(ctx, protocol.MethodInitialized, &protocol.InitializedParams{}); err != nil {
+	if err := g.notify(protocol.MethodInitialized, &protocol.InitializedParams{}); err != nil {
 		return fmt.Errorf("gopls initialized: %w", err)
 	}
 	return nil
@@ -419,9 +480,7 @@ func (g *goplsLSP) didOpen(file string) error {
 	if err != nil {
 		return fmt.Errorf("read %s: %w", file, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	if err := g.client.Notify(ctx, protocol.MethodTextDocumentDidOpen, &protocol.DidOpenTextDocumentParams{
+	if err := g.notify(protocol.MethodTextDocumentDidOpen, &protocol.DidOpenTextDocumentParams{
 		TextDocument: protocol.TextDocumentItem{
 			URI:        uri.File(file),
 			LanguageID: "go",
@@ -578,7 +637,7 @@ func (g *goplsLSP) locationRequest(t *testing.T, method string, params any) []na
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var raw json.RawMessage
-	if _, err := g.client.Call(ctx, method, params, &raw); err != nil {
+	if err := g.call(ctx, method, params, &raw); err != nil {
 		t.Fatalf("gopls %s: %v", method, err)
 	}
 	return decodeLocationResult(t, raw)
@@ -636,7 +695,7 @@ func (g *goplsLSP) typeDefinitionOrErr(t *testing.T, file string, pos protocol.P
 	// with "cannot derive concrete type for nil interface with finite type
 	// set" instead of leaving the interface nil.
 	var raw json.RawMessage
-	if _, err := g.client.Call(ctx, protocol.MethodTextDocumentTypeDefinition, &protocol.TypeDefinitionParams{
+	if err := g.call(ctx, protocol.MethodTextDocumentTypeDefinition, &protocol.TypeDefinitionParams{
 		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
 			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
 			Position:     pos,
@@ -651,15 +710,15 @@ func (g *goplsLSP) typeDefinitionOrErr(t *testing.T, file string, pos protocol.P
 // considers the position renameable, returning its Range when it does.
 // Decoded from raw JSON via an explicit key probe rather than
 // protocol.PrepareRenameResult, for the same reason as typeDefinitionOrErr:
-// go.lsp.dev/jsonrpc2's plain json.Unmarshal never wires in protocol's
-// generated union decoder, and this needs to tell a genuine null (not
-// renameable) apart from a decode error.
+// a plain json.Unmarshal never wires in protocol's generated union decoder,
+// and this needs to tell a genuine null (not renameable) apart from a decode
+// error.
 func (g *goplsLSP) prepareRename(t *testing.T, file string, pos protocol.Position) (*navLoc, bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var raw json.RawMessage
-	if _, err := g.client.Call(ctx, protocol.MethodTextDocumentPrepareRename, &protocol.PrepareRenameParams{
+	if err := g.call(ctx, protocol.MethodTextDocumentPrepareRename, &protocol.PrepareRenameParams{
 		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
 			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
 			Position:     pos,
@@ -704,8 +763,8 @@ func (g *goplsLSP) prepareRename(t *testing.T, file string, pos protocol.Positio
 // capabilities this suite's initialize never declares). Decoded through
 // this concrete struct, not protocol.TextDocumentEdit itself, because its
 // Edits field is typed as the union TextDocumentEditElement, and
-// go.lsp.dev/jsonrpc2's plain json.Unmarshal never wires in protocol's
-// generated union decoder (see prepareRename's doc for the same issue).
+// a plain json.Unmarshal never wires in protocol's generated union decoder
+// (see prepareRename's doc for the same issue).
 type wireTextDocumentEdit struct {
 	TextDocument struct {
 		URI uri.URI `json:"uri"`
@@ -727,7 +786,7 @@ func (g *goplsLSP) rename(t *testing.T, file string, pos protocol.Position, newN
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var raw json.RawMessage
-	if _, err := g.client.Call(ctx, protocol.MethodTextDocumentRename, &protocol.RenameParams{
+	if err := g.call(ctx, protocol.MethodTextDocumentRename, &protocol.RenameParams{
 		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
 			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
 			Position:     pos,
@@ -759,7 +818,7 @@ func (g *goplsLSP) prepareCallHierarchy(t *testing.T, file string, pos protocol.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var items []protocol.CallHierarchyItem
-	if _, err := g.client.Call(ctx, protocol.MethodTextDocumentPrepareCallHierarchy, &protocol.CallHierarchyPrepareParams{
+	if err := g.call(ctx, protocol.MethodTextDocumentPrepareCallHierarchy, &protocol.CallHierarchyPrepareParams{
 		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
 			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
 			Position:     pos,
@@ -779,7 +838,7 @@ func (g *goplsLSP) incomingCalls(t *testing.T, item *protocol.CallHierarchyItem)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var calls []protocol.CallHierarchyIncomingCall
-	if _, err := g.client.Call(ctx, protocol.MethodCallHierarchyIncomingCalls, &protocol.CallHierarchyIncomingCallsParams{Item: *item}, &calls); err != nil {
+	if err := g.call(ctx, protocol.MethodCallHierarchyIncomingCalls, &protocol.CallHierarchyIncomingCallsParams{Item: *item}, &calls); err != nil {
 		t.Fatalf("gopls callHierarchy/incomingCalls: %v", err)
 	}
 	return calls
@@ -790,7 +849,7 @@ func (g *goplsLSP) outgoingCalls(t *testing.T, item *protocol.CallHierarchyItem)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var calls []protocol.CallHierarchyOutgoingCall
-	if _, err := g.client.Call(ctx, protocol.MethodCallHierarchyOutgoingCalls, &protocol.CallHierarchyOutgoingCallsParams{Item: *item}, &calls); err != nil {
+	if err := g.call(ctx, protocol.MethodCallHierarchyOutgoingCalls, &protocol.CallHierarchyOutgoingCallsParams{Item: *item}, &calls); err != nil {
 		t.Fatalf("gopls callHierarchy/outgoingCalls: %v", err)
 	}
 	return calls
@@ -802,7 +861,7 @@ func (g *goplsLSP) prepareTypeHierarchy(t *testing.T, file string, pos protocol.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var items []protocol.TypeHierarchyItem
-	if _, err := g.client.Call(ctx, protocol.MethodTextDocumentPrepareTypeHierarchy, &protocol.TypeHierarchyPrepareParams{
+	if err := g.call(ctx, protocol.MethodTextDocumentPrepareTypeHierarchy, &protocol.TypeHierarchyPrepareParams{
 		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
 			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
 			Position:     pos,
@@ -821,7 +880,7 @@ func (g *goplsLSP) supertypes(t *testing.T, item *protocol.TypeHierarchyItem) []
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var items []protocol.TypeHierarchyItem
-	if _, err := g.client.Call(ctx, protocol.MethodTypeHierarchySupertypes, &protocol.TypeHierarchySupertypesParams{Item: *item}, &items); err != nil {
+	if err := g.call(ctx, protocol.MethodTypeHierarchySupertypes, &protocol.TypeHierarchySupertypesParams{Item: *item}, &items); err != nil {
 		t.Fatalf("gopls typeHierarchy/supertypes: %v", err)
 	}
 	return items
@@ -832,7 +891,7 @@ func (g *goplsLSP) subtypes(t *testing.T, item *protocol.TypeHierarchyItem) []pr
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var items []protocol.TypeHierarchyItem
-	if _, err := g.client.Call(ctx, protocol.MethodTypeHierarchySubtypes, &protocol.TypeHierarchySubtypesParams{Item: *item}, &items); err != nil {
+	if err := g.call(ctx, protocol.MethodTypeHierarchySubtypes, &protocol.TypeHierarchySubtypesParams{Item: *item}, &items); err != nil {
 		t.Fatalf("gopls typeHierarchy/subtypes: %v", err)
 	}
 	return items
