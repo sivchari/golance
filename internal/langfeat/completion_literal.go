@@ -268,7 +268,7 @@ func (c *completer) collectTypeLiteralNames() {
 	scope := c.pkg.Scope()
 	for _, name := range scope.Names() {
 		if tn, ok := scope.Lookup(name).(*types.TypeName); ok {
-			c.addImplementingLiteral(tn, "", nil)
+			c.addImplementingLiteral(tn, "")
 		}
 	}
 }
@@ -286,9 +286,8 @@ func implementingOperator(named *types.Named, iface *types.Interface) (op string
 }
 
 // addImplementingLiteral adds a literal of the struct type tn, written after
-// qualifier, if an interface is expected that it implements. edits import
-// its package.
-func (c *completer) addImplementingLiteral(tn *types.TypeName, qualifier string, edits []Edit) {
+// qualifier, if an interface is expected that it implements.
+func (c *completer) addImplementingLiteral(tn *types.TypeName, qualifier string) {
 	t, referenced, ok := c.literalTarget()
 	if !ok || referenced || c.hidden(tn) {
 		return
@@ -313,9 +312,10 @@ func (c *completer) addImplementingLiteral(tn *types.TypeName, qualifier string,
 	if !ok {
 		return
 	}
+	var edits []Edit
 	// Behind a selector the operator goes before its base.
 	if start, ok := c.selectorStart(); ok && qualifier == "" && amp != "" {
-		edits = append(slices.Clip(edits), Edit{Range: Range{StartOffset: start, EndOffset: start}, NewText: amp})
+		edits = []Edit{{Range: Range{StartOffset: start, EndOffset: start}, NewText: amp}}
 		amp = ""
 	}
 	cand := candidate{label: amp + name + "{}", kind: KindVar, score: literalScore * match, typed: true, filter: name, edits: edits}

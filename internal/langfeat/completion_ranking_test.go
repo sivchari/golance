@@ -136,11 +136,10 @@ func TestCompletion_ExpectedType(t *testing.T) {
 func TestCompletion_DeprecatedLast(t *testing.T) {
 	f := newCompletionFixture(t, scHeader+"// thingOld is old.\n//\n// Deprecated: use thingNew.\nfunc thingOld() {}\n\nfunc thingNew() {}\n\nfunc f() {\n\tthing<>\n}\n")
 	list := f.complete(t, langfeat.CompletionOptions{})
-	want := []string{"thingNew", "time.Hour.String", "time.Thursday.String", "time.Hour.Abs().String", "thingOld"}
-	if got := completionLabels(list); !slices.Equal(got, want) {
-		t.Fatalf("labels = %q, want %q", got, want)
+	if got := completionLabels(list); !slices.Equal(got, []string{"thingNew", "thingOld"}) {
+		t.Fatalf("labels = %q, want [thingNew thingOld]", got)
 	}
-	if !list.Items[len(want)-1].Deprecated {
+	if !list.Items[1].Deprecated {
 		t.Errorf("thingOld not marked deprecated")
 	}
 }

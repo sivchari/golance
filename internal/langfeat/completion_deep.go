@@ -9,8 +9,9 @@ const (
 	// maxDeepItems bounds the deep candidates offered, as gopls does: there
 	// are far more than anyone would scroll through.
 	maxDeepItems = 3
-	// maxDeepDepth is the most selectors a deep candidate may add.
-	maxDeepDepth = 3
+	// maxDeepDepth is the most selectors a deep candidate adds to the name at
+	// the cursor, so that "a.b.c" is the longest.
+	maxDeepDepth = 2
 	// maxDeepVisits bounds the members one request looks at, so that a
 	// position with nothing to find costs a bounded time and is answered
 	// alike on every machine.
@@ -31,8 +32,6 @@ type deepRoot struct {
 	obj         types.Object
 	name        string
 	addressable bool
-	edits       []Edit // importing it
-	from        string // the path edits import
 }
 
 // deepNode is a value or a package whose members the search has yet to look
@@ -42,12 +41,9 @@ type deepNode struct {
 	t           types.Type
 	pkg         *types.Package // set instead of t for a package
 	addressable bool
-	viaPackage  bool           // the chain starts at a package
-	path        []types.Object // along chain, to stop cycles
-	cost        float64        // the fraction of its score a member loses
-	matched     int            // bytes of the typed text the chain holds in order
-	edits       []Edit
-	from        string
+	viaPackage  bool         // the chain starts at a package
+	seen        []types.Type // the types along chain, to stop cycles
+	cost        float64      // the fraction of its score a member loses
 }
 
 // memberKey identifies one computation of a type's members.
@@ -69,19 +65,17 @@ type deepSearch struct {
 }
 
 // collectDeep adds the best candidates reached through the members of those
-// at the cursor.
-func (c *completer) collectDeep() {
-	if c.opts.NoDeep {
+// at the cursor that yield what is expected. base is the type whose members
+// those at the cursor are, if it follows a selector.
+func (c *completer) collectDeep(base ...types.Type) {
+	if c.opts.NoDeep || !c.exp.narrows() {
 		return
 	}
-	s := deepSearch{c: c, ceiling: stdScore * unexportedBonus, members: map[memberKey][]member{}}
-	if c.expects() {
-		s.ceiling *= typedFactor
-	}
+	s := deepSearch{c: c, ceiling: typedFactor * stdScore * unexportedBonus * exactScore, members: map[memberKey][]member{}}
 	var level []deepNode
 	for i := range c.roots {
 		root := &c.roots[i]
-		level = s.descend(level, &deepNode{edits: root.edits, from: root.from}, root.obj, root.name, root.addressable)
+		level = s.descend(level, &deepNode{seen: base}, root.obj, root.name, root.addressable)
 	}
 	for depth := 1; depth <= maxDeepDepth && len(level) > 0 && !s.settled(depth); depth++ {
 		var next []deepNode
@@ -98,11 +92,22 @@ func (c *completer) collectDeep() {
 	c.incomplete = c.incomplete || s.cut || len(s.top) == maxDeepItems
 }
 
-// expects reports whether anything at the cursor can make one candidate fit
-// better than another.
-func (c *completer) expects() bool {
-	e := &c.exp
-	return e.wantType || e.hasType() || e.kinds != 0 || len(e.mods) > 0 || e.convertTo != nil || len(e.assignees) > 0
+// narrows reports whether the expectation says enough of a value to look for
+// one behind others: where anything would do, nearly every chain would.
+func (e *expectation) narrows() bool {
+	if e.wantType || !e.hasType() && e.kinds == 0 {
+		return false
+	}
+	return e.kinds&kindFunc == 0 && len(e.mods) == 0 && !isAny(e.typ)
+}
+
+// isAny reports whether t is an interface every type satisfies.
+func isAny(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	iface, ok := t.Underlying().(*types.Interface)
+	return ok && iface.Empty()
 }
 
 // settled reports whether no candidate adding depth selectors or more can
@@ -133,7 +138,7 @@ func (s *deepSearch) expand(next []deepNode, node *deepNode, depth int) []deepNo
 			}
 			visit(obj, isVariable(obj), stdScore)
 			if tn, ok := obj.(*types.TypeName); ok {
-				s.c.addImplementingLiteral(tn, node.chain, node.edits)
+				s.c.addImplementingLiteral(tn, node.chain)
 			}
 		}
 		return next
@@ -147,6 +152,9 @@ func (s *deepSearch) expand(next []deepNode, node *deepNode, depth int) []deepNo
 		s.members[key] = members
 	}
 	for _, m := range members {
+		if v, ok := m.obj.(*types.Var); ok && v.Embedded() {
+			continue // its members are promoted already
+		}
 		visit(m.obj, m.addressable, memberBase(m.obj))
 	}
 	return next
@@ -157,9 +165,14 @@ func (s *deepSearch) visit(node *deepNode, obj types.Object, addressable bool, b
 	s.visits++
 	c := s.c
 	name := obj.Name()
-	// The typed text has to fit in what the chain did not already hold,
-	// which is cheap to tell before spelling the chain out.
-	if name == "_" || advance(c.prefix, node.matched, name) != len(c.prefix) || s.settled(depth) || slices.Contains(node.path, obj) {
+	// The typed text has to start the chain or the name (see deepMatch),
+	// which is cheap to tell before anything else.
+	if name == "_" || !hasPrefixFold(name, c.prefix) && !hasPrefixFold(node.chain, c.prefix) || s.settled(depth) {
+		return
+	}
+	// Only a call without arguments can be written for the user, except of a
+	// package's function, whose arguments the snippet holds.
+	if isFuncObject(obj) && node.pkg == nil && !takesNothing(obj) {
 		return
 	}
 	// Rating costs far more than telling that no rating would do.
@@ -172,9 +185,11 @@ func (s *deepSearch) visit(node *deepNode, obj types.Object, addressable bool, b
 	}
 	cand := candidate{
 		obj: obj, kind: kindForObject(obj),
-		member: true, viaPackage: node.viaPackage, edits: node.edits, from: node.from,
+		member: true, viaPackage: node.viaPackage,
 	}
-	if !c.weigh(&cand, base, addressable) {
+	// What has the expected type only once addressed, converted or indexed
+	// is not looked for this far.
+	if !c.weigh(&cand, base, addressable) || !cand.typed || cand.fit.prefix != "" || cand.fit.conv != nil || len(cand.fit.suffix) > 0 {
 		return
 	}
 	cand.score *= 1 - node.cost
@@ -182,7 +197,7 @@ func (s *deepSearch) visit(node *deepNode, obj types.Object, addressable bool, b
 		return
 	}
 	cand.label = node.chain + name
-	match := c.match(cand.label)
+	match := c.deepMatch(cand.label, name)
 	if match == 0 {
 		return
 	}
@@ -203,52 +218,70 @@ func (s *deepSearch) visit(node *deepNode, obj types.Object, addressable bool, b
 	}
 }
 
-// descend appends to next the nodes reaching what obj, a member of parent
-// spelled name, leads to: its members, and those of its result if it can be
-// called without arguments.
-func (s *deepSearch) descend(next []deepNode, parent *deepNode, obj types.Object, name string, addressable bool) []deepNode {
-	switch o := obj.(type) {
-	case *types.TypeName, *types.Builtin, *types.Nil, *types.Label:
-		return next
-	case *types.Var:
-		if o.Embedded() {
-			return next // its members are promoted already
+// deepMatch rates a deep candidate, spelled label and ending in name. The
+// typed text has to start either: scattered matches would let nearly any
+// chain in.
+func (c *completer) deepMatch(label, name string) float64 {
+	for _, s := range []string{label, name} {
+		if hasPrefixFold(s, c.prefix) {
+			return c.match(s)
 		}
 	}
-	if obj.Type() == nil || s.c.hidden(obj) || slices.Contains(parent.path, obj) {
-		return next
-	}
-	cost := parent.cost + selectorCostOf(obj)
-	if !s.keeps(s.ceiling * (1 - cost)) {
-		return next // nothing through obj can rank among the best
-	}
-	child := func(node deepNode) []deepNode {
-		node.cost = cost
-		s.extend(&node, parent, obj)
-		return append(next, node)
-	}
-	label := parent.chain + name
-	if pn, ok := obj.(*types.PkgName); ok {
-		return child(deepNode{chain: label + ".", pkg: pn.Imported(), viaPackage: true})
-	}
-	sig, isFunc := obj.Type().Underlying().(*types.Signature)
-	if isFunc && sig.Params().Len() == 0 && sig.Results().Len() == 1 && sig.TypeParams().Len() == 0 {
-		if t := sig.Results().At(0).Type(); hasMembers(t) {
-			next = child(deepNode{chain: label + "().", t: t})
-		}
-	}
-	if t := obj.Type(); hasMembers(t) {
-		next = child(deepNode{chain: label + ".", t: t, addressable: addressable})
-	}
-	return next
+	return 0
 }
 
-// extend completes node, reached from parent through obj.
-func (s *deepSearch) extend(node, parent *deepNode, obj types.Object) {
-	node.path = append(slices.Clip(parent.path), obj)
-	node.edits, node.from = parent.edits, parent.from
+// takesNothing reports whether obj is a function of no arguments and one
+// result.
+func takesNothing(obj types.Object) bool {
+	sig, ok := obj.Type().Underlying().(*types.Signature)
+	return ok && sig.Params().Len() == 0 && sig.Results().Len() == 1 && sig.TypeParams().Len() == 0
+}
+
+// descend appends to next the node reaching what obj, a member of parent
+// spelled name, leads to: its members, or those of its result if it is a
+// method that takes nothing. A package's functions are not called to reach
+// further: that would suggest running code nobody asked for.
+func (s *deepSearch) descend(next []deepNode, parent *deepNode, obj types.Object, name string, addressable bool) []deepNode {
+	var node deepNode
+	switch o := obj.(type) {
+	case *types.PkgName:
+		node = deepNode{pkg: o.Imported(), viaPackage: true}
+	case *types.Var:
+		// Below the cursor, what a func type declares is not looked at.
+		if o.Embedded() || parent.chain != "" && isFuncType(o.Type()) {
+			return next
+		}
+		node = deepNode{t: o.Type(), addressable: addressable}
+	case *types.Func:
+		if parent.pkg != nil || !takesNothing(o) {
+			return next
+		}
+		node = deepNode{t: o.Signature().Results().At(0).Type()}
+		name += "()"
+	default:
+		return next
+	}
+	if s.c.hidden(obj) || node.pkg == nil && (!hasMembers(node.t) || parent.cycles(node.t)) {
+		return next
+	}
+	node.cost = parent.cost + selectorCostOf(obj)
+	if !s.keeps(s.ceiling * (1 - node.cost)) {
+		return next // nothing through obj can rank among the best
+	}
+	node.chain = parent.chain + name + "."
 	node.viaPackage = node.viaPackage || parent.viaPackage
-	node.matched = advance(s.c.prefix, parent.matched, node.chain[len(parent.chain):])
+	node.seen = parent.seen
+	if node.t != nil {
+		node.seen = append(slices.Clip(parent.seen), node.t)
+	}
+	return append(next, node)
+}
+
+// cycles reports whether reaching a value of type t through n would only go
+// round: what follows the cursor's own selector is looked into whatever its
+// type.
+func (n *deepNode) cycles(t types.Type) bool {
+	return n.chain != "" && slices.ContainsFunc(n.seen, func(s types.Type) bool { return types.Identical(s, t) })
 }
 
 // selectorCostOf is the fraction of its score a candidate loses for going
@@ -262,25 +295,6 @@ func selectorCostOf(obj types.Object) float64 {
 		cost += functionSurcharge
 	}
 	return cost
-}
-
-// leadsFurther reports whether the deep search can reach anything through
-// obj.
-func leadsFurther(obj types.Object) bool {
-	switch obj.(type) {
-	case *types.TypeName, *types.Builtin, *types.Nil, *types.Label:
-		return false
-	case *types.PkgName:
-		return true
-	}
-	t := obj.Type()
-	if t == nil {
-		return false
-	}
-	if sig, ok := t.Underlying().(*types.Signature); ok {
-		return sig.Results().Len() == 1 && hasMembers(sig.Results().At(0).Type())
-	}
-	return hasMembers(t)
 }
 
 // hasMembers reports whether a value of type t may have fields or methods.

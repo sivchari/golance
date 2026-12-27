@@ -47,6 +47,26 @@ func TestCompletion_DeepSearch(t *testing.T) {
 			src:    deepSource + "func pick(int) command { return command{} }\n\nfunc f() {\n\tvar s string\n\ts = FlagU<>\n\t_ = s\n}\n",
 			absent: []string{"pick().Flags().FlagUsages"},
 		},
+		{
+			name:   "no more than two selectors are added",
+			src:    scHeader + "type zzC struct{ Name string }\ntype zzB struct{ C zzC }\ntype zzA struct{ B zzB }\n\nfunc f(zz zzA) {\n\tvar s string\n\ts = zz<>\n\t_ = s\n}\n",
+			absent: []string{"zz.B.C.Name"},
+		},
+		{
+			name:   "scattered letters reach nothing",
+			src:    deepSource + "func f(cmd command) {\n\tvar s string\n\ts = cusa<>\n\t_ = s\n}\n",
+			absent: []string{"cmd.Flags().usage"},
+		},
+		{
+			name:   "nothing is reached where anything will do",
+			src:    deepSource + "func takesAny(any) {}\n\nfunc f(set flagSet) {\n\ttakesAny(usag<>)\n}\n",
+			absent: []string{"set.usage"},
+		},
+		{
+			name:   "no method taking arguments is reached",
+			src:    deepSource + "func (flagSet) Join(string) string { return \"\" }\n\nfunc f(set flagSet) {\n\tvar s string\n\ts = Joi<>\n\t_ = s\n}\n",
+			absent: []string{"set.Join"},
+		},
 	})
 }
 
@@ -255,13 +275,13 @@ func TestCompletion_TestFileSymbols(t *testing.T) {
 // TestCompletion_NewerThanTheFile checks that what the file's Go version
 // does not have yet is not offered.
 func TestCompletion_NewerThanTheFile(t *testing.T) {
-	const imports = "package sc\n\nimport (\n\t\"strings\"\n\t\"time\"\n)\n\nvar _ time.Time\n\n"
+	const imports = "package sc\n\nimport (\n\t\"errors\"\n\t\"strings\"\n\t\"time\"\n)\n\nvar (\n\t_ time.Time\n\t_ = errors.New\n)\n\n"
 	for _, tt := range []struct {
 		name, body, label string
 	}{
 		{name: "a function", body: "func f() {\n\tstrings.Cut<>\n}\n", label: "CutPrefix"},
 		{name: "a method", body: "func f(t time.Time) {\n\tt.Comp<>\n}\n", label: "Compare"},
-		{name: "a deep candidate", body: "func f(zz time.Time) {\n\tvar n func(time.Time) int = zz<>\n\t_ = n\n}\n", label: "zz.Compare"},
+		{name: "a deep candidate", body: "func f() {\n\tvar e error = Joi<>\n\t_ = e\n}\n", label: "errors.Join"},
 	} {
 		for _, old := range []bool{true, false} {
 			src := imports + tt.body

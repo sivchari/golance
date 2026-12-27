@@ -240,10 +240,9 @@ func TestCompletion_Deep(t *testing.T) {
 			want: []string{"time.Hour", "time.Second", "time.Duration()"},
 		},
 		{
-			name:   "without an expected type",
+			name:   "none without an expected type",
 			src:    scHeader + "func f(s *Server) {\n\t<>\n}\n",
-			want:   []string{"s.options"},
-			absent: []string{"s.options.port"},
+			absent: []string{"s.options", "s.options.port"},
 			first:  []string{"s"},
 		},
 		{

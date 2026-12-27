@@ -63,9 +63,6 @@ func (c *completer) format(cand *candidate) CompletionItem {
 	}
 	if item.Detail == "" {
 		item.Detail = c.detail(cand)
-		if cand.from != "" && cand.kind != KindPackage {
-			item.Detail = strings.TrimPrefix(item.Detail+" (from "+strconv.Quote(cand.from)+")", " ")
-		}
 	}
 	text := c.writeUse(cand, &item)
 	before, after := c.wrapping(cand, &item)

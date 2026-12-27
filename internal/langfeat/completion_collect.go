@@ -57,8 +57,6 @@ type candidate struct {
 	member bool
 	// viaPackage marks a candidate reached through a package's members.
 	viaPackage bool
-	// from is the path of the package that accepting the candidate imports.
-	from string
 }
 
 // isSlice reports whether the candidate's value is a slice.
@@ -269,11 +267,12 @@ func (c *completer) collectLexical() {
 	c.collectTypeLiteralNames()
 }
 
-// addVisible adds obj, visible at the cursor as name, and keeps it for the
-// deep search if that can reach anything through it.
+// addVisible adds obj, visible at the cursor as name, and keeps a variable or
+// a package for the deep search.
 func (c *completer) addVisible(obj types.Object, name string, base float64) {
 	c.addObject(obj, name, base, isVariable(obj))
-	if leadsFurther(obj) {
+	switch obj.(type) {
+	case *types.Var, *types.PkgName:
 		c.roots = append(c.roots, deepRoot{obj: obj, name: name, addressable: isVariable(obj)})
 	}
 }
@@ -309,7 +308,6 @@ func (c *completer) addExpectedPackage(seen map[string]bool) {
 	if cand := c.addObject(obj, pkg.Name(), stdScore, false); cand != nil {
 		cand.edits = edits
 	}
-	c.roots = append(c.roots, deepRoot{obj: obj, name: pkg.Name(), edits: edits, from: pkg.Path()})
 }
 
 func isVariable(obj types.Object) bool {
@@ -420,10 +418,9 @@ func (c *completer) collectSelector(sel *ast.SelectorExpr) {
 			}
 			c.addMember(obj, stdScore, isVariable(obj))
 			if tn, ok := obj.(*types.TypeName); ok {
-				c.addImplementingLiteral(tn, "", nil)
+				c.addImplementingLiteral(tn, "")
 			}
 		}
-		c.collectDeep()
 		return
 	}
 	t := c.typeOf(sel.X)
@@ -443,7 +440,7 @@ func (c *completer) collectSelector(sel *ast.SelectorExpr) {
 		c.addMember(m.obj, memberBase(m.obj), m.addressable)
 	}
 	c.collectPostfix(sel, t)
-	c.collectDeep()
+	c.collectDeep(t)
 	c.collectStatements()
 }
 
@@ -460,13 +457,15 @@ func memberBase(obj types.Object) float64 {
 	return stdScore
 }
 
-// addMember adds obj, reached through the selector at the cursor, and notes
-// that its own members can be searched.
+// addMember adds obj, reached through the selector at the cursor, and keeps a
+// field for the deep search.
 func (c *completer) addMember(obj types.Object, base float64, addressable bool) {
 	if cand := c.addObject(obj, obj.Name(), base, addressable); cand != nil {
 		cand.member = true
 	}
-	c.roots = append(c.roots, deepRoot{obj: obj, name: obj.Name(), addressable: addressable})
+	if v, ok := obj.(*types.Var); ok && !v.Embedded() {
+		c.roots = append(c.roots, deepRoot{obj: obj, name: obj.Name(), addressable: addressable})
+	}
 }
 
 // collectMethodExpr adds the methods usable as "T.method".
