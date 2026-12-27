@@ -155,30 +155,12 @@ func selected(e ast.Expr, locals []string) (pkg, sel *ast.Ident) {
 // embedsSelected reports whether t embeds what is named name in one of locals.
 func embedsSelected(t *ast.StructType, locals []string, name string) bool {
 	return slices.ContainsFunc(t.Fields.List, func(field *ast.Field) bool {
-		_, sel := selected(embeddedExpr(field), locals)
+		if len(field.Names) > 0 {
+			return false // not embedded
+		}
+		_, sel := selected(unwrapped(field.Type), locals)
 		return sel != nil && sel.Name == name
 	})
-}
-
-// embeddedExpr returns the type field embeds, without its pointer and type
-// arguments, or nil if field is named.
-func embeddedExpr(field *ast.Field) ast.Expr {
-	if len(field.Names) > 0 {
-		return nil
-	}
-	e := field.Type
-	for {
-		switch t := e.(type) {
-		case *ast.StarExpr:
-			e = t.X
-		case *ast.IndexExpr:
-			e = t.X
-		case *ast.IndexListExpr:
-			e = t.X
-		default:
-			return e
-		}
-	}
 }
 
 // each calls f for every reference read, in order. i may be nil.

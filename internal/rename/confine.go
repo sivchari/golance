@@ -3,7 +3,6 @@ package rename
 import (
 	"go/ast"
 	"go/token"
-	"slices"
 	"strings"
 )
 
@@ -37,27 +36,17 @@ func (a *Analysis) confined(packages []string) bool {
 // or next, or a struct type whose field names include old and are those of one
 // in structs, to which it adds the rest.
 func reliedOn(file *ast.File, old, next string, structs map[string]bool) bool {
-	found := false
-	ast.Inspect(file, func(n ast.Node) bool {
-		switch t := n.(type) {
-		case *ast.InterfaceType:
-			for _, m := range t.Methods.List {
-				for _, name := range m.Names {
-					found = found || name.Name == old || name.Name == next
-				}
-			}
-		case *ast.StructType:
-			names := fieldNames(t)
-			if !slices.Contains(names, old) {
-				break
-			}
-			key := strings.Join(names, " ")
-			found = found || structs[key]
-			structs[key] = true
+	if requires(file, old, next) {
+		return true
+	}
+	for _, names := range structsNaming(file, old) {
+		key := strings.Join(names, " ")
+		if structs[key] {
+			return true
 		}
-		return !found
-	})
-	return found
+		structs[key] = true
+	}
+	return false
 }
 
 // fieldNames returns the names of t's fields, in order.
@@ -76,17 +65,30 @@ func fieldNames(t *ast.StructType) []string {
 
 // embeddedName returns the name of the field embedding a type written as e.
 func embeddedName(e ast.Expr) string {
-	switch t := e.(type) {
+	switch t := unwrapped(e).(type) {
 	case *ast.Ident:
 		return t.Name
-	case *ast.StarExpr:
-		return embeddedName(t.X)
 	case *ast.SelectorExpr:
 		return t.Sel.Name
-	case *ast.IndexExpr:
-		return embeddedName(t.X)
-	case *ast.IndexListExpr:
-		return embeddedName(t.X)
 	}
 	return ""
+}
+
+// unwrapped returns what names the type written as e: e without pointers,
+// parentheses and type arguments.
+func unwrapped(e ast.Expr) ast.Expr {
+	for {
+		switch t := e.(type) {
+		case *ast.StarExpr:
+			e = t.X
+		case *ast.ParenExpr:
+			e = t.X
+		case *ast.IndexExpr:
+			e = t.X
+		case *ast.IndexListExpr:
+			e = t.X
+		default:
+			return e
+		}
+	}
 }

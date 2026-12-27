@@ -1,7 +1,6 @@
 package rename
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"go/ast"
@@ -101,14 +100,7 @@ func (s selection) examines(files []*sourceFile) bool {
 }
 
 func (s selection) mentions(files []*sourceFile) bool {
-	for _, f := range files {
-		for _, name := range s.names {
-			if name != "" && bytes.Contains(f.data, []byte(name)) {
-				return true
-			}
-		}
-	}
-	return false
+	return slices.ContainsFunc(files, func(f *sourceFile) bool { return mentionsAny(f.data, s.names) })
 }
 
 // program is the units of a set of packages, type-checked against each other.
