@@ -84,7 +84,7 @@ func (c *completer) deepRoots() []deepNode {
 	for s := c.scope; s != nil && s != types.Universe; s = s.Parent() {
 		for _, name := range s.Names() {
 			declared, obj := c.lookup(name)
-			if declared != s || excluded[obj] || name == "_" {
+			if declared != s || excluded[obj] || name == "_" || c.hidden(obj) {
 				continue
 			}
 			switch o := obj.(type) {
@@ -120,7 +120,7 @@ func (c *completer) selectorRoots(sel *ast.SelectorExpr) []deepNode {
 // those worth searching further to queue.
 func (c *completer) expand(queue []deepNode, found []candidate, node *deepNode) ([]deepNode, []candidate) {
 	visit := func(obj types.Object, addressable bool, penalty float64) {
-		if _, isType := obj.(*types.TypeName); isType {
+		if _, isType := obj.(*types.TypeName); isType || c.hidden(obj) {
 			return
 		}
 		if cand, ok := c.deepCandidate(node, obj, addressable); ok {

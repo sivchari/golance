@@ -257,8 +257,9 @@ func (c *completer) collectTypeLiteralNames() {
 		if match == 0 {
 			continue
 		}
-		label, ok := implementingLiteral(scope.Lookup(name), iface)
-		if !ok {
+		obj := scope.Lookup(name)
+		label, ok := implementingLiteral(obj, iface)
+		if !ok || c.hidden(obj) {
 			continue
 		}
 		cand := candidate{label: label + "{}", kind: KindType, score: literalScore * 0.8 * match, typed: true, filter: name}
