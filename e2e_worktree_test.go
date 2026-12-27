@@ -186,19 +186,12 @@ func TestE2E_WorktreeSharesIndex(t *testing.T) {
 		TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(otherUtilFile)},
 	})
 
-	deadline := time.Now().Add(e2eRequestBudget)
-	for {
+	if !eventually(e2eRequestBudget, func() bool {
 		resp := b.call(t, protocol.MethodWorkspaceSymbol, &protocol.WorkspaceSymbolParams{Query: "Product"}, e2eRequestBudget)
-		if len(resp.Error) == 0 {
-			var syms protocol.SymbolInformationSlice
-			if err := protocol.Unmarshal(resp.Result, &syms); err == nil && len(syms) > 0 {
-				break
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("worktree B: incremental reindex did not surface the new Product symbol within %s", e2eRequestBudget)
-		}
-		time.Sleep(20 * time.Millisecond)
+		var syms protocol.SymbolInformationSlice
+		return len(resp.Error) == 0 && protocol.Unmarshal(resp.Result, &syms) == nil && len(syms) > 0
+	}) {
+		t.Fatalf("worktree B: incremental reindex did not surface the new Product symbol within %s", e2eRequestBudget)
 	}
 
 	// The original worktree A file on disk is untouched: worktree A's own
@@ -376,8 +369,8 @@ func TestE2E_BranchSwitchSelfHealsWithoutFullRebuild(t *testing.T) {
 // expected to have settled.
 func waitForWorkspaceSymbolCount(t *testing.T, c *lspClient, query string, wantCount int, timeout time.Duration) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for {
+	var got int
+	if !eventually(timeout, func() bool {
 		resp := c.callRetryIndexUnavailable(t, protocol.MethodWorkspaceSymbol, &protocol.WorkspaceSymbolParams{Query: query}, timeout)
 		if len(resp.Error) > 0 {
 			t.Fatalf("workspace/symbol(%q) failed: %s", query, resp.Error)
@@ -386,13 +379,10 @@ func waitForWorkspaceSymbolCount(t *testing.T, c *lspClient, query string, wantC
 		if err := protocol.Unmarshal(resp.Result, &syms); err != nil {
 			t.Fatalf("unmarshal workspace/symbol(%q) result: %v", query, err)
 		}
-		if len(syms) == wantCount {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("workspace/symbol(%q) returned %d result(s) after %s, want %d", query, len(syms), timeout, wantCount)
-		}
-		time.Sleep(20 * time.Millisecond)
+		got = len(syms)
+		return got == wantCount
+	}) {
+		t.Fatalf("workspace/symbol(%q) returned %d result(s) after %s, want %d", query, got, timeout, wantCount)
 	}
 }
 

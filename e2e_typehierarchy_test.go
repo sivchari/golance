@@ -118,22 +118,18 @@ func TestE2E_TypeHierarchy(t *testing.T) {
 // callHierarchy/incomingCalls.
 func waitForNonEmptyTypeHierarchySubtypes(t *testing.T, c *lspClient, item *protocol.TypeHierarchyItem, timeout time.Duration) []protocol.TypeHierarchyItem {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for {
+	var got []protocol.TypeHierarchyItem
+	if !eventually(timeout, func() bool {
 		resp := c.callRetryIndexUnavailable(t, protocol.MethodTypeHierarchySubtypes, &protocol.TypeHierarchySubtypesParams{Item: *item}, timeout)
 		if len(resp.Error) > 0 {
 			t.Fatalf("subtypes failed: %s", resp.Error)
 		}
-		var got []protocol.TypeHierarchyItem
 		if err := protocol.Unmarshal(resp.Result, &got); err != nil {
 			t.Fatalf("unmarshal subtypes result: %v", err)
 		}
-		if len(got) > 0 {
-			return got
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("subtypes returned no results within %s of the index becoming ready", timeout)
-		}
-		time.Sleep(20 * time.Millisecond)
+		return len(got) > 0
+	}) {
+		t.Fatalf("subtypes returned no results within %s of the index becoming ready", timeout)
 	}
+	return got
 }

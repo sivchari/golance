@@ -380,25 +380,23 @@ func checkE2EDidSaveTestFileAddsNewSymbol(t *testing.T, c *lspClient, locs *e2eL
 	updated := locs.utilTestSrc + "\n// Helper is declared only in this in-package test file.\nfunc Helper() int {\n\treturn 42\n}\n"
 	c.saveFile(t, locs.utilTestFile, updated)
 
-	deadline := time.Now().Add(e2eIndexBudget)
-	for {
+	var infos protocol.SymbolInformationSlice
+	if !eventually(e2eIndexBudget, func() bool {
 		resp := c.call(t, protocol.MethodWorkspaceSymbol, &protocol.WorkspaceSymbolParams{Query: "Helper"}, e2eRequestBudget)
 		if len(resp.Error) > 0 {
 			t.Fatalf("workspace/symbol failed: %s", resp.Error)
 		}
-		var infos protocol.SymbolInformationSlice
 		if err := protocol.Unmarshal(resp.Result, &infos); err != nil {
 			t.Fatalf("unmarshal workspace/symbol result: %v", err)
 		}
 		for _, info := range infos {
 			if info.Name == "Helper" && info.Location.URI.FsPath() == locs.utilTestFile {
-				return
+				return true
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("workspace/symbol never found Helper (added to %s and saved) within %s; got %+v", locs.utilTestFile, e2eIndexBudget, infos)
-		}
-		time.Sleep(20 * time.Millisecond)
+		return false
+	}) {
+		t.Fatalf("workspace/symbol never found Helper (added to %s and saved) within %s; got %+v", locs.utilTestFile, e2eIndexBudget, infos)
 	}
 }
 
