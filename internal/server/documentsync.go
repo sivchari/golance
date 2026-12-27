@@ -381,8 +381,13 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	// release.
 	s.analyzers.publishMu.Lock()
 	defer s.analyzers.publishMu.Unlock()
-	s.analyzers.closed(path)
-	s.releaseDiagnostics(path)
+	if released := s.analyzers.closed(path); len(released) > 0 {
+		s.releaseDiagnostics(released)
+	} else if ws := s.workspace(); ws != nil {
+		// Its package goes on speaking for the file, and the recheck takes
+		// back what only an open file shows.
+		ws.engine.Invalidate(filepath.Dir(path))
+	}
 	// Withdraws what only the module diagnostics published, unless the index is
 	// about to replace the list with one that says the same.
 	if !s.handsClausesToIndex(path) {

@@ -112,7 +112,8 @@ whether or not they are open.
 - An unsaved edit that changes what a package declares has the importers with
   no open file checked once you pause, 500 of them at most; the others follow
   when you save.
-- Analyzers report on open files only.
+- Analyzers report on the packages with an open file: on every file of such a
+  package, hints on the open ones only, as gopls does.
 
 ## Development
 
