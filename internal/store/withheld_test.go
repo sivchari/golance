@@ -70,7 +70,8 @@ func TestDB_Withheld_FollowsUnitWrites(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	for name, open := range map[string]func(string) (*DB, error){"Open": Open, "OpenReadOnly": OpenReadOnly} {
+	readOnly := func(path string) (*DB, error) { return OpenReadOnlyTimeout(path, openTimeout) }
+	for name, open := range map[string]func(string) (*DB, error){"Open": Open, "OpenReadOnlyTimeout": readOnly} {
 		reopened, err := open(path)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)

@@ -104,7 +104,7 @@ var schemaVersionKey = []byte("\x00golance:schema")
 // same root at once still contend on this file's lock; see [Open].
 type DB struct {
 	bolt *bbolt.DB
-	// path is the on-disk file Open/OpenReadOnly opened this handle from,
+	// path is the on-disk file Open/OpenReadOnlyTimeout opened this handle from,
 	// kept so Compact can replace it in place without every caller having
 	// to pass it back in.
 	path string
@@ -117,7 +117,7 @@ type DB struct {
 	// bump" case Compact should run for, as opposed to an ordinary
 	// incremental reindex of an already-current database.
 	recreated bool
-	// readOnly records whether this handle came from OpenReadOnly: Compact
+	// readOnly records whether this handle came from OpenReadOnlyTimeout: Compact
 	// replaces the underlying file, which only the exclusive writer this
 	// handle represents may safely do.
 	readOnly bool
@@ -140,7 +140,7 @@ type DB struct {
 // A database found at path but recorded under a different schemaVersion (or
 // none at all — see discardStale) is discarded and recreated empty rather
 // than opened as-is: it is a regenerable cache, not user data, and the
-// caller's usual "nothing indexed yet" recovery path (index.Revalidate
+// caller's usual "nothing indexed yet" recovery path (index.CompareStale
 // reports every package as not-yet-in-db, triggering a full rebuild — see
 // internal/server.indexNeedsRebuild) already handles an empty database
 // correctly. This case discards IN PLACE, inside a single write transaction
@@ -262,28 +262,14 @@ func isCorrupt(err error) bool {
 		errors.Is(err, bolterrors.ErrChecksum)
 }
 
-// OpenReadOnly opens an already-initialized index database at path without
-// acquiring bbolt's exclusive write lock: reads (GetUnit, LookupMethod,
-// etc.) behave exactly as with [Open], but every write
-// (PutUnit/PutUnitsBatch/PutUnitPointersBatch/PutBuildFingerprint) fails
-// immediately with bbolt's ErrDatabaseReadOnly instead of persisting.
-// Unlike Open, it never creates the file or its buckets and never discards
-// a stale schema — path must already have been through a successful Open.
-// Test-only: production code always uses [Open].
-func OpenReadOnly(path string) (*DB, error) {
-	return openReadOnlyTimeout(path, openTimeout)
-}
-
-// OpenReadOnlyTimeout is [OpenReadOnly] with an explicit lock-wait timeout,
-// for a caller that must not block for openTimeout's full 5 seconds — e.g.
-// internal/server's CAS GC, probing an unbounded number of other sessions'
-// index databases and needing to move on immediately from one currently
-// held open by a live writer (see (*CAS).GC's doc) rather than wait it out.
+// OpenReadOnlyTimeout opens an already-initialized index database at path
+// without bbolt's exclusive write lock, waiting at most timeout for the lock it
+// does take. Reads behave as with [Open] and every write fails with bbolt's
+// ErrDatabaseReadOnly. Unlike Open it never creates the file or its buckets and
+// never discards a stale schema, so path must have been through a successful
+// Open. The timeout is for internal/server's CAS GC, which probes any number of
+// other sessions' databases and moves on from one a live writer holds.
 func OpenReadOnlyTimeout(path string, timeout time.Duration) (*DB, error) {
-	return openReadOnlyTimeout(path, timeout)
-}
-
-func openReadOnlyTimeout(path string, timeout time.Duration) (*DB, error) {
 	bdb, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: timeout, ReadOnly: true})
 	if err != nil {
 		return nil, wrapOpenErr(path, err)
@@ -308,7 +294,7 @@ func wrapOpenErr(path string, err error) error {
 }
 
 // IsLocked reports whether err — an error returned by [Open] or
-// [OpenReadOnly] — means path is currently held open by another live
+// [OpenReadOnlyTimeout] — means path is currently held open by another live
 // process (bbolt's ErrTimeout, wrapped by wrapOpenErr), as opposed to some
 // other failure (e.g. a missing parent directory or a corrupt file).
 // internal/server uses this to distinguish "another golance session
@@ -467,9 +453,7 @@ func (db *DB) CollectBlobKeys(marks map[uint64]struct{}) (skipped int, err error
 // UnitPointer). Test-only, exported so internal/server's CAS GC tests can
 // simulate a corrupt or foreign-schema "unit" record (see CollectBlobKeys's
 // own doc on why one must never abort a scan) without reaching into
-// package store's private encoding via a raw bbolt handle of their own —
-// mirroring OpenReadOnly's identical test-only exported-for-a-good-reason
-// precedent.
+// package store's private encoding via a raw bbolt handle of their own.
 func PutRawUnitRecord(db *DB, pkgHash uint64, raw []byte) error {
 	return db.bolt.Update(func(tx *bbolt.Tx) error {
 		return tx.Bucket(bucketUnit).Put(hashKey(pkgHash), raw)
@@ -889,16 +873,6 @@ func (db *DB) BuildFingerprint() (string, error) {
 	return fp, err
 }
 
-// AddNameSymbol records that idHash is a symbol named name, for
-// workspace/symbol and unimported-completion prefix lookups via
-// [DB.LookupNamePrefix]. name is matched case-insensitively (stored
-// lowercased).
-func (db *DB) AddNameSymbol(name string, idHash uint64) error {
-	return db.bolt.Update(func(tx *bbolt.Tx) error {
-		return tx.Bucket(bucketName).Put(nameKey(name, idHash), nil)
-	})
-}
-
 // nameKey is bucketName's key for one (name, idHash) entry: the lowercased
 // name, a 0x00 separator no Go identifier can contain, then idHash. One key
 // per entry makes a duplicate write an idempotent Put, instead of decoding
@@ -931,7 +905,7 @@ func symStrKey(idHash uint64, symbolID string) []byte {
 
 // LookupNamePrefix returns, for every stored name with the given prefix
 // (matched case-insensitively), the list of symbolIDHash values recorded
-// under it via [DB.AddNameSymbol]. ctx is checked before the scan starts
+// under it (see [NameEntry]). ctx is checked before the scan starts
 // (see [DB.GetUnit]'s doc).
 func (db *DB) LookupNamePrefix(ctx context.Context, prefix string) (map[string][]uint64, error) {
 	if err := ctx.Err(); err != nil {
@@ -984,21 +958,6 @@ type MethodEntry struct {
 	Fingerprint      uint64
 }
 
-// AddMethodSymbol records that a method named methodName exists with
-// receiver type e.TypeSymbolIDHash in package e.PkgHash. Callers use this
-// as the sound first-pass filter for implementation queries: the
-// interface -> implementers direction (internal/xref's implementingTypes)
-// confirms a survivor by comparing e.Fingerprint against the interface's
-// own, needing no further decode; a candidate whose receiver is generic
-// (e.Fingerprint == 0) or whose fingerprint does not match still falls back
-// to loading export data and confirming with types.Implements, exactly as
-// every candidate used to.
-func (db *DB) AddMethodSymbol(methodName string, e MethodEntry) error {
-	return db.bolt.Update(func(tx *bbolt.Tx) error {
-		return tx.Bucket(bucketMethod).Put(methodKey(methodName, e), nil)
-	})
-}
-
 // LookupMethod returns every MethodEntry recorded for methodName. ctx is
 // checked before the read starts (see [DB.GetUnit]'s doc).
 func (db *DB) LookupMethod(ctx context.Context, methodName string) ([]MethodEntry, error) {
@@ -1023,18 +982,8 @@ func (db *DB) LookupMethod(ctx context.Context, methodName string) ([]MethodEntr
 	return entries, nil
 }
 
-// PutSymbolIDString records symbolID as a known source string for idHash =
-// Hash(symbolID). Because Hash is a 64-bit hash, two different strings can
-// map to the same idHash; storing every known string lets
-// [DB.VerifySymbolIDString] tell a genuine match from a collision.
-func (db *DB) PutSymbolIDString(idHash uint64, symbolID string) error {
-	return db.bolt.Update(func(tx *bbolt.Tx) error {
-		return tx.Bucket(bucketSymStr).Put(symStrKey(idHash, symbolID), nil)
-	})
-}
-
 // SymbolIDStrings returns every SymbolID string previously recorded for
-// idHash via [DB.PutSymbolIDString]. More than one entry means idHash is a
+// idHash (see [SymStrEntry]). More than one entry means idHash is a
 // collision between genuinely different symbols; callers that need a single
 // symbol should pick the entry that resolves (e.g. its package's facts blob
 // actually contains a symbol with this idHash). ctx is checked before the
@@ -1058,37 +1007,25 @@ func (db *DB) SymbolIDStrings(ctx context.Context, idHash uint64) ([]string, err
 	return out, nil
 }
 
-// VerifySymbolIDString reports whether symbolID was previously stored for
-// idHash via [DB.PutSymbolIDString]. A false result for an idHash that has
-// other strings stored under it indicates a hash collision, not that
-// symbolID is unknown to the index.
-func (db *DB) VerifySymbolIDString(idHash uint64, symbolID string) (bool, error) {
-	var found bool
-	err := db.bolt.View(func(tx *bbolt.Tx) error {
-		found = tx.Bucket(bucketSymStr).Get(symStrKey(idHash, symbolID)) != nil
-		return nil
-	})
-	if err != nil {
-		return false, err
-	}
-	return found, nil
-}
-
-// NameEntry is one [DB.AddNameSymbol] write, batched via a [UnitEntry]'s
-// Index field.
+// NameEntry records that IDHash is a symbol named Name, for workspace/symbol and
+// unimported completion's prefix lookups (see [DB.LookupNamePrefix]), which
+// match Name case-insensitively. It is batched via a [UnitEntry]'s Index field.
 type NameEntry struct {
 	Name   string
 	IDHash uint64
 }
 
-// MethodSymbolEntry is one [DB.AddMethodSymbol] write, batched via a
-// [UnitEntry]'s Index field.
+// MethodSymbolEntry records that a method named Name has the receiver and
+// signature Entry describes: the first-pass filter of implementation queries. It
+// is batched via a [UnitEntry]'s Index field.
 type MethodSymbolEntry struct {
 	Name  string
 	Entry MethodEntry
 }
 
-// SymStrEntry is one [DB.PutSymbolIDString] write, batched via a
+// SymStrEntry records SymbolID as a source string of IDHash = Hash(SymbolID).
+// Hash is 64 bits, so two strings can share an IDHash: every one is kept, which
+// tells a match from a collision (see [DB.SymbolIDStrings]). It is batched via a
 // [UnitEntry]'s Index field.
 type SymStrEntry struct {
 	IDHash   uint64
@@ -1109,9 +1046,8 @@ type PackageIndexEntries struct {
 }
 
 // applyIndexEntries writes entries' name-index, method-index, and
-// SymbolID-string entries into tx's buckets, one key per entry exactly as
-// AddNameSymbol, AddMethodSymbol, and PutSymbolIDString do individually, so
-// a duplicate is an idempotent Put. Entries are never
+// SymbolID-string entries into tx's buckets, one key per entry, so a duplicate
+// is an idempotent Put. Entries are never
 // removed when a package's blob changes: a stale entry pointing at a since-
 // overwritten symbol is harmless (see internal/xref's symbolByHash, which
 // silently skips a lookup that no longer resolves) and self-heals the next
