@@ -35,15 +35,6 @@ type TypeDefInfo struct {
 	Builtin *BuiltinDefInfo
 }
 
-// TypeDefinition returns the first of TypeDefinitions, nil if there is none.
-func TypeDefinition(cp *check.CheckedPackage, file string, offset int) (*TypeDefInfo, error) {
-	infos, err := TypeDefinitions(cp, file, offset)
-	if err != nil || len(infos) == 0 {
-		return nil, err
-	}
-	return &infos[0], nil
-}
-
 // TypeDefinitions returns where the types of the innermost typed expression
 // at offset (a byte offset from the start of file) are declared, as gopls
 // finds them: the named or predeclared type itself, or the one a pointer,

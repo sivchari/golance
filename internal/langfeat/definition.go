@@ -171,7 +171,7 @@ func BuiltinDefinition(cp *check.CheckedPackage, file string, offset int) (*Buil
 // builtinDefInfoFor resolves obj -- a universe (predeclared) object or the
 // error interface's Error method, both identified by types.Object.Pkg()
 // == nil -- into a BuiltinDefInfo, the shared conversion BuiltinDefinition
-// above and TypeDefinition (internal/langfeat/typedef.go, for a predeclared
+// above and TypeDefinitions (internal/langfeat/typedef.go, for a predeclared
 // named type like error) both need. ok is false for the same reasons
 // resolveBuiltinIdent's own ok is: obj is not actually a builtin, or
 // GOROOT/builtin.go could not be resolved or parsed.

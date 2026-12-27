@@ -27,7 +27,7 @@ type TypeHierarchyPrepareInfo struct {
 
 // TypeHierarchyPrepare resolves the identifier at offset (a byte offset
 // from the start of file) to the *types.TypeName it names -- the type NAMED
-// at the cursor, not (unlike TypeDefinition) the type OF whatever the
+// at the cursor, not (unlike TypeDefinitions) the type OF whatever the
 // cursor's identifier denotes -- per gopls's own PrepareTypeHierarchy, which
 // requires the selection to literally be a type name (see
 // golang.org/x/tools/gopls/internal/golang/type_hierarchy.go). It returns

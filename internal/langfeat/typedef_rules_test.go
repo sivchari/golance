@@ -30,6 +30,9 @@ func defsNone() {}
 		body string
 		want []string
 	}{
+		{name: "a variable where it is declared", body: "var |l defsA\n\t_ = l", want: []string{"defsA"}},
+		{name: "a variable of a pointer type", body: "var |p *defsB\n\t_ = p", want: []string{"defsB"}},
+		{name: "no expression", body: "|"},
 		{name: "every result of a function", body: "defs|Make()", want: []string{"defsA", "defsB", "defsC"}},
 		{name: "every value of a call", body: "defsMake(|)", want: []string{"defsA", "defsB", "defsC"}},
 		{name: "a function without results", body: "defs|None()"},

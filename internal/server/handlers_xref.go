@@ -467,7 +467,7 @@ func (s *Server) builtinDefinition(cf checkedFileResult) (xref.Location, bool) {
 
 // builtinDefLocation converts a BuiltinDefInfo -- builtinDefinition's own
 // (langfeat.BuiltinDefinition) or handleTypeDefinition's (a predeclared
-// named type's TypeDefInfo.Builtin, langfeat.TypeDefinition) -- into an
+// named type's TypeDefInfo.Builtin, langfeat.TypeDefinitions) -- into an
 // xref.Location. ok is false if builtin.go no longer exists on disk (a
 // relocated or removed toolchain install between resolution and this
 // call, logged since every predeclared identifier's hover/definition/
