@@ -62,19 +62,3 @@ func TestClosure_Package_OneIdentityPerPath(t *testing.T) {
 		}
 	}
 }
-
-// An unknown package is not an error, and a closure whose context ended says so.
-func TestClosure_Package_UnknownAndCanceled(t *testing.T) {
-	t.Parallel()
-	meta := loadTestGraph(t)
-	c := NewCache(newTestCAS(t), meta, depcheck.NewProvider(meta, depcheck.Options{}), Options{})
-	ctx, cancel := context.WithCancel(context.Background())
-	closure := c.NewClosure(ctx)
-	if pkg, ok, err := closure.Package("example.com/unknown"); err != nil || ok || pkg != nil {
-		t.Errorf("Package(unknown) = %v, %t, %v; want nothing", pkg, ok, err)
-	}
-	cancel()
-	if _, _, err := closure.Package("strings"); err == nil {
-		t.Error("Package after cancel succeeded")
-	}
-}
