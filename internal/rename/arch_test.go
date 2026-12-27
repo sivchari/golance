@@ -27,7 +27,7 @@ func TestLoad_SizesFollowTheArch(t *testing.T) {
 	}
 	src := &Source{Snapshot: snap, ReadFile: os.ReadFile}
 
-	prog, err := load(t.Context(), src, scan(src), map[string]bool{"example.com/sized": true}, selection{all: true})
+	prog, err := load(t.Context(), src, scan(src), map[string]bool{"example.com/sized": true}, &selection{all: true})
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}

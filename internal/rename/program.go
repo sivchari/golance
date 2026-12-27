@@ -95,15 +95,16 @@ type selection struct {
 }
 
 // examines reports whether the unit of files is one the rename looks into.
-func (s selection) examines(files []*sourceFile) bool {
+func (s *selection) examines(files []*sourceFile) bool {
 	if len(s.files) > 0 {
 		return slices.ContainsFunc(files, func(f *sourceFile) bool { return slices.Contains(s.files, f.path) })
 	}
-	return s.all || s.only || s.mentions(files)
+	return s.all || s.only || spelledIn(files, s.names)
 }
 
-func (s selection) mentions(files []*sourceFile) bool {
-	return slices.ContainsFunc(files, func(f *sourceFile) bool { return mentionsAny(f.data, s.names) })
+// spelledIn reports whether one of files spells one of names.
+func spelledIn(files []*sourceFile, names []string) bool {
+	return slices.ContainsFunc(files, func(f *sourceFile) bool { return mentionsAny(f.data, names) })
 }
 
 // program is the units of a set of packages, type-checked against each other.
@@ -126,10 +127,10 @@ type program struct {
 
 // load type-checks the packages in paths, or returns the program already
 // checked for the same units of ws.
-func load(ctx context.Context, src *Source, ws *workspace, paths map[string]bool, sel selection) (*program, error) {
+func load(ctx context.Context, src *Source, ws *workspace, paths map[string]bool, sel *selection) (*program, error) {
 	paths = ws.withTestImports(paths)
 	p := &program{
-		src: src, ws: ws, sel: sel, fset: ws.parses.fset, paths: paths,
+		src: src, ws: ws, sel: *sel, fset: ws.parses.fset, paths: paths,
 		base: make(map[string]*unit), test: make(map[string]*unit),
 		own: make(map[*types.Package]bool),
 	}
@@ -170,7 +171,7 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-func (p *program) addUnits(dp *dirPackage, sel selection) {
+func (p *program) addUnits(dp *dirPackage, sel *selection) {
 	base, inTest, external := dp.base(), dp.inTest(), dp.externalTest()
 	full := sel.examines
 	add := func(kind unitKind, path string, files []*sourceFile, bodies bool) *unit {
@@ -194,7 +195,7 @@ func (p *program) addUnits(dp *dirPackage, sel selection) {
 		add(unitExternal, dp.path+"_test", external, full(external))
 	}
 	for _, u := range excludedUnits(p.src, dp) {
-		if sel.examines(u.files) && (sel.all || sel.mentions(u.files)) {
+		if sel.examines(u.files) && (sel.all || spelledIn(u.files, sel.names)) {
 			u.bodies = true
 			p.units = append(p.units, u)
 		}

@@ -32,7 +32,7 @@ func References(ctx context.Context, src *Source, seed Position) ([]Reference, e
 	}
 	// A use names what it uses, unlike what a rename has to check.
 	a.sel.all = false
-	prog, err := load(ctx, a.src, a.ws, a.paths, a.sel)
+	prog, err := load(ctx, a.src, a.ws, a.paths, &a.sel)
 	if err != nil {
 		return nil, err
 	}

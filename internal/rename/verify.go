@@ -36,7 +36,7 @@ func (a *Analysis) Verify(ctx context.Context, edits map[string][]Edit) error {
 		return a.src.ReadFile(path)
 	}
 	ws := a.ws.withContent(&src, edited)
-	prog, err := load(ctx, &src, ws, a.paths, a.sel)
+	prog, err := load(ctx, &src, ws, a.paths, &a.sel)
 	if err != nil {
 		return err
 	}

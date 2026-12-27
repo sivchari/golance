@@ -274,7 +274,7 @@ func (a *Analysis) selectScope(ctx context.Context, seeds []Position, seedPackag
 		files = append(files, s.File)
 	}
 	sel := selection{only: true, names: names, files: files, whole: map[string]bool{}}
-	prog, err := load(ctx, a.src, a.ws, seedPackages, sel)
+	prog, err := load(ctx, a.src, a.ws, seedPackages, &sel)
 	if err != nil {
 		return err
 	}
@@ -538,7 +538,7 @@ func checkFunc(fn *types.Func, old, next string) error {
 // packages until none of them leads outside what is loaded.
 func (a *Analysis) widen(ctx context.Context, seeds []Position) error {
 	for {
-		loaded, err := load(ctx, a.src, a.ws, a.paths, a.sel)
+		loaded, err := load(ctx, a.src, a.ws, a.paths, &a.sel)
 		if err != nil {
 			return err
 		}
@@ -604,17 +604,17 @@ func (a *Analysis) dropBrokenExcluded(prog *program) (*program, error) {
 // object can be relied on unnamed: then any file of u may tell of it.
 func (a *Analysis) bears(u *unit) bool {
 	if a.sel.whole == nil {
-		return a.sel.mentions(u.files)
+		return spelledIn(u.files, a.sel.names)
 	}
 	excluded := slices.DeleteFunc(slices.Clone(u.files), func(f *sourceFile) bool {
 		return !f.excluded || len(a.sel.files) > 0 && !slices.Contains(a.sel.files, f.path)
 	})
-	spelled := a.sel
+	names := a.sel.names
 	// A file declares another receiver to rename by spelling the type.
 	if a.sel.receiverOf != "" {
-		spelled.names = []string{a.sel.receiverOf}
+		names = []string{a.sel.receiverOf}
 	}
-	return spelled.mentions(excluded)
+	return spelledIn(excluded, names)
 }
 
 // firstError returns the first error of u that hides what an identifier

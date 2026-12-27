@@ -212,7 +212,7 @@ func (m *PackageMove) renameImporters(ctx context.Context, src *Source, ws *work
 	if len(unnamed) == 0 {
 		return nil
 	}
-	prog, err := load(ctx, src, ws, users, selection{only: true, names: []string{p.name, to.name}, files: unnamed})
+	prog, err := load(ctx, src, ws, users, &selection{only: true, names: []string{p.name, to.name}, files: unnamed})
 	if err != nil {
 		return err
 	}
