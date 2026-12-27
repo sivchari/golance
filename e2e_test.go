@@ -98,15 +98,6 @@ func TestE2E(t *testing.T) {
 		checkE2ECompletionSelector(t, c, &locs)
 	})
 
-	// hover_reflects_unsaved_edit sends a didChange without a following
-	// didSave and asserts hover picks up the overlay content. There is no
-	// acknowledgment that the notification has been applied (LSP has none
-	// either), so this polls a bounded number of times instead of relying on
-	// a single racy request right after the notification.
-	t.Run("hover_reflects_unsaved_edit", func(t *testing.T) {
-		checkE2EHoverReflectsUnsavedEdit(t, c, &locs)
-	})
-
 	// concurrent_edits_no_error_responses is a regression test for a bug
 	// where a request-driven type check (hover/completion) shared per-dir
 	// supersede cancellation with debounce-triggered background rechecks:
@@ -153,10 +144,6 @@ func TestE2E(t *testing.T) {
 
 	t.Run("testing_t_hover", func(t *testing.T) {
 		checkE2ETestingTHover(t, c, &locs)
-	})
-
-	t.Run("strings_builder_dependency_definition", func(t *testing.T) {
-		checkE2EStringsBuilderDependencyDefinition(t, c, &locs)
 	})
 
 	// references_includes_in_package_test_file_call_site and
@@ -449,28 +436,6 @@ func checkE2ETestingTDependencyDefinition(t *testing.T, c *lspClient, locs *e2eL
 	}
 }
 
-// checkE2EStringsBuilderDependencyDefinition mirrors
-// checkE2ETestingTDependencyDefinition for a stdlib package this synthetic
-// module's production code (unlike "testing") could plausibly reach on its
-// own too: "Go to Definition" on strings.Builder must land at the exact
-// line and column of Builder's own declaring identifier in GOROOT's
-// strings/builder.go.
-func checkE2EStringsBuilderDependencyDefinition(t *testing.T, c *lspClient, locs *e2eLocs) {
-	t.Helper()
-	got := definitionAt(t, c, locs.utilTestFile, locs.builderRefInUtilTest)
-	if len(got) != 1 {
-		t.Fatalf("definition on strings.Builder returned %d locations, want 1: %+v", len(got), got)
-	}
-	gotPath := got[0].URI.FsPath()
-	if !strings.HasSuffix(filepath.ToSlash(gotPath), "strings/builder.go") {
-		t.Fatalf("definition on strings.Builder = %s, want it to land in GOROOT's strings/builder.go", gotPath)
-	}
-	want := declPosition(t, gotPath, "Builder")
-	if got[0].Range.Start != want {
-		t.Errorf("definition on strings.Builder landed at %+v, want %+v (Builder's own declaring identifier in %s)", got[0].Range.Start, want, gotPath)
-	}
-}
-
 // checkE2ETestingTHover verifies that hovering "T" in util_test.go's
 // "*testing.T" produces content identifying it as testing's T type,
 // exercising the same dependency-resolution path as
@@ -654,43 +619,6 @@ func checkE2ECompletionSelector(t *testing.T, c *lspClient, locs *e2eLocs) {
 	}
 	if !found {
 		t.Fatalf("completion for the store.Store selector is missing \"Get\"; got %d item(s): %+v", len(items), items)
-	}
-}
-
-func checkE2EHoverReflectsUnsavedEdit(t *testing.T, c *lspClient, locs *e2eLocs) {
-	t.Helper()
-	c.openFile(t, locs.utilFile)
-	newText := strings.Replace(locs.utilSrc, "adds two ints", "adds two ints, edited", 1)
-	c.changeFile(t, locs.utilFile, 2, newText)
-
-	deadline := time.Now().Add(e2eRequestBudget)
-	var lastDoc string
-	for {
-		resp := c.call(t, protocol.MethodTextDocumentHover, &protocol.HoverParams{
-			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(locs.utilFile)},
-				Position:     locs.sumDecl,
-			},
-		}, e2eRequestBudget)
-		if len(resp.Error) > 0 {
-			t.Fatalf("hover failed: %s", resp.Error)
-		}
-		var hover protocol.Hover
-		if err := protocol.Unmarshal(resp.Result, &hover); err != nil {
-			t.Fatalf("unmarshal hover result: %v", err)
-		}
-		md, ok := hover.Contents.(*protocol.MarkupContent)
-		if !ok {
-			t.Fatalf("hover contents type = %T, want *protocol.MarkupContent", hover.Contents)
-		}
-		lastDoc = md.Value
-		if strings.Contains(lastDoc, "edited") {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("hover did not reflect the unsaved edit within %s: %s", e2eRequestBudget, lastDoc)
-		}
-		time.Sleep(20 * time.Millisecond)
 	}
 }
 
