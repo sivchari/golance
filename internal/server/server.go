@@ -337,9 +337,11 @@ type Server struct {
 	hoverSettings   atomic.Pointer[hoverOptions]
 	watchDynamicReg atomic.Bool // client declared workspace.didChangeWatchedFiles.dynamicRegistration support at initialize (see handleInitialized)
 
-	inlayHintRefreshSupport      atomic.Bool // client declared workspace.inlayHint.refreshSupport at initialize (see refreshInlayHints)
-	semanticTokensRefreshSupport atomic.Bool // client declared workspace.semanticTokens.refreshSupport at initialize (see refreshSemanticTokens)
-	codeLensRefreshSupport       atomic.Bool // client declared workspace.codeLens.refreshSupport at initialize (see refreshCodeLens)
+	inlayHintRefreshSupport      atomic.Bool  // client declared workspace.inlayHint.refreshSupport at initialize (see refreshInlayHints)
+	semanticTokensRefreshSupport atomic.Bool  // client declared workspace.semanticTokens.refreshSupport at initialize (see refreshSemanticTokens)
+	codeLensRefreshSupport       atomic.Bool  // client declared workspace.codeLens.refreshSupport at initialize (see refreshCodeLens)
+	workDoneProgress             atomic.Bool  // client declared window.workDoneProgress at initialize (see startProgress)
+	progressSeq                  atomic.Int64 // numbers the progress tokens
 
 	calleeWait   time.Duration                    // how long listing code actions waits for another package
 	browse       browseFiles                      // documents written for the editor to show, removed by Stop

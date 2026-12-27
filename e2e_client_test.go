@@ -524,6 +524,7 @@ func (c *lspClient) initialize(t *testing.T, root string, configure ...func(*pro
 				{URI: uri.File(root), Name: filepath.Base(root)},
 			}),
 		},
+		Capabilities: protocol.ClientCapabilities{Window: showsProgress()},
 	}
 	for _, f := range configure {
 		f(params)
@@ -538,6 +539,13 @@ func (c *lspClient) initialize(t *testing.T, root string, configure ...func(*pro
 	}
 	c.notify(t, protocol.MethodInitialized, &protocol.InitializedParams{})
 	return &result
+}
+
+// showsProgress is the window capability of a client that is told of work
+// under way, as waitForIndexReady needs.
+func showsProgress() *protocol.WindowClientCapabilities {
+	yes := true
+	return &protocol.WindowClientCapabilities{WorkDoneProgress: &yes}
 }
 
 // openFile sends textDocument/didOpen with the file's on-disk content.
@@ -632,12 +640,12 @@ func (c *lspClient) waitForDiagnostics(t *testing.T, path string) []protocol.Dia
 // answer empty results until this fires (see internal/server.resolverOrWarn).
 func (c *lspClient) waitForIndexReady(t *testing.T) string {
 	t.Helper()
-	const token = "golance/index"
+	const token = "golance/index#" // of the opened root, numbered per build
 	deadline := time.After(e2eIndexBudget)
 	for {
 		select {
 		case n := <-c.progress:
-			if n.token == token && n.kind == "end" {
+			if strings.HasPrefix(n.token, token) && n.kind == "end" {
 				return n.message
 			}
 		case <-deadline:
