@@ -59,8 +59,8 @@ func Recorded(snap *graph.Snapshot, path string, pointer *store.UnitPointer, fil
 // has the export data saved: a field or method saved has under the same names
 // keeps the ID it has there, which what refers to it uses, and any other gets an
 // ID that nothing saved names. A field moved into an embedded struct counts as
-// another. Members of a name export data leaves out, such as one a _test.go
-// file declares, keep their own.
+// another. Members export data leaves out, declared in a _test.go file or of a
+// name declared there, keep their own.
 func MemberRenames(renamed map[string]string, savedFset *token.FileSet, saved *types.Package, fset *token.FileSet, pkg *types.Package) {
 	was := memberIDs(savedFset, saved)
 	for name, id := range memberIDs(fset, pkg) {
@@ -88,7 +88,7 @@ func memberIDs(fset *token.FileSet, pkg *types.Package) map[string]string {
 	// from another, is that one's.
 	var top string
 	add := func(name string, obj types.Object) {
-		if obj.Pkg() != pkg {
+		if obj.Pkg() != pkg || strings.HasSuffix(fset.Position(obj.Pos()).Filename, "_test.go") {
 			return
 		}
 		if id := symbolID(obj, enc, fset); strings.HasPrefix(id, store.BuildSymbolID(pkg.Path(), top+".")) {
