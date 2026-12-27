@@ -9,6 +9,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -25,10 +26,12 @@ type DocTarget struct {
 	Title string
 }
 
-// DocTargetAt returns what the position at offset in file refers to: the
-// package-level symbol named there, the imported package, else the
-// enclosing declaration or the file's package. It fails where there is
-// nothing to show: documentation is rendered without test files.
+// DocTargetAt returns what documentation to show for the position at offset
+// in file: that of what is named there, else of the declaration around it,
+// else of the file's package. Documentation is rendered from a package's
+// exported declarations outside its tests, so anything else stands for its
+// package or, for a method, its type. It fails where there is nothing to
+// show, as on a predeclared name.
 func DocTargetAt(cp *check.CheckedPackage, file string, offset int) (DocTarget, error) {
 	f, tf, err := astFileByName(cp, file)
 	if err != nil {
@@ -38,102 +41,123 @@ func DocTargetAt(cp *check.CheckedPackage, file string, offset int) (DocTarget, 
 	if err != nil {
 		return DocTarget{}, err
 	}
-	pkg := cp.Package()
+	info := cp.Info()
 	path := enclosingPath(f, pos, pos)
-	for i, n := range path {
-		var id *ast.Ident
+	var obj types.Object
+	switch n := path[0].(type) {
+	case *ast.Ident:
+		obj = info.ObjectOf(n)
+	case *ast.SelectorExpr:
+		obj = info.Uses[n.Sel]
+	}
+	var declared *ast.Ident
+	for _, n := range path {
 		switch n := n.(type) {
 		case *ast.ImportSpec:
-			if p, err := strconv.Unquote(n.Path.Value); err == nil {
-				return DocTarget{PkgPath: p, Title: "package " + p}, nil
+			if name := info.PkgNameOf(n); name != nil {
+				obj = name
 			}
-		case *ast.Ident:
-			id = n
 		case *ast.FuncDecl:
-			id = n.Name
-		case *ast.ValueSpec, *ast.TypeSpec:
-			if _, ok := path[i+1].(*ast.GenDecl); ok {
-				id = specName(n)
-			}
-		}
-		if t, ok := identTarget(cp, id); ok {
-			return t, nil
+			declared = n.Name
+		case *ast.ValueSpec:
+			declared = n.Names[0]
+		case *ast.TypeSpec:
+			declared = n.Name
 		}
 	}
-	// An external test package has no other files.
-	if isTestFile(file) && strings.HasSuffix(pkg.Name(), "_test") {
-		return DocTarget{}, fmt.Errorf("langfeat: %s has nothing to document", file)
+	if obj == nil {
+		obj = info.Defs[declared]
 	}
-	return DocTarget{PkgPath: pkg.Path(), Title: "package " + pkg.Name()}, nil
+	return objectDoc(cp, cp.Declared(obj))
 }
 
 func isTestFile(name string) bool { return strings.HasSuffix(name, "_test.go") }
 
-// identTarget returns the documentation of what id, which may be nil, names.
-func identTarget(cp *check.CheckedPackage, id *ast.Ident) (DocTarget, bool) {
-	if id == nil {
-		return DocTarget{}, false
-	}
-	info := cp.Info()
-	obj := info.Uses[id]
+// objectDoc returns the documentation in which obj, which may be nil, is
+// found.
+func objectDoc(cp *check.CheckedPackage, obj types.Object) (DocTarget, error) {
 	if obj == nil {
-		obj = info.Defs[id]
+		return packageDoc(cp, cp.Package())
 	}
-	obj = cp.Declared(obj)
-	switch name, imported := obj.(*types.PkgName); {
-	case imported:
-		p := name.Imported().Path()
-		return DocTarget{PkgPath: p, Title: "package " + p}, true
-	case obj != nil && isTestFile(cp.FileSet().Position(obj.Pos()).Filename):
-		return DocTarget{}, false
-	}
-	return objectTarget(obj, cp.Package())
-}
-
-func specName(n ast.Node) *ast.Ident {
-	switch n := n.(type) {
-	case *ast.ValueSpec:
-		return n.Names[0]
-	case *ast.TypeSpec:
-		return n.Name
-	}
-	return nil
-}
-
-// objectTarget returns the documentation of obj, if go doc lists it: a
-// package-level declaration or a method of one.
-func objectTarget(obj types.Object, from *types.Package) (DocTarget, bool) {
-	if obj == nil || obj.Pkg() == nil || obj.Name() == "_" || obj.Name() == identInit {
-		return DocTarget{}, false
+	if name, ok := obj.(*types.PkgName); ok {
+		return packageDoc(cp, name.Imported())
 	}
 	p := obj.Pkg()
-	qualified := obj.Name()
-	if p.Path() != from.Path() {
-		qualified = p.Path() + "." + obj.Name()
+	if p == nil {
+		return DocTarget{}, fmt.Errorf("langfeat: %s has no documentation to show", obj.Name())
 	}
-	target := DocTarget{PkgPath: p.Path(), Symbol: obj.Name()}
-	switch obj := obj.(type) {
+	declared := cp.FileSet().Position(obj.Pos())
+	// The position of an imported object is not one of cp's file set.
+	if p != cp.Package() {
+		declared, _ = cp.ImportedPosition(obj)
+	}
+	if isTestFile(declared.Filename) {
+		return packageDoc(cp, p)
+	}
+	qualifier := ""
+	if p.Path() != cp.Package().Path() {
+		qualifier = p.Name() + "."
+	}
+	if fn, ok := obj.(*types.Func); ok && fn.Signature().Recv() != nil {
+		return methodDoc(cp, fn, qualifier)
+	}
+	// A field or a local.
+	if obj.Parent() != p.Scope() {
+		return packageDoc(cp, cp.Package())
+	}
+	if !obj.Exported() {
+		return packageDoc(cp, p)
+	}
+	kind := "var"
+	switch obj.(type) {
 	case *types.Func:
-		if recv := obj.Signature().Recv(); recv != nil {
-			named := namedType(recv.Type())
-			if named == nil {
-				return DocTarget{}, false
-			}
-			target.Symbol = named.Obj().Name() + "." + obj.Name()
-			target.Title = "method " + target.Symbol
-			return target, true
-		}
-		target.Title = "func " + qualified
+		kind = "func"
 	case *types.TypeName:
-		target.Title = "type " + qualified
-	case *types.Var:
-		target.Title = "var " + qualified
+		kind = "type"
 	case *types.Const:
-		target.Title = "const " + qualified
-	default:
-		return DocTarget{}, false
+		kind = "const"
 	}
-	return target, obj.Parent() == p.Scope()
+	return DocTarget{PkgPath: p.Path(), Symbol: obj.Name(), Title: kind + " " + qualifier + obj.Name()}, nil
+}
+
+// methodDoc returns the documentation of the method fn, whose package is
+// named by qualifier in the title.
+func methodDoc(cp *check.CheckedPackage, fn *types.Func, qualifier string) (DocTarget, error) {
+	recv := fn.Signature().Recv().Type()
+	named := namedType(recv)
+	switch {
+	case named == nil:
+		return packageDoc(cp, cp.Package())
+	case !named.Obj().Exported():
+		return packageDoc(cp, fn.Pkg())
+	case !fn.Exported():
+		return objectDoc(cp, named.Obj())
+	}
+	star := ""
+	if _, ok := types.Unalias(recv).(*types.Pointer); ok {
+		star = "*"
+	}
+	symbol := named.Obj().Name() + "." + fn.Name()
+	title := "method " + qualifier + "(" + star + named.Obj().Name() + ")." + fn.Name()
+	// An interface lists its methods in its own declaration.
+	if types.IsInterface(named) {
+		symbol = named.Obj().Name()
+	}
+	return DocTarget{PkgPath: fn.Pkg().Path(), Symbol: symbol, Title: title}, nil
+}
+
+// packageDoc returns the documentation of pkg. An external test package has
+// none, so the package it tests stands for it.
+func packageDoc(cp *check.CheckedPackage, pkg *types.Package) (DocTarget, error) {
+	under, external := strings.CutSuffix(check.ImportPath(pkg.Path()), "_test")
+	if !external || !strings.HasSuffix(pkg.Name(), "_test") {
+		return DocTarget{PkgPath: pkg.Path(), Title: "package " + pkg.Name()}, nil
+	}
+	// Without the import there may be no package under test at all.
+	if !slices.ContainsFunc(cp.Package().Imports(), func(p *types.Package) bool { return p.Path() == under }) {
+		return DocTarget{}, fmt.Errorf("langfeat: %s has no documentation to show", pkg.Path())
+	}
+	return DocTarget{PkgPath: under, Title: "package " + strings.TrimSuffix(pkg.Name(), "_test")}, nil
 }
 
 // SourceFile is one file of a package to document.
@@ -144,7 +168,7 @@ type SourceFile struct {
 
 // RenderDoc writes the documentation of the package made of files as
 // Markdown, and returns the line, counted from zero, on which symbol's
-// heading is. Unexported declarations are included when symbol is one.
+// heading is.
 func RenderDoc(importPath string, files []SourceFile, symbol string) (markdown []byte, line int, err error) {
 	fset := token.NewFileSet()
 	var parsed []*ast.File
@@ -155,13 +179,7 @@ func RenderDoc(importPath string, files []SourceFile, symbol string) (markdown [
 		}
 		parsed = append(parsed, file)
 	}
-	mode := doc.Mode(0)
-	for _, part := range strings.Split(symbol, ".") {
-		if part != "" && !token.IsExported(part) {
-			mode = doc.AllDecls | doc.AllMethods
-		}
-	}
-	pkg, err := doc.NewFromFiles(fset, parsed, importPath, mode)
+	pkg, err := doc.NewFromFiles(fset, parsed, importPath)
 	if err != nil {
 		return nil, 0, fmt.Errorf("langfeat: document %s: %w", importPath, err)
 	}
