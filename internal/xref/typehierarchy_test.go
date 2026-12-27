@@ -2,45 +2,32 @@ package xref
 
 import (
 	"context"
-	"sort"
+	"slices"
 	"testing"
 )
 
-// typeHierarchyNames returns infos' own Name fields, sorted, for assertions
-// that only care which types were found, not their locations.
-func typeHierarchyNames(infos []TypeHierarchyItemInfo) []string {
-	names := make([]string, len(infos))
-	for i, info := range infos {
-		names[i] = info.Name
-	}
-	sort.Strings(names)
-	return names
-}
-
+// assertNames reports an error unless got names exactly want.
 func assertNames(t *testing.T, got []TypeHierarchyItemInfo, want ...string) {
 	t.Helper()
-	gotNames := typeHierarchyNames(got)
-	sort.Strings(want)
-	if len(gotNames) != len(want) {
-		t.Fatalf("got %v, want %v", gotNames, want)
+	names := make([]string, len(got))
+	for i, info := range got {
+		names[i] = info.Name
 	}
-	for i := range want {
-		if gotNames[i] != want[i] {
-			t.Fatalf("got %v, want %v", gotNames, want)
-		}
+	slices.Sort(names)
+	slices.Sort(want)
+	if !slices.Equal(names, want) {
+		t.Errorf("got %v, want %v", names, want)
 	}
 }
 
-// writeTypeHierarchyFixture builds the two-package fixture gopls's own
-// TypeHierarchy marker test (gopls/internal/test/marker/testdata/
-// typehierarchy/basic.txt) poses its Supertypes/Subtypes queries against:
-// package a declares I (one method F), J (embeds I's method plus G), and
-// concrete S (implements both); package b declares the structurally
-// identical BI/BJ/BS, so a query must also cross package boundaries.
-func writeTypeHierarchyFixture(t *testing.T, dir string) {
-	t.Helper()
-	writeTestFile(t, dir, "go.mod", "module example.com/typehier\n\ngo 1.23\n")
-	writeTestFile(t, dir, "a/a.go", `package a
+// TestTypeHierarchy_GoplsMarkerFixture poses the queries of gopls's own marker
+// test (gopls/internal/test/marker/testdata/typehierarchy/basic.txt): I has
+// one method, J adds another and S implements both, and package b declares the
+// same three again, so an answer must cross package boundaries.
+func TestTypeHierarchy_GoplsMarkerFixture(t *testing.T) {
+	root := writeFixture(t, map[string]string{
+		"go.mod": "module example.com/typehier\n\ngo 1.23\n",
+		"a/a.go": `package a
 
 type I interface { F() }
 
@@ -50,8 +37,8 @@ type S int
 
 func (S) F() {}
 func (S) G() {}
-`)
-	writeTestFile(t, dir, "b/b.go", `package b
+`,
+		"b/b.go": `package b
 
 type BI interface { F() }
 
@@ -61,95 +48,49 @@ type BS int
 
 func (BS) F() {}
 func (BS) G() {}
-`)
-}
-
-func TestTypeHierarchy_SubtypesMatchesGoplsMarkerFixture(t *testing.T) {
-	dir := t.TempDir()
-	writeTypeHierarchyFixture(t, dir)
-	r, snap := newResolverForDir(t, dir)
-	aFile := goFile(t, snap, "example.com/typehier/a", "a.go")
+`,
+	})
+	r, _ := newResolverForDir(t, root)
+	ctx := context.Background()
 
 	tests := []struct {
-		name string
-		want []string
+		name       string
+		subtypes   []string
+		supertypes []string
 	}{
-		{"S", nil},
-		{"I", []string{"J", "S", "BI", "BJ", "BS"}},
-		{"J", []string{"S", "BJ", "BS"}},
+		{"S", nil, []string{"I", "J", "BI", "BJ"}},
+		{"I", []string{"J", "S", "BI", "BJ", "BS"}, []string{"BI"}},
+		{"J", []string{"S", "BJ", "BS"}, []string{"I", "BI", "BJ"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			line, col := identOccurrence(t, aFile, tt.name)
-			got, err := r.Subtypes(context.Background(), aFile, line, col)
+			path, line, col := at(t, root, "a/a.go", tt.name, 0)
+			subs, err := r.Subtypes(ctx, path, line, col)
 			if err != nil {
-				t.Fatalf("Subtypes(%s): %v", tt.name, err)
+				t.Fatalf("Subtypes: %v", err)
 			}
-			assertNames(t, got, tt.want...)
+			assertNames(t, subs, tt.subtypes...)
+			sups, err := r.Supertypes(ctx, path, line, col)
+			if err != nil {
+				t.Fatalf("Supertypes: %v", err)
+			}
+			assertNames(t, sups, tt.supertypes...)
 		})
 	}
-}
 
-func TestTypeHierarchy_SupertypesMatchesGoplsMarkerFixture(t *testing.T) {
-	dir := t.TempDir()
-	writeTypeHierarchyFixture(t, dir)
-	r, snap := newResolverForDir(t, dir)
-	aFile := goFile(t, snap, "example.com/typehier/a", "a.go")
-
-	tests := []struct {
-		name string
-		want []string
-	}{
-		{"S", []string{"I", "J", "BI", "BJ"}},
-		{"I", []string{"BI"}},
-		{"J", []string{"I", "BI", "BJ"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			line, col := identOccurrence(t, aFile, tt.name)
-			got, err := r.Supertypes(context.Background(), aFile, line, col)
-			if err != nil {
-				t.Fatalf("Supertypes(%s): %v", tt.name, err)
-			}
-			assertNames(t, got, tt.want...)
-		})
-	}
-}
-
-// TestTypeHierarchy_SubtypesIncludesInterfaceKindAndLocation pins that a
-// Subtypes result reports IsInterface correctly for both an interface
-// subtype (J, satisfying I by embedding-equivalent method superset) and a
-// concrete one (S), and that Location resolves to the candidate's own
-// declaring identifier.
-func TestTypeHierarchy_SubtypesIncludesInterfaceKindAndLocation(t *testing.T) {
-	dir := t.TempDir()
-	writeTypeHierarchyFixture(t, dir)
-	r, snap := newResolverForDir(t, dir)
-	aFile := goFile(t, snap, "example.com/typehier/a", "a.go")
-
-	line, col := identOccurrence(t, aFile, "I")
-	got, err := r.Subtypes(context.Background(), aFile, line, col)
+	// An item says whether it is an interface and where it is declared.
+	path, line, col := at(t, root, "a/a.go", "I", 0)
+	subs, err := r.Subtypes(ctx, path, line, col)
 	if err != nil {
 		t.Fatalf("Subtypes(I): %v", err)
 	}
-	byName := make(map[string]TypeHierarchyItemInfo, len(got))
-	for _, info := range got {
-		byName[info.Name] = info
-	}
-	j, ok := byName["J"]
-	if !ok || !j.IsInterface {
-		t.Fatalf("J: got %+v, want IsInterface=true", j)
-	}
-	s, ok := byName["S"]
-	if !ok || s.IsInterface {
-		t.Fatalf("S: got %+v, want IsInterface=false", s)
-	}
-	if s.Location.File != aFile {
-		t.Fatalf("S.Location.File = %s, want %s", s.Location.File, aFile)
-	}
-	wantLine, _ := identOccurrence(t, aFile, "S")
-	if int(s.Location.Line) != wantLine {
-		t.Fatalf("S.Location.Line = %d, want %d", s.Location.Line, wantLine)
+	for _, info := range subs {
+		if (info.Name == "J" && !info.IsInterface) || (info.Name == "S" && info.IsInterface) {
+			t.Errorf("%s.IsInterface = %v", info.Name, info.IsInterface)
+		}
+		if info.Name == "S" {
+			assertStrings(t, locationStrings(root, []Location{info.Location}), []string{"a/a.go:7"})
+		}
 	}
 }
 
@@ -185,60 +126,6 @@ type S struct{}
 	if len(sups) != 0 {
 		t.Fatalf("Supertypes(Empty) = %+v, want none", sups)
 	}
-}
-
-// TestTypeHierarchy_ConcreteTypeHasNoSubtypes covers Subtypes on a
-// zero-method-set concrete type too (not just S, which has methods): Go has
-// no subclassing, so this must be nil, not an error, regardless of the
-// concrete type's own method set shape.
-func TestTypeHierarchy_ConcreteTypeHasNoSubtypes(t *testing.T) {
-	dir := t.TempDir()
-	writeTestFile(t, dir, "go.mod", "module example.com/nosubtypes\n\ngo 1.23\n")
-	writeTestFile(t, dir, "p/p.go", `package p
-
-type S struct{}
-
-func (S) F() {}
-`)
-	r, snap := newResolverForDir(t, dir)
-	pFile := goFile(t, snap, "example.com/nosubtypes/p", "p.go")
-
-	line, col := identOccurrence(t, pFile, "S")
-	got, err := r.Subtypes(context.Background(), pFile, line, col)
-	if err != nil {
-		t.Fatalf("Subtypes(S): %v", err)
-	}
-	if len(got) != 0 {
-		t.Fatalf("Subtypes(S) = %+v, want none", got)
-	}
-}
-
-// TestTypeHierarchy_UnexportedImplementerFound covers the same
-// unexported-implementer case implementation_unexported_test.go pins for
-// "Go to Implementations": Subtypes must find an unexported implementer
-// via the fingerprint fast path, not just a decoded, exported one.
-func TestTypeHierarchy_UnexportedImplementerFound(t *testing.T) {
-	dir := t.TempDir()
-	writeTestFile(t, dir, "go.mod", "module example.com/unexported\n\ngo 1.23\n")
-	writeTestFile(t, dir, "iface/iface.go", `package iface
-
-type Greeter interface { Greet() string }
-`)
-	writeTestFile(t, dir, "impl/impl.go", `package impl
-
-type unexportedGreeter struct{}
-
-func (unexportedGreeter) Greet() string { return "hi" }
-`)
-	r, snap := newResolverForDir(t, dir)
-	ifaceFile := goFile(t, snap, "example.com/unexported/iface", "iface.go")
-
-	line, col := identOccurrence(t, ifaceFile, "Greeter")
-	got, err := r.Subtypes(context.Background(), ifaceFile, line, col)
-	if err != nil {
-		t.Fatalf("Subtypes(Greeter): %v", err)
-	}
-	assertNames(t, got, "unexportedGreeter")
 }
 
 // TestTypeHierarchy_PromotedStructMethodSatisfiesInterface covers Subtypes

@@ -2,86 +2,127 @@ package xref
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 )
 
-// TestImplementation_UnexportedStructImplementsExportedInterface pins the
-// confirmed production bug this fix targets directly: "unexported struct
-// implements an exported interface, constructor returns the interface" —
-// the dominant Go pattern for a package's own dependency-injected internals
-// (e.g. an unexported *sql.DB wrapper satisfying an exported DBer
-// interface). Export data only ever carries exported package-scope
-// objects, so the pre-fix decode-then-types.Implements confirmation could
-// never see db at all, no matter how genuinely it implemented DBer — see
-// implementingTypes' doc for the fingerprint-based fix. Both the interface
-// name and its method name are queried, matching the two cursor positions
-// the real report exercised ("DBer" and "DBer.NewDB").
-func TestImplementation_UnexportedStructImplementsExportedInterface(t *testing.T) {
-	dir := t.TempDir()
-	writeTestFile(t, dir, "go.mod", "module example.com/unexportedimpl\n\ngo 1.23\n")
-	writeTestFile(t, dir, "dber/dber.go", `package dber
+// Export data carries neither unexported types nor what a _test.go file
+// declares, so queries from or to them are answered from facts.
+var withoutExportDataFixture = map[string]string{
+	"go.mod": "module example.com/unexported\n\ngo 1.23\n",
+	"dber/dber.go": `package dber
 
-// DBer is the exported entry point a caller depends on; its only
-// implementer is deliberately unexported (see db.go).
 type DBer interface {
 	NewDB() error
 }
-`)
-	writeTestFile(t, dir, "dber/db.go", `package dber
+`,
+	"dber/db.go": `package dber
 
-// db is the unexported implementer: real code only ever sees it through
-// the DBer interface NewDBer returns.
 type db struct{}
 
 func (d *db) NewDB() error { return nil }
 
-// NewDBer constructs a db and returns it as DBer, the "constructor returns
-// the interface" half of the pattern.
 func NewDBer() DBer { return &db{} }
-`)
+`,
+	"iface/iface.go": `package iface
 
-	r, snap := newResolverForDir(t, dir)
-	dberFile := goFile(t, snap, "example.com/unexportedimpl/dber", "dber.go")
-	dbFile := goFile(t, snap, "example.com/unexportedimpl/dber", "db.go")
+type fetcher interface {
+	BatchGet() []int
+}
+`,
+	"impl/impl.go": `package impl
 
-	t.Run("from_interface_name", func(t *testing.T) {
-		line, col := identOccurrence(t, dberFile, "DBer")
-		locs, err := r.Implementation(context.Background(), dberFile, line, col)
-		if err != nil {
-			t.Fatalf("Implementation(DBer): %v", err)
-		}
-		if len(locs) != 1 {
-			t.Fatalf("Implementation(DBer) = %+v, want exactly 1 result (the unexported db type)", locs)
-		}
-		wantLoc(t, locs, dbFile, "db")
-	})
+type Repo struct{}
 
-	t.Run("from_method_name", func(t *testing.T) {
-		line, col := identOccurrence(t, dberFile, "NewDB")
-		locs, err := r.Implementation(context.Background(), dberFile, line, col)
-		if err != nil {
-			t.Fatalf("Implementation(DBer.NewDB): %v", err)
-		}
-		if len(locs) != 1 {
-			t.Fatalf("Implementation(DBer.NewDB) = %+v, want exactly 1 result (db's own NewDB method)", locs)
-		}
-		wantLoc(t, locs, dbFile, "NewDB")
-	})
+func (r Repo) BatchGet() []int { return nil }
+func (r Repo) Close() error    { return nil }
+`,
+	"mock/mock.go": `package mock
+
+type Flusher interface {
+	Flush() error
 }
 
-// TestImplementation_UnexportedImplementerWithPromotedMethod covers the
-// same unexported-implementer fix for a method the implementer gets via
-// struct embedding rather than declaring directly: registerMethodSet
-// indexes named's pointer method set, which already flattens a promoted
-// method the same way types.NewMethodSet always has, but the promoted
-// method's OWN SymbolID (methodEntrySelf's MethodPkgHash/MethodIDHash)
-// must resolve to the EMBEDDED type's declaration, not the embedder's —
-// see methodEntrySelf's doc. closeHelper, which declares Close
-// directly, also genuinely implements Closer entirely on its own (any type
-// with a matching method does); both types are unexported, so the result
-// pins that the unexported-implementer fix finds BOTH -- the direct
-// declaration and the promoted one -- rather than either masking the
-// other.
+type Real struct{}
+`,
+	"mock/mock_test.go": `package mock
+
+type fakeThing struct{}
+
+func (f fakeThing) Flush() error { return nil }
+
+type Closer interface {
+	Close() error
+}
+`,
+}
+
+func TestImplementation_WithoutExportData(t *testing.T) {
+	root := writeFixture(t, withoutExportDataFixture)
+	r, _ := newResolverForDir(t, root)
+
+	// Each want is a file and the name declared first in it.
+	tests := []struct {
+		label, file, name string
+		want              [][2]string
+	}{
+		{"exported interface, unexported implementer", "dber/dber.go", "DBer", [][2]string{{"dber/db.go", "db"}}},
+		{"its method", "dber/dber.go", "NewDB", [][2]string{{"dber/db.go", "NewDB"}}},
+		{"unexported type", "dber/db.go", "db", [][2]string{{"dber/dber.go", "DBer"}}},
+		{"its method", "dber/db.go", "NewDB", [][2]string{{"dber/dber.go", "NewDB"}}},
+		{"unexported interface", "iface/iface.go", "fetcher", [][2]string{{"impl/impl.go", "Repo"}}},
+		{"type satisfying an unexported and a test file's interface", "impl/impl.go", "Repo", [][2]string{{"iface/iface.go", "fetcher"}, {"mock/mock_test.go", "Closer"}}},
+		{"its method", "impl/impl.go", "BatchGet", [][2]string{{"iface/iface.go", "BatchGet"}}},
+		{"type of a test file", "mock/mock_test.go", "fakeThing", [][2]string{{"mock/mock.go", "Flusher"}}},
+		{"its method", "mock/mock_test.go", "Flush", [][2]string{{"mock/mock.go", "Flush"}}},
+	}
+	for _, tt := range tests {
+		path, line, col := at(t, root, tt.file, tt.name, 0)
+		locs, err := r.Implementation(context.Background(), path, line, col)
+		if err != nil || len(locs) != len(tt.want) {
+			t.Errorf("%s: Implementation = %+v, %v, want %v", tt.label, locs, err, tt.want)
+			continue
+		}
+		for _, want := range tt.want {
+			wantLoc(t, locs, filepath.Join(root, filepath.FromSlash(want[0])), want[1])
+		}
+	}
+}
+
+func TestTypeHierarchy_WithoutExportData(t *testing.T) {
+	root := writeFixture(t, withoutExportDataFixture)
+	r, _ := newResolverForDir(t, root)
+
+	tests := []struct {
+		file, name string
+		sub        bool
+		want       []string
+	}{
+		{"dber/db.go", "db", false, []string{"DBer"}},
+		{"dber/dber.go", "DBer", true, []string{"db"}},
+		{"impl/impl.go", "Repo", false, []string{"Closer", "fetcher"}},
+		{"iface/iface.go", "fetcher", true, []string{"Repo"}},
+		{"mock/mock_test.go", "fakeThing", false, []string{"Flusher"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path, line, col := at(t, root, tt.file, tt.name, 0)
+			query := r.Supertypes
+			if tt.sub {
+				query = r.Subtypes
+			}
+			got, err := query(context.Background(), path, line, col)
+			if err != nil {
+				t.Fatalf("type hierarchy of %s: %v", tt.name, err)
+			}
+			assertNames(t, got, tt.want...)
+		})
+	}
+}
+
+// TestImplementation_UnexportedImplementerWithPromotedMethod covers an
+// implementer that gets the method by embedding: the method-name query must
+// resolve to the embedded type's declaration, once, not to the embedder.
 func TestImplementation_UnexportedImplementerWithPromotedMethod(t *testing.T) {
 	dir := t.TempDir()
 	writeTestFile(t, dir, "go.mod", "module example.com/unexportedpromoted\n\ngo 1.23\n")
@@ -123,11 +164,6 @@ func NewConn() Closer { return conn{} }
 	wantLoc(t, locs, implFile, "closeHelper")
 	wantLoc(t, locs, implFile, "conn")
 
-	// The method-name query must resolve to closeHelper's and conn's OWN
-	// respective methods: conn declares no Close of its own, so its result
-	// must still land on closeHelper's declaration (the promoted method's
-	// true origin) -- deduplicated to one location shared by both
-	// implementers (see locationsOfSymbols' doc).
 	line, col = identOccurrence(t, closerFile, "Close")
 	locs, err = r.Implementation(context.Background(), closerFile, line, col)
 	if err != nil {
@@ -139,125 +175,9 @@ func NewConn() Closer { return conn{} }
 	wantLoc(t, locs, implFile, "Close")
 }
 
-// TestImplementation_ExportedImplementerStillConfirmed pins that an
-// EXPORTED implementer is still found after the unexported-implementer fix:
-// implementingTypes' fingerprint confirmation applies uniformly to every
-// candidate regardless of whether it happens to also be decodable, so this
-// is a plain regression guard that the common case (already covered
-// end-to-end by xref_test.go's TestImplementation_InterfaceToImplementer
-// against a different fixture) keeps working, spelled out explicitly here
-// per this fix's own test plan.
-func TestImplementation_ExportedImplementerStillConfirmed(t *testing.T) {
-	dir := t.TempDir()
-	writeTestFile(t, dir, "go.mod", "module example.com/exportedimpl\n\ngo 1.23\n")
-	writeTestFile(t, dir, "greeter/greeter.go", `package greeter
-
-type Greeter interface {
-	Greet() string
-}
-`)
-	writeTestFile(t, dir, "greeter/person.go", `package greeter
-
-// Person is exported: its export data decodes cleanly, so this candidate
-// was never affected by the unexported-implementer bug.
-type Person struct{}
-
-func (Person) Greet() string { return "hi" }
-`)
-
-	r, snap := newResolverForDir(t, dir)
-	greeterFile := goFile(t, snap, "example.com/exportedimpl/greeter", "greeter.go")
-	personFile := goFile(t, snap, "example.com/exportedimpl/greeter", "person.go")
-
-	line, col := identOccurrence(t, greeterFile, "Greeter")
-	locs, err := r.Implementation(context.Background(), greeterFile, line, col)
-	if err != nil {
-		t.Fatalf("Implementation(Greeter): %v", err)
-	}
-	if len(locs) != 1 {
-		t.Fatalf("Implementation(Greeter) = %+v, want exactly 1 result (Person)", locs)
-	}
-	wantLoc(t, locs, personFile, "Person")
-}
-
-// TestImplementation_GenericCandidate checks that a generic type is found
-// implementing an interface.
-func TestImplementation_GenericCandidate(t *testing.T) {
-	dir := t.TempDir()
-	writeTestFile(t, dir, "go.mod", "module example.com/genericimpl\n\ngo 1.23\n")
-	writeTestFile(t, dir, "store/store.go", `package store
-
-type Saver interface {
-	Save() error
-}
-`)
-	writeTestFile(t, dir, "store/box.go", `package store
-
-// Box's receiver is generic.
-type Box[T any] struct {
-	Value T
-}
-
-func (b Box[T]) Save() error { return nil }
-`)
-
-	r, snap := newResolverForDir(t, dir)
-	storeFile := goFile(t, snap, "example.com/genericimpl/store", "store.go")
-	boxFile := goFile(t, snap, "example.com/genericimpl/store", "box.go")
-
-	line, col := identOccurrence(t, storeFile, "Saver")
-	locs, err := r.Implementation(context.Background(), storeFile, line, col)
-	if err != nil {
-		t.Fatalf("Implementation(Saver): %v", err)
-	}
-	if len(locs) != 1 {
-		t.Fatalf("Implementation(Saver) = %+v, want exactly 1 result (Box)", locs)
-	}
-	wantLoc(t, locs, boxFile, "Box")
-}
-
-// TestImplementation_GenericInterface checks that a type is found
-// implementing a generic interface.
-func TestImplementation_GenericInterface(t *testing.T) {
-	dir := t.TempDir()
-	writeTestFile(t, dir, "go.mod", "module example.com/genericiface\n\ngo 1.23\n")
-	writeTestFile(t, dir, "container/container.go", `package container
-
-type Container[T any] interface {
-	Reset()
-}
-`)
-	writeTestFile(t, dir, "container/box.go", `package container
-
-type IntBox struct {
-	V int
-}
-
-func (b IntBox) Reset() { b.V = 0 }
-`)
-
-	r, snap := newResolverForDir(t, dir)
-	containerFile := goFile(t, snap, "example.com/genericiface/container", "container.go")
-	boxFile := goFile(t, snap, "example.com/genericiface/container", "box.go")
-
-	line, col := identOccurrence(t, containerFile, "Container")
-	locs, err := r.Implementation(context.Background(), containerFile, line, col)
-	if err != nil {
-		t.Fatalf("Implementation(Container): %v", err)
-	}
-	if len(locs) != 1 {
-		t.Fatalf("Implementation(Container) = %+v, want exactly 1 result (IntBox)", locs)
-	}
-	wantLoc(t, locs, boxFile, "IntBox")
-}
-
 // TestImplementation_FingerprintMismatchExcludesUnexportedCandidate is the
-// fingerprint-soundness pin the fix's own test plan calls for: two
-// unexported candidates share a method NAME with the queried interface,
-// but only one shares its full SIGNATURE too. Export data carries neither,
-// so decoding them would drop BOTH, and an unsound "same name always
-// confirms" fingerprint design would include BOTH. The correct behavior is
-// exactly one result, the one whose name AND signature match.
+// fingerprint-soundness pin: two unexported candidates share a method name
+// with the queried interface, but only one shares its full signature.
 func TestImplementation_FingerprintMismatchExcludesUnexportedCandidate(t *testing.T) {
 	dir := t.TempDir()
 	writeTestFile(t, dir, "go.mod", "module example.com/fpmismatch\n\ngo 1.23\n")

@@ -17,19 +17,19 @@ import (
 // writeFixture writes files (slash-separated path relative to the root) into
 // a fresh directory and returns its symlink-resolved path, the form
 // go/packages reports file names in.
-func writeFixture(t *testing.T, files map[string]string) string {
-	t.Helper()
-	root, err := filepath.EvalSymlinks(t.TempDir())
+func writeFixture(tb testing.TB, files map[string]string) string {
+	tb.Helper()
+	root, err := filepath.EvalSymlinks(tb.TempDir())
 	if err != nil {
-		t.Fatalf("eval temp dir: %v", err)
+		tb.Fatalf("eval temp dir: %v", err)
 	}
 	for name, content := range files {
 		path := filepath.Join(root, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-			t.Fatalf("mkdir for %s: %v", name, err)
+			tb.Fatalf("mkdir for %s: %v", name, err)
 		}
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatalf("write %s: %v", name, err)
+			tb.Fatalf("write %s: %v", name, err)
 		}
 	}
 	return root

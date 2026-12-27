@@ -40,20 +40,7 @@ func generateEmbeddersModule(tb testing.TB, methods, packages int) string {
 	for i := range packages {
 		files[fmt.Sprintf("p%d/p.go", i)] = fmt.Sprintf("package p%d\n\nimport \"example.com/dep\"\n\ntype T struct{ dep.Meta }\n\ntype U struct{ dep.Meta }\n\ntype I interface {\n\tdep.Object\n\tExtra()\n}\n\ntype J interface{ M0() }\n", i)
 	}
-	root, err := filepath.EvalSymlinks(tb.TempDir())
-	if err != nil {
-		tb.Fatal(err)
-	}
-	for name, content := range files {
-		path := filepath.Join(root, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-			tb.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			tb.Fatal(err)
-		}
-	}
-	return root
+	return writeFixture(tb, files)
 }
 
 // newEmbeddersResolver indexes a generateEmbeddersModule and returns a
