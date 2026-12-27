@@ -587,6 +587,9 @@ func closeSharedGopls() {
 }
 
 func TestMain(m *testing.M) {
+	if path := os.Getenv(holdDBEnv); path != "" {
+		os.Exit(holdDB(path))
+	}
 	removeHome, err := isolateHome()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "isolate HOME: %v\n", err)
