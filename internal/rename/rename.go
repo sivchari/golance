@@ -283,27 +283,27 @@ func (a *Analysis) selectScope(ctx context.Context, seeds []Position, seedPackag
 	}
 	a.member, a.seedPackages = found.member, seedPackages
 	a.roots = slices.Compact(slices.Sorted(slices.Values(found.packages)))
+	// own is set if no other package can refer to the objects or rely on them.
+	var own bool
+	if found.member {
+		own = a.confined(a.roots)
+	} else {
+		own = !found.shared || found.testOnly
+	}
 	switch {
-	case found.member && a.confined(a.roots):
-		a.sel = selection{only: true, names: names, whole: map[string]bool{}}
-		a.paths = make(map[string]bool)
-		for _, root := range a.roots {
-			a.paths[root] = true
-		}
-		maps.Copy(a.paths, seedPackages)
-	case found.member && found.narrowable() && a.quiet(a.roots, found.field):
-		a.quietly = true
-		a.readQuietly()
-	case found.member:
-		a.checkDependents()
-	case found.shared && !found.testOnly:
-		a.readImporters()
-	default:
+	case own:
 		a.sel = selectionFor(found, names, files)
 		a.paths = maps.Clone(seedPackages)
 		for _, root := range a.roots {
 			a.paths[root] = true
 		}
+	case found.member && found.narrowable() && a.quiet(a.roots, found.field):
+		a.quietly = true
+		a.readQuietly()
+	case found.member:
+		a.checkDependents()
+	default:
+		a.readImporters()
 	}
 	return nil
 }
