@@ -341,7 +341,6 @@ type Server struct {
 	semanticTokensRefreshSupport atomic.Bool // client declared workspace.semanticTokens.refreshSupport at initialize (see refreshSemanticTokens)
 	codeLensRefreshSupport       atomic.Bool // client declared workspace.codeLens.refreshSupport at initialize (see refreshCodeLens)
 
-	calleeWait   time.Duration                    // how long listing code actions waits for another package
 	browse       browseFiles                      // documents written for the editor to show, removed by Stop
 	actionClient atomic.Pointer[codeActionClient] // what the client takes back from a code action, set at initialize
 	// flatSymbols is set at initialize if the client takes no hierarchy of
@@ -466,7 +465,6 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 		wsReady:   make(chan struct{}),
 		config:    configState{ready: make(chan struct{})},
 
-		calleeWait: defaultCalleeWait,
 		repairWait: repairWaitLimit,
 
 		planRefactorings: langfeat.Refactorings,

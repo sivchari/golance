@@ -24,16 +24,10 @@ func (w *actionWorkspace) Dependency(ctx context.Context, pkgPath string) (*lang
 	cp, ok := w.ws.dependencies.get(pkgPath)
 	if !ok {
 		var err error
-		cp, err = w.within(ctx, pkgPath, func(ctx context.Context) (*check.CheckedPackage, error) {
-			cp, err := w.readDependency(ctx, pkgPath)
-			if err == nil {
-				w.ws.dependencies.put(pkgPath, cp)
-			}
-			return cp, err
-		})
-		if err != nil {
+		if cp, err = w.readDependency(ctx, pkgPath); err != nil {
 			return nil, err
 		}
+		w.ws.dependencies.put(pkgPath, cp)
 	}
 	module, goVersion := analysis.ModuleOf(cp.Dir())
 	return &langfeat.Dependency{Package: cp, GoVersion: goVersion, Standard: module == "std"}, nil

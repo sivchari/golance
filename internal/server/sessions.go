@@ -343,7 +343,6 @@ func (set *sessionSet) sessionLocked(key sessionKey) *Server {
 
 		depExportCAS: p.depExportCAS,
 
-		calleeWait:       p.calleeWait,
 		repairWait:       p.repairWait,
 		planRefactorings: p.planRefactorings,
 		loadPackage:      p.loadPackage,
