@@ -119,8 +119,8 @@ type workspace struct {
 }
 
 // indexState bundles the per-root index database, the CAS its facts and
-// export data live in, and the Resolver over both. It is nil until the
-// indexer subprocess completes a build successfully.
+// export data live in, and the Resolver over both. The server's is nil while
+// no index is open.
 type indexState struct {
 	db       *store.DB
 	cas      *store.CAS
