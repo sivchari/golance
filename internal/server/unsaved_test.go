@@ -102,6 +102,9 @@ import "example.com/unsaved/a"
 var _ = a.Third
 `,
 		"d/d.go": d,
+		// A method only a test file declares, used by the external test.
+		"a/export_test.go": "package a\n\nfunc (Thing) Peek() {}\n",
+		"a/peek_test.go":   "package a_test\n\nimport \"example.com/unsaved/a\"\n\nvar _ = a.Thing.Peek\n",
 	}
 	root := writeModule(t, files)
 	s := newTestServerAtRoot(t, root)
@@ -205,6 +208,11 @@ var _ = a.Third
 			changed: []string{"d/d.go"}, ask: askDefinition,
 			file: "b/b.go", ident: "Closed", occurrence: 1,
 			want: []string{"d/d.go:6: Closed() {}"},
+		},
+		{
+			name: "references to a method a test file declares", buffer: moved, ask: askReferences,
+			file: "a/export_test.go", ident: "Peek", occurrence: 1,
+			want: []string{"a/export_test.go:3: Peek() {}", "a/peek_test.go:5: Peek"},
 		},
 		{
 			name:    "a package that cannot be checked",
