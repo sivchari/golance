@@ -79,11 +79,11 @@ var uncheckableModule = map[string]string{
 
 type T struct{ «field»total int }
 
-func («coupled»t T) «size»Size() int { return t.total }
+func («coupled»t T) «size»size() int { return t.total }
 
 type Plain struct{}
 
-func («recv»p Plain) Do() Plain { return p }
+func («recv»p Plain) «do»Do() Plain { return p }
 
 func «shared»Shared() int {
 	«local»count := «helper»helper()
@@ -126,8 +126,11 @@ func TestRename_BesideAFileThatCannotBeChecked(t *testing.T) {
 		// The file declares a local of the same name, which is another.
 		{label: "local", newName: "sum"},
 		{label: "field", newName: "sum"},
-		{label: "size", newName: "Len"},
+		{label: "size", newName: "length"},
 		{label: "recv", newName: "q"},
+		// What the file imports is not loaded here, and may require an
+		// exported method without naming it.
+		{label: "do", newName: "Run", refused: true},
 		// The file declares another method of the receiver's type.
 		{label: "coupled", newName: "v", refused: true},
 		{label: "named", newName: "Listed", refused: true},
