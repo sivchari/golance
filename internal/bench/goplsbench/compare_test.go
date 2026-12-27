@@ -41,7 +41,7 @@ func testReport(base, cand *Run) *Report {
 	}
 }
 
-func TestCheckReport_Thresholds(t *testing.T) {
+func TestRegressions_Thresholds(t *testing.T) {
 	tests := []struct {
 		name   string
 		change func(*Run)
@@ -74,7 +74,7 @@ func TestCheckReport_Thresholds(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cand := testRun("golance")
 			tt.change(cand)
-			got, err := checkReport(testReport(testRun("gopls"), cand), "gopls", "golance", testThresholds())
+			got, err := regressions(testReport(testRun("gopls"), cand), "gopls", "golance", testThresholds())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -89,22 +89,22 @@ func TestCheckReport_Thresholds(t *testing.T) {
 	}
 }
 
-func TestCheckReport_CorrectnessTolerance(t *testing.T) {
+func TestRegressions_CorrectnessTolerance(t *testing.T) {
 	cand := testRun("golance")
 	cand.Answers[1].Locations = []string{"a:1:1"}
 	th := testThresholds()
 	th.Correctness = 0.5
-	got, err := checkReport(testReport(testRun("gopls"), cand), "gopls", "golance", th)
+	got, err := regressions(testReport(testRun("gopls"), cand), "gopls", "golance", th)
 	if err != nil || len(got) != 0 {
-		t.Errorf("checkReport() = %v, %v; want one of two locations to be tolerated", got, err)
+		t.Errorf("regressions() = %v, %v; want one of two locations to be tolerated", got, err)
 	}
 }
 
-func TestCheckReport_MissingServer(t *testing.T) {
+func TestRegressions_MissingServer(t *testing.T) {
 	report := testReport(testRun("gopls"), testRun("other"))
-	got, err := checkReport(report, "gopls", "golance", testThresholds())
+	got, err := regressions(report, "gopls", "golance", testThresholds())
 	if err == nil || len(got) != 1 {
-		t.Errorf("checkReport() = %v, %v; want a violation and an error", got, err)
+		t.Errorf("regressions() = %v, %v; want a violation and an error", got, err)
 	}
 }
 

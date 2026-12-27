@@ -228,9 +228,9 @@ func modes(report *Report) []string {
 	return out
 }
 
-// checkReport lists every way the candidate is worse than the baseline by
+// regressions lists every way the candidate is worse than the baseline by
 // more than th allows. It returns an error if no mode has both servers.
-func checkReport(report *Report, baseline, candidate string, th Thresholds) ([]Violation, error) {
+func regressions(report *Report, baseline, candidate string, th Thresholds) ([]Violation, error) {
 	var out []Violation
 	compared := 0
 	for _, mode := range modes(report) {
@@ -248,9 +248,9 @@ func checkReport(report *Report, baseline, candidate string, th Thresholds) ([]V
 				out = append(out, Violation{mode, runMetric, f.name + " did not finish: " + f.failure})
 			}
 		}
-		out = append(out, checkLatency(mode, base, cand, th)...)
-		out = append(out, checkMemory(mode, base, cand, th)...)
-		out = append(out, checkAnswers(mode, &report.Plan, base, cand, th)...)
+		out = append(out, latencyRegressions(mode, base, cand, th)...)
+		out = append(out, memoryRegressions(mode, base, cand, th)...)
+		out = append(out, answerRegressions(mode, &report.Plan, base, cand, th)...)
 	}
 	if compared == 0 {
 		return out, fmt.Errorf("goplsbench: no mode has runs of both %q and %q", baseline, candidate)
@@ -258,7 +258,7 @@ func checkReport(report *Report, baseline, candidate string, th Thresholds) ([]V
 	return out, nil
 }
 
-func checkLatency(mode string, base, cand *Run, th Thresholds) []Violation {
+func latencyRegressions(mode string, base, cand *Run, th Thresholds) []Violation {
 	var out []Violation
 	for _, name := range checkedSeries {
 		b, c := base.lookup(name), cand.lookup(name)
@@ -295,7 +295,7 @@ func checkLatency(mode string, base, cand *Run, th Thresholds) []Violation {
 	return out
 }
 
-func checkMemory(mode string, base, cand *Run, th Thresholds) []Violation {
+func memoryRegressions(mode string, base, cand *Run, th Thresholds) []Violation {
 	var out []Violation
 	for _, m := range []struct {
 		name       string
@@ -320,7 +320,7 @@ type answerCount struct {
 	of         int
 }
 
-func checkAnswers(mode string, plan *Plan, base, cand *Run, th Thresholds) []Violation {
+func answerRegressions(mode string, plan *Plan, base, cand *Run, th Thresholds) []Violation {
 	var out []Violation
 	diffs := diffRuns(base, cand)
 	for i := range diffs {
