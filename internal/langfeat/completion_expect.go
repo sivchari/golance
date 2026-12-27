@@ -66,6 +66,9 @@ type expectation struct {
 
 	// The remaining fields describe a position naming a type.
 	wantType bool
+	// qualifier marks the "pkg" of a type "pkg.T", where only a package
+	// name can stand.
+	qualifier bool
 	// stars counts the "*" written before the type.
 	stars          int
 	assertableFrom types.Type
@@ -257,10 +260,8 @@ func (c *completer) typePosition(i int) (expectation, bool) {
 		t.stars++
 		return t, ok
 	case *ast.SelectorExpr:
-		// The qualifier of a type stands where a type does, though what the
-		// position asks of the type does not apply to it.
 		_, ok := c.typePosition(i + 1)
-		return want, ok && ast.Node(n.X) == child
+		return expectation{qualifier: true}, ok && ast.Node(n.X) == child
 	case *ast.CompositeLit:
 		return c.literalHeadPosition(n, child, i+1)
 	case *ast.TypeAssertExpr:

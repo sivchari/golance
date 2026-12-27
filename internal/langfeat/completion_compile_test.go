@@ -53,8 +53,8 @@ func TestCompletion_OnlyWhatCompiles(t *testing.T) {
 			label: "NewConfig",
 		},
 		{
-			name:  "only types are offered for the package of a type on a function literal's line",
-			src:   scHeader + "var depth int\n\nfunc g(func(*dep.Config)) {}\n\nfunc f() {\n\tg(func(c *de<>p.Config) {\n\t})\n}\n",
+			name:  "only a package is offered before the dot of a type",
+			src:   scHeader + "type depth int\n\nfunc g(func(*dep.Config)) {}\n\nfunc f() {\n\tg(func(c *de<>p.Config) {\n\t})\n}\n",
 			label: "depth",
 		},
 		{
