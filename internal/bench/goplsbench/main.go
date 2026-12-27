@@ -96,7 +96,7 @@ func verdict(opts *options, report *Report, stdout, stderr io.Writer) int {
 		}
 		return exitOK
 	}
-	violations, err := checkReport(report, opts.baseline, opts.candidate, opts.thresholds)
+	violations, err := regressions(report, opts.baseline, opts.candidate, opts.thresholds)
 	p := &printer{w: stdout}
 	for _, v := range violations {
 		p.printf("WORSE %s\n", v)
