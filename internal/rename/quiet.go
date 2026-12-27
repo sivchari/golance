@@ -328,7 +328,7 @@ func (a *Analysis) spellingNext(paths map[string]bool) bool {
 func (a *Analysis) spelling(paths map[string]bool) map[string]bool {
 	out := maps.Clone(paths)
 	maps.DeleteFunc(out, func(path string, _ bool) bool {
-		return !(selection{names: []string{a.old, a.next}}).mentions(a.ws.pkg(path).files)
+		return !spelledIn(a.ws.pkg(path).files, []string{a.old, a.next})
 	})
 	return out
 }

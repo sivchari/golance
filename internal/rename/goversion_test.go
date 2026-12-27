@@ -32,7 +32,7 @@ func TestLoad_ChecksWithTheModuleGoVersion(t *testing.T) {
 	}
 	src := &Source{Snapshot: snap, ReadFile: os.ReadFile, GoVersion: func(string) string { return "go1.21" }}
 
-	prog, err := load(t.Context(), src, scan(src), map[string]bool{"example.com/old": true}, selection{all: true})
+	prog, err := load(t.Context(), src, scan(src), map[string]bool{"example.com/old": true}, &selection{all: true})
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
