@@ -206,9 +206,10 @@ func TestCompletion_Fuzzy(t *testing.T) {
 			absent: []string{"workspace", "workspaceReady"},
 		},
 		{
-			name: "fuzzy selector member",
-			src:  scHeader + "func f(c *dep.Config) {\n\tc.vld<>\n}\n",
-			want: []string{"Validate"},
+			name:   "fuzzy selector member",
+			src:    scHeader + "func f(c *dep.Config) {\n\tc.vld<>\n}\n",
+			want:   []string{"Validate"},
+			absent: []string{"Name", "Timeout"},
 		},
 	})
 }
