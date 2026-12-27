@@ -16,7 +16,7 @@ import (
 // query time.
 type e2eLocs struct {
 	utilFile string            // lib/util/util.go
-	utilSrc  string            // lib/util/util.go's original source, for the unsaved-edit hover subtest
+	utilSrc  string            // lib/util/util.go's original source, for the concurrent-edits subtest
 	sumDecl  protocol.Position // "Sum" in "func Sum(a, b int) int"
 
 	utilTestFile      string            // lib/util/util_test.go, an on-disk in-package test file
@@ -39,13 +39,6 @@ type e2eLocs struct {
 	// instead of simply absent). See
 	// checkE2ETestingTDependencyDefinition/Hover.
 	testingTypeRefInUtilTest protocol.Position
-
-	// builderRefInUtilTest is "Builder" in "strings.Builder" inside
-	// util_test.go's checkTesting helper — the Phase 2 win (source-checked
-	// dependency navigation, internal/depcheck): "Go to Definition" here
-	// must now land at the EXACT declaring identifier of strings.Builder,
-	// not just its line. See checkE2EStringsBuilderDependencyDefinition.
-	builderRefInUtilTest protocol.Position
 
 	appFile      string            // app/app.go, imports lib/util and lib/store
 	sumCallInApp protocol.Position // "Sum" in the util.Sum call inside app.go
@@ -135,10 +128,7 @@ func newStore() *store.Store {
 
 // checkTesting exercises testing.T's own hover/definition resolution: no
 // production file in this module imports "testing" at all, only this
-// in-package test file does. The strings package value declared below
-// additionally exercises a stdlib dependency's definition resolution for a
-// package this module's production code could otherwise reach too (unlike
-// testing).
+// in-package test file does.
 func checkTesting(t *testing.T) {
 	var ref *testing.T = t
 	_ = ref
@@ -151,7 +141,6 @@ func checkTesting(t *testing.T) {
 	locs.sumCallInUtilTest = mustPos(t, utilTestSrc, "Sum(4, 5)", "Sum")
 	locs.storeRefInUtilTest = mustPos(t, utilTestSrc, "&store.Store{}", "Store")
 	locs.testingTypeRefInUtilTest = mustPos(t, utilTestSrc, "var ref *testing.T = t", "T")
-	locs.builderRefInUtilTest = mustPos(t, utilTestSrc, "var b strings.Builder", "Builder")
 
 	const storeSrc = `package store
 

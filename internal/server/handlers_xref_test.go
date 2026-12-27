@@ -596,6 +596,17 @@ func TestHandleDefinition_ImportPath_Stdlib(t *testing.T) {
 	}
 }
 
+// An import path that names no package has no definition, and is no error.
+func TestHandleDefinition_ImportPath_Unresolved(t *testing.T) {
+	const source = "package a\n\nimport _ \"example.com/def/missing\"\n"
+	s, paths := newIndexedServerOver(t, map[string]string{"go.mod": "module example.com/def\n\ngo 1.26\n", "a/a.go": source})
+
+	at := positionIn(source, strings.Index(source, "missing"))
+	if locs := definitionAtFile(t, s, paths["a/a.go"], at); len(locs) != 0 {
+		t.Errorf("definition of an unresolved import = %+v, want none", locs)
+	}
+}
+
 // TestHandleDefinition_NoIndex_SamePackage is a regression test for a real
 // user report: a second editor window on a large repo can hit
 // textDocument/definition while another golance session holds the
@@ -1032,8 +1043,9 @@ func TestHandleDefinition_Builtin(t *testing.T) {
 	if !strings.HasSuffix(filepath.ToSlash(target), "builtin/builtin.go") {
 		t.Errorf("definition file = %q, want it to end with builtin/builtin.go (inside GOROOT)", target)
 	}
-	if _, err := os.Stat(target); err != nil {
-		t.Errorf("definition file %s does not exist on disk: %v", target, err)
+	// The first identifier named len there is its declaration.
+	if want := identPositionIn(t, target, mustReadFile(t, target), "len", 1); locs[0].Range.Start != want {
+		t.Errorf("definition start = %+v, want len's declaring identifier at %+v", locs[0].Range.Start, want)
 	}
 }
 
