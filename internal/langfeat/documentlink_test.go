@@ -4,16 +4,10 @@ import (
 	"testing"
 
 	"github.com/sivchari/golance/internal/langfeat"
-	"github.com/sivchari/golance/internal/overlay"
 )
 
 func TestImportLinks(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "documentlink", "documentlink.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text := openFile(t, "documentlink", "documentlink.go")
 
 	got, err := langfeat.ImportLinks(cp, path)
 	if err != nil {

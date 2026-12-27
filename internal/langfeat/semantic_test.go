@@ -24,12 +24,7 @@ func tokenAt(t *testing.T, toks []langfeat.Token, text []byte, substr string) la
 
 func semanticTokens(t *testing.T, pkgDir, file string) ([]langfeat.Token, []byte) {
 	t.Helper()
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, pkgDir, file)
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text := openFile(t, pkgDir, file)
 	toks, err := langfeat.SemanticTokens(cp, path, text)
 	if err != nil {
 		t.Fatalf("SemanticTokens: %v", err)

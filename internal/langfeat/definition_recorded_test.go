@@ -112,12 +112,7 @@ func TestRecordedDependencyDefinition_MatchesSourceCheck(t *testing.T) {
 }
 
 func TestRecordedDependencyDefinition_OwnPackage(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "depuse", "depuse.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text := openFile(t, "depuse", "depuse.go")
 	if got, ok := langfeat.RecordedDependencyDefinition(cp, path, mustIndex(t, text, "package")); ok {
 		t.Errorf("RecordedDependencyDefinition on a keyword = %+v, want nothing", *got)
 	}

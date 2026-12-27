@@ -11,18 +11,11 @@ import (
 	"github.com/sivchari/golance/internal/depexport"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
-	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/typecheck"
 )
 
 func TestUnimported_LexicalPrefix(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "unimported", "unimported.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "var _ = fm") + len("var _ = fm")
+	cp, path, text, offset := openAt(t, "unimported", "unimported.go", "var _ = fm‸")
 
 	got, ok := langfeat.Unimported(cp, text, path, offset)
 	if !ok {
@@ -34,15 +27,9 @@ func TestUnimported_LexicalPrefix(t *testing.T) {
 }
 
 func TestUnimported_EmptyLexicalPrefix(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "unimported", "unimported.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
 	// The cursor right after "= " (before "fm" is typed): the previous byte
 	// is a space, not an identifier rune, so the prefix is empty.
-	offset := mustIndex(t, text, "var _ = fm") + len("var _ = ")
+	cp, path, text, offset := openAt(t, "unimported", "unimported.go", "var _ = ‸fm")
 
 	if _, ok := langfeat.Unimported(cp, text, path, offset); ok {
 		t.Error("Unimported() ok = true, want false for an empty lexical prefix (nothing to go on)")
@@ -50,13 +37,7 @@ func TestUnimported_EmptyLexicalPrefix(t *testing.T) {
 }
 
 func TestUnimported_SelectorUnresolvedPackage(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "unimported", "unimported.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "fmt.Sp") + len("fmt.Sp")
+	cp, path, text, offset := openAt(t, "unimported", "unimported.go", "fmt.Sp‸")
 
 	got, ok := langfeat.Unimported(cp, text, path, offset)
 	if !ok {
@@ -68,13 +49,7 @@ func TestUnimported_SelectorUnresolvedPackage(t *testing.T) {
 }
 
 func TestUnimported_SelectorAlreadyImported(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "unimported", "unimported.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "strings.To") + len("strings.To")
+	cp, path, text, offset := openAt(t, "unimported", "unimported.go", "strings.To‸")
 
 	if _, ok := langfeat.Unimported(cp, text, path, offset); ok {
 		t.Error("Unimported() ok = true, want false: strings is already imported, ordinary selector completion handles it")
@@ -82,13 +57,7 @@ func TestUnimported_SelectorAlreadyImported(t *testing.T) {
 }
 
 func TestUnimported_SelectorResolvedValue(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "unimported", "unimported.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "return b.v") + len("return b.v")
+	cp, path, text, offset := openAt(t, "unimported", "unimported.go", "return b.v‸")
 
 	if _, ok := langfeat.Unimported(cp, text, path, offset); ok {
 		t.Error("Unimported() ok = true, want false: b resolves to a box value, ordinary member completion handles it")
@@ -96,12 +65,7 @@ func TestUnimported_SelectorResolvedValue(t *testing.T) {
 }
 
 func TestUnimportedPackageItems_RanksBelowInScopeAndAddsImport(t *testing.T) {
-	reader := overlay.New()
-	_, path := newCheckedPackage(t, reader, "unimported", "unimported.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	_, path, text := openFile(t, "unimported", "unimported.go")
 
 	inScope := []langfeat.CompletionItem{{Label: "fmtVar", SortText: "0fmtVar"}}
 	candidates := []langfeat.UnimportedPackageCandidate{{Name: "fmt", ImportPath: "fmt"}}
@@ -123,12 +87,7 @@ func TestUnimportedPackageItems_RanksBelowInScopeAndAddsImport(t *testing.T) {
 }
 
 func TestUnimportedPackageItems_ExistingImportBlock(t *testing.T) {
-	reader := overlay.New()
-	_, path := newCheckedPackage(t, reader, "unimported", "unimported.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	_, path, text := openFile(t, "unimported", "unimported.go")
 
 	// unimported.go already imports "strings" (see the fixture), so this
 	// exercises inserting a second import into an already-present block
@@ -154,12 +113,7 @@ func TestUnimportedPackageItems_ExistingImportBlock(t *testing.T) {
 }
 
 func TestUnimportedMemberItems(t *testing.T) {
-	reader := overlay.New()
-	_, path := newCheckedPackage(t, reader, "unimported", "unimported.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	_, path, text := openFile(t, "unimported", "unimported.go")
 
 	fmtPkg := loadFmtPackage(t)
 	candidate := langfeat.UnimportedPackageCandidate{Name: "fmt", ImportPath: "fmt"}

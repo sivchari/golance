@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/sivchari/golance/internal/langfeat"
-	"github.com/sivchari/golance/internal/overlay"
 )
 
 // goplsKindNames are what `gopls symbols` calls each kind.
@@ -58,12 +57,7 @@ func TestDocumentSymbols_GoplsParity(t *testing.T) {
 
 	for _, file := range []string{"iface.go", "wrapper.go", "funcs.go", "consts.go"} {
 		t.Run(file, func(t *testing.T) {
-			reader := overlay.New()
-			cp, path := newCheckedPackage(t, reader, "auditfeat", file)
-			text, err := reader.ReadFile(path)
-			if err != nil {
-				t.Fatalf("ReadFile: %v", err)
-			}
+			cp, path, text := openFile(t, "auditfeat", file)
 
 			syms, err := langfeat.DocumentSymbols(cp, path)
 			if err != nil {

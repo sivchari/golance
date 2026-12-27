@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/sivchari/golance/internal/langfeat"
-	"github.com/sivchari/golance/internal/overlay"
 )
 
 // runGoplsFoldingRanges runs `gopls folding_ranges path` and returns its
@@ -44,12 +43,7 @@ func TestFoldingRanges_GoplsParity(t *testing.T) {
 		t.Skip("gopls not on PATH")
 	}
 
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "parityaudit", "parityaudit.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text := openFile(t, "parityaudit", "parityaudit.go")
 
 	ranges, err := langfeat.FoldingRanges(cp, path)
 	if err != nil {

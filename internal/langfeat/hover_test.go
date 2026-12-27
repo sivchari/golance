@@ -7,17 +7,10 @@ import (
 	"testing"
 
 	"github.com/sivchari/golance/internal/langfeat"
-	"github.com/sivchari/golance/internal/overlay"
 )
 
 func TestHover_Func(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "hover", "hover.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "func Add") + len("func ")
+	cp, path, _, offset := openAt(t, "hover", "hover.go", "func ‸Add")
 
 	got, err := langfeat.Hover(cp, path, offset)
 	if err != nil {
@@ -35,13 +28,7 @@ func TestHover_Func(t *testing.T) {
 }
 
 func TestHover_Type(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "hover", "hover.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "type Greeting") + len("type ")
+	cp, path, _, offset := openAt(t, "hover", "hover.go", "type ‸Greeting")
 
 	got, err := langfeat.Hover(cp, path, offset)
 	if err != nil {
@@ -65,13 +52,7 @@ func TestHover_Type(t *testing.T) {
 // the object instead, for the server layer to resolve its doc comment
 // through internal/depcheck (crossPackageDoc) or the workspace facts index.
 func TestHover_CrossPackage(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "hover", "hover.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "strings.Builder") + len("strings.")
+	cp, path, _, offset := openAt(t, "hover", "hover.go", "strings.‸Builder")
 
 	got, err := langfeat.Hover(cp, path, offset)
 	if err != nil {
@@ -100,12 +81,7 @@ func TestHover_CrossPackage(t *testing.T) {
 // really is reachable. The roundtrip through dp.DeclAt proves ObjPath is not
 // merely non-empty but actually resolves back to Box's own Msg field.
 func TestHover_CrossPackage_GenericField(t *testing.T) {
-	reader := overlay.New()
-	cp, path, dp := newCheckedPackageWithProvider(t, reader, "genericuse", "genericuse.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text, dp := openWithProvider(t, "genericuse", "genericuse.go")
 	offset := mustIndex(t, text, "b.Msg") + len("b.")
 
 	got, err := langfeat.Hover(cp, path, offset)
@@ -133,14 +109,8 @@ func TestHover_CrossPackage_GenericField(t *testing.T) {
 }
 
 func TestHover_NoIdentifier(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "hover", "hover.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
 	// Offset inside the whitespace between two declarations: no identifier.
-	offset := mustIndex(t, text, "\n\n// Greeting")
+	cp, path, _, offset := openAt(t, "hover", "hover.go", "‸\n\n// Greeting")
 
 	got, err := langfeat.Hover(cp, path, offset)
 	if err != nil {

@@ -9,15 +9,9 @@ import (
 )
 
 func TestResolveCompletionDoc_SamePackageSelector(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "completiondoc", "completiondoc.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "return w.Size") + len("return w.")
+	cp, path, _, offset := openAt(t, "completiondoc", "completiondoc.go", "return w.‸Size")
 
-	got, err := langfeat.ResolveCompletionDoc(cp, reader, langfeat.CompletionDocKey{File: path, Offset: offset, Label: "Size"})
+	got, err := langfeat.ResolveCompletionDoc(cp, overlay.New(), langfeat.CompletionDocKey{File: path, Offset: offset, Label: "Size"})
 	if err != nil {
 		t.Fatalf("ResolveCompletionDoc: %v", err)
 	}
@@ -30,15 +24,9 @@ func TestResolveCompletionDoc_SamePackageSelector(t *testing.T) {
 }
 
 func TestResolveCompletionDoc_SamePackageLexical(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "completiondoc", "completiondoc.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "return Helper()") + len("return ")
+	cp, path, _, offset := openAt(t, "completiondoc", "completiondoc.go", "return ‸Helper()")
 
-	got, err := langfeat.ResolveCompletionDoc(cp, reader, langfeat.CompletionDocKey{File: path, Offset: offset, Label: "Helper"})
+	got, err := langfeat.ResolveCompletionDoc(cp, overlay.New(), langfeat.CompletionDocKey{File: path, Offset: offset, Label: "Helper"})
 	if err != nil {
 		t.Fatalf("ResolveCompletionDoc: %v", err)
 	}
@@ -51,15 +39,9 @@ func TestResolveCompletionDoc_SamePackageLexical(t *testing.T) {
 }
 
 func TestResolveCompletionDoc_CrossPackage(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "completiondoc", "completiondoc.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "var r typedefdep.Remote") + len("var r typedefdep.")
+	cp, path, _, offset := openAt(t, "completiondoc", "completiondoc.go", "var r typedefdep.‸Remote")
 
-	got, err := langfeat.ResolveCompletionDoc(cp, reader, langfeat.CompletionDocKey{File: path, Offset: offset, Label: "Remote"})
+	got, err := langfeat.ResolveCompletionDoc(cp, overlay.New(), langfeat.CompletionDocKey{File: path, Offset: offset, Label: "Remote"})
 	if err != nil {
 		t.Fatalf("ResolveCompletionDoc: %v", err)
 	}
@@ -86,15 +68,9 @@ func TestResolveCompletionDoc_CrossPackage(t *testing.T) {
 // exercises depcheck.OriginObject's normalization on a second, independent
 // call site.
 func TestResolveCompletionDoc_CrossPackage_GenericField(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "genericuse", "genericuse.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "b.Msg") + len("b.")
+	cp, path, _, offset := openAt(t, "genericuse", "genericuse.go", "b.‸Msg")
 
-	got, err := langfeat.ResolveCompletionDoc(cp, reader, langfeat.CompletionDocKey{File: path, Offset: offset, Label: "Msg"})
+	got, err := langfeat.ResolveCompletionDoc(cp, overlay.New(), langfeat.CompletionDocKey{File: path, Offset: offset, Label: "Msg"})
 	if err != nil {
 		t.Fatalf("ResolveCompletionDoc: %v", err)
 	}
@@ -120,15 +96,9 @@ func TestResolveCompletionDoc_CrossPackage_GenericField(t *testing.T) {
 // layer (which has the graph access this package deliberately lacks) can
 // redo the same package-name lookup and still show a doc.
 func TestResolveCompletionDoc_UnimportedSelector(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "unimported", "unimported.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "fmt.Sp") + len("fmt.Sp")
+	cp, path, _, offset := openAt(t, "unimported", "unimported.go", "fmt.Sp‸")
 
-	got, err := langfeat.ResolveCompletionDoc(cp, reader, langfeat.CompletionDocKey{File: path, Offset: offset, Label: "Sprintf"})
+	got, err := langfeat.ResolveCompletionDoc(cp, overlay.New(), langfeat.CompletionDocKey{File: path, Offset: offset, Label: "Sprintf"})
 	if err != nil {
 		t.Fatalf("ResolveCompletionDoc: %v", err)
 	}
@@ -144,15 +114,9 @@ func TestResolveCompletionDoc_UnimportedSelector(t *testing.T) {
 }
 
 func TestResolveCompletionDoc_NoMatch(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "completiondoc", "completiondoc.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "return Helper()") + len("return ")
+	cp, path, _, offset := openAt(t, "completiondoc", "completiondoc.go", "return ‸Helper()")
 
-	got, err := langfeat.ResolveCompletionDoc(cp, reader, langfeat.CompletionDocKey{File: path, Offset: offset, Label: "NoSuchCandidate"})
+	got, err := langfeat.ResolveCompletionDoc(cp, overlay.New(), langfeat.CompletionDocKey{File: path, Offset: offset, Label: "NoSuchCandidate"})
 	if err != nil {
 		t.Fatalf("ResolveCompletionDoc: %v", err)
 	}

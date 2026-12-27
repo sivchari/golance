@@ -6,16 +6,10 @@ import (
 	"testing"
 
 	"github.com/sivchari/golance/internal/langfeat"
-	"github.com/sivchari/golance/internal/overlay"
 )
 
 func TestTypeDefinitions_CrossPackage(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "typedef", "typedef.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text := openFile(t, "typedef", "typedef.go")
 
 	got, err := langfeat.TypeDefinitions(cp, path, mustIndex(t, text, "UseRemote typedefdep.Remote"))
 	if err != nil || len(got) != 1 {
@@ -34,12 +28,7 @@ func TestTypeDefinitions_CrossPackage(t *testing.T) {
 
 // A predeclared type, basic or named, is declared in GOROOT's builtin.go.
 func TestTypeDefinitions_Builtin(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "builtinuse", "builtinuse.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text := openFile(t, "builtinuse", "builtinuse.go")
 
 	tests := []struct {
 		name     string

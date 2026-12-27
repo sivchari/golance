@@ -9,12 +9,7 @@ import (
 )
 
 func TestCallHierarchyFuncAt(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "callhierarchy", "callhierarchy.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text := openFile(t, "callhierarchy", "callhierarchy.go")
 
 	t.Run("method declaration", func(t *testing.T) {
 		offset := mustIndex(t, text, "func (c Calc) Add") + len("func (c Calc) ")
@@ -71,13 +66,7 @@ func TestCallHierarchyFuncAt(t *testing.T) {
 }
 
 func TestFuncDeclaration_SamePackage(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "callhierarchy", "callhierarchy.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "Describe(sum)")
+	cp, path, text, offset := openAt(t, "callhierarchy", "callhierarchy.go", "‸Describe(sum)")
 	fn, ok := langfeat.CallHierarchyFuncAt(cp, path, offset)
 	if !ok {
 		t.Fatal("CallHierarchyFuncAt ok = false, want true")
@@ -97,13 +86,7 @@ func TestFuncDeclaration_SamePackage(t *testing.T) {
 }
 
 func TestFuncDeclaration_CrossPackage(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "callhierarchy", "callhierarchy.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "other.Double(n)") + len("other.")
+	cp, path, _, offset := openAt(t, "callhierarchy", "callhierarchy.go", "other.‸Double(n)")
 	fn, ok := langfeat.CallHierarchyFuncAt(cp, path, offset)
 	if !ok {
 		t.Fatal("CallHierarchyFuncAt ok = false, want true")
@@ -139,12 +122,7 @@ func TestFuncDeclaration_CrossPackage(t *testing.T) {
 // proves ObjPath is not merely non-empty but actually resolves back to
 // Box's own ValueDescribe declaration.
 func TestFuncDeclaration_CrossPackage_GenericMethod(t *testing.T) {
-	reader := overlay.New()
-	cp, path, dp := newCheckedPackageWithProvider(t, reader, "genericuse", "genericuse.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text, dp := openWithProvider(t, "genericuse", "genericuse.go")
 	offset := mustIndex(t, text, "b.ValueDescribe") + len("b.")
 	fn, ok := langfeat.CallHierarchyFuncAt(cp, path, offset)
 	if !ok {
@@ -179,13 +157,7 @@ func TestFuncDeclaration_CrossPackage_GenericMethod(t *testing.T) {
 }
 
 func TestFuncDeclaration_InterfaceMethod(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "callhierarchy", "callhierarchy.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "a.Add(1, 2)") + len("a.")
+	cp, path, text, offset := openAt(t, "callhierarchy", "callhierarchy.go", "a.‸Add(1, 2)")
 	fn, ok := langfeat.CallHierarchyFuncAt(cp, path, offset)
 	if !ok {
 		t.Fatal("CallHierarchyFuncAt ok = false, want true")
@@ -205,13 +177,7 @@ func TestFuncDeclaration_InterfaceMethod(t *testing.T) {
 }
 
 func TestOutgoingCalls_AggregatesFromRanges(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "callhierarchy", "callhierarchy.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "func Caller(a Adder) int {") + len("func ")
+	cp, path, _, offset := openAt(t, "callhierarchy", "callhierarchy.go", "func ‸Caller(a Adder) int {")
 	fn, ok := langfeat.CallHierarchyFuncAt(cp, path, offset)
 	if !ok {
 		t.Fatal("CallHierarchyFuncAt ok = false, want true")
@@ -239,13 +205,7 @@ func TestOutgoingCalls_AggregatesFromRanges(t *testing.T) {
 }
 
 func TestOutgoingCalls_StdlibDependencyAndBuiltinFiltering(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "callhierarchy", "callhierarchy.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "func Describe(n int) int {") + len("func ")
+	cp, path, _, offset := openAt(t, "callhierarchy", "callhierarchy.go", "func ‸Describe(n int) int {")
 	fn, ok := langfeat.CallHierarchyFuncAt(cp, path, offset)
 	if !ok {
 		t.Fatal("CallHierarchyFuncAt ok = false, want true")
@@ -272,13 +232,7 @@ func TestOutgoingCalls_StdlibDependencyAndBuiltinFiltering(t *testing.T) {
 }
 
 func TestOutgoingCalls_FunctionLiteral(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "callhierarchy", "callhierarchy.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "func WithLiteral() int {") + len("func ")
+	cp, path, _, offset := openAt(t, "callhierarchy", "callhierarchy.go", "func ‸WithLiteral() int {")
 	fn, ok := langfeat.CallHierarchyFuncAt(cp, path, offset)
 	if !ok {
 		t.Fatal("CallHierarchyFuncAt ok = false, want true")
