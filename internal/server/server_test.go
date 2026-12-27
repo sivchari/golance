@@ -148,13 +148,13 @@ func newTestServer(t *testing.T) (*Server, *graph.Snapshot, string) {
 }
 
 // newTestServerNoIndex builds a Server wired over testdata/module exactly
-// like newTestServer, except s.idx is left at its zero value (nil): the
-// same state a failed tryWarmOpen (e.g. store.Open timing out because
-// another golance session holds the per-root index's lock) or a
-// still-running buildIndex on a cold start leaves it in — s.idx is only
-// ever Store'd on success (see lifecycle.go, buildIndexLocked).
-// resolverOrWarn reports ok=false against this server, the same as it
-// would against a real server whose facts index is unavailable.
+// like newTestServer, except s.idx is left at its zero value (nil), so
+// resolverOrWarn reports ok=false against it.
+//
+// Nothing builds an index here or gives up on one, so imports resolve only
+// from export data already persisted, which another test may or may not have
+// done. A test that needs a dependency's types uses
+// newTestServerIndexGivenUp.
 func newTestServerNoIndex(t *testing.T) (*Server, *graph.Snapshot) {
 	t.Helper()
 	root, err := filepath.Abs(filepath.Join("testdata", "module"))
@@ -162,6 +162,16 @@ func newTestServerNoIndex(t *testing.T) (*Server, *graph.Snapshot) {
 		t.Fatalf("abs testdata root: %v", err)
 	}
 	return newServerNoIndexOver(t, root)
+}
+
+// newTestServerIndexGivenUp is newTestServerNoIndex once no index is coming,
+// as after a build that ended without one: dependencies are then checked from
+// source.
+func newTestServerIndexGivenUp(t *testing.T) (*Server, *graph.Snapshot) {
+	t.Helper()
+	s, snap := newTestServerNoIndex(t)
+	s.giveUpOnIndexIfMissing(t.Context())
+	return s, snap
 }
 
 // newServerNoIndexOver is newTestServerNoIndex over the module at root.

@@ -636,7 +636,7 @@ func TestHandleDefinition_NoIndex_SamePackage(t *testing.T) {
 // through dependencyDefinition's export-data path (langfeat.DependencyDefinition)
 // when the facts index is entirely unavailable, landing inside GOROOT.
 func TestHandleDefinition_NoIndex_Stdlib(t *testing.T) {
-	s, snap := newTestServerNoIndex(t)
+	s, snap := newTestServerIndexGivenUp(t)
 	pkg, ok := snap.Packages["example.com/servermod/depuse"]
 	if !ok || len(pkg.GoFiles) == 0 {
 		t.Fatal("depuse package not found in test workspace")
@@ -789,7 +789,7 @@ func TestHandleDefinition_PackageName(t *testing.T) {
 // its "fmt" qualifier) must still resolve into GOROOT via
 // dependencyDefinition, exactly like TestHandleDefinition_NoIndex_Stdlib.
 func TestHandleDefinition_NoIndex_PackageName_SelectorUnaffected(t *testing.T) {
-	s, snap := newTestServerNoIndex(t)
+	s, snap := newTestServerIndexGivenUp(t)
 	pkg, ok := snap.Packages["example.com/servermod/depuse"]
 	if !ok || len(pkg.GoFiles) == 0 {
 		t.Fatal("depuse package not found in test workspace")
