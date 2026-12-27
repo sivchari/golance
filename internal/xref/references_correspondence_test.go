@@ -83,31 +83,37 @@ func CallConcrete() string {
 // embedding. A call through the embedding type's value is itself recorded
 // (by addRefs, via info.Selections) against the EMBEDDED field's own
 // method, so this exercises correspondingMethodSymbols' promoted-package
-// resolution rather than locationsFor itself.
+// resolution rather than locationsFor itself. The embedded type alone hides a
+// broken resolution where it implements the interface too.
 func TestReferences_InterfaceMethodIncludesPromotedConcreteCallSite(t *testing.T) {
-	dir := t.TempDir()
-	writeTestFile(t, dir, "go.mod", "module example.com/refcorrembed\n\ngo 1.23\n")
-	writeTestFile(t, dir, "iface/iface.go", `package iface
-
-type Talker interface {
-	Say() string
-}
-`)
-	writeTestFile(t, dir, "base/base.go", `package base
+	tests := []struct {
+		name    string
+		methods string // Talker's methods
+		own     string // what Concrete declares itself
+	}{
+		{name: "the embedded type implements it too", methods: "Say() string"},
+		{name: "only the embedding type implements it", methods: "Say() string\n\tName() string", own: "func (Concrete) Name() string { return \"\" }\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeTestFile(t, dir, "go.mod", "module example.com/refcorrembed\n\ngo 1.23\n")
+			writeTestFile(t, dir, "iface/iface.go", "package iface\n\ntype Talker interface {\n\t"+tt.methods+"\n}\n")
+			writeTestFile(t, dir, "base/base.go", `package base
 
 type Base struct{}
 
 func (b Base) Say() string { return "hi" }
 `)
-	writeTestFile(t, dir, "impl/impl.go", `package impl
+			writeTestFile(t, dir, "impl/impl.go", `package impl
 
 import "example.com/refcorrembed/base"
 
 type Concrete struct {
 	base.Base
 }
-`)
-	writeTestFile(t, dir, "use/use.go", `package use
+`+tt.own)
+			writeTestFile(t, dir, "use/use.go", `package use
 
 import (
 	"example.com/refcorrembed/iface"
@@ -123,20 +129,22 @@ func CallConcrete() string {
 }
 `)
 
-	r, snap := newResolverForDir(t, dir)
-	ifaceFile := goFile(t, snap, "example.com/refcorrembed/iface", "iface.go")
-	useFile := goFile(t, snap, "example.com/refcorrembed/use", "use.go")
+			r, snap := newResolverForDir(t, dir)
+			ifaceFile := goFile(t, snap, "example.com/refcorrembed/iface", "iface.go")
+			useFile := goFile(t, snap, "example.com/refcorrembed/use", "use.go")
 
-	line, col := identOccurrence(t, ifaceFile, "Say")
-	locs, err := r.References(context.Background(), ifaceFile, line, col, false)
-	if err != nil {
-		t.Fatalf("References(Talker.Say): %v", err)
+			line, col := identOccurrence(t, ifaceFile, "Say")
+			locs, err := r.References(context.Background(), ifaceFile, line, col, false)
+			if err != nil {
+				t.Fatalf("References(Talker.Say): %v", err)
+			}
+			if len(locs) != 2 {
+				t.Fatalf("References(Talker.Say) = %+v, want 2 (interface-typed call + promoted concrete-typed call)", locs)
+			}
+			wantRefLoc(t, locs, useFile, 0) // first occurrence: the interface-typed call
+			wantRefLoc(t, locs, useFile, 1) // second occurrence: the promoted concrete-typed call
+		})
 	}
-	if len(locs) != 2 {
-		t.Fatalf("References(Talker.Say) = %+v, want 2 (interface-typed call + promoted concrete-typed call)", locs)
-	}
-	wantRefLoc(t, locs, useFile, 0) // first occurrence: the interface-typed call
-	wantRefLoc(t, locs, useFile, 1) // second occurrence: the promoted concrete-typed call
 }
 
 // TestReferences_NonMethodSymbolUnaffected pins that the interface <->

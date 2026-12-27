@@ -202,8 +202,8 @@ func TestDependencyDefinition_EmbeddedStdlibInterface(t *testing.T) {
 	if got == nil {
 		t.Fatal("DependencyDefinition returned nil, want io.Reader's declaration")
 	}
-	if got.PkgPath != "io" {
-		t.Errorf("PkgPath = %q, want %q", got.PkgPath, "io")
+	if got.PkgPath != "io" || !strings.HasSuffix(filepath.ToSlash(got.Filename), "io/io.go") {
+		t.Errorf("declaration = %s in %s, want io.Reader's in io/io.go", got.PkgPath, got.Filename)
 	}
 }
 
