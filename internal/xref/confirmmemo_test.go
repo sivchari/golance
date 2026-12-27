@@ -6,13 +6,9 @@ import (
 	"testing"
 )
 
-// TestImplementation_ReusesConfirmationAcrossRepeatQueries pins the memo
-// fix for Implementation's own candidate-confirmation cost: a repeat query
-// for the identical interface must not re-run implementingTypes/
-// embeddingInterfaces' LookupMethod-plus-fingerprint/decode loop, the "1.4s
-// per implementation call, unchanged on repeats" field-measured cost this
-// memo exists to close (see Resolver.implementingTypesMemo's doc).
-func TestImplementation_ReusesConfirmationAcrossRepeatQueries(t *testing.T) {
+// TestImplementation_RepeatQueryReusesConfirmationAndUnits pins that a repeat
+// query neither confirms candidates again nor reads any package's unit again.
+func TestImplementation_RepeatQueryReusesConfirmationAndUnits(t *testing.T) {
 	root := generateBenchModule(t, 40)
 	r, snap := newBenchResolver(t, root)
 	targetFile := benchTargetFile(t, snap)
@@ -24,90 +20,63 @@ func TestImplementation_ReusesConfirmationAcrossRepeatQueries(t *testing.T) {
 		t.Fatalf("Implementation (first query): %v", err)
 	}
 	if len(first) == 0 {
-		t.Fatalf("Implementation (first query) returned no results")
+		t.Fatal("Implementation (first query) returned no results")
 	}
-	runsAfterFirst := r.confirmRunCount()
-	if runsAfterFirst == 0 {
-		t.Errorf("confirmRunCount() after first query = 0, want > 0 (implementingTypes/embeddingInterfaces should have run their confirmation loop)")
+	runs := r.confirmRunCount()
+	hits, misses := r.units.stats()
+	if runs == 0 || hits == 0 || misses == 0 {
+		t.Errorf("after the first query: %d confirmation runs, %d unit hits, %d misses, want all above 0", runs, hits, misses)
 	}
 
 	second, err := r.Implementation(ctx, targetFile, line, col)
 	if err != nil {
 		t.Fatalf("Implementation (repeat query): %v", err)
 	}
-	runsAfterRepeat := r.confirmRunCount()
-	if runsAfterRepeat != runsAfterFirst {
-		t.Errorf("repeat query added %d confirmation runs, want 0 (implementingTypes/embeddingInterfaces should have been served from their memo)", runsAfterRepeat-runsAfterFirst)
-	}
 	if len(second) != len(first) {
-		t.Errorf("repeat query returned %d results, want %d (identical to the first query)", len(second), len(first))
+		t.Errorf("repeat query returned %d results, want %d", len(second), len(first))
+	}
+	if got := r.confirmRunCount(); got != runs {
+		t.Errorf("repeat query added %d confirmation runs, want 0", got-runs)
+	}
+	repeatHits, repeatMisses := r.units.stats()
+	if repeatMisses != misses || repeatHits <= hits {
+		t.Errorf("repeat query: unit hits %d -> %d, misses %d -> %d, want more hits and no more misses", hits, repeatHits, misses, repeatMisses)
 	}
 }
 
-// TestReferences_InterfaceMethod_ReusesConfirmationAcrossRepeatQueries is
-// TestImplementation_ReusesConfirmationAcrossRepeatQueries' counterpart for
-// References on an interface method (correspondingMethodSymbols ->
-// methodImplementationSymbols -> implementingTypes): the second call chain
-// the field report's phase timer singled out (dominant_phase=resolve,
-// ~670ms per call, unchanged on repeats).
-func TestReferences_InterfaceMethod_ReusesConfirmationAcrossRepeatQueries(t *testing.T) {
-	dir := t.TempDir()
-	writeTestFile(t, dir, "go.mod", "module example.com/refcorrmemo\n\ngo 1.23\n")
-	writeTestFile(t, dir, "iface/iface.go", `package iface
-
-type Talker interface {
-	Say() string
-}
-`)
-	writeTestFile(t, dir, "impl/impl.go", `package impl
-
-type Concrete struct{}
-
-func (c Concrete) Say() string { return "hi" }
-`)
-	writeTestFile(t, dir, "use/use.go", `package use
-
-import (
-	"example.com/refcorrmemo/iface"
-	"example.com/refcorrmemo/impl"
-)
-
-func CallInterface(t iface.Talker) string {
-	return t.Say()
-}
-
-func CallConcrete() string {
-	return impl.Concrete{}.Say()
-}
-`)
-
-	r, snap := newResolverForDir(t, dir)
-	ifaceFile := goFile(t, snap, "example.com/refcorrmemo/iface", "iface.go")
-	line, col := identOccurrence(t, ifaceFile, "Say")
+// TestReferences_InterfaceMethodRepeatQueryReusesConfirmation is the same for
+// the confirmation References runs on an interface method, which answers from
+// facts and so decodes no export data at all.
+func TestReferences_InterfaceMethodRepeatQueryReusesConfirmation(t *testing.T) {
+	root := writeFixture(t, map[string]string{
+		"go.mod":         "module example.com/memo\n\ngo 1.23\n",
+		"iface/iface.go": "package iface\n\ntype Talker interface {\n\tSay() string\n}\n",
+		"impl/impl.go":   "package impl\n\ntype Concrete struct{}\n\nfunc (Concrete) Say() string { return \"hi\" }\n\nfunc Call() string { return Concrete{}.Say() }\n",
+	})
+	r, _ := newResolverForDir(t, root)
+	path, line, col := at(t, root, "iface/iface.go", "Say", 0)
 	ctx := context.Background()
 
-	first, err := r.References(ctx, ifaceFile, line, col, false)
+	first, err := r.References(ctx, path, line, col, false)
 	if err != nil {
 		t.Fatalf("References (first query): %v", err)
 	}
-	if len(first) != 2 {
-		t.Fatalf("References (first query) = %+v, want 2 (interface-typed call + concrete-typed call)", first)
-	}
-	runsAfterFirst := r.confirmRunCount()
-	if runsAfterFirst == 0 {
-		t.Errorf("confirmRunCount() after first query = 0, want > 0 (methodImplementationSymbols -> implementingTypes should have run its confirmation loop)")
+	assertStrings(t, locationStrings(root, first), []string{"impl/impl.go:7"})
+	runs := r.confirmRunCount()
+	if runs == 0 {
+		t.Error("confirmRunCount() after the first query = 0, want above 0")
 	}
 
-	second, err := r.References(ctx, ifaceFile, line, col, false)
+	second, err := r.References(ctx, path, line, col, false)
 	if err != nil {
 		t.Fatalf("References (repeat query): %v", err)
 	}
-	runsAfterRepeat := r.confirmRunCount()
-	if runsAfterRepeat != runsAfterFirst {
-		t.Errorf("repeat query added %d confirmation runs, want 0 (implementingTypes should have been served from its memo)", runsAfterRepeat-runsAfterFirst)
+	assertStrings(t, locationStrings(root, second), []string{"impl/impl.go:7"})
+	if got := r.confirmRunCount(); got != runs {
+		t.Errorf("repeat query added %d confirmation runs, want 0", got-runs)
 	}
-	if len(second) != len(first) {
-		t.Errorf("repeat query returned %d results, want %d (identical to the first query)", len(second), len(first))
+	if got := r.cache.Decodes(); got != 0 {
+		t.Errorf("cache.Decodes() = %d, want 0", got)
 	}
 }
 

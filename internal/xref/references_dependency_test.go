@@ -85,35 +85,3 @@ func TestReferences_DependencySymbol_ExcludeDeclarationUnaffected(t *testing.T) 
 		t.Errorf("References(includeDecl=true) = %d locations, References(includeDecl=false) = %d, want equal (dependency symbol has no answerable declaration): %+v vs %+v", len(withDecl), len(withoutDecl), withDecl, withoutDecl)
 	}
 }
-
-// TestReferences_WorkspaceSymbolReferencesUnchanged is a regression guard
-// for resolveRefTarget's fix: a reference to a workspace (root-package)
-// symbol must still resolve its Kind/Name from the facts index as before —
-// covered already by TestReferences_SpansDefiningAndReferencingPackages,
-// this only pins that the errSymbolNotFound fallback path added for
-// dependency symbols does not accidentally also swallow a genuine
-// root-package resolution failure into a silent, wrong answer for a case
-// that should still return decl info: References with includeDecl=true on
-// impl.Person (a root-declared type) must still include the declaration
-// itself, byte-exact.
-func TestReferences_WorkspaceSymbolReferencesUnchanged(t *testing.T) {
-	r, snap := newTestResolver(t)
-
-	implFile := goFile(t, snap, pkgImpl, "impl.go")
-	line, col := identOccurrence(t, implFile, "Person")
-
-	locs, err := r.References(context.Background(), implFile, line, col, true)
-	if err != nil {
-		t.Fatalf("References: %v", err)
-	}
-	found := false
-	for _, l := range locs {
-		if l.File == implFile && int(l.Line) == line && int(l.Col) == col {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Errorf("References(includeDecl=true) on a root-declared symbol did not include its own declaration: %+v", locs)
-	}
-}

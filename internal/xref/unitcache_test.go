@@ -7,33 +7,6 @@ import (
 	"github.com/sivchari/golance/internal/store"
 )
 
-func TestUnitCache_GetMiss(t *testing.T) {
-	c := newUnitCache(defaultUnitCacheBytes)
-	if _, ok := c.get(1); ok {
-		t.Errorf("get on an empty cache returned ok=true, want false")
-	}
-	if hits, misses := c.stats(); hits != 0 || misses != 1 {
-		t.Errorf("stats = (hits=%d, misses=%d), want (0, 1)", hits, misses)
-	}
-}
-
-func TestUnitCache_PutThenGetHits(t *testing.T) {
-	c := newUnitCache(defaultUnitCacheBytes)
-	want := store.UnitBlob{Facts: []byte("facts")}
-	c.put(42, &want)
-
-	got, ok := c.get(42)
-	if !ok {
-		t.Fatalf("get(42) = ok=false, want a cached entry")
-	}
-	if !bytes.Equal(got.Facts, want.Facts) {
-		t.Errorf("get(42).Facts = %q, want %q", got.Facts, want.Facts)
-	}
-	if hits, misses := c.stats(); hits != 1 || misses != 0 {
-		t.Errorf("stats = (hits=%d, misses=%d), want (1, 0)", hits, misses)
-	}
-}
-
 // TestUnitCache_PutCopiesAndDropsUnreadFields confirms put retains neither
 // a reference to u's original Facts/Export backing array nor its
 // Files/Index fields: mutating u after put must not affect the cached

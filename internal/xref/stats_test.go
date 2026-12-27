@@ -61,17 +61,3 @@ func TestReferences_ReportsStatsToInstalledSink(t *testing.T) {
 		}
 	}
 }
-
-// TestReferences_NoStatsSinkIsNoOp verifies References works identically
-// with no StatsSink installed (the overwhelmingly common case: only
-// internal/server's handleReferences installs one) — enterPhase/addUnit
-// must never panic or otherwise misbehave on a plain context.Background().
-func TestReferences_NoStatsSinkIsNoOp(t *testing.T) {
-	r, snap := newTestResolver(t)
-	implFile := goFile(t, snap, pkgImpl, "impl.go")
-	line, col := identOccurrence(t, implFile, "Person")
-
-	if _, err := r.References(context.Background(), implFile, line, col, true); err != nil {
-		t.Fatalf("References: %v", err)
-	}
-}

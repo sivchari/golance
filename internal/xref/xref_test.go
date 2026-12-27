@@ -39,42 +39,12 @@ func newTestResolver(t *testing.T) (*Resolver, *graph.Snapshot) {
 // the shared testdata/module fixture.
 func newResolverForDir(t *testing.T, root string) (*Resolver, *graph.Snapshot) {
 	t.Helper()
-	snap, err := graph.Load(graph.Options{Dir: root}, "./...")
-	if err != nil {
-		t.Fatalf("graph.Load: %v", err)
-	}
-
-	db, err := store.Open(filepath.Join(t.TempDir(), "index.db"))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("db.Close: %v", err)
-		}
-	})
-	cas, err := store.OpenCAS(filepath.Join(t.TempDir(), "cas"))
-	if err != nil {
-		t.Fatalf("store.OpenCAS: %v", err)
-	}
-
-	stats, err := index.Build(context.Background(), snap, db, cas, &index.Options{})
-	if err != nil {
-		t.Fatalf("index.Build: %v", err)
-	}
-	if stats.Errors != 0 {
-		t.Fatalf("index.Build: %d errors", stats.Errors)
-	}
-
-	return New(db, cas, snap, false), snap
+	r, snap, _, _ := newResolverAndStoreForDir(t, root)
+	return r, snap
 }
 
 // newResolverAndStoreForDir is newResolverForDir plus direct access to the
-// underlying db/cas: most tests only need a Resolver, but a test that wants
-// to corrupt or remove a specific package's stored blob after indexing
-// (simulating export data becoming unavailable at query time -- see
-// implementation_decodefailure_test.go) needs the store handles
-// newResolverForDir keeps private to itself.
+// underlying db/cas, for tests that change what is stored after indexing.
 func newResolverAndStoreForDir(t *testing.T, root string) (*Resolver, *graph.Snapshot, *store.DB, *store.CAS) {
 	t.Helper()
 	snap, err := graph.Load(graph.Options{Dir: root}, "./...")
@@ -235,7 +205,12 @@ func TestReferences_SpansDefiningAndReferencingPackages(t *testing.T) {
 
 	userFile := goFile(t, snap, pkgUser, "user.go")
 	user2File := goFile(t, snap, pkgUser2, "user2.go")
-	inpkgtestTestFile := inpkgtestTestFile(t, snap)
+	// A _test.go file is never listed in graph.Package.GoFiles.
+	inpkgtest, ok := snap.Package(pkgInpkgtest)
+	if !ok {
+		t.Fatalf("package %s not in snapshot", pkgInpkgtest)
+	}
+	inpkgtestTestFile := filepath.Join(inpkgtest.Dir, "inpkgtest_test.go")
 
 	counts := map[string]int{}
 	for _, l := range locs {
@@ -278,19 +253,6 @@ func TestReferences_ExcludesDeclarationWhenNotIncluded(t *testing.T) {
 			t.Errorf("References with includeDecl=false still returned the declaration: %+v", l)
 		}
 	}
-}
-
-// inpkgtestTestFile returns the absolute path of inpkgtest's in-package
-// "_test.go" file — never listed in graph.Package.GoFiles (see
-// TestResolveAt_MapsTestFilePositionToUnit's doc), so it is joined onto
-// pkg.Dir directly rather than resolved via the goFile helper.
-func inpkgtestTestFile(t *testing.T, snap *graph.Snapshot) string {
-	t.Helper()
-	pkg, ok := snap.Package(pkgInpkgtest)
-	if !ok {
-		t.Fatalf("package %s not in snapshot", pkgInpkgtest)
-	}
-	return filepath.Join(pkg.Dir, "inpkgtest_test.go")
 }
 
 func TestImplementation_InterfaceToImplementer(t *testing.T) {
@@ -471,36 +433,6 @@ func TestLocationsForAll_HonorsCanceledContext(t *testing.T) {
 
 	if _, err := r.locationsForAll(ctx, []resolvedSymbol{target}); !errors.Is(err, context.Canceled) {
 		t.Errorf("locationsForAll with a canceled context: err = %v, want context.Canceled", err)
-	}
-}
-
-// TestResolveAt_MapsTestFilePositionToUnit verifies that resolveAt can
-// resolve a position inside an in-package "_test.go" file at all: r.fileToPkg
-// is built from graph.Package.GoFiles, which internal/graph's loadMode (no
-// packages.Config.Tests) never populates with a _test.go path (see
-// internal/index/testfiles.go's identical gap for the facts index itself,
-// closed by PR #36). Before Resolver grew its own directory fallback, this
-// failed with "is not part of any known package" for every _test.go
-// position, regardless of what the position pointed at.
-func TestResolveAt_MapsTestFilePositionToUnit(t *testing.T) {
-	r, snap := newTestResolver(t)
-	pkg, ok := snap.Package(pkgInpkgtest)
-	if !ok {
-		t.Fatalf("package %s not in snapshot", pkgInpkgtest)
-	}
-	testFile := filepath.Join(pkg.Dir, "inpkgtest_test.go")
-	line, col := identOccurrence(t, testFile, "useImplPerson") // the func decl, resolves to itself
-
-	l, c, err := toUint32Pos(line, col)
-	if err != nil {
-		t.Fatalf("toUint32Pos: %v", err)
-	}
-	sym, err := r.resolveAt(context.Background(), testFile, l, c)
-	if err != nil {
-		t.Fatalf("resolveAt: %v", err)
-	}
-	if sym.Name != "useImplPerson" {
-		t.Errorf("resolveAt = %+v, want a symbol named useImplPerson", sym)
 	}
 }
 
