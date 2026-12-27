@@ -8,76 +8,47 @@ import (
 	"github.com/sivchari/golance/internal/graph"
 )
 
-// TestEnsureDepProvider_ReusedWhenDepsUnchanged verifies ensureDepProvider
-// returns the identical *depcheck.Provider across two snapshots whose
-// non-workspace (dependency) package sets are the same — the fix for the
-// production stall documented on ensureDepProvider: setWorkspace runs on
-// every graph revalidation, not only at initialize, and discarding
-// depProvider's whole type-check cache every time forced the next
-// dependency-facing navigation query to re-check its import closure cold.
-func TestEnsureDepProvider_ReusedWhenDepsUnchanged(t *testing.T) {
-	snap1 := &graph.Snapshot{Packages: map[string]*graph.Package{
-		"example.com/root": {ImportPath: "example.com/root", Root: true, Dir: "/root"},
-		"fmt":              {ImportPath: "fmt", Dir: "/goroot/src/fmt", GoFiles: []string{"print.go"}},
-	}}
-	// snap2 differs only in the ROOT package's own metadata (as an ordinary
-	// workspace edit would produce) — the dependency set itself (fmt) is
-	// byte-identical.
-	snap2 := &graph.Snapshot{Packages: map[string]*graph.Package{
-		"example.com/root": {ImportPath: "example.com/root", Root: true, Dir: "/root", GoFiles: []string{"edited.go"}},
-		"fmt":              {ImportPath: "fmt", Dir: "/goroot/src/fmt", GoFiles: []string{"print.go"}},
-	}}
+// The dependency providers and their cache live as long as the dependency set:
+// an edit of a root package keeps them, so that the next query does not check
+// the import closure again, and a new dependency replaces them.
+func TestEnsureDepProvider_ReusedWhileDepsAreUnchanged(t *testing.T) {
+	root := &graph.Package{ImportPath: "example.com/root", Root: true, Dir: "/root"}
+	edited := &graph.Package{ImportPath: "example.com/root", Root: true, Dir: "/root", GoFiles: []string{"edited.go"}}
+	fmtPkg := &graph.Package{ImportPath: "fmt", Dir: "/goroot/src/fmt", GoFiles: []string{"print.go"}}
+	stringsPkg := &graph.Package{ImportPath: "strings", Dir: "/goroot/src/strings", GoFiles: []string{"strings.go"}}
 
-	s := &Server{}
-	p1, ep1, exp1 := s.ensureDepProvider(snap1)
-	if p1 == nil {
-		t.Fatal("ensureDepProvider returned a nil navigation Provider")
-	}
-	if ep1 == nil {
-		t.Fatal("ensureDepProvider returned a nil export Provider")
-	}
-	if p1 == ep1 {
-		t.Fatal("ensureDepProvider returned the same Provider for navigation and export production — they must be distinct (see its own doc)")
-	}
-	if exp1 == nil {
-		t.Fatal("ensureDepProvider returned a nil Cache")
-	}
-	p2, ep2, exp2 := s.ensureDepProvider(snap2)
-	if p1 != p2 {
-		t.Error("ensureDepProvider rebuilt the navigation Provider even though the dependency set was unchanged")
-	}
-	if ep1 != ep2 {
-		t.Error("ensureDepProvider rebuilt the export Provider even though the dependency set was unchanged")
-	}
-	if exp1 != exp2 {
-		t.Error("ensureDepProvider rebuilt the depexport.Cache even though the dependency set was unchanged")
-	}
-}
-
-// TestEnsureDepProvider_RebuildsWhenDepsChanged verifies ensureDepProvider
-// builds a fresh *depcheck.Provider once the dependency set itself differs
-// (here, a new package became reachable) — the correctness half of the same
-// fix: reuse must never survive an actual go.mod/go.sum-driven change.
-func TestEnsureDepProvider_RebuildsWhenDepsChanged(t *testing.T) {
-	snap1 := &graph.Snapshot{Packages: map[string]*graph.Package{
-		"fmt": {ImportPath: "fmt", Dir: "/goroot/src/fmt", GoFiles: []string{"print.go"}},
-	}}
-	snap2 := &graph.Snapshot{Packages: map[string]*graph.Package{
-		"fmt":     {ImportPath: "fmt", Dir: "/goroot/src/fmt", GoFiles: []string{"print.go"}},
-		"strings": {ImportPath: "strings", Dir: "/goroot/src/strings", GoFiles: []string{"strings.go"}},
-	}}
-
-	s := &Server{}
-	p1, ep1, exp1 := s.ensureDepProvider(snap1)
-	p2, ep2, exp2 := s.ensureDepProvider(snap2)
-	if p1 == p2 {
-		t.Error("ensureDepProvider reused the navigation Provider even though the dependency set changed")
-	}
-	if ep1 == ep2 {
-		t.Error("ensureDepProvider reused the export Provider even though the dependency set changed")
-	}
-	if exp1 == exp2 {
-		t.Error("ensureDepProvider reused the depexport.Cache even though the dependency set changed")
+	for _, tt := range []struct {
+		name       string
+		next       []*graph.Package
+		wantReused bool
+	}{
+		{"a root package was edited", []*graph.Package{edited, fmtPkg}, true},
+		{"a dependency was added", []*graph.Package{root, fmtPkg, stringsPkg}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			snapshot := func(pkgs ...*graph.Package) *graph.Snapshot {
+				snap := &graph.Snapshot{Packages: map[string]*graph.Package{}}
+				for _, p := range pkgs {
+					snap.Packages[p.ImportPath] = p
+				}
+				return snap
+			}
+			s := &Server{}
+			navigation, exports, cache := s.ensureDepProvider(snapshot(root, fmtPkg))
+			if navigation == nil || exports == nil || cache == nil || navigation == exports {
+				t.Fatalf("ensureDepProvider = (%p, %p, %p), want a cache and two distinct providers", navigation, exports, cache)
+			}
+			nextNavigation, nextExports, nextCache := s.ensureDepProvider(snapshot(tt.next...))
+			for what, reused := range map[string]bool{
+				"navigation provider": nextNavigation == navigation,
+				"export provider":     nextExports == exports,
+				"cache":               nextCache == cache,
+			} {
+				if reused != tt.wantReused {
+					t.Errorf("%s reused = %v, want %v", what, reused, tt.wantReused)
+				}
+			}
+		})
 	}
 }
 

@@ -89,189 +89,65 @@ func buildTestIndexDB(t *testing.T, snap *graph.Snapshot, dbPath string, cas *st
 	}
 }
 
-// TestOpenIndexAfterBuild_FallsBackToExistingDBOnFailure verifies that an
-// indexer failure (waitErr != nil) does not leave the facts index
-// unavailable when a database from an earlier successful build already
-// exists on disk: it is opened anyway, stale or incomplete being strictly
-// better than unavailable.
-func TestOpenIndexAfterBuild_FallsBackToExistingDBOnFailure(t *testing.T) {
-	s := newWorkspaceOnlyServer(t)
-	snap := s.workspace().snap
-	dbPath := filepath.Join(t.TempDir(), "index.db")
-	buildTestIndexDB(t, snap, dbPath, openTestCAS(t))
+// What a finished build leaves: the index is opened even after a failed build,
+// as long as an earlier one left a database, and what the indexer said reaches
+// the log. A build that succeeds forgets the notices of an earlier attempt.
+func TestOpenIndexAfterBuild(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		noDatabase  bool
+		waitErr     error
+		stderr      string
+		statsErrors int
+		wantLog     string
+		wantNotLog  []string
+	}{
+		{name: "failed build keeps the earlier database", waitErr: errors.New("boom"), stderr: "indexer stderr"},
+		{name: "failed build without a database", noDatabase: true, waitErr: errors.New("boom")},
+		{name: "clean build", wantNotLog: []string{"indexer stderr", "package error(s)"}},
+		// A panic in one package does not fail the build.
+		{name: "clean exit with stderr", stderr: "panic: something went wrong\n", wantLog: "panic: something went wrong"},
+		{name: "package errors", statsErrors: 3, wantLog: "3 package error(s)"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, logs := newWorkspaceOnlyServerWithLogBuffer(t)
+			dbPath := filepath.Join(t.TempDir(), "index.db")
+			if !tt.noDatabase {
+				buildTestIndexDB(t, s.workspace().snap, dbPath, openTestCAS(t))
+			}
+			s.indexBuildingWarned.Store(true)
+			s.indexFailedWarned.Store(true)
 
-	s.openIndexAfterBuild(context.Background(), dbPath, errors.New("boom"), "indexer stderr", 0)
+			s.openIndexAfterBuild(context.Background(), dbPath, tt.waitErr, tt.stderr, tt.statsErrors)
 
-	idx := s.idx.Load()
-	if idx == nil {
-		t.Fatal("idx is nil; want the existing database opened despite the indexer's failure")
-	}
-	if err := idx.db.Close(); err != nil {
-		t.Errorf("db.Close: %v", err)
-	}
-}
-
-// TestOpenIndexAfterBuild_NoDatabaseStaysUnavailable verifies that an
-// indexer failure with no database ever built for this root (the common
-// case: a failed graph load or database open, before any package was
-// indexed) leaves the facts index unavailable rather than opening (and
-// thereby creating) an empty database.
-func TestOpenIndexAfterBuild_NoDatabaseStaysUnavailable(t *testing.T) {
-	s := newWorkspaceOnlyServer(t)
-	dbPath := filepath.Join(t.TempDir(), "never-built.db")
-
-	s.openIndexAfterBuild(context.Background(), dbPath, errors.New("boom"), "indexer stderr", 0)
-
-	if idx := s.idx.Load(); idx != nil {
-		t.Fatal("idx is non-nil; want nil when the indexer failed and no database was ever built")
-	}
-}
-
-// TestOpenIndexAfterBuild_Success verifies the ordinary path: no error,
-// database opens, idx is installed.
-func TestOpenIndexAfterBuild_Success(t *testing.T) {
-	s := newWorkspaceOnlyServer(t)
-	snap := s.workspace().snap
-	dbPath := filepath.Join(t.TempDir(), "index.db")
-	buildTestIndexDB(t, snap, dbPath, openTestCAS(t))
-
-	s.openIndexAfterBuild(context.Background(), dbPath, nil, "", 0)
-
-	idx := s.idx.Load()
-	if idx == nil {
-		t.Fatal("idx is nil after a successful build")
-	}
-	if err := idx.db.Close(); err != nil {
-		t.Errorf("db.Close: %v", err)
-	}
-}
-
-// TestOpenIndexAfterBuild_CleanExitLogsNonEmptyStderr verifies that a
-// clean-exit build's stderr is no longer silently discarded: per
-// internal/index.Build's contract, a non-zero exit is reserved for
-// conditions that leave the whole build untrustworthy, so a per-package
-// panic or unexpected diagnostic that still leaves waitErr nil would
-// otherwise never appear in the log at all.
-func TestOpenIndexAfterBuild_CleanExitLogsNonEmptyStderr(t *testing.T) {
-	s, logBuf := newWorkspaceOnlyServerWithLogBuffer(t)
-	snap := s.workspace().snap
-	dbPath := filepath.Join(t.TempDir(), "index.db")
-	buildTestIndexDB(t, snap, dbPath, openTestCAS(t))
-
-	s.openIndexAfterBuild(context.Background(), dbPath, nil, "panic: something went wrong\n", 0)
-
-	idx := s.idx.Load()
-	if idx == nil {
-		t.Fatal("idx is nil after a successful build")
-	}
-	t.Cleanup(func() { _ = idx.db.Close() })
-
-	if !strings.Contains(logBuf.String(), "panic: something went wrong") {
-		t.Errorf("log output = %q, want it to contain the non-empty stderr from a clean-exit build", logBuf.String())
-	}
-}
-
-// TestOpenIndexAfterBuild_NoStderrLogsNothingExtra verifies the converse of
-// TestOpenIndexAfterBuild_CleanExitLogsNonEmptyStderr: an empty stderr on a
-// clean exit must not log an empty stderr block.
-func TestOpenIndexAfterBuild_NoStderrLogsNothingExtra(t *testing.T) {
-	s, logBuf := newWorkspaceOnlyServerWithLogBuffer(t)
-	snap := s.workspace().snap
-	dbPath := filepath.Join(t.TempDir(), "index.db")
-	buildTestIndexDB(t, snap, dbPath, openTestCAS(t))
-
-	s.openIndexAfterBuild(context.Background(), dbPath, nil, "", 0)
-
-	idx := s.idx.Load()
-	if idx == nil {
-		t.Fatal("idx is nil after a successful build")
-	}
-	t.Cleanup(func() { _ = idx.db.Close() })
-
-	if strings.Contains(logBuf.String(), "indexer stderr") {
-		t.Errorf("log output = %q, want no stderr block logged when stderr was empty", logBuf.String())
-	}
-}
-
-// TestOpenIndexAfterBuild_StatsErrorsLogsWarning verifies that statsErrors >
-// 0 (the indexer's own "STATS ... errors=N" count — see indexStatsMessage)
-// produces a visible warning naming the count, instead of relying solely on
-// the $/progress "end" notification's Message, which many clients ignore.
-func TestOpenIndexAfterBuild_StatsErrorsLogsWarning(t *testing.T) {
-	s, logBuf := newWorkspaceOnlyServerWithLogBuffer(t)
-	snap := s.workspace().snap
-	dbPath := filepath.Join(t.TempDir(), "index.db")
-	buildTestIndexDB(t, snap, dbPath, openTestCAS(t))
-
-	s.openIndexAfterBuild(context.Background(), dbPath, nil, "", 3)
-
-	idx := s.idx.Load()
-	if idx == nil {
-		t.Fatal("idx is nil after a successful build")
-	}
-	t.Cleanup(func() { _ = idx.db.Close() })
-
-	got := logBuf.String()
-	if !strings.Contains(got, "3") {
-		t.Errorf("log output = %q, want it to name the package error count (3)", got)
-	}
-}
-
-// TestOpenIndexAfterBuild_ZeroStatsErrorsLogsNoWarning verifies the converse
-// of TestOpenIndexAfterBuild_StatsErrorsLogsWarning: statsErrors == 0 must
-// not produce the warning.
-func TestOpenIndexAfterBuild_ZeroStatsErrorsLogsNoWarning(t *testing.T) {
-	s, logBuf := newWorkspaceOnlyServerWithLogBuffer(t)
-	snap := s.workspace().snap
-	dbPath := filepath.Join(t.TempDir(), "index.db")
-	buildTestIndexDB(t, snap, dbPath, openTestCAS(t))
-
-	s.openIndexAfterBuild(context.Background(), dbPath, nil, "", 0)
-
-	idx := s.idx.Load()
-	if idx == nil {
-		t.Fatal("idx is nil after a successful build")
-	}
-	t.Cleanup(func() { _ = idx.db.Close() })
-
-	if strings.Contains(logBuf.String(), "package error(s)") {
-		t.Errorf("log output = %q, want no package-error warning when statsErrors is 0", logBuf.String())
-	}
-}
-
-// TestOpenIndexAfterBuild_SuccessResetsWarnFlags verifies that a successful
-// build resets indexBuildingWarned/indexFailedWarned: indexUnavailableError
-// and resolverOrWarn's own logMessage key their wording off these flags
-// (see indexUnavailableError's doc), so leaving them permanently true from
-// an earlier build attempt would keep describing that stale attempt (e.g.
-// still claiming "failed to build") the next time s.idx goes nil again,
-// long after a later rebuild actually succeeded.
-func TestOpenIndexAfterBuild_SuccessResetsWarnFlags(t *testing.T) {
-	s := newWorkspaceOnlyServer(t)
-	snap := s.workspace().snap
-	dbPath := filepath.Join(t.TempDir(), "index.db")
-	buildTestIndexDB(t, snap, dbPath, openTestCAS(t))
-
-	s.indexBuildingWarned.Store(true)
-	s.indexFailedWarned.Store(true)
-
-	s.openIndexAfterBuild(context.Background(), dbPath, nil, "", 0)
-
-	idx := s.idx.Load()
-	if idx == nil {
-		t.Fatal("idx is nil after a successful build")
-	}
-	t.Cleanup(func() {
-		if err := idx.db.Close(); err != nil {
-			t.Errorf("db.Close: %v", err)
-		}
-	})
-
-	if s.indexBuildingWarned.Load() {
-		t.Error("indexBuildingWarned still true after a successful build, want reset to false")
-	}
-	if s.indexFailedWarned.Load() {
-		t.Error("indexFailedWarned still true after a successful build, want reset to false")
+			idx := s.idx.Load()
+			if tt.noDatabase {
+				if idx != nil {
+					t.Fatal("an index was opened though none was ever built")
+				}
+				return
+			}
+			if idx == nil {
+				t.Fatal("no index was opened")
+			}
+			t.Cleanup(func() {
+				if err := idx.db.Close(); err != nil {
+					t.Errorf("db.Close: %v", err)
+				}
+			})
+			if tt.waitErr == nil && (s.indexBuildingWarned.Load() || s.indexFailedWarned.Load()) {
+				t.Error("the notices of an earlier attempt were not forgotten")
+			}
+			got := logs.String()
+			if !strings.Contains(got, tt.wantLog) {
+				t.Errorf("log = %q, want it to contain %q", got, tt.wantLog)
+			}
+			for _, not := range tt.wantNotLog {
+				if strings.Contains(got, not) {
+					t.Errorf("log = %q, want no %q", got, not)
+				}
+			}
+		})
 	}
 }
 
@@ -497,16 +373,13 @@ func registerCASMember(t *testing.T, dbPath, casDirPath string) {
 	}
 }
 
-// TestTryWarmOpen_ColdStartSeedsFromSiblingCheckout verifies Phase A2: a
-// cold start (this root's own index database does not exist yet) for a
-// repository that already has an indexed sibling checkout (a git worktree,
-// here — see gitRepoWithModuleWorktree) seeds this root's database by
-// cloning the sibling's instead of falling through to a full indexer-
-// subprocess build.
-func TestTryWarmOpen_ColdStartSeedsFromSiblingCheckout(t *testing.T) {
+// coldCheckoutBesideIndexed returns a server over a worktree with no index of
+// its own, whose sibling worktree has one: its shared one, or else one private
+// to a session.
+func coldCheckoutBesideIndexed(t *testing.T, private bool) (s *Server, root string) {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	mainRoot, otherRoot := gitRepoWithModuleWorktree(t)
-
 	mainSnap, err := graph.Load(graph.Options{Dir: mainRoot}, "./...")
 	if err != nil {
 		t.Fatalf("graph.Load(main): %v", err)
@@ -515,67 +388,69 @@ func TestTryWarmOpen_ColdStartSeedsFromSiblingCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store.OpenCAS: %v", err)
 	}
-	buildTestIndexDB(t, mainSnap, indexDBFile(mainRoot), mainCAS)
-	registerCASMember(t, indexDBFile(mainRoot), casDir(mainRoot))
+	sibling := indexDBFile(mainRoot)
+	if private {
+		sibling = privateIndexDBFile(mainRoot, "some-other-session")
+	}
+	buildTestIndexDB(t, mainSnap, sibling, mainCAS)
+	registerCASMember(t, sibling, casDir(mainRoot))
 
 	otherSnap, err := graph.Load(graph.Options{Dir: otherRoot}, "./...")
 	if err != nil {
 		t.Fatalf("graph.Load(other): %v", err)
 	}
-	s := newWorkspaceOnlyServerAt(t, otherRoot, otherSnap)
+	return newWorkspaceOnlyServerAt(t, otherRoot, otherSnap), otherRoot
+}
 
-	idx, ok := s.tryWarmOpen(otherRoot)
+// A checkout with no index of its own starts from its sibling worktree's.
+func TestTryWarmOpen_ColdStartSeedsFromSiblingCheckout(t *testing.T) {
+	s, root := coldCheckoutBesideIndexed(t, false)
+
+	idx, ok := s.tryWarmOpen(root)
 	if !ok || idx == nil {
-		t.Fatal("tryWarmOpen(cold start, sibling worktree indexed) = not ok, want ok via seeding")
+		t.Fatal("tryWarmOpen did not seed from the sibling")
 	}
 	t.Cleanup(func() { _ = idx.db.Close() })
-
 	if !idx.seeded {
-		t.Error("idx.seeded = false, want true for a sibling-seeded index")
+		t.Error("idx.seeded = false, want true")
 	}
-	if _, err := os.Stat(indexDBFile(otherRoot)); err != nil {
-		t.Fatalf("seeded index file missing at otherRoot's own dbPath: %v", err)
+	if _, err := os.Stat(indexDBFile(root)); err != nil {
+		t.Fatalf("no index at the checkout's own path: %v", err)
 	}
-
 	infos, err := idx.resolver.WorkspaceSymbol(context.Background(), "Hello")
 	if err != nil {
 		t.Fatalf("WorkspaceSymbol: %v", err)
 	}
 	if len(infos) == 0 {
-		t.Fatal(`WorkspaceSymbol("Hello") returned nothing from the seeded index, want it to resolve exactly as the sibling's own index would`)
+		t.Fatal(`WorkspaceSymbol("Hello") finds nothing in the seeded index`)
 	}
 }
 
-// TestTryWarmOpen_ColdStartIgnoresPrivateSiblingIndex verifies that a
-// session-private index file (see privateIndexInfix) registered under the
-// same CAS directory is never treated as a seed candidate: it is scoped to
-// one session and one root, not a legitimate stand-in for another root's
-// cold start.
-func TestTryWarmOpen_ColdStartIgnoresPrivateSiblingIndex(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	mainRoot, otherRoot := gitRepoWithModuleWorktree(t)
+// An index private to a session is never seeded from, and a failed clone leaves
+// nothing behind, so that a full build follows.
+func TestTryWarmOpen_ColdStartNotSeeded(t *testing.T) {
+	for _, tt := range []struct {
+		name                string
+		private, cloneFails bool
+	}{
+		{name: "private sibling index", private: true},
+		{name: "clone fails", cloneFails: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, root := coldCheckoutBesideIndexed(t, tt.private)
+			if tt.cloneFails {
+				orig := cloneSharedIndex
+				cloneSharedIndex = func(string, string) error { return errors.New("simulated seed clone failure") }
+				t.Cleanup(func() { cloneSharedIndex = orig })
+			}
 
-	mainSnap, err := graph.Load(graph.Options{Dir: mainRoot}, "./...")
-	if err != nil {
-		t.Fatalf("graph.Load(main): %v", err)
-	}
-	mainCAS, err := store.OpenCAS(casDir(mainRoot))
-	if err != nil {
-		t.Fatalf("store.OpenCAS: %v", err)
-	}
-	privatePath := privateIndexDBFile(mainRoot, "some-other-session")
-	buildTestIndexDB(t, mainSnap, privatePath, mainCAS)
-	registerCASMember(t, privatePath, casDir(mainRoot))
-
-	otherSnap, err := graph.Load(graph.Options{Dir: otherRoot}, "./...")
-	if err != nil {
-		t.Fatalf("graph.Load(other): %v", err)
-	}
-	s := newWorkspaceOnlyServerAt(t, otherRoot, otherSnap)
-
-	idx, ok := s.tryWarmOpen(otherRoot)
-	if ok || idx != nil {
-		t.Fatalf("tryWarmOpen(only a private sibling registered) = (%v, %v), want (nil, false)", idx, ok)
+			if idx, ok := s.tryWarmOpen(root); ok || idx != nil {
+				t.Fatalf("tryWarmOpen = (%v, %v), want (nil, false)", idx, ok)
+			}
+			if _, err := os.Stat(indexDBFile(root)); !os.IsNotExist(err) {
+				t.Errorf("an index was left behind: err = %v", err)
+			}
+		})
 	}
 }
 
@@ -756,16 +631,12 @@ func TestRevalidateIndex_SerializedAgainstConcurrentCaller(t *testing.T) {
 	}
 }
 
-// TestSpawnIndexer_BoundToContext verifies that spawnIndexer builds its
-// *exec.Cmd via exec.CommandContext (Cmd.Cancel is non-nil only when built
-// that way), not plain exec.Command — the wiring Finding 6's fix relies on
-// so canceling the server's own session-lifetime context (see
-// rpc.Server.Context) terminates an in-flight indexer subprocess instead of
-// orphaning it on shutdown.
+// Canceling the session's context has to end an indexer in flight, which only
+// a command made with exec.CommandContext does.
 func TestSpawnIndexer_BoundToContext(t *testing.T) {
 	cmd := spawnIndexer(context.Background(), "golance-indexer-test-placeholder")
 	if cmd.Cancel == nil {
-		t.Fatal("spawnIndexer's *exec.Cmd has no Cancel func; want one built via exec.CommandContext so context cancellation terminates the subprocess")
+		t.Fatal("the command has no Cancel func, so it was not made with exec.CommandContext")
 	}
 }
 
@@ -874,64 +745,31 @@ func TestRelayIndexOutput_LeavesTheProgressOpen(t *testing.T) {
 	}
 }
 
-// TestRelayIndexOutput_ReturnsStatsErrors verifies relayIndexOutput
-// plumbs the "STATS ... errors=N" line's own count back to its caller
-// (runIndexBuild, which passes it on to openIndexAfterBuild), not just into
-// the $/progress "end" notification's Message.
-func TestRelayIndexOutput_ReturnsStatsErrors(t *testing.T) {
-	s := newWorkspaceOnlyServer(t)
-
-	r := strings.NewReader("PROGRESS 1 2\nPROGRESS 2 2\nSTATS processed=2 skipped=0 errors=4 typechecked=2\n")
-	if got, _, _ := s.relayIndexOutput(r, func([]byte) {}); got != 4 {
-		t.Errorf("relayIndexOutput() = %d, want 4", got)
-	}
-}
-
-// TestRelayIndexOutput_NoStatsLineReturnsZero verifies the converse: no
-// "STATS ..." line at all (e.g. the subprocess died before ever writing
-// one) must not be mistaken for a package error count.
-func TestRelayIndexOutput_NoStatsLineReturnsZero(t *testing.T) {
-	s := newWorkspaceOnlyServer(t)
-
-	r := strings.NewReader("PROGRESS 1 2\n")
-	if got, _, _ := s.relayIndexOutput(r, func([]byte) {}); got != 0 {
-		t.Errorf("relayIndexOutput() = %d, want 0", got)
-	}
-}
-
-// TestRelayIndexOutput_LineLargerThanOldDefaultBufferStillParses is a
-// regression test for Finding L12: relayIndexOutput used to build its
-// bufio.Scanner with no explicit buffer size, relying on the package's
-// unstated default (bufio.MaxScanTokenSize, 64KiB). A line past that but
-// still well within the new explicit maxProgressLine bound (1 MiB) used to
-// kill the whole scan — dropping every later line, including the STATS line
-// statsErrors depends on — and must not anymore.
-func TestRelayIndexOutput_LineLargerThanOldDefaultBufferStillParses(t *testing.T) {
-	s := newWorkspaceOnlyServer(t)
-
-	long := strings.Repeat("x", 100*1024) // > 64KiB, < maxProgressLine
-	r := strings.NewReader(long + "\nPROGRESS 1 2\nSTATS processed=2 skipped=0 errors=4 typechecked=2\n")
-	if got, _, _ := s.relayIndexOutput(r, func([]byte) {}); got != 4 {
-		t.Errorf("relayIndexOutput() = %d, want 4 (a line past the old implicit default must not drop the rest of the stream)", got)
-	}
-}
-
-// TestRelayIndexOutput_OversizedLineIsLoggedByName is a regression test
-// for Finding L12: a line past maxProgressLine still ends the scan (a
-// bufio.Scanner cannot resume past a too-long token), but must name the
-// cause explicitly — not the same generic "read indexer progress" message
-// every other read failure gets — since it specifically means the STATS
-// line statsErrors depends on was likely never reached.
-func TestRelayIndexOutput_OversizedLineIsLoggedByName(t *testing.T) {
-	s, logs := newWorkspaceOnlyServerWithLogBuffer(t)
-
-	huge := strings.Repeat("x", 2<<20) // > maxProgressLine (1 MiB)
-	r := strings.NewReader("PROGRESS 1 2\n" + huge + "\nSTATS processed=2 skipped=0 errors=4 typechecked=2\n")
-	if got, _, _ := s.relayIndexOutput(r, func([]byte) {}); got != 0 {
-		t.Errorf("relayIndexOutput() = %d, want 0 (the STATS line after the oversized one must never be reached)", got)
-	}
-	if !strings.Contains(logs.String(), "progress line exceeded") {
-		t.Errorf("log output = %q, want a message naming the oversized-line cause", logs.String())
+// The count of packages with errors is read from the indexer's STATS line, past
+// lines longer than a scanner takes by default. A line past the limit ends the
+// reading, and the log says that this is why.
+func TestRelayIndexOutput_StatsErrors(t *testing.T) {
+	const stats = "STATS processed=2 skipped=0 errors=4 typechecked=2\n"
+	for _, tt := range []struct {
+		name    string
+		output  string
+		want    int
+		wantLog string
+	}{
+		{name: "STATS line", output: "PROGRESS 1 2\nPROGRESS 2 2\n" + stats, want: 4},
+		{name: "no STATS line", output: "PROGRESS 1 2\n"},
+		{name: "long line", output: strings.Repeat("x", 100*1024) + "\nPROGRESS 1 2\n" + stats, want: 4},
+		{name: "line past the limit", output: "PROGRESS 1 2\n" + strings.Repeat("x", 2<<20) + "\n" + stats, wantLog: "progress line exceeded"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, logs := newWorkspaceOnlyServerWithLogBuffer(t)
+			if got, _, _ := s.relayIndexOutput(strings.NewReader(tt.output), func([]byte) {}); got != tt.want {
+				t.Errorf("relayIndexOutput() = %d, want %d", got, tt.want)
+			}
+			if got := logs.String(); !strings.Contains(got, tt.wantLog) {
+				t.Errorf("log = %q, want it to contain %q", got, tt.wantLog)
+			}
+		})
 	}
 }
 

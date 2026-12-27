@@ -30,150 +30,57 @@ func wipeFacts(t *testing.T, s *Server) {
 	}
 }
 
-// TestHandleReferences_ErrorClassification pins handleReferences' three-way
-// error classification: a canceled/timed-out context and a genuine
-// facts-read failure both propagate as (nil, err) to the client instead of
-// today's blanket "log and answer empty", while resolveAt's own "no symbol
-// at this position" miss (xref.ErrNoSymbolAt) keeps that existing fallback
-// behavior untouched.
-func TestHandleReferences_ErrorClassification(t *testing.T) {
-	t.Run("canceled context returns error", func(t *testing.T) {
-		s, _, root := newTestServer(t)
-		file := callhFile(t, root)
-		pos := callhPos(t, file, "Add", 1)
+// A canceled request and a failure to read the facts reach the client as
+// errors, not as an empty answer, which a position naming no symbol does get.
+func TestXrefRequests_ErrorClassification(t *testing.T) {
+	for _, method := range []string{"references", "implementation"} {
+		for _, tt := range []struct {
+			name            string
+			canceled, wiped bool
+			noSymbol        bool
+		}{
+			{name: "canceled", canceled: true},
+			{name: "facts cannot be read", wiped: true},
+			{name: "no symbol here", noSymbol: true},
+		} {
+			t.Run(method+"/"+tt.name, func(t *testing.T) {
+				s, _, root := newTestServer(t)
+				file := callhFile(t, root)
+				at := protocol.TextDocumentPositionParams{
+					TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
+					Position:     callhPos(t, file, "Add", 1),
+				}
+				if tt.noSymbol {
+					// The file starts with a doc comment.
+					at.Position = protocol.Position{}
+				}
+				if tt.wiped {
+					wipeFacts(t, s)
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tt.canceled {
+					cancel()
+				}
+				request := requestOf(t, s.handleReferences, &protocol.ReferenceParams{TextDocumentPositionParams: at})
+				if method == "implementation" {
+					request = requestOf(t, s.handleImplementation, &protocol.ImplementationParams{TextDocumentPositionParams: at})
+				}
 
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-
-		result, err := s.handleReferences(ctx, mustMarshal(t, &protocol.ReferenceParams{
-			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
-				Position:     pos,
-			},
-			Context: protocol.ReferenceContext{IncludeDeclaration: false},
-		}))
-		if result != nil {
-			t.Errorf("handleReferences(canceled) result = %#v, want nil", result)
+				result, err := request(ctx)
+				if tt.noSymbol {
+					if locs, ok := result.(protocol.LocationSlice); err != nil || !ok || len(locs) != 0 {
+						t.Errorf("result = %#v, %v, want an empty LocationSlice", result, err)
+					}
+					return
+				}
+				if result != nil || err == nil {
+					t.Fatalf("result = %#v, %v, want an error and no result", result, err)
+				}
+				if errors.Is(err, context.Canceled) != tt.canceled || errors.Is(err, xref.ErrNoSymbolAt) {
+					t.Errorf("error = %v", err)
+				}
+			})
 		}
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("handleReferences(canceled) error = %v, want it to wrap context.Canceled", err)
-		}
-	})
-
-	t.Run("genuine facts-read failure returns error", func(t *testing.T) {
-		s, _, root := newTestServer(t)
-		file := callhFile(t, root)
-		pos := callhPos(t, file, "Add", 1)
-		wipeFacts(t, s)
-
-		result, err := s.handleReferences(context.Background(), mustMarshal(t, &protocol.ReferenceParams{
-			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
-				Position:     pos,
-			},
-			Context: protocol.ReferenceContext{IncludeDeclaration: false},
-		}))
-		if result != nil {
-			t.Errorf("handleReferences(wiped facts) result = %#v, want nil", result)
-		}
-		if err == nil {
-			t.Fatal("handleReferences(wiped facts) error = nil, want a genuine facts-read failure")
-		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, xref.ErrNoSymbolAt) {
-			t.Errorf("handleReferences(wiped facts) error = %v, want neither context.Canceled nor xref.ErrNoSymbolAt", err)
-		}
-	})
-
-	t.Run("no symbol at this position falls back to empty success", func(t *testing.T) {
-		s, _, root := newTestServer(t)
-		file := callhFile(t, root)
-		// The file's first line is a doc comment: no reference or
-		// definition is ever recorded there.
-		pos := protocol.Position{Line: 0, Character: 0}
-
-		result, err := s.handleReferences(context.Background(), mustMarshal(t, &protocol.ReferenceParams{
-			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
-				Position:     pos,
-			},
-			Context: protocol.ReferenceContext{IncludeDeclaration: false},
-		}))
-		if err != nil {
-			t.Fatalf("handleReferences(no symbol) error = %v, want nil (today's fallback-then-empty behavior)", err)
-		}
-		locs, ok := result.(protocol.LocationSlice)
-		if !ok || len(locs) != 0 {
-			t.Errorf("handleReferences(no symbol) result = %#v, want an empty LocationSlice", result)
-		}
-	})
-}
-
-// TestHandleImplementation_ErrorClassification is
-// TestHandleReferences_ErrorClassification's handleImplementation
-// counterpart.
-func TestHandleImplementation_ErrorClassification(t *testing.T) {
-	t.Run("canceled context returns error", func(t *testing.T) {
-		s, _, root := newTestServer(t)
-		file := callhFile(t, root)
-		pos := callhPos(t, file, "Add", 1)
-
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-
-		result, err := s.handleImplementation(ctx, mustMarshal(t, &protocol.ImplementationParams{
-			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
-				Position:     pos,
-			},
-		}))
-		if result != nil {
-			t.Errorf("handleImplementation(canceled) result = %#v, want nil", result)
-		}
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("handleImplementation(canceled) error = %v, want it to wrap context.Canceled", err)
-		}
-	})
-
-	t.Run("genuine facts-read failure returns error", func(t *testing.T) {
-		s, _, root := newTestServer(t)
-		file := callhFile(t, root)
-		pos := callhPos(t, file, "Add", 1)
-		wipeFacts(t, s)
-
-		result, err := s.handleImplementation(context.Background(), mustMarshal(t, &protocol.ImplementationParams{
-			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
-				Position:     pos,
-			},
-		}))
-		if result != nil {
-			t.Errorf("handleImplementation(wiped facts) result = %#v, want nil", result)
-		}
-		if err == nil {
-			t.Fatal("handleImplementation(wiped facts) error = nil, want a genuine facts-read failure")
-		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, xref.ErrNoSymbolAt) {
-			t.Errorf("handleImplementation(wiped facts) error = %v, want neither context.Canceled nor xref.ErrNoSymbolAt", err)
-		}
-	})
-
-	t.Run("no symbol at this position falls back to empty success", func(t *testing.T) {
-		s, _, root := newTestServer(t)
-		file := callhFile(t, root)
-		pos := protocol.Position{Line: 0, Character: 0}
-
-		result, err := s.handleImplementation(context.Background(), mustMarshal(t, &protocol.ImplementationParams{
-			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
-				Position:     pos,
-			},
-		}))
-		if err != nil {
-			t.Fatalf("handleImplementation(no symbol) error = %v, want nil (today's fallback-then-empty behavior)", err)
-		}
-		locs, ok := result.(protocol.LocationSlice)
-		if !ok || len(locs) != 0 {
-			t.Errorf("handleImplementation(no symbol) result = %#v, want an empty LocationSlice", result)
-		}
-	})
+	}
 }
