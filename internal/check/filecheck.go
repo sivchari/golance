@@ -136,15 +136,15 @@ func (e *Engine) Checks() (units, files int64) {
 	return e.unitChecks.Load(), e.fileChecks.Load()
 }
 
-// request is what GetFile and GetRanked know about the unit of the file asked
-// about.
+// request is what GetFile knows about the unit of the file asked about.
 type request struct {
 	key unitKey
 	pi  pkgInfo
 	src *unitSource
-	// kind is what CountAnswer counts the request as.
-	kind string
 }
+
+// fileRequest is what CountAnswer counts a request of GetFile as.
+const fileRequest = "file"
 
 // GetFile is Get for a caller that reads only what is known about filePath:
 // its own syntax and types, and the declarations of its package. For a large
@@ -152,12 +152,6 @@ type request struct {
 // CheckedPackage.FileOnly), which is ready long before, and leaves the unit's
 // check to complete on its own.
 func (e *Engine) GetFile(ctx context.Context, filePath string) (*CheckedPackage, error) {
-	return e.getFile(ctx, filePath, nil)
-}
-
-// getFile is GetFile, with usable, if set, deciding whether a file check can
-// stand in for the unit's and completing the one it is given.
-func (e *Engine) getFile(ctx context.Context, filePath string, usable func(request) (finisher, string)) (*CheckedPackage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -181,39 +175,22 @@ func (e *Engine) getFile(ctx context.Context, filePath string, usable func(reque
 	}
 	req.src = src
 
-	req.kind = "file"
-	finish := finisher(func(cp *CheckedPackage) (*CheckedPackage, string) { return cp, "" })
-	why := ""
-	if usable != nil {
-		req.kind = "ranked"
-	}
-	switch {
-	case !e.worthFileCheck(src, filePath):
-		why = wholeSmallUnit
-	case usable != nil:
-		finish, why = usable(req)
-	}
-
-	whole, cached := e.unitCheck(req.key, src.hash, why == "")
+	fileFirst := e.worthFileCheck(src, filePath)
+	whole, cached := e.unitCheck(req.key, src.hash, fileFirst)
 	if cached != nil {
-		e.CountAnswer(req.kind, filePath, answeredAtHand)
+		e.CountAnswer(fileRequest, filePath, answeredAtHand)
 		return cached, nil
 	}
-	if why != "" {
-		e.CountAnswer(req.kind, filePath, why)
+	if !fileFirst {
+		e.CountAnswer(fileRequest, filePath, wholeSmallUnit)
 		return e.waitUnit(ctx, req.key, whole)
 	}
-	return e.firstCheck(ctx, &req, filePath, whole, finish)
+	return e.firstCheck(ctx, &req, filePath, whole)
 }
 
-// finisher completes a file check into what the request needs, or returns why
-// it cannot.
-type finisher func(*CheckedPackage) (*CheckedPackage, string)
-
-// firstCheck returns whichever answers first: a file check of filePath, which
-// finish completes or turns down, or whole, the flight checking req's unit, if
-// there is one yet.
-func (e *Engine) firstCheck(ctx context.Context, req *request, filePath string, whole *flight, finish finisher) (*CheckedPackage, error) {
+// firstCheck returns whichever answers first: a file check of filePath, or
+// whole, the flight checking req's unit, if there is one yet.
+func (e *Engine) firstCheck(ctx context.Context, req *request, filePath string, whole *flight) (*CheckedPackage, error) {
 	fl := e.joinFileCheck(req.key, req.pi, req.src, []string{filePath})
 	defer e.leaveFileCheck(req.key, fl)
 	var wholeDone <-chan struct{}
@@ -223,23 +200,19 @@ func (e *Engine) firstCheck(ctx context.Context, req *request, filePath string, 
 	select {
 	case <-ctx.Done():
 		e.leaveUnit(req.key, whole)
-		e.CountAnswer(req.kind, filePath, answeredCanceled)
+		e.CountAnswer(fileRequest, filePath, answeredCanceled)
 		return nil, ctx.Err()
 	case <-wholeDone:
-		e.CountAnswer(req.kind, filePath, wholeFinishedFirst)
+		e.CountAnswer(fileRequest, filePath, wholeFinishedFirst)
 		return e.waitUnit(ctx, req.key, whole)
 	case <-fl.done:
 	}
-	why := wholeFileCheckFailed
 	if fl.err == nil && !fl.cp.partial {
-		var cp *CheckedPackage
-		if cp, why = finish(fl.cp); why == "" {
-			e.leaveUnit(req.key, whole)
-			e.CountAnswer(req.kind, filePath, answeredByFileCheck)
-			return cp, nil
-		}
+		e.leaveUnit(req.key, whole)
+		e.CountAnswer(fileRequest, filePath, answeredByFileCheck)
+		return fl.cp, nil
 	}
-	e.CountAnswer(req.kind, filePath, why)
+	e.CountAnswer(fileRequest, filePath, wholeFileCheckFailed)
 	e.mu.Lock()
 	if whole == nil {
 		whole = e.requestFlightLocked(req.key, req.src.hash)

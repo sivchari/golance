@@ -2,6 +2,7 @@ package check
 
 import (
 	"bytes"
+	"go/ast"
 	"go/scanner"
 	"go/token"
 	"slices"
@@ -100,6 +101,40 @@ func contentOf(src *unitSource, path string) ([]byte, bool) {
 		return nil, false
 	}
 	return src.files[i].data, true
+}
+
+// span is the bytes [from, to) of a file.
+type span struct{ from, to int }
+
+// bodies returns what lies inside the braces of each function body of path, in
+// order. ok is false if path is not one of cp's files or a body has no extent
+// in it.
+func (cp *CheckedPackage) bodies(path string) (bodies []span, ok bool) {
+	for _, f := range cp.files {
+		tf := cp.fset.File(f.Package)
+		if tf == nil || tf.Name() != path {
+			continue
+		}
+		from := 0
+		for _, decl := range f.Decls {
+			fn, isFunc := decl.(*ast.FuncDecl)
+			if !isFunc || fn.Body == nil {
+				continue
+			}
+			open, shut := fn.Body.Lbrace, fn.Body.Rbrace
+			if !open.IsValid() || !shut.IsValid() || int(shut) > tf.Base()+tf.Size() {
+				return nil, false
+			}
+			b := span{from: tf.Offset(open) + 1, to: tf.Offset(shut)}
+			if b.from < from || b.to < b.from {
+				return nil, false
+			}
+			bodies = append(bodies, b)
+			from = b.to
+		}
+		return bodies, true
+	}
+	return nil, false
 }
 
 // bodyChange is a change to the inside of one function body of a file.

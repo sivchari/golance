@@ -54,10 +54,8 @@ type CheckedPackage struct {
 	gen         uint64 // the unit's generation this check read its content at, see nextGen
 	builtAt     time.Time
 	depSeq      uint64 // the unit's dirState.depSeq as of gen
-	// fileOnly marks a file check, see FileOnly. uses is what the bodies it
-	// left out refer to, nil if that is not known.
+	// fileOnly marks a file check, see FileOnly.
 	fileOnly bool
-	uses     *useTally
 }
 
 // FileOnly reports whether only the function bodies of the file it was asked
@@ -66,25 +64,6 @@ type CheckedPackage struct {
 // the bodies of other files, and its errors for those files are not those of
 // the unit's check.
 func (cp *CheckedPackage) FileOnly() bool { return cp.fileOnly }
-
-// UsesElsewhere returns how often obj is referred to by the function bodies
-// cp did not type-check, those cp.Info() does not count: none for a check of
-// the whole unit. ok is false if cp cannot tell.
-func (cp *CheckedPackage) UsesElsewhere(obj types.Object) (n int, ok bool) {
-	switch {
-	case !cp.fileOnly || obj.Pkg() == nil:
-		return 0, true
-	case cp.uses == nil || instantiated(obj):
-		return 0, false
-	case obj.Pkg() != cp.pkg:
-		return cp.uses.imported[obj], true
-	}
-	at, placed := (&placer{cp: cp, bodies: make(map[string][]span)}).place(obj)
-	if !placed {
-		return 0, true
-	}
-	return cp.uses.own[at], true
-}
 
 // Partial reports whether cp was checked without a dependency that will be
 // there later, so that its type errors and information cannot be relied on.

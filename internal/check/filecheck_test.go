@@ -93,16 +93,6 @@ func holdUnitChecks(e *Engine) (release func()) {
 // bodyEdit is earlyA with only the inside of its function changed.
 const bodyEdit = "package p\n\nfunc A() int { y := 2; return y }\n"
 
-type getter struct {
-	name string
-	get  func(*Engine, context.Context, string) (*CheckedPackage, error)
-}
-
-var (
-	byFile   = getter{"GetFile", (*Engine).GetFile}
-	byRanked = getter{"GetRanked", (*Engine).GetRanked}
-)
-
 // traceOf turns e's debug log on and returns what it has said.
 func traceOf(e *Engine) func() string {
 	var mu sync.Mutex
@@ -123,53 +113,45 @@ func traceOf(e *Engine) func() string {
 // about an edited file is answered from a check of that file, without waiting
 // for the check of its unit.
 func TestEngine_GetFile_AnswersWhileTheUnitCheckIsHeld(t *testing.T) {
-	for _, g := range []getter{byFile, byRanked} {
-		t.Run(g.name, func(t *testing.T) {
-			e, ov, out, root := newEarlyEngine(t, Options{Limits: &Limits{EarlyBytes: 1}})
-			said := traceOf(e)
-			release := holdUnitChecks(e)
-			defer release()
-			path := filepath.Join(root, earlyAName)
+	e, ov, out, root := newEarlyEngine(t, Options{Limits: &Limits{EarlyBytes: 1}})
+	said := traceOf(e)
+	release := holdUnitChecks(e)
+	defer release()
+	path := filepath.Join(root, earlyAName)
 
-			openText(ov, path, bodyEdit)
-			e.Invalidate(root)
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			cp, err := g.get(e, ctx, path)
-			if err != nil {
-				t.Fatalf("%s: %v", g.name, err)
-			}
-			if !cp.FileOnly() {
-				t.Error("FileOnly() = false, want a check of the file alone")
-			}
-			if text, _ := cp.FileText(path); string(text) != bodyEdit {
-				t.Errorf("FileText = %q, want the edited text", text)
-			}
-			if !definesLocal(cp, "y") {
-				t.Error("Info() has no definition of the new local y")
-			}
+	openText(ov, path, bodyEdit)
+	e.Invalidate(root)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cp, err := e.GetFile(ctx, path)
+	if err != nil {
+		t.Fatalf("GetFile: %v", err)
+	}
+	if !cp.FileOnly() {
+		t.Error("FileOnly() = false, want a check of the file alone")
+	}
+	if text, _ := cp.FileText(path); string(text) != bodyEdit {
+		t.Errorf("FileText = %q, want the edited text", text)
+	}
+	if !definesLocal(cp, "y") {
+		t.Error("Info() has no definition of the new local y")
+	}
 
-			release()
-			e.Wait()
-			out.take()
-			cp, err = g.get(e, context.Background(), path)
-			if err != nil {
-				t.Fatalf("%s after release: %v", g.name, err)
-			}
-			if cp.FileOnly() {
-				t.Error("FileOnly() = true after the unit's check completed")
-			}
-			kind := "file"
-			if g.name == byRanked.name {
-				kind = "ranked"
-			}
-			log := said()
-			for _, outcome := range []string{"file check", "whole check at hand"} {
-				if want := "check: " + kind + " request: " + outcome + " (1 so far): " + path; !strings.Contains(log, want) {
-					t.Errorf("debug log:\n%s\nwant %q", log, want)
-				}
-			}
-		})
+	release()
+	e.Wait()
+	out.take()
+	cp, err = e.GetFile(context.Background(), path)
+	if err != nil {
+		t.Fatalf("GetFile after release: %v", err)
+	}
+	if cp.FileOnly() {
+		t.Error("FileOnly() = true after the unit's check completed")
+	}
+	log := said()
+	for _, outcome := range []string{"file check", "whole check at hand"} {
+		if want := "check: file request: " + outcome + " (1 so far): " + path; !strings.Contains(log, want) {
+			t.Errorf("debug log:\n%s\nwant %q", log, want)
+		}
 	}
 }
 
@@ -182,70 +164,30 @@ func definesLocal(cp *CheckedPackage, name string) bool {
 	return false
 }
 
-// TestEngine_GetFile_WaitsForTheUnitWhenAFileCheckCannotAnswer asserts the
-// cases that need the check of the whole unit.
-func TestEngine_GetFile_WaitsForTheUnitWhenAFileCheckCannotAnswer(t *testing.T) {
-	tests := []struct {
-		name  string
-		opts  Options
-		by    getter
-		texts map[string]string
-		// why is what the debug log says about the first request.
-		why string
-	}{
-		{name: "unit too small", by: byFile, texts: map[string]string{earlyAName: bodyEdit}, why: "file request: whole check, unit too small"},
-		{
-			name:  "declaration changed",
-			opts:  Options{Limits: &Limits{EarlyBytes: 1}},
-			by:    byRanked,
-			texts: map[string]string{earlyAName: "package p\n\nfunc A() int { return 1 }\n\nfunc C() {}\n"},
-			why:   "ranked request: whole check, declarations changed",
-		},
-		{
-			name:  "signature changed",
-			opts:  Options{Limits: &Limits{EarlyBytes: 1}},
-			by:    byRanked,
-			texts: map[string]string{earlyAName: "package p\n\nfunc A() string { return \"\" }\n"},
-			why:   "ranked request: whole check, declarations changed",
-		},
-		{
-			name: "another file changed too",
-			opts: Options{Limits: &Limits{EarlyBytes: 1}},
-			by:   byRanked,
-			texts: map[string]string{
-				earlyAName: bodyEdit,
-				earlyBName: "package p\n\nfunc B() int { return A() }\n",
-			},
-			why: "ranked request: whole check, other files changed",
-		},
+// TestEngine_GetFile_WaitsForTheUnitWhenTheUnitIsSmall asserts that a unit not
+// worth a file check is answered by the check of the whole unit.
+func TestEngine_GetFile_WaitsForTheUnitWhenTheUnitIsSmall(t *testing.T) {
+	e, ov, _, root := newEarlyEngine(t, Options{})
+	said := traceOf(e)
+	release := holdUnitChecks(e)
+	defer release()
+	path := filepath.Join(root, earlyAName)
+	openText(ov, path, bodyEdit)
+	e.Invalidate(root)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := e.GetFile(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("GetFile while the unit's check is held: err = %v, want the deadline", err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			e, ov, _, root := newEarlyEngine(t, tt.opts)
-			said := traceOf(e)
-			release := holdUnitChecks(e)
-			defer release()
-			for name, text := range tt.texts {
-				openText(ov, filepath.Join(root, name), text)
-			}
-			e.Invalidate(root)
+	if log, want := said(), "check: file request: whole check, unit too small (1 so far): "+path; !strings.Contains(log, want) {
+		t.Errorf("debug log:\n%s\nwant %q", log, want)
+	}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-			defer cancel()
-			path := filepath.Join(root, earlyAName)
-			if _, err := tt.by.get(e, ctx, path); !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("%s while the unit's check is held: err = %v, want the deadline", tt.by.name, err)
-			}
-			if log, want := said(), "check: "+tt.why+" (1 so far): "+path; !strings.Contains(log, want) {
-				t.Errorf("debug log:\n%s\nwant %q", log, want)
-			}
-
-			release()
-			cp, err := tt.by.get(e, context.Background(), path)
-			if err != nil || cp.FileOnly() {
-				t.Fatalf("%s after release: FileOnly or err = %v", tt.by.name, err)
-			}
-		})
+	release()
+	cp, err := e.GetFile(context.Background(), path)
+	if err != nil || cp.FileOnly() {
+		t.Fatalf("GetFile after release: FileOnly or err = %v", err)
 	}
 }
 

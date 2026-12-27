@@ -9,7 +9,7 @@
 // they run to completion and warm the cache whether or not a caller is still
 // waiting on them, until an edit replaces the content they check — see Get's
 // doc. A request that reads only one file can be answered from a check of that
-// file alone (GetFile, GetRanked).
+// file alone (GetFile).
 package check
 
 import (
@@ -236,9 +236,6 @@ func unitKeyFor(pkgPath, dir string) unitKey {
 type cacheEntry struct {
 	pkg      *CheckedPackage
 	lastUsed time.Time
-	// uses is the latest tally made of pkg for a file check, guarded by
-	// Engine.mu.
-	uses *useTally
 }
 
 // dirState tracks one unit's (a directory plus variant, see unitKey) recheck
