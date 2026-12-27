@@ -7,9 +7,9 @@ import (
 	"golang.org/x/mod/modfile"
 )
 
-// CheckSums reports, on the module line, a go.sum lacking the go.mod checksum
-// of a requirement, which the go command refuses to build with.
-func CheckSums(f *modfile.File, sum []byte) []Diagnostic {
+// SumDiagnostics reports, on the module line, a go.sum lacking the go.mod
+// checksum of a requirement, which the go command refuses to build with.
+func SumDiagnostics(f *modfile.File, sum []byte) []Diagnostic {
 	listed := make(map[string]bool)
 	for line := range strings.Lines(string(sum)) {
 		if fields := strings.Fields(line); len(fields) == 3 {
@@ -30,9 +30,9 @@ func CheckSums(f *modfile.File, sum []byte) []Diagnostic {
 	return nil
 }
 
-// CheckVendor reports a vendor/modules.txt that no longer lists the go.mod's
-// requirements.
-func CheckVendor(f *modfile.File, modulesTxt []byte) []Diagnostic {
+// VendorDiagnostics reports a vendor/modules.txt that no longer lists the
+// go.mod's requirements.
+func VendorDiagnostics(f *modfile.File, modulesTxt []byte) []Diagnostic {
 	listed := make(map[string]bool)
 	for line := range bytes.Lines(modulesTxt) {
 		// "# path version [=> replacement]" heads each vendored module.
