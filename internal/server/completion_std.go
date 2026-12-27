@@ -21,6 +21,7 @@ import (
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/rpc"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // sourceLibrary reads from source the packages the import graph may lack,
@@ -373,7 +374,7 @@ func (p *sourcePackage) read(buildContext *build.Context, dir string) {
 		if entry.IsDir() || !buildsHere(buildContext, dir, entry.Name()) {
 			continue
 		}
-		f, _ := parser.ParseFile(fset, filepath.Join(dir, entry.Name()), nil, parser.ParseComments|parser.SkipObjectResolution)
+		f, _ := typecheck.ParseDependency(fset, filepath.Join(dir, entry.Name()), nil, parser.ParseComments|parser.SkipObjectResolution)
 		if f == nil {
 			continue
 		}
