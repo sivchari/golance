@@ -188,10 +188,10 @@ func TestCache_ResolveUnmemoized_AlreadyMemoized(t *testing.T) {
 				t.Fatalf("ExportDataComplete(%s): len=%d complete=%v ok=%v err=%v", pkgPath, len(first), complete, ok, err)
 			}
 
-			got, complete, ok, err := cache.resolveUnmemoized(pkgPath)
+			got, f, ok, err := cache.resolveUnmemoized(pkgPath)
 
-			if err != nil || !ok || complete != tt.complete || len(got) == 0 {
-				t.Fatalf("resolveUnmemoized(%s): len=%d complete=%v ok=%v err=%v", pkgPath, len(got), complete, ok, err)
+			if err != nil || !ok || (f == noFault) != tt.complete || len(got) == 0 {
+				t.Fatalf("resolveUnmemoized(%s): len=%d fault=%d ok=%v err=%v", pkgPath, len(got), f, ok, err)
 			}
 			if &got[0] != &first[0] {
 				t.Error("resolveUnmemoized produced the export data again, want the memoized bytes")
