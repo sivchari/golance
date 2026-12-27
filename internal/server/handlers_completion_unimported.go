@@ -61,7 +61,7 @@ func (s *Server) unimportedPackages(ctx context.Context, ws *workspace, cf check
 	l := s.newUnimportedLookup(ctx, ws, cf)
 	l.declared = uctx.Declared
 	candidates, more := l.packagesStartingWith(uctx.Prefix)
-	incomplete = l.std == nil || more
+	incomplete = l.unlisted || more
 	if len(candidates) == 0 {
 		return nil, incomplete
 	}
@@ -88,7 +88,7 @@ func (s *Server) unimportedMemberItems(ws *workspace, cf checkedFileResult, uctx
 func (s *Server) unimportedMembers(ctx context.Context, ws *workspace, cf checkedFileResult, uctx langfeat.UnimportedContext) (items []langfeat.CompletionItem, incomplete bool) {
 	l := s.newUnimportedLookup(ctx, ws, cf)
 	choices := l.named(uctx.Selector)
-	incomplete = l.std == nil
+	incomplete = l.unlisted
 
 	minor := langfeat.FileGoMinor(cf.cp, cf.path)
 	var importErrs []string
@@ -135,8 +135,8 @@ func (s *Server) unimportedMembers(ctx context.Context, ws *workspace, cf checke
 }
 
 // members returns the members of c matching prefix: from its types if the
-// import graph has it and they can be loaded, and from its source if it is
-// of the standard library. pending is true if a later request may find more.
+// import graph has it and they can be loaded, and from its source if that is
+// listed. pending is true if a later request may find more.
 func (l *unimportedLookup) members(c packageChoice, prefix string) (items []langfeat.CompletionItem, pending bool, err error) {
 	candidate := langfeat.UnimportedPackageCandidate{Name: c.name, ImportPath: c.path}
 	opts := l.s.completionSnippetOptions()
@@ -148,11 +148,11 @@ func (l *unimportedLookup) members(c packageChoice, prefix string) (items []lang
 			return items, false, nil
 		}
 		// Export data is missing while the workspace is first indexed.
-		if l.std == nil || !l.std.has[c.path] {
+		if c.tree == nil {
 			return nil, true, err
 		}
 	}
-	source, ok := l.s.stdPackageOf(l.ctx, l.std, c.path)
+	source, ok := l.s.sourcePackageOf(l.ctx, c.tree, c.path)
 	if !ok {
 		return nil, true, nil
 	}

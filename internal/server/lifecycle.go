@@ -151,7 +151,7 @@ func (s *Server) loadWorkspaceAsync(ctx context.Context, root string) {
 	if !s.loadInitialWorkspace(root) {
 		return
 	}
-	s.warmStdIndex()
+	s.warmSources()
 	s.buildIndex(ctx, root)
 	s.revalidateIndex(ctx, root)
 

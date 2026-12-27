@@ -30,8 +30,8 @@ func TestStdIndexOf_SharedByModulesOfOneEnvironment(t *testing.T) {
 
 	// readings returns what each of the two sessions completes from, nil
 	// until both are loaded.
-	readings := func() []*stdIndex {
-		var out []*stdIndex
+	readings := func() []*sourceTree {
+		var out []*sourceTree
 		for _, s := range c.s.sessions() {
 			ws := s.workspace()
 			if ws == nil {
@@ -49,12 +49,12 @@ func TestStdIndexOf_SharedByModulesOfOneEnvironment(t *testing.T) {
 		return out
 	}
 
-	var first []*stdIndex
+	var first []*sourceTree
 	awaitLoaded(t, "both modules", func() bool { first = readings(); return first != nil })
 	if first[0] != first[1] {
 		t.Errorf("each module read the standard library itself: %+v, %+v", first[0].key, first[1].key)
 	}
-	if !first[0].has["fmt"] {
+	if first[0].dirs["fmt"] == "" {
 		t.Fatal("the reading lacks fmt")
 	}
 
