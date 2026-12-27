@@ -31,10 +31,10 @@ import (
 // of the index; a name in more of them is left to the index.
 const maxColdReferenceDirs = 16
 
-// coldReferences answers references to a package-level declaration while the
-// index is being built, by type-checking the packages that can name it, and to
-// a local one from the check of its file. ok is false where the index has to
-// answer: for methods and fields, for a name too widely used, and whenever a
+// coldReferences answers references to a package-level declaration or a struct
+// field while the index is being built, by type-checking the packages that can
+// name it, and to a local one from the check of its file. ok is false where the
+// index has to answer: for methods, for a name too widely used, and whenever a
 // check might be incomplete.
 func (s *Server) coldReferences(ctx context.Context, u uri.URI, pos protocol.Position, includeDecl bool) (locs []xref.Location, ok bool) {
 	ws, cp, obj, ok := s.coldReferenceTarget(ctx, u, pos)
@@ -47,6 +47,9 @@ func (s *Server) coldReferences(ctx context.Context, u uri.URI, pos protocol.Pos
 	pkgPath, name := obj.Pkg().Path(), obj.Name()
 	if pkg, found := ws.snap.Package(pkgPath); !found || !pkg.Root {
 		return nil, false
+	}
+	if field, ok := obj.(*types.Var); ok && field.IsField() {
+		return s.coldFieldReferences(ctx, ws, cp, field, includeDecl)
 	}
 	files, ok := s.filesNaming(ws, pkgPath, name)
 	if !ok {
@@ -79,7 +82,7 @@ func (s *Server) coldReferences(ctx context.Context, u uri.URI, pos protocol.Pos
 
 // coldReferenceTarget returns the declaration at pos of a file of the
 // workspace, and the check it was found in, if references to it are to be
-// answered ahead of the index: a package-level or a local one.
+// answered ahead of the index: a package-level one, a local one or a field.
 func (s *Server) coldReferenceTarget(ctx context.Context, u uri.URI, pos protocol.Position) (*workspace, *check.CheckedPackage, types.Object, bool) {
 	// A request may arrive before the workspace is loaded, and an index about
 	// to be opened from disk answers soon enough.
@@ -92,7 +95,7 @@ func (s *Server) coldReferenceTarget(ctx context.Context, u uri.URI, pos protoco
 		return nil, nil, nil, false
 	}
 	obj, err := langfeat.ObjectAt(cf.cp, cf.path, cf.offset)
-	if err != nil || !isPackageLevel(obj) && !isLocal(obj) {
+	if err != nil || !isPackageLevel(obj) && !isLocal(obj) && !isField(obj) {
 		return nil, nil, nil, false
 	}
 	// The index holds only the workspace's own files.
@@ -109,8 +112,13 @@ func isPackageLevel(obj types.Object) bool {
 // the packages importing it, or ok=false if they are spread over more than
 // maxColdReferenceDirs directories.
 func (s *Server) filesNaming(ws *workspace, pkgPath, name string) (files []string, ok bool) {
+	return s.filesNamingAmong(ws, append([]string{pkgPath}, ws.snap.Importers(pkgPath)...), name)
+}
+
+// filesNamingAmong is filesNaming over the workspace's packages among pkgPaths.
+func (s *Server) filesNamingAmong(ws *workspace, pkgPaths []string, name string) (files []string, ok bool) {
 	dirs := make(map[string]bool)
-	for _, path := range append([]string{pkgPath}, ws.snap.Importers(pkgPath)...) {
+	for _, path := range pkgPaths {
 		// An external test package is no Root, though the workspace's.
 		if pkg, found := ws.snap.Package(path); found && (pkg.Root || isExternalTestOfRoot(ws.snap, pkg)) {
 			dirs[pkg.Dir] = true

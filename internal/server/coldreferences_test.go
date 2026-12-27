@@ -107,7 +107,7 @@ func TestColdReferences_LeavesOtherSymbolsToTheIndex(t *testing.T) {
 	references := func(name string) ([]xref.Location, bool) {
 		return s.coldReferences(context.Background(), uri.File(file), identPositionIn(t, file, text, name, 1), true)
 	}
-	for _, name := range []string{"Text", "string"} {
+	for _, name := range []string{"string"} {
 		if locs, ok := references(name); ok {
 			t.Errorf("coldReferences(%s) = %v, want it left to the index", name, locs)
 		}
