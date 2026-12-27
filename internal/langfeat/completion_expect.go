@@ -69,8 +69,9 @@ type expectation struct {
 	assertableFrom types.Type
 	comparable     bool
 	seenTypes      []types.Type
-	// literalHead marks a type that heads a composite literal.
-	literalHead bool
+	// literalHead marks a type that heads a composite literal, and addressed
+	// that a "&" stands before the literal already.
+	literalHead, addressed bool
 }
 
 // hasType reports whether e names a type specific enough to rank by.
@@ -277,6 +278,7 @@ func (c *completer) literalHeadPosition(lit *ast.CompositeLit, child ast.Node, i
 		if ptr, ok := outer.typ.Underlying().(*types.Pointer); ok {
 			want.typ = ptr.Elem()
 		}
+		want.addressed = slices.Contains(outer.mods, modReference)
 	}
 	return want, true
 }

@@ -104,6 +104,9 @@ func (c *completer) wrapping(cand *candidate, item *CompletionItem) (before, aft
 	op := cand.fit.prefix
 	if op != "" && c.exp.literalHead {
 		op = "&"
+		if c.exp.addressed {
+			op = ""
+		}
 	}
 	return before + op, after
 }

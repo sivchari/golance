@@ -25,6 +25,12 @@ func TestCompletion_OnlyWhatCompiles(t *testing.T) {
 			label: "names",
 			want:  `join(",", names, "z")`,
 		},
+		{
+			name:  "a literal already addressed takes no second operator",
+			src:   scHeader + "type shape interface{ area() }\n\ntype square struct{}\n\nfunc (*square) area() {}\n\nfunc f() {\n\t_ = []shape{&squ<>{}}\n}\n",
+			label: "square",
+			want:  "_ = []shape{&square{}}",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
