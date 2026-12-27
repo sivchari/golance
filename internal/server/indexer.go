@@ -793,16 +793,16 @@ func (s *Server) compareIndex(ctx context.Context) (pkgs []string, wholeDBStale 
 	}
 	// Taken before the files are read: a later event is of a state they may
 	// not show.
-	upTo := s.pending.latest()
+	upTo := s.status.latest()
 	pkgs, wholeDBStale, refresh, err := index.CompareStale(ctx, ws.snap.Saved(), idx.db, index.DefaultToolchainFingerprint(), "", RelativeIndexPaths(ws.root))
 	if err != nil {
 		s.logger.Printf("golance: revalidate index: %v", err)
-		s.pending.fail(upTo, everyPackage)
+		s.status.fail(upTo, everyPackage)
 		return nil, false, nil
 	}
 	// A database stale as a whole says nothing about single packages.
 	if !wholeDBStale {
-		s.pending.settle(upTo, s.outdated(ctx, ws, idx, pkgs))
+		s.status.settle(upTo, s.outdated(ctx, ws, idx, pkgs))
 	}
 	return pkgs, wholeDBStale, refresh
 }
@@ -1060,9 +1060,9 @@ func shouldDiscardDepCache(rebuild, locked bool, idx *indexState) bool {
 
 // openIndexAfterBuild opens dbPath and this session's CAS directory and
 // installs them as the server's facts index, once the indexer subprocess
-// that was building them has exited. On success, it also reindexes any
-// package handleDidSave recorded dirty while no index was available (see
-// drainDirty), so a save that landed during that window is not lost.
+// that was building them has exited. On success, it also reindexes every
+// package still unread, so that a save made while no index was available is
+// not lost.
 //
 // waitErr is the subprocess's exit error (nil on success). If waitErr is
 // non-nil and dbPath does not exist at all, this reports the original
@@ -1146,7 +1146,11 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 	s.indexGivenUp.Store(false)
 	s.logger.Printf("golance: workspace index is now ready")
 	s.indexDiags.verified.Store(true) // just built from disk
-	s.drainDirty(ctx, ws)
+	// What changed while there was no index to write to. idxMu keeps the
+	// database open.
+	if paths := s.status.paths(); len(paths) > 0 {
+		_ = s.reindexPackages(ctx, ws, s.idx.Load(), paths, nil)
+	}
 	// Before the release: a query that waited must not be answered from a
 	// check made while there was no index.
 	s.recheckOpenFilesAfterIndexReady(ws)
@@ -1162,9 +1166,8 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 // openIndexAfterBuild), or that none is coming. Without it, publishDiagnostics
 // published only the syntax errors of a package the cold-build gate left
 // partial, and each such file's cached CheckedPackage was itself checked
-// against those same unresolved imports — drainDirty alone does not cover this: it only reindexes a
-// package handleDidSave explicitly marked dirty while the index was nil
-// (see markDirty/takeDirty's own doc), leaving a file that was opened
+// against those same unresolved imports — reading what is unread does not
+// cover this: it only reindexes what changed, leaving a file that was opened
 // during the cold build and never subsequently edited or saved stuck
 // showing stale (suppressed, then simply absent) diagnostics until the
 // user touches it. ws.engine.InvalidateDependency is the existing

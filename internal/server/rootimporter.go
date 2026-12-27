@@ -75,7 +75,7 @@ type engineImporter struct {
 	unsaved *unsavedAPI
 	// pending names the packages whose files changed since the index read
 	// them, see sourceRoutes. A nil one names none.
-	pending *pendingPackages
+	pending *indexStatus
 	// goVersion, if set, returns the Go version of the module enclosing a
 	// directory, as check.Options.GoVersion does.
 	goVersion func(dir string) string

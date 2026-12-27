@@ -13,46 +13,46 @@ import (
 // A record found out of date with no event saying so is pending until the next
 // read of the package, even one begun before it was found, and an event's mark
 // is not weakened by finding it.
-func TestPendingPackages_Observe(t *testing.T) {
-	var p pendingPackages
+func TestIndexStatus_Observe(t *testing.T) {
+	var p indexStatus
 	upTo := p.latest()
 	p.observe("a", 1)
-	if !p.current().has("a") {
-		t.Fatal("current() lacks a after observe")
+	if !p.stale().has("a") {
+		t.Fatal("stale() lacks a after observe")
 	}
-	p.done(upTo, []string{"a"})
-	if p.current() != nil {
+	p.read(upTo, []string{"a"})
+	if p.stale() != nil {
 		t.Error("a is pending after a read of it")
 	}
 
 	p.observe("a", 2)
 	p.settle(upTo, nil)
-	if p.current() != nil {
+	if p.stale() != nil {
 		t.Error("a is pending after a comparison that did not find it stale")
 	}
 
 	p.mark("a")
 	p.observe("a", 3)
-	p.done(upTo, []string{"a"})
-	if !p.current().has("a") {
+	p.read(upTo, []string{"a"})
+	if !p.stale().has("a") {
 		t.Error("a is not pending although the read began before the event")
 	}
 }
 
 // A package stays pending until what was read covers the last event naming it,
 // and the set stays the same one while its packages do.
-func TestPendingPackages_MarkDoneSettle(t *testing.T) {
-	var p pendingPackages
+func TestIndexStatus_MarkDoneSettle(t *testing.T) {
+	var p indexStatus
 	holds := func(want ...string) {
 		t.Helper()
-		set := p.current()
+		set := p.stale()
 		if (set == nil) != (len(want) == 0) {
-			t.Errorf("current() = %v, want %v", set, want)
+			t.Errorf("stale() = %v, want %v", set, want)
 			return
 		}
 		for _, path := range []string{"a", "b", "c"} {
 			if got := set.has(path); got != slices.Contains(want, path) {
-				t.Errorf("current().has(%s) = %v, want %v", path, got, !got)
+				t.Errorf("stale().has(%s) = %v, want %v", path, got, !got)
 			}
 		}
 	}
@@ -60,15 +60,15 @@ func TestPendingPackages_MarkDoneSettle(t *testing.T) {
 	holds()
 	p.mark("a", "b")
 	holds("a", "b")
-	before := p.current()
+	before := p.stale()
 	p.mark("a")
-	if p.current() != before {
-		t.Error("current() is another set after marking what is in it")
+	if p.stale() != before {
+		t.Error("stale() is another set after marking what is in it")
 	}
 
 	upTo := p.latest()
 	p.mark("b")
-	p.done(upTo, []string{"a", "b"})
+	p.read(upTo, []string{"a", "b"})
 	holds("b")
 
 	p.settle(p.latest(), []string{"c"})
@@ -79,7 +79,7 @@ func TestPendingPackages_MarkDoneSettle(t *testing.T) {
 	p.settle(upTo, nil)
 	holds("a")
 
-	p.done(p.latest(), []string{"a"})
+	p.read(p.latest(), []string{"a"})
 	holds()
 }
 
@@ -94,7 +94,7 @@ func TestServer_OutOfDateRecord_IsReadAgain(t *testing.T) {
 		t.Fatalf("Get: %v", err)
 	}
 	waitFor(t, "a to be recorded again", func() bool {
-		return s.pending.current() == nil && exportUnchanged(t.Context(), ws, idx, staleA, RelativeIndexPaths(root))
+		return s.status.stale() == nil && exportUnchanged(t.Context(), ws, idx, staleA, RelativeIndexPaths(root))
 	})
 }
 
@@ -127,14 +127,14 @@ func TestServer_UnreadablePackage_IsNotAwaited(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s, root := newStaleServer(t)
-			s.pending.mark(staleA)
+			s.status.mark(staleA)
 
 			tt.read(t, s, root)
 
-			if n := s.pending.awaited(s.pending.latest()); n != 0 {
+			if n := s.status.awaited(s.status.latest()); n != 0 {
 				t.Errorf("awaited() = %d, want 0", n)
 			}
-			if !s.pending.current().has(staleA) {
+			if !s.status.stale().has(staleA) {
 				t.Error("a is no longer pending")
 			}
 		})

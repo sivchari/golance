@@ -501,7 +501,7 @@ func builtinDefLocation(logger *log.Logger, info *langfeat.BuiltinDefInfo) (xref
 // stale-data race TestE2E_WorktreeSharesIndex once pinned: a save landing
 // while the facts index was still unavailable used to be silently dropped,
 // with no retry once the index later opened, so an early answer risked
-// masking that loss. handleDidSave's markDirty/drainDirty (documentsync.go)
+// masking that loss. the unread marks of documentsync.go's handleDidSave
 // closed that gap — a save made during the index-build window is always
 // reindexed once the index opens, whether or not this path already
 // answered a query for it — so the exclusion no longer protects against

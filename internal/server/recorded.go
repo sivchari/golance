@@ -19,7 +19,7 @@ const markCheckLimit = 32
 // unless its record still serves the packages importing it.
 func (s *Server) markOutdated(ctx context.Context, pkgPath string, paths ...string) {
 	if !s.recordServes(ctx, pkgPath, paths) {
-		s.pending.mark(pkgPath)
+		s.status.mark(pkgPath)
 	}
 }
 
@@ -37,7 +37,7 @@ func (s *Server) recordOutOfDate(pkgPath string) {
 			record = pointer.BlobKey
 		}
 	}
-	if s.pending.observe(pkgPath, record) {
+	if s.status.observe(pkgPath, record) {
 		s.spawn(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath) })
 	}
 }
@@ -51,7 +51,7 @@ func (s *Server) recordServes(ctx context.Context, pkgPath string, paths []strin
 		return false
 	}
 	// A reindex under way may be recording what an earlier change declared.
-	if s.pending.current().has(pkgPath) {
+	if s.status.stale().has(pkgPath) {
 		return false
 	}
 	pkg, ok := ws.snap.Package(pkgPath)
@@ -95,7 +95,7 @@ func (s *Server) recheckAfterWarmComparison() {
 	if !s.warmCompare.CompareAndSwap(true, false) {
 		return
 	}
-	ws, pending := s.workspace(), s.pending.current()
+	ws, pending := s.workspace(), s.status.stale()
 	if ws == nil || pending == nil {
 		return
 	}
