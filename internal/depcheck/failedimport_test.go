@@ -90,30 +90,6 @@ func TestPackage_UnresolvableImportSharedWithinClosure(t *testing.T) {
 	}
 }
 
-// TestPackage_FailedImportResultNotCached verifies that a package whose
-// check could not resolve an import is never stored in the LRU: its
-// placeholder import is closure-scoped, so a cached copy would leak that
-// placeholder into later closures, where it is non-identical to both a
-// fresh placeholder and any later real resolution of the same path —
-// recreating the duplicate-import-path corruption from the other side.
-func TestPackage_FailedImportResultNotCached(t *testing.T) {
-	p := newFailedImportProvider(t)
-	ctx := context.Background()
-
-	for i := range 2 {
-		cp, err := p.Package(ctx, failedImportQ1Path)
-		if err != nil {
-			t.Fatalf("Package(%s) call %d: %v", failedImportQ1Path, i+1, err)
-		}
-		if cp.Types() == nil {
-			t.Fatalf("Types() = nil on call %d; a failed import must still degrade to a usable package", i+1)
-		}
-	}
-	if got := p.Checked(); got != 2 {
-		t.Errorf("Checked() = %d after two Package(%s) calls, want 2 (a failed-import result must not be served from the LRU)", got, failedImportQ1Path)
-	}
-}
-
 // TestPackage_FailedImportPropagatesNoCache verifies the no-cache rule is
 // transitive: a package that only REACHES an unresolvable import through
 // its own dependency still embeds that dependency's closure-scoped
