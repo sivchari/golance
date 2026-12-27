@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -63,8 +64,8 @@ func writeModuleFile(t *testing.T, dir, rel, content string) string {
 // rather than silently dropped, and that the very next setWorkspace call
 // (loadWorkspaceAsync's own first one, in production) drains it
 // (drainPendingOpens), mirroring TestHandleDidSave_
-// ReindexedOnceIndexBecomesAvailable's identical markDirty/drainDirty
-// proof for a save landing while s.idx is nil.
+// ReindexedOnceIndexBecomesAvailable's proof for a save landing while s.idx
+// is nil.
 func TestHandleDidOpen_QueuedBeforeWorkspaceReadyThenDrained(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("testdata", "module"))
 	if err != nil {
@@ -514,12 +515,12 @@ func TestHandleDidSave_ReindexNeverOrphanedByShutdown(t *testing.T) {
 // out mid revalidateIndex) and never retried, permanently losing that save.
 //
 // It saves greet.go while s.idx is nil (via newTestServerNoIndex), which
-// must record the package as dirty (markDirty) instead of reindexing
+// must record the package as unread instead of reindexing
 // immediately. Once an index becomes available — built here from the content
 // before the save, the same snapshot a build already in flight when the save
 // happened would have used — installing it (via
-// openIndexAfterBuild, exactly as a real build completion does) must drain
-// the dirty set and reindex greet, so the new symbol becomes visible via
+// openIndexAfterBuild, exactly as a real build completion does) must read
+// what is unread, reindexing greet, so the new symbol becomes visible via
 // workspace/symbol without any further save.
 func TestHandleDidSave_ReindexedOnceIndexBecomesAvailable(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -565,11 +566,8 @@ func TestHandleDidSave_ReindexedOnceIndexBecomesAvailable(t *testing.T) {
 		if idx := s.idx.Load(); idx != nil {
 			t.Fatal("s.idx installed during a test that never built one before the save; want nil")
 		}
-		s.dirtyMu.Lock()
-		dirty := s.dirtyPkgs["example.com/servermod/greet"]
-		s.dirtyMu.Unlock()
-		if !dirty {
-			t.Fatal("greet not recorded dirty after a save while the index was unavailable")
+		if !slices.Contains(s.status.paths(), "example.com/servermod/greet") {
+			t.Fatal("greet not recorded as unread after a save while the index was unavailable")
 		}
 
 		// As a build does, which holds idxMu until its result is installed.
@@ -585,7 +583,7 @@ func TestHandleDidSave_ReindexedOnceIndexBecomesAvailable(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = idx.db.Close() })
 
-		// openIndexAfterBuild's drainDirty call above already reindexed greet
+		// openIndexAfterBuild above already reindexed greet
 		// synchronously; Wait settles any background work regardless.
 		synctest.Wait()
 		if !declarationIndexed(t, idx.resolver, file, newSymbol) {
@@ -736,7 +734,7 @@ func TestHandleDidOpen_SelfHealsMissingFacts(t *testing.T) {
 
 // TestHandleDidOpen_NoSelfHealWhenIndexNil verifies that selfHealFactsIfStale
 // is a plain no-op — no panic, nothing scheduled — while s.idx is nil (the
-// same window handleDidSave's own markDirty/drainDirty exists for): the very
+// same window in which handleDidSave only marks the package unread): the very
 // first successful build writes every package's facts from scratch, so
 // there is nothing to repair yet, and there is no *indexState to reindex
 // through even if there were.

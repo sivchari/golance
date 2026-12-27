@@ -30,7 +30,7 @@ func TestRootExportSource_Blob_TellsOfAnOutOfDateRecord(t *testing.T) {
 			if _, ok := source.blob(context.Background(), staleA); ok != tt.served {
 				t.Errorf("blob() ok = %v, want %v", ok, tt.served)
 			}
-			if got := s.pending.current().has(staleA); got == tt.served {
+			if got := s.status.stale().has(staleA); got == tt.served {
 				t.Errorf("a pending = %v, want %v", got, !tt.served)
 			}
 		})
