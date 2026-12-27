@@ -143,9 +143,8 @@ type Analysis struct {
 	// member reports whether a method or field name changes, which method
 	// sets, and so interfaces, depend on.
 	member bool
-	// quietly is set for a quiet rename, fresh if no dependent spells its
-	// new name, and certain once nothing is left for Verify to check.
-	quietly, fresh, certain bool
+	// quietly is set for a quiet rename.
+	quietly bool
 	// roots are the packages declaring what the seeds name.
 	roots []string
 	// elsewhere, if set, is what the packages not type-checked say of the
@@ -313,7 +312,7 @@ func (a *Analysis) selectScope(ctx context.Context, seeds []Position, seedPackag
 // type-checked.
 func (a *Analysis) checkDependents() {
 	a.elsewhere = nil
-	a.quietly, a.fresh = false, false
+	a.quietly = false
 	a.sel = selection{all: true, names: []string{a.old, a.next}}
 	a.paths = maps.Clone(a.seedPackages)
 	for _, root := range a.roots {
@@ -577,7 +576,7 @@ func (a *Analysis) widen(ctx context.Context, seeds []Position) error {
 		if !a.sel.all {
 			a.sel = selection{all: true, names: a.sel.names}
 		}
-		a.quietly, a.fresh = false, false
+		a.quietly = false
 	}
 }
 
@@ -885,7 +884,6 @@ func (a *Analysis) collect(keys map[objectKey]bool) error {
 		}
 	}
 	a.addElsewhere(found)
-	a.certain = a.fresh && a.unclashed(found)
 	for file, offsets := range found.edits {
 		for _, offset := range slices.Sorted(maps.Keys(offsets)) {
 			a.Edits[file] = append(a.Edits[file], Edit{Start: offset, End: offset + len(a.old), NewText: a.next})

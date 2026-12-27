@@ -6,7 +6,6 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -310,20 +309,6 @@ func (s *typeSearch) matchStruct(t *types.Struct) {
 	s.found = s.found || s.structs[strings.Join(names, " ")]
 }
 
-// spellingNext reports whether a file of one of paths has the new name as a
-// word.
-func (a *Analysis) spellingNext(paths map[string]bool) bool {
-	name := []byte(a.next)
-	word := regexp.MustCompile(`\b` + regexp.QuoteMeta(a.next) + `\b`)
-	for path := range paths {
-		// Looking for the bytes first is far cheaper than the pattern.
-		if slices.ContainsFunc(a.ws.pkg(path).files, func(f *sourceFile) bool { return bytes.Contains(f.data, name) && word.Match(f.data) }) {
-			return true
-		}
-	}
-	return false
-}
-
 // spelling returns the packages of paths with a file spelling either name.
 func (a *Analysis) spelling(paths map[string]bool) map[string]bool {
 	out := maps.Clone(paths)
@@ -336,78 +321,11 @@ func (a *Analysis) spelling(paths map[string]bool) map[string]bool {
 // readQuietly selects the packages a quiet rename type-checks: those of roots
 // and of the seeds, and the dependents spelling either name.
 func (a *Analysis) readQuietly() {
-	dependents := a.ws.closure(a.roots...)
-	// A new name no dependent spells clashes with nothing, unless a type from
-	// outside has it, which the check of the targets tells.
-	a.fresh = !a.spellingNext(dependents)
-	paths := a.spelling(dependents)
+	paths := a.spelling(a.ws.closure(a.roots...))
 	maps.Copy(paths, a.seedPackages)
 	for _, root := range a.roots {
 		paths[root] = true
 	}
 	a.paths = a.ws.withIntermediates(paths, a.roots)
 	a.sel = selection{names: []string{a.old, a.next}, whole: map[string]bool{}}
-}
-
-// unclashed reports whether no type the renamed method is declared on, and
-// none the renamed member is reached through, has a member of the new name, ambiguous ones included:
-// only a type from outside the workspace could bring one the sources do not
-// spell.
-func (a *Analysis) unclashed(found *renamed) bool {
-	has := func(recv types.Type, pkg *types.Package) bool {
-		obj, index, _ := types.LookupFieldOrMethod(recv, true, pkg, a.next)
-		return obj != nil || index != nil
-	}
-	for i := range found.uses {
-		if fn, ok := found.uses[i].declares.(*types.Func); ok && fn.Signature().Recv() != nil && has(fn.Signature().Recv().Type(), fn.Pkg()) {
-			return false
-		}
-	}
-	for _, u := range a.prog.units {
-		if u.info == nil {
-			continue
-		}
-		for _, file := range u.asts {
-			offsets := found.edits[a.prog.fset.PositionFor(file.FileStart, false).Filename]
-			if len(offsets) > 0 && clashingKey(a.prog.fset, file, u.info, u.types, offsets, a.next) {
-				return false
-			}
-		}
-		for sel, selection := range u.info.Selections {
-			if sel.Sel.Name != a.old {
-				continue
-			}
-			pos := a.prog.fset.PositionFor(sel.Sel.Pos(), false)
-			if found.edits[pos.Filename][pos.Offset] && has(selection.Recv(), u.types) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// clashingKey reports whether a key of a composite literal of file, at one of
-// offsets, is of a struct with a member named next. Since Go 1.27 a key can
-// name a promoted field, which is not recorded as a selection.
-func clashingKey(fset *token.FileSet, file *ast.File, info *types.Info, pkg *types.Package, offsets map[int]bool, next string) bool {
-	found := false
-	ast.Inspect(file, func(n ast.Node) bool {
-		lit, ok := n.(*ast.CompositeLit)
-		if !ok {
-			return !found
-		}
-		t := info.TypeOf(lit)
-		for _, elt := range lit.Elts {
-			kv, ok := elt.(*ast.KeyValueExpr)
-			if !ok || t == nil {
-				continue
-			}
-			if key, ok := kv.Key.(*ast.Ident); ok && offsets[fset.PositionFor(key.Pos(), false).Offset] {
-				obj, index, _ := types.LookupFieldOrMethod(t, true, pkg, next)
-				found = found || obj != nil || index != nil
-			}
-		}
-		return !found
-	})
-	return found
 }
