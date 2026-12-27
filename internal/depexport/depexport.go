@@ -65,9 +65,8 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sync/singleflight"
-
 	"github.com/sivchari/golance/internal/depcheck"
+	"github.com/sivchari/golance/internal/flight"
 	"github.com/sivchari/golance/internal/store"
 	"github.com/sivchari/golance/internal/typecheck"
 )
@@ -209,7 +208,9 @@ type Cache struct {
 	unsaved    func(path string) ([]byte, bool)
 	read       func(path string) ([]byte, error) // see ReadThrough
 
-	sf    singleflight.Group
+	builds  flight.Group[buildResult]  // one per package and key, with a CAS
+	sources flight.Group[exportResult] // one per package, without
+
 	slots chan struct{} // bounds concurrent package checks across all resolutions
 	// writers bounds the export data written before anything asks for it.
 	writers chan struct{}
@@ -426,8 +427,8 @@ func (c *Cache) resolveUnmemoized(pkgPath string) (data []byte, complete, ok boo
 	return blob, t.res.complete, true, nil
 }
 
-// exportResult is resolveFromSource's singleflight payload: the resolved
-// blob plus whether the check that produced it was complete (see
+// exportResult is what resolveFromSource's concurrent callers share: the
+// resolved blob plus whether the check that produced it was complete (see
 // ExportDataComplete's doc).
 type exportResult struct {
 	blob     []byte
@@ -443,13 +444,13 @@ func (c *Cache) resolveFromSource(pkgPath string) (data []byte, complete, ok boo
 	}
 	// A flight memoizes before it ends, so a caller that missed the memo and
 	// then the flight finds the result here instead of checking again.
-	v, err, _ := c.sf.Do(pkgPath, func() (any, error) {
+	res, err := c.sources.Do(pkgPath, func() (exportResult, error) {
 		if e, known := c.memoized(pkgPath); known {
 			return exportResult{blob: e.data, complete: e.complete}, nil
 		}
 		cp, err := c.provider.Package(context.Background(), pkgPath)
 		if err != nil {
-			return nil, fmt.Errorf("depexport: check %s: %w", pkgPath, err)
+			return exportResult{}, fmt.Errorf("depexport: check %s: %w", pkgPath, err)
 		}
 		blob, err := encode(cp.Types(), c.provider.FileSet(), cp.FirstError(), func(blob []byte) error {
 			// The imports came from the provider, which may have held two
@@ -458,17 +459,13 @@ func (c *Cache) resolveFromSource(pkgPath string) (data []byte, complete, ok boo
 			return err
 		})
 		if err != nil {
-			return nil, err
+			return exportResult{}, err
 		}
 		e := c.memoize(pkgPath, memoEntry{data: blob, complete: !cp.Incomplete(), ok: true})
 		return exportResult{blob: e.data, complete: e.complete}, nil
 	})
 	if err != nil {
 		return nil, false, false, err
-	}
-	res, ok := v.(exportResult)
-	if !ok {
-		return nil, false, false, fmt.Errorf("depexport: singleflight for %s returned %T, want exportResult", pkgPath, v)
 	}
 	return res.blob, res.complete, true, nil
 }

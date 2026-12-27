@@ -22,8 +22,9 @@ import (
 	"slices"
 	"sync"
 
-	"golang.org/x/sync/singleflight"
 	"golang.org/x/tools/go/gcexportdata"
+
+	"github.com/sivchari/golance/internal/flight"
 )
 
 // ExportSource resolves export data for a package, keyed by import path. ok
@@ -270,7 +271,7 @@ type Importer struct {
 	src      ExportSource
 	fallback ExportSource
 	cache    *Cache
-	sf       singleflight.Group
+	sf       flight.Group[*types.Package]
 }
 
 // NewImporter returns an Importer that resolves imports via src first, then
@@ -344,9 +345,9 @@ func (imp *Importer) Prefetch(ctx context.Context, paths []string) {
 // this Importer) only serialize on Cache's lock for the brief map lookup
 // and, per distinct path, the gcexportdata.Read call that mutates the
 // shared imports map. Resolving the export data itself — an ExportSource
-// lookup against src, then fallback — runs outside that lock, and
-// singleflight collapses concurrent callers for the same uncached path onto
-// a single resolve instead of each repeating the work.
+// lookup against src, then fallback — runs outside that lock, and sf
+// collapses concurrent callers for the same uncached path onto a single
+// resolve instead of each repeating the work.
 func (imp *Importer) ImportFrom(path, _ string, _ types.ImportMode) (*types.Package, error) {
 	if path == unsafePkgPath {
 		return types.Unsafe, nil
@@ -355,20 +356,12 @@ func (imp *Importer) ImportFrom(path, _ string, _ types.ImportMode) (*types.Pack
 		return pkg, nil
 	}
 
-	v, err, _ := imp.sf.Do(path, func() (any, error) {
+	return imp.sf.Do(path, func() (*types.Package, error) {
 		if pkg, ok := imp.cacheGet(path); ok {
 			return pkg, nil
 		}
 		return imp.resolve(path)
 	})
-	if err != nil {
-		return nil, err
-	}
-	pkg, ok := v.(*types.Package)
-	if !ok {
-		return nil, fmt.Errorf("typecheck: singleflight for %s returned %T, want *types.Package", path, v)
-	}
-	return pkg, nil
 }
 
 // cacheGet returns path's cached, fully-decoded *types.Package, if any.

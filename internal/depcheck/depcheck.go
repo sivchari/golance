@@ -32,10 +32,10 @@ import (
 	"sync"
 	"unicode"
 
-	"golang.org/x/sync/singleflight"
 	"golang.org/x/tools/go/ast/astutil"
 	"golang.org/x/tools/go/types/objectpath"
 
+	"github.com/sivchari/golance/internal/flight"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/typecheck"
 )
@@ -343,7 +343,7 @@ type Provider struct {
 	// decls runs the declarations-only checks, which wait for each other
 	// along import edges. Nothing checking a package waits on fullSF.
 	decls  flights
-	fullSF singleflight.Group
+	fullSF flight.Group[*CheckedPackage]
 
 	mu          sync.Mutex
 	lru         *lruCache
@@ -537,7 +537,7 @@ func (p *Provider) packageWithBodiesScoped(ctx context.Context, pkgPath string, 
 	}
 
 	p.enterWaitFull(pkgPath)
-	v, err, _ := p.fullSF.Do(pkgPath, func() (any, error) {
+	cp, err := p.fullSF.Do(pkgPath, func() (*CheckedPackage, error) {
 		if cp, ok := p.getFull(pkgPath); ok {
 			return cp, nil
 		}
@@ -551,11 +551,6 @@ func (p *Provider) packageWithBodiesScoped(ctx context.Context, pkgPath string, 
 	if err != nil {
 		p.exitWaitFull(pkgPath)
 		return nil, err
-	}
-	cp, ok := v.(*CheckedPackage)
-	if !ok {
-		p.exitWaitFull(pkgPath)
-		return nil, fmt.Errorf("depcheck: singleflight for %s returned %T, want *CheckedPackage", pkgPath, v)
 	}
 	p.exitWaitFullAndPin(pkgPath, cp, scope)
 	return cp, nil

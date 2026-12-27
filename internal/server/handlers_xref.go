@@ -14,10 +14,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
+	"sync/atomic"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
-	"golang.org/x/sync/errgroup"
 	"golang.org/x/tools/go/ast/astutil"
 
 	"github.com/sivchari/golance/internal/check"
@@ -160,14 +161,20 @@ func (s *Server) toLSPLocations(ctx context.Context, locs []xref.Location) proto
 	results := make(protocol.LocationSlice, len(locs))
 	resolved := make([]bool, len(locs))
 
-	var g errgroup.Group
-	g.SetLimit(xrefConcurrencyLimit())
+	var wg sync.WaitGroup
+	var canceled atomic.Bool
+	slots := make(chan struct{}, xrefConcurrencyLimit())
 	for file, idxs := range byFile {
-		g.Go(func() error {
-			return s.toLSPLocationsForFile(ctx, file, idxs, locs, results, resolved)
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			if s.toLSPLocationsForFile(ctx, file, idxs, locs, results, resolved) != nil {
+				canceled.Store(true)
+			}
 		})
 	}
-	if err := g.Wait(); err != nil {
+	wg.Wait()
+	if canceled.Load() {
 		return nil
 	}
 
@@ -185,7 +192,7 @@ func (s *Server) toLSPLocations(ctx context.Context, locs []xref.Location) proto
 // -- toLSPLocations' own pre-sized, index-addressed output, safe to write
 // from multiple concurrent goroutines since idxs across different files'
 // calls never overlap. Returns ctx's own error the moment it is observed,
-// letting toLSPLocations' errgroup.Wait report cancellation.
+// letting toLSPLocations tell a canceled conversion from a complete one.
 func (s *Server) toLSPLocationsForFile(ctx context.Context, file string, idxs []int, locs []xref.Location, results protocol.LocationSlice, resolved []bool) error {
 	if err := ctx.Err(); err != nil {
 		return err

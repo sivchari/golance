@@ -9,8 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sync/semaphore"
-
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/store"
 )
@@ -198,7 +196,7 @@ func revalidateImpl(ctx context.Context, snap *graph.Snapshot, db *store.DB, too
 	root := snap.Dir()
 	keys := newKeyTable(ctx, db)
 	keys.refresh = refresh
-	sem := semaphore.NewWeighted(int64(max(1, runtime.NumCPU()*2)))
+	slots := make(chan struct{}, max(1, runtime.NumCPU()*2))
 	var mu sync.Mutex
 	var staleList []string
 	var firstErr firstErrRecorder
@@ -210,11 +208,11 @@ func revalidateImpl(ctx context.Context, snap *graph.Snapshot, db *store.DB, too
 		wg.Add(1)
 		go func(path string, pkg *graph.Package) {
 			defer wg.Done()
-			if err := sem.Acquire(ctx, 1); err != nil {
+			if err := acquire(ctx, slots); err != nil {
 				firstErr.record(err)
 				return
 			}
-			defer sem.Release(1)
+			defer func() { <-slots }()
 
 			pkgChanged, err := packageChanged(ctx, db, cas, keys, snap, pkg, path, toolchainFP, buildFlagsFP, root, relative, false)
 			if err != nil {

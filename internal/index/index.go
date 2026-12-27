@@ -12,8 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sync/semaphore"
-
 	"github.com/sivchari/golance/internal/depcheck"
 	"github.com/sivchari/golance/internal/depexport"
 	"github.com/sivchari/golance/internal/graph"
@@ -273,7 +271,7 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 		cache := typecheck.NewCache()
 		return &cacheGeneration{fset: fset, cache: cache, imp: typecheck.NewImporter(fset, exp, depExp, cache)}
 	})
-	sem := semaphore.NewWeighted(int64(o.Parallelism))
+	slots := make(chan struct{}, o.Parallelism)
 
 	sched, total := newScheduler(snap)
 	if total == 0 {
@@ -294,7 +292,7 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 			defer wg.Done()
 			defer sched.finish(path)
 
-			done := runBuildJob(ctx, sem, gens, exp, snap, db, cas, keys, &o, path, results)
+			done := runBuildJob(ctx, slots, gens, exp, snap, db, cas, keys, &o, path, results)
 			if o.Progress != nil {
 				o.Progress(done, total)
 			}
@@ -381,23 +379,39 @@ func dependencyImports(snap *graph.Snapshot) []string {
 	return deps
 }
 
-// runBuildJob acquires sem, processes one package via processUnit, releases
-// sem, and records the outcome. It returns results.record's running total.
-// A sem.Acquire failure (ctx canceled) is fatal and recorded via
+// acquire takes one of slots, or returns ctx's error once ctx is done, even
+// with a slot free.
+func acquire(ctx context.Context, slots chan struct{}) error {
+	select {
+	case slots <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	// Both cases ready, select picks either.
+	if err := ctx.Err(); err != nil {
+		<-slots
+		return err
+	}
+	return nil
+}
+
+// runBuildJob acquires a slot, processes one package via processUnit,
+// releases the slot, and records the outcome. It returns results.record's
+// running total. A failure to acquire (ctx canceled) is fatal and recorded via
 // recordFatal; any error processUnit itself returns is a single package's
 // own failure and never aborts the run (see buildResults.record's doc).
 //
-// gens.acquire is called only after sem.Acquire succeeds, not before: a job
-// stalled waiting on sem must not bind to a generation that goes past
+// gens.acquire is called only after the slot is acquired, not before: a job
+// stalled waiting for one must not bind to a generation that goes past
 // budget while it waits, since that would still leave it decoding into a
 // generation some concurrently-running job has already rotated past.
-func runBuildJob(ctx context.Context, sem *semaphore.Weighted, gens *cacheGenerations, exp *casExportSource, snap *graph.Snapshot, db *store.DB, cas *store.CAS, keys *keyTable, opts *Options, path string, results *buildResults) int {
-	if err := sem.Acquire(ctx, 1); err != nil {
+func runBuildJob(ctx context.Context, slots chan struct{}, gens *cacheGenerations, exp *casExportSource, snap *graph.Snapshot, db *store.DB, cas *store.CAS, keys *keyTable, opts *Options, path string, results *buildResults) int {
+	if err := acquire(ctx, slots); err != nil {
 		return results.recordFatal(err)
 	}
 	gen := gens.acquire()
 	outcome, skipped, typeChecked, err := processUnitRecovered(ctx, gen.fset, gen.imp, exp, snap, db, cas, keys, opts, path, readFileDisk, true)
-	sem.Release(1)
+	<-slots
 	if err == nil && opts.Recorded != nil {
 		if report := recorded(db, path, outcome); report != nil {
 			opts.Recorded(report)

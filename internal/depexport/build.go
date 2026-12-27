@@ -192,7 +192,7 @@ func (b *builder) run(ctx context.Context, n *node, deps map[string]*task) build
 		return buildResult{err: err}
 	}
 
-	v, err, _ := c.sf.Do(fmt.Sprintf("\x00%s\x00%x", n.pkgPath, n.key), func() (res any, err error) {
+	res, err := c.builds.Do(fmt.Sprintf("%s\x00%x", n.pkgPath, n.key), func() (res buildResult, err error) {
 		defer func() {
 			if r := recover(); r != nil {
 				err = fmt.Errorf("depexport: check %s panicked: %v", n.pkgPath, r)
@@ -203,10 +203,6 @@ func (b *builder) run(ctx context.Context, n *node, deps map[string]*task) build
 	})
 	if err != nil {
 		return buildResult{err: err}
-	}
-	res, ok := v.(buildResult)
-	if !ok {
-		return buildResult{err: fmt.Errorf("depexport: singleflight for %s returned %T, want buildResult", n.pkgPath, v)}
 	}
 	return res
 }

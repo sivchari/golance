@@ -6,8 +6,7 @@ import (
 	"go/types"
 	"sync"
 
-	"golang.org/x/sync/singleflight"
-
+	"github.com/sivchari/golance/internal/flight"
 	"github.com/sivchari/golance/internal/typecheck"
 )
 
@@ -117,7 +116,7 @@ type exportResolver struct {
 	complete map[string]bool
 	resets   int64 // count of resetLocked calls triggered by a decode failure; see Provider.ExportResolverResets
 
-	sf singleflight.Group
+	sf flight.Group[decodeResult]
 }
 
 // newExportResolver returns an exportResolver decoding via src into its
@@ -144,7 +143,7 @@ func (r *exportResolver) resetLocked() {
 	r.resets++
 }
 
-// decodeResult is resolve's singleflight payload: ok is false only when
+// decodeResult is what resolve's concurrent callers share: ok is false only when
 // src has no data for path at all (see ExportSource's own doc — should not
 // happen for anything ctxImporter actually asks for, but resolve's caller
 // falls back to a full check either way, see ImportFrom).
@@ -188,13 +187,13 @@ func (r *exportResolver) resolve(ctx context.Context, path string) (pkg *types.P
 		return pkg, complete, true, nil
 	}
 
-	v, err, _ := r.sf.Do(path, func() (any, error) {
+	res, err := r.sf.Do(path, func() (decodeResult, error) {
 		if pkg, complete, ok := r.get(path); ok {
 			return decodeResult{pkg: pkg, complete: complete, ok: true}, nil
 		}
 		data, complete, ok, err := r.src.ExportDataComplete(path)
 		if err != nil {
-			return nil, err
+			return decodeResult{}, err
 		}
 		if !ok {
 			return decodeResult{}, nil
@@ -240,7 +239,7 @@ func (r *exportResolver) resolve(ctx context.Context, path string) (pkg *types.P
 
 			pkg, err = typecheck.ReadExport(data, fset, path, cache)
 			if err != nil {
-				return nil, err
+				return decodeResult{}, err
 			}
 		}
 
@@ -253,8 +252,7 @@ func (r *exportResolver) resolve(ctx context.Context, path string) (pkg *types.P
 	if err != nil {
 		return nil, false, false, err
 	}
-	res, ok := v.(decodeResult)
-	if !ok || !res.ok {
+	if !res.ok {
 		return nil, false, false, nil
 	}
 	return res.pkg, res.complete, true, nil

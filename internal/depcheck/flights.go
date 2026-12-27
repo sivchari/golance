@@ -15,7 +15,7 @@ var (
 )
 
 // flights runs one check per package path at a time, which concurrent callers
-// share. Unlike singleflight it knows which closure runs a check, and so
+// share. Unlike flight.Group it knows which closure runs a check, and so
 // refuses to have a closure wait for one that is, directly or not, waiting for
 // it: two closures entering an import cycle from both ends would otherwise
 // wait for each other forever.
