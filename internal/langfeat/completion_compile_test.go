@@ -60,7 +60,11 @@ func TestCompletion_OnlyWhatCompiles(t *testing.T) {
 			item, ok := findItem(list, tt.label)
 			got := ""
 			if ok {
-				line := strings.Count(tt.src[:strings.Index(tt.src, cursorMarker)], "\n")
+				before, _, marked := strings.Cut(tt.src, cursorMarker)
+				if !marked {
+					t.Fatalf("no %s in %q", cursorMarker, tt.src)
+				}
+				line := strings.Count(before, "\n")
 				got = strings.TrimSpace(strings.Split(f.accept(list, &item), "\n")[line])
 			}
 			// An accepted item may leave the line blank, so ask whether it
