@@ -84,10 +84,10 @@ func TestRestartFailedLoad_AfterSessionEndIsNotLeftRetrying(t *testing.T) {
 	}
 }
 
-func TestStdPackageOf_AfterSessionEndReleasesItsWaiters(t *testing.T) {
+func TestSourcePackageOf_AfterSessionEndReleasesItsWaiters(t *testing.T) {
 	s := endedServer(t)
-	index := &stdIndex{src: t.TempDir(), done: make(chan struct{}), packages: map[string]*stdPackage{}}
-	pkg, _ := s.stdPackageOf(t.Context(), index, "fmt", time.Now())
+	tree := &sourceTree{done: make(chan struct{}), packages: map[string]*sourcePackage{}}
+	pkg, _ := s.sourcePackageOf(t.Context(), tree, "fmt", time.Now())
 
 	select {
 	case <-pkg.done:
