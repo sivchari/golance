@@ -151,9 +151,9 @@ func TestRefactorings_InlineCall(t *testing.T) {
 			},
 		},
 		{
-			name: "standard library is left alone",
+			name: "standard library function using an internal package is not offered",
 			kind: langfeat.KindInlineCall, absent: true,
-			files: one("package p\n\nimport \"strings\"\n\nvar v = strings.⟪ToUpper⟫(\"a\")\n"),
+			files: one("package p\n\nimport \"strings\"\n\nvar v = strings.⟪Compare⟫(\"a\", \"b\")\n"),
 		},
 		{
 			name: "generic callee",

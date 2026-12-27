@@ -384,8 +384,16 @@ func (w *actionWorkspace) Contains(pkgPath string) bool {
 // Package implements langfeat.Workspace. A package not checked within w.wait
 // is reported missing while its check goes on, for the next request to find.
 func (w *actionWorkspace) Package(ctx context.Context, pkgPath string) (*check.CheckedPackage, error) {
-	if w.wait <= 0 {
+	return w.within(ctx, pkgPath, func(ctx context.Context) (*check.CheckedPackage, error) {
 		return w.s.loadPackage(ctx, w.ws, pkgPath)
+	})
+}
+
+// within returns what load does for the package at pkgPath, leaving it to
+// finish on its own if it takes longer than w.wait.
+func (w *actionWorkspace) within(ctx context.Context, pkgPath string, load func(context.Context) (*check.CheckedPackage, error)) (*check.CheckedPackage, error) {
+	if w.wait <= 0 {
+		return load(ctx)
 	}
 	type checked struct {
 		cp  *check.CheckedPackage
@@ -394,7 +402,7 @@ func (w *actionWorkspace) Package(ctx context.Context, pkgPath string) (*check.C
 	// Buffered: the check is reported even when nobody waits for it any more.
 	done := make(chan checked, 1)
 	go func() {
-		cp, err := w.s.loadPackage(context.WithoutCancel(ctx), w.ws, pkgPath)
+		cp, err := load(context.WithoutCancel(ctx))
 		done <- checked{cp, err}
 	}()
 	timer := time.NewTimer(w.wait)

@@ -30,6 +30,12 @@ var goVersions modules
 // such as "go1.26", or the toolchain's outside any module.
 func ModuleGoVersion(dir string) string { return goVersions.lookup(dir).GoVersion }
 
+// ModuleOf is ModuleGoVersion with the path of the module, "" outside any.
+func ModuleOf(dir string) (path, goVersion string) {
+	m := goVersions.lookup(dir)
+	return m.Path, m.GoVersion
+}
+
 // modules resolves the module enclosing a directory, rereading a go.mod only
 // when it changes.
 type modules struct {
