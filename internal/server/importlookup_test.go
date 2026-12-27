@@ -130,6 +130,8 @@ func TestImportResolver_CancelsALookupNothingWants(t *testing.T) {
 // before the change is not the last word.
 func TestImportResolver_LooksAgainAfterFilesChangedDuringALookup(t *testing.T) {
 	s, _, root := newAnalysisServer(t, map[string]string{"a/a.go": "package a\n"})
+	// The second lookup is left running: end it before the server is drained.
+	t.Cleanup(s.imports.close)
 	started, answer := make(chan struct{}, 2), make(chan struct{})
 	s.imports.lookup = func(ctx context.Context, _ graph.Options, _ []string) (map[string]*graph.Package, error) {
 		started <- struct{}{}
@@ -140,6 +142,9 @@ func TestImportResolver_LooksAgainAfterFilesChangedDuringALookup(t *testing.T) {
 		return nil, ctx.Err()
 	}
 	const imported = "example.org/half/typed"
+	// The check that follows a finished lookup reads the file, which has to
+	// import what the calls here say it does, or the path is given up.
+	writeNewFile(t, filepath.Join(root, "a", "a.go"), blankImport("a", imported))
 	check := func() check.ImportProblem {
 		return s.imports.check(filepath.Join(root, "a"), "example.com/m/a", []string{imported})[imported]
 	}

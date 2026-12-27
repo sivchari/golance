@@ -12,16 +12,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/overlay"
 )
-
-// editorListDelay is how long the editor is quiet before the go command is
-// asked about its new packages, so that typing a package clause or an import
-// path does not ask once per keystroke.
-const editorListDelay = 200 * time.Millisecond
 
 // editorGraph is what the editor holds and the loaded import graph does not:
 // the packages of directories it has none for, saved or not, and the imports
@@ -30,7 +24,8 @@ type editorGraph struct {
 	overlay *overlay.Overlay
 	// list is graph.Finder.LookupDirs.
 	list func(context.Context, graph.Options, []string, map[string][]byte) (map[string]*graph.Package, error)
-	// listing admits one list at a time.
+	// listing admits one list at a time: what changes while it runs is asked
+	// about together, by the next.
 	listing sync.Mutex
 
 	mu sync.Mutex
@@ -43,7 +38,6 @@ type editorGraph struct {
 	// imports is what the graph installed last has of unsaved imports.
 	imports map[string][]string
 	queued  map[string]bool
-	timer   *time.Timer
 }
 
 func newEditorGraph(ov *overlay.Overlay, list func(context.Context, graph.Options, []string, map[string][]byte) (map[string]*graph.Package, error)) *editorGraph {
@@ -261,18 +255,6 @@ func (e *editorGraph) base() *graph.Snapshot {
 	return e.loaded
 }
 
-// schedule has ask run once the editor has been quiet for editorListDelay.
-// Every call passes the same ask.
-func (e *editorGraph) schedule(ask func()) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.timer == nil {
-		e.timer = time.AfterFunc(editorListDelay, ask)
-		return
-	}
-	e.timer.Reset(editorListDelay)
-}
-
 // take returns the directories to ask the go command about.
 func (e *editorGraph) take() []string {
 	e.mu.Lock()
@@ -312,7 +294,7 @@ func (s *Server) editorChanged(paths ...string) {
 	}
 	emptied, ask, changed := s.editor.update(paths)
 	if ask {
-		s.editor.schedule(func() { s.spawn(s.listEditorDirs) })
+		s.spawn(s.listEditorDirs)
 	}
 	if changed {
 		s.installEditorGraph(emptied, nil)
