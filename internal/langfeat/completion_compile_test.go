@@ -37,6 +37,11 @@ func TestCompletion_OnlyWhatCompiles(t *testing.T) {
 			label: "zzImpl",
 			want:  "_ = x.(*zzImpl)",
 		},
+		{
+			name:  "a statement snippet is not offered inside an expression",
+			src:   scHeader + "func f(zzCount int) {\n\t_ = zzCount.pri<>\n}\n",
+			label: "print!",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
