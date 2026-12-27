@@ -507,19 +507,11 @@ func (p *Provider) packageScoped(ctx context.Context, pkgPath string, scope *clo
 // smaller LRU than Package's own (FullBodyDefaultCap, not DefaultCap — see
 // its doc), evicted independently.
 //
-// Import resolution shares identity with Package's own cache: this
-// CheckedPackage's own imports, and any OTHER package's import of pkgPath
-// (via Package or PackageWithBodies), both resolve through the same
-// Provider and so land on this exact instance while it stays in the
-// full-body LRU (importer.ImportFrom consults the full-body cache before
-// the declarations-only one) — the mechanism that unifies identity across
-// "a file opened directly inside this dependency" and "a jump target that
-// happens to reference it," per the design this method exists for. Once
-// evicted, a later Package/PackageWithBodies call for pkgPath re-checks it
-// from scratch, producing a new, independent instance — no different from
-// any other LRU eviction; see the package doc for why this bounded
-// divergence is an accepted tradeoff rather than something golance's
-// on-demand identity needs to solve for.
+// Without an ExportSource (see SetExportSource), another package's import of
+// pkgPath lands on this exact instance while it stays in the full-body LRU.
+// With one, imports are decoded instead (see ctxImporter.ImportFrom), so an
+// object another check refers to is a different one from the one declared
+// here; callers match them by package path and object path (see DeclAt).
 func (p *Provider) PackageWithBodies(ctx context.Context, pkgPath string) (*CheckedPackage, error) {
 	scope := newClosureScope()
 	defer scope.close(p)
@@ -1141,19 +1133,17 @@ func (imp *ctxImporter) Import(path string) (*types.Package, error) {
 // doc), so a path already resolved earlier in THIS SAME top-level check's
 // transitive closure always reuses that exact instance regardless of
 // whether p's shared LRU has since evicted it for an unrelated, concurrently
-// in-flight closure. Only on a scope miss does this fall to the full-body
-// LRU next, so an import of a package the caller also has open (via
-// PackageWithBodies) shares its exact *types.Package identity instead of
-// triggering a second, divergent declarations-only check — see
-// PackageWithBodies's doc. Next, the declarations-only LRU: an
-// already-resident, source-checked instance is always preferred over a
-// decode, since it costs nothing further to reuse. Only once all three miss
-// does this fall to imp.p's exportResolver (see its own doc), decoding path
-// from persisted export data instead of a full recursive source-check — the
-// fix for the production regression measured against a dependency closure
-// larger than the LRU's own cap: without an ExportSource configured
-// (imp.p.exportResolverFor returns nil), this falls straight through to the
-// original full-check behavior, unchanged.
+// in-flight closure.
+//
+// On a scope miss, where the import comes from depends on whether p has an
+// exportResolver (see SetExportSource). With one, it is decoded from
+// persisted export data, and the source-checked instances in p's LRUs are
+// never imported, however recently they were read: a decoded package refers
+// to decoded packages only, so importing one path from source and another
+// from export data would give a check two packages under one path, which
+// go/types takes for different ones. Without one, it is taken from the
+// full-body LRU, then the declarations-only one, and checked from source
+// otherwise.
 //
 // "unsafe" is special-cased before any of that, exactly like
 // Provider.Package's own identical check (and
@@ -1182,14 +1172,6 @@ func (imp *ctxImporter) ImportFrom(path, _ string, _ types.ImportMode) (*types.P
 		imp.noteFailedImport(path, errFailedEarlierInClosure)
 		return pkg, nil
 	}
-	if cp, ok := imp.p.tryPinFull(path, imp.scope); ok {
-		imp.noteResolved(cp)
-		return cp.Types(), nil
-	}
-	if cp, ok := imp.p.tryPin(path, imp.scope); ok {
-		imp.noteResolved(cp)
-		return cp.Types(), nil
-	}
 	if r := imp.p.exportResolverFor(); r != nil {
 		pkg, complete, ok, err := r.resolve(imp.ctx, path)
 		if err != nil {
@@ -1200,6 +1182,9 @@ func (imp *ctxImporter) ImportFrom(path, _ string, _ types.ImportMode) (*types.P
 			imp.p.recordDecoded()
 			return pkg, nil
 		}
+	} else if cp, ok := imp.resident(path); ok {
+		imp.noteResolved(cp)
+		return cp.Types(), nil
 	}
 	cp, err := imp.p.packageScoped(imp.ctx, path, imp.scope)
 	if err != nil {
@@ -1217,6 +1202,15 @@ func (imp *ctxImporter) ImportFrom(path, _ string, _ types.ImportMode) (*types.P
 	}
 	imp.noteResolved(cp)
 	return cp.Types(), nil
+}
+
+// resident returns path as p's LRUs hold it, the full-body one first, pinned
+// for imp's closure.
+func (imp *ctxImporter) resident(path string) (*CheckedPackage, bool) {
+	if cp, ok := imp.p.tryPinFull(path, imp.scope); ok {
+		return cp, true
+	}
+	return imp.p.tryPin(path, imp.scope)
 }
 
 // errFailedEarlierInClosure is noteFailedImport's diagnostic stand-in when
