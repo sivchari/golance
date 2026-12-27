@@ -36,11 +36,14 @@
 // are never persisted: they change with every edit and are served by the
 // facts index.
 //
-// A package whose own check, or any import's, reported an error — most
-// commonly an import momentarily unresolvable in the current graph, not a
-// real defect in dependency source — is returned to the caller that asked
-// but never persisted, so a transient failure in one workspace cannot poison
-// every repository on the machine for up to GCMaxAge.
+// A package one of whose imports could not be had — most commonly one
+// momentarily unresolvable in the current graph — is returned to the caller
+// that asked but never persisted, so a transient failure in one workspace
+// cannot poison every repository on the machine for up to GCMaxAge. A file
+// that does not parse or type-check, say one written for a newer Go, says the
+// same every time, so what could be read of such a package is persisted like
+// any other, apart and reported as incomplete: checking it again on each
+// request would cost a whole dependency closure.
 //
 // # Production
 //
@@ -225,6 +228,9 @@ type Cache struct {
 	local      map[uint64][]byte // see held
 	localBytes int
 
+	failedMu sync.Mutex
+	failed   map[uint64]error // by node key, see fail
+
 	memoMu sync.Mutex
 	memo   map[string]memoEntry
 }
@@ -232,9 +238,9 @@ type Cache struct {
 // memoEntry is one pkgPath's remembered resolve() result, used only when
 // Options.MemoizeForRun is set (see Cache's own doc).
 type memoEntry struct {
-	data     []byte
-	complete bool
-	ok       bool
+	data  []byte
+	fault fault
+	ok    bool
 }
 
 // NewCache returns a Cache resolving non-root package metadata via meta
@@ -267,6 +273,7 @@ func NewCache(cas *store.CAS, meta depcheck.MetadataSource, provider *depcheck.P
 		pending:    make(map[uint64]buildResult),
 		stable:     make(map[string]*node),
 		local:      make(map[uint64][]byte),
+		failed:     make(map[uint64]error),
 	}
 }
 
@@ -312,8 +319,7 @@ func (c *Cache) ExportData(pkgPath string) ([]byte, bool, error) {
 }
 
 // ExportDataComplete is ExportData's richer variant, additionally reporting
-// whether the returned bytes came from a complete check (a CAS hit is
-// always complete — only a complete check's blob is ever persisted) — see
+// whether the returned bytes came from a complete check — see
 // depcheck.CheckedPackage.Incomplete's identical meaning. Implements depcheck.ExportSource (a structural interface depcheck itself
 // declares, so depcheck need not import this package — see its own doc):
 // depcheck.Provider's ctxImporter consumes this to propagate incompleteness
@@ -346,11 +352,18 @@ func (c *Cache) ExportDataFromCache(pkgPath string) (data []byte, ok bool, err e
 	if n == nil || !n.persist {
 		return nil, false, nil
 	}
-	blob, hit, err := c.cas.Get(context.Background(), n.key)
-	if err != nil {
-		return nil, false, err
+	blob, _, hit, err := c.persisted(context.Background(), n)
+	return blob, hit, err
+}
+
+// persisted returns the export data the CAS holds for n, and its fault.
+func (c *Cache) persisted(ctx context.Context, n *node) (blob []byte, f fault, ok bool, err error) {
+	for _, f = range []fault{noFault, sourceFault} {
+		if blob, ok, err = c.cas.Get(ctx, f.key(n.key)); ok || err != nil {
+			return blob, f, ok, err
+		}
 	}
-	return blob, hit, nil
+	return nil, noFault, false, nil
 }
 
 // resolve is ExportData's and ExportDataComplete's shared implementation.
@@ -358,19 +371,19 @@ func (c *Cache) ExportDataFromCache(pkgPath string) (data []byte, ok bool, err e
 // populates last.
 func (c *Cache) resolve(pkgPath string) (data []byte, complete, ok bool, err error) {
 	if e, known := c.memoized(pkgPath); known {
-		return e.data, e.complete, e.ok, nil
+		return e.data, e.fault == noFault, e.ok, nil
 	}
 
-	data, complete, ok, err = c.resolveUnmemoized(pkgPath)
+	data, f, ok, err := c.resolveUnmemoized(pkgPath)
 	// A transient failure (e.g. a momentarily unresolvable transitive
 	// import) is never memoized: the NEXT call may legitimately succeed once
 	// whatever made this one fail resolves. An incomplete but usable result
 	// IS memoized: incompleteness is not an error here.
 	if err != nil {
-		return data, complete, ok, err
+		return data, false, ok, err
 	}
-	e := c.memoize(pkgPath, memoEntry{data: data, complete: complete, ok: ok})
-	return e.data, e.complete, e.ok, nil
+	e := c.memoize(pkgPath, memoEntry{data: data, fault: f, ok: ok})
+	return e.data, e.fault == noFault, e.ok, nil
 }
 
 // memoized returns the result recorded for pkgPath, which there never is
@@ -404,49 +417,48 @@ func (c *Cache) memoize(pkgPath string, e memoEntry) memoEntry {
 }
 
 // resolveUnmemoized is resolve for a caller that found no memoized result.
-func (c *Cache) resolveUnmemoized(pkgPath string) (data []byte, complete, ok bool, err error) {
+func (c *Cache) resolveUnmemoized(pkgPath string) (data []byte, f fault, ok bool, err error) {
 	if c.cas == nil {
 		return c.resolveFromSource(pkgPath)
 	}
 	ctx := context.Background()
 	n := c.newWalker().node(pkgPath)
 	if n == nil {
-		return nil, false, false, nil
+		return nil, noFault, false, nil
 	}
 	if n.persist {
-		if blob, hit, err := c.cas.Get(ctx, n.key); hit || err != nil {
-			return blob, true, hit, err
+		if blob, f, hit, err := c.persisted(ctx, n); hit || err != nil {
+			return blob, f, hit, err
 		}
 	}
 	t := c.newBuilder().schedule(ctx, n)
 	<-t.done
 	blob, err := c.data(ctx, t)
 	if err != nil {
-		return nil, false, false, err
+		return nil, noFault, false, err
 	}
-	return blob, t.res.complete, true, nil
+	return blob, t.res.fault, true, nil
 }
 
 // exportResult is what resolveFromSource's concurrent callers share: the
-// resolved blob plus whether the check that produced it was complete (see
-// ExportDataComplete's doc).
+// resolved blob and its fault.
 type exportResult struct {
-	blob     []byte
-	complete bool
+	blob  []byte
+	fault fault
 }
 
 // resolveFromSource is resolveUnmemoized without a CAS: with nowhere to keep
 // dependency export data, pkgPath is checked by c.provider, which resolves
 // and caches its imports in memory.
-func (c *Cache) resolveFromSource(pkgPath string) (data []byte, complete, ok bool, err error) {
+func (c *Cache) resolveFromSource(pkgPath string) (data []byte, f fault, ok bool, err error) {
 	if _, _, _, ok := c.meta.Package(pkgPath); !ok {
-		return nil, false, false, nil
+		return nil, noFault, false, nil
 	}
 	// A flight memoizes before it ends, so a caller that missed the memo and
 	// then the flight finds the result here instead of checking again.
 	res, err := c.sources.Do(pkgPath, func() (exportResult, error) {
 		if e, known := c.memoized(pkgPath); known {
-			return exportResult{blob: e.data, complete: e.complete}, nil
+			return exportResult{blob: e.data, fault: e.fault}, nil
 		}
 		cp, err := c.provider.Package(context.Background(), pkgPath)
 		if err != nil {
@@ -461,13 +473,18 @@ func (c *Cache) resolveFromSource(pkgPath string) (data []byte, complete, ok boo
 		if err != nil {
 			return exportResult{}, err
 		}
-		e := c.memoize(pkgPath, memoEntry{data: blob, complete: !cp.Incomplete(), ok: true})
-		return exportResult{blob: e.data, complete: e.complete}, nil
+		// Nothing is kept here, so what was wrong makes no difference.
+		var f fault
+		if cp.Incomplete() {
+			f = importFault
+		}
+		e := c.memoize(pkgPath, memoEntry{data: blob, fault: f, ok: true})
+		return exportResult{blob: e.data, fault: e.fault}, nil
 	})
 	if err != nil {
-		return nil, false, false, err
+		return nil, noFault, false, err
 	}
-	return res.blob, res.complete, true, nil
+	return res.blob, res.fault, true, nil
 }
 
 // encode writes pkg's export data, refusing to return a blob that verify, which

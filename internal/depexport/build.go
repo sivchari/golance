@@ -2,10 +2,12 @@ package depexport
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"go/token"
 	"go/types"
+	"hash/fnv"
 	"log"
 	"slices"
 	"sync"
@@ -62,9 +64,37 @@ type buildResult struct {
 	// export, if set, writes the export data of a package checked from
 	// source, once, and returns it unless it persisted it. A dependent
 	// checked against the same decoded set does not call it.
-	export   func() ([]byte, error)
-	complete bool
-	err      error
+	export func() ([]byte, error)
+	fault  fault
+	err    error
+}
+
+// fault is what is wrong with a package's export data, the worst last. A
+// package is as faulty as the worst of its own check and its imports'.
+type fault uint8
+
+const (
+	noFault fault = iota
+	// sourceFault is a file that does not parse or type-check. What the key
+	// covers says the same every time, so the data is kept like any other.
+	sourceFault
+	// buildFault is an import that cannot be built from its sources. It is
+	// remembered for as long as the Cache lives.
+	buildFault
+	// importFault is an import that could not be had and may be next time, so
+	// the data is kept nowhere but the run's memo.
+	importFault
+)
+
+// key returns the key the export data of a package with fault f is kept under,
+// key being the one for its inputs.
+func (f fault) key(key uint64) uint64 {
+	if f == noFault {
+		return key
+	}
+	h := fnv.New64a()
+	_, _ = h.Write(binary.LittleEndian.AppendUint64([]byte{byte(f)}, key))
+	return h.Sum64()
 }
 
 type task struct {
@@ -196,6 +226,7 @@ func (b *builder) run(ctx context.Context, n *node, deps map[string]*task) build
 		defer func() {
 			if r := recover(); r != nil {
 				err = fmt.Errorf("depexport: check %s panicked: %v", n.pkgPath, r)
+				c.fail(n.key, err)
 			}
 		}()
 		// Detached: another resolution may be waiting on this same flight.
@@ -225,10 +256,14 @@ func (b *builder) build(ctx context.Context, n *node, deps map[string]*task) (bu
 	// An incomplete result is held nowhere but the run's memo, where a flight
 	// that ended since the caller looked has left it.
 	if e, known := c.memoized(n.pkgPath); known && e.ok {
-		return buildResult{data: e.data, complete: e.complete}, nil
+		return buildResult{data: e.data, fault: e.fault}, nil
+	}
+	if err := c.failure(n.key); err != nil {
+		return buildResult{}, err
 	}
 	imp := &depImporter{c: c, ctx: ctx, deps: deps}
-	if allComplete(deps) {
+	// What stands in for an import goes into no set others use.
+	if worstFault(deps) <= sourceFault {
 		imp.decoded, imp.shared = b.share(), true
 	} else {
 		imp.decoded = newDecoded()
@@ -241,10 +276,12 @@ func (b *builder) build(ctx context.Context, n *node, deps map[string]*task) (bu
 	if err != nil {
 		return buildResult{}, fmt.Errorf("depexport: check %s: %w", n.pkgPath, err)
 	}
-	if firstErr == "" {
+	if firstErr != "" {
+		imp.fault = max(imp.fault, sourceFault)
+	} else {
 		firstErr = imp.failure
 	}
-	if firstErr == "" && !imp.incomplete {
+	if imp.fault == noFault {
 		// Without a place in the set, dependents decode it as any other.
 		if imp.shared && !importsC(pkg) {
 			imp.decoded.cache.Add(pkg)
@@ -255,12 +292,43 @@ func (b *builder) build(ctx context.Context, n *node, deps map[string]*task) (bu
 		return typecheck.VerifyExport(blob, imp.decoded.fset, n.pkgPath, imp.decoded.cache)
 	})
 	if err != nil {
+		if imp.fault < importFault {
+			c.fail(n.key, err)
+		}
 		return buildResult{}, err
 	}
-	// Incomplete results are correct for the caller at hand but may not be
-	// for the next one (see the package doc), so they are never persisted.
-	e := c.memoize(n.pkgPath, memoEntry{data: blob, ok: true})
-	return buildResult{data: e.data, complete: e.complete}, nil
+	e := c.memoize(n.pkgPath, memoEntry{data: blob, fault: imp.fault, ok: true})
+	c.keep(n, e.fault, e.data)
+	return buildResult{data: e.data, fault: e.fault}, nil
+}
+
+// keep keeps the export data of n's package, faulty by f, where n's inputs
+// will find it again, if they settle it.
+func (c *Cache) keep(n *node, f fault, blob []byte) {
+	switch {
+	case f == importFault:
+	case f == buildFault || !n.persist:
+		c.hold(f.key(n.key), blob)
+	default:
+		if err := c.cas.Put(f.key(n.key), blob); err != nil {
+			log.Printf("depexport: persist export data for %s: %v", n.pkgPath, err)
+		}
+	}
+}
+
+// failure returns why the package of key cannot be built, if it is known not
+// to be.
+func (c *Cache) failure(key uint64) error {
+	c.failedMu.Lock()
+	defer c.failedMu.Unlock()
+	return c.failed[key]
+}
+
+// fail records that the package of key cannot be built.
+func (c *Cache) fail(key uint64, err error) {
+	c.failedMu.Lock()
+	defer c.failedMu.Unlock()
+	c.failed[key] = err
 }
 
 // importsC reports whether pkg, checked from source, holds the package go/types
@@ -276,7 +344,7 @@ func importsC(pkg *types.Package) bool {
 // or the caller persists it.
 func (b *builder) faultless(n *node, set *decoded, pkg *types.Package) (buildResult, error) {
 	c := b.c
-	res := buildResult{complete: true, export: sync.OnceValues(func() ([]byte, error) {
+	res := buildResult{export: sync.OnceValues(func() ([]byte, error) {
 		return c.write(n, set, pkg)
 	})}
 	// Called within the flight, so that whoever comes after it finds the
@@ -289,7 +357,7 @@ func (b *builder) faultless(n *node, set *decoded, pkg *types.Package) (buildRes
 		if err != nil {
 			return buildResult{}, err
 		}
-		return buildResult{data: blob, complete: true}, nil
+		return buildResult{data: blob}, nil
 	}
 	return res, nil
 }
@@ -318,14 +386,13 @@ func (c *Cache) write(n *node, set *decoded, pkg *types.Package) ([]byte, error)
 	return nil, nil
 }
 
-// allComplete reports whether every task's export data is complete.
-func allComplete(tasks map[string]*task) bool {
+// worstFault returns the worst fault among the export data of tasks.
+func worstFault(tasks map[string]*task) fault {
+	var worst fault
 	for _, t := range tasks {
-		if !t.res.complete {
-			return false
-		}
+		worst = max(worst, t.res.fault)
 	}
-	return true
+	return worst
 }
 
 // setPending records res, a package checked but not yet persisted under key, or,
@@ -341,9 +408,8 @@ func (c *Cache) setPending(key uint64, res buildResult) {
 }
 
 // held returns n's export data if it has already been produced: persisted in
-// the CAS, or about to be, or, for a package never persisted, still in memory.
-// All are addressed by n.key, which covers everything the data depends on, so
-// none can be stale.
+// the CAS, or about to be, or still in memory. All are addressed by n.key,
+// which covers everything the data depends on, so none can be stale.
 func (c *Cache) held(n *node) (buildResult, bool) {
 	if n.persist {
 		c.pendingMu.Lock()
@@ -352,15 +418,23 @@ func (c *Cache) held(n *node) (buildResult, bool) {
 		if ok {
 			return res, true
 		}
-		return buildResult{complete: true}, c.cas.Has(n.key)
+		for _, f := range []fault{noFault, sourceFault} {
+			if c.cas.Has(f.key(n.key)) {
+				return buildResult{fault: f}, true
+			}
+		}
 	}
 	c.localMu.Lock()
 	defer c.localMu.Unlock()
-	blob, ok := c.local[n.key]
-	return buildResult{data: blob, complete: true}, ok
+	for _, f := range []fault{noFault, sourceFault, buildFault} {
+		if blob, ok := c.local[f.key(n.key)]; ok {
+			return buildResult{data: blob, fault: f}, true
+		}
+	}
+	return buildResult{}, false
 }
 
-// hold keeps a never-persisted package's export data in memory.
+// hold keeps export data that is not persisted in memory.
 func (c *Cache) hold(key uint64, blob []byte) {
 	c.localMu.Lock()
 	defer c.localMu.Unlock()
@@ -388,7 +462,7 @@ func (c *Cache) data(ctx context.Context, t *task) ([]byte, error) {
 	if written != nil {
 		return written, nil
 	}
-	blob, ok, err := c.cas.Get(ctx, t.n.key)
+	blob, ok, err := c.cas.Get(ctx, t.res.fault.key(t.n.key))
 	if err != nil {
 		return nil, fmt.Errorf("depexport: read export data for %s: %w", t.n.pkgPath, err)
 	}
@@ -410,8 +484,8 @@ type depImporter struct {
 	shared      bool
 	needsOwnSet bool
 
-	incomplete bool   // some import was itself incomplete or unresolvable
-	failure    string // the first unresolvable import, "" if none
+	fault   fault  // the worst of the imports'
+	failure string // the first unresolvable import, "" if none
 }
 
 // Import implements types.Importer.
@@ -432,32 +506,37 @@ func (imp *depImporter) ImportFrom(path, _ string, _ types.ImportMode) (*types.P
 		t, ok = imp.deps["vendor/"+path]
 	}
 	if !ok {
-		return imp.placeholder(path, errors.New("not known to the import graph"))
+		return imp.placeholder(path, errors.New("not known to the import graph"), importFault)
 	}
-	imp.incomplete = imp.incomplete || !t.res.complete
+	imp.fault = max(imp.fault, t.res.fault)
 	if pkg, ok := imp.decoded.cache.Lookup(t.n.pkgPath); ok {
 		return pkg, nil
 	}
 	data, err := imp.c.data(imp.ctx, t)
 	if err != nil {
-		return imp.placeholder(t.n.pkgPath, err)
+		cause := importFault
+		if imp.c.failure(t.n.key) != nil {
+			cause = buildFault
+		}
+		return imp.placeholder(t.n.pkgPath, err, cause)
 	}
 	pkg, err := typecheck.ReadExport(data, imp.decoded.fset, t.n.pkgPath, imp.decoded.cache)
 	if err != nil {
-		return imp.placeholder(t.n.pkgPath, err)
+		return imp.placeholder(t.n.pkgPath, err, importFault)
 	}
 	return pkg, nil
 }
 
-// placeholder stands in for the unresolvable path. It goes through the same
-// decode map as every real import, so a dependency's export data that also
-// references path resolves to this very instance.
-func (imp *depImporter) placeholder(path string, cause error) (*types.Package, error) {
+// placeholder stands in for the unresolvable path, which makes the check as
+// faulty as f says. It goes through the same decode map as every real import,
+// so a dependency's export data that also references path resolves to this very
+// instance.
+func (imp *depImporter) placeholder(path string, cause error, f fault) (*types.Package, error) {
 	if imp.shared {
 		imp.needsOwnSet = true
 		return nil, fmt.Errorf("depexport: no export data for %s: %w", path, cause)
 	}
-	imp.incomplete = true
+	imp.fault = max(imp.fault, f)
 	if imp.failure == "" {
 		imp.failure = fmt.Sprintf("could not resolve import %q: %v", path, cause)
 	}
