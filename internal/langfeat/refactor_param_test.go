@@ -108,3 +108,110 @@ func TestRefactorings_RemoveUnusedParam(t *testing.T) {
 		},
 	})
 }
+
+func TestRefactorings_MoveParam(t *testing.T) {
+	const left, right = langfeat.KindMoveParamLeft, langfeat.KindMoveParamRight
+	runActionCases(t, []actionCase{
+		{
+			name: "swaps within a group and in every call", run: true,
+			kind: right, title: "Move parameter right",
+			files:    program("func f(‸a, b int, c string) { fmt.Println(a, b, c) }\n\nfunc main() {\n\tf(1, 2, \"x\")\n}\n"),
+			contains: map[string][]string{"p/p.go": {"func f(b, a int, c string)", "f(2, 1, \"x\")"}},
+		},
+		{
+			name: "names together those that come to share a type",
+			kind: left, title: "Move parameter left",
+			files: one("package p\n\nfunc f(a int, b‸ string, c int) {}\n\nfunc g() { f(1, \"x\", 2) }\n"),
+			want:  map[string]string{"p/p.go": "package p\n\nfunc f(b string, a, c int) {}\n\nfunc g() { f(\"x\", 1, 2) }\n"},
+		},
+		{
+			name:  "the type of a group stands for its first name",
+			kind:  right,
+			files: one("package p\n\nfunc f(a, b in‸t, c string) {}\n\nfunc g() { f(1, 2, \"x\") }\n"),
+			want:  map[string]string{"p/p.go": "package p\n\nfunc f(b, a int, c string) {}\n\nfunc g() { f(2, 1, \"x\") }\n"},
+		},
+		{
+			name:  "unnamed parameters",
+			kind:  right,
+			files: one("package p\n\nfunc f(in‸t, string) {}\n\nfunc g() { f(1, \"x\") }\n"),
+			want:  map[string]string{"p/p.go": "package p\n\nfunc f(string, int) {}\n\nfunc g() { f(\"x\", 1) }\n"},
+		},
+		{
+			// The declaration is put on one line, the call keeps its own.
+			name: "calls in other packages",
+			kind: left,
+			files: map[string]string{
+				"p/p.go": "package p\n\nfunc F(\n\ta int,\n\tb‸ string,\n) {\n}\n",
+				"q/q.go": "package q\n\nimport \"example.com/m/p\"\n\nfunc g() {\n\tp.F(\n\t\t1,\n\t\t\"x\",\n\t)\n}\n",
+			},
+			want: map[string]string{
+				"p/p.go": "package p\n\nfunc F(b string, a int) {\n}\n",
+				"q/q.go": "package q\n\nimport \"example.com/m/p\"\n\nfunc g() {\n\tp.F(\n\t\t\"x\",\n\t\t1,\n\t)\n}\n",
+			},
+		},
+		{
+			name: "call in a build-constrained file",
+			kind: left,
+			files: map[string]string{
+				"p/p.go":     "package p\n\nfunc f(a int, b‸ string) {}\n\nfunc h() { f(2, \"y\") }\n",
+				"p/other.go": "//go:build never\n\npackage p\n\nfunc g() { f(1, \"x\") }\n",
+			},
+			contains: map[string][]string{"p/p.go": {"f(\"y\", 2)"}, "p/other.go": {"f(\"x\", 1)"}},
+		},
+		{
+			name: "first parameter",
+			kind: left, absent: true,
+			files: one("package p\n\nfunc f(a‸ int, b string) {}\n"),
+		},
+		{
+			name: "last parameter",
+			kind: right, absent: true,
+			files: one("package p\n\nfunc f(a int, b‸ string) {}\n"),
+		},
+		{
+			name: "variadic parameter",
+			kind: left, absent: true,
+			files: one("package p\n\nfunc f(a int, b‸ ...int) {}\n"),
+		},
+		{
+			name: "past the variadic parameter",
+			kind: right, absent: true,
+			files: one("package p\n\nfunc f(a‸ int, b ...int) {}\n"),
+		},
+		{
+			name: "method",
+			kind: left, absent: true,
+			files: one("package p\n\ntype T struct{}\n\nfunc (T) f(a int, b‸ string) {}\n"),
+		},
+		{
+			name: "used as a value",
+			kind: left, absent: true,
+			files: one("package p\n\nfunc f(a int, b‸ string) {}\n\nvar v = f\n"),
+		},
+		{
+			name: "arguments with effects",
+			kind: left, absent: true,
+			files: one("package p\n\nfunc g() int { return 1 }\n\nfunc f(a int, b‸ int) {}\n\nfunc h() { f(g(), g()) }\n"),
+		},
+		{
+			name: "another call's results passed through",
+			kind: left, absent: true,
+			files: one("package p\n\nfunc g() (int, int) { return 1, 2 }\n\nfunc f(a int, b‸ int) {}\n\nfunc h() { f(g()) }\n"),
+		},
+		{
+			name: "a moved argument that calls the function",
+			kind: left, unsafe: true,
+			files: one("package p\n\nfunc f(a func(), b‸ int) {}\n\nfunc g() { f(func() { f(nil, 1) }, 2) }\n"),
+		},
+		{
+			name: "comment among the parameters",
+			kind: left, absent: true,
+			files: one("package p\n\nfunc f(\n\ta int, // first\n\tb‸ string,\n) {\n}\n"),
+		},
+		{
+			name: "comment beside an argument",
+			kind: left, absent: true,
+			files: one("package p\n\nfunc f(a int, b‸ string) {}\n\nfunc g() {\n\tf(\n\t\t1, // one\n\t\t\"x\",\n\t)\n}\n"),
+		},
+	})
+}

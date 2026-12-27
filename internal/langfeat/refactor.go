@@ -40,6 +40,8 @@ const (
 	KindFillSwitch         = "refactor.rewrite.fillSwitch"
 	KindInvertIf           = "refactor.rewrite.invertIf"
 	KindJoinLines          = "refactor.rewrite.joinLines"
+	KindMoveParamLeft      = "refactor.rewrite.moveParamLeft"
+	KindMoveParamRight     = "refactor.rewrite.moveParamRight"
 	KindRemoveTags         = "refactor.rewrite.removeTags"
 	KindRemoveUnusedParam  = "refactor.rewrite.removeUnusedParam"
 	KindSplitLines         = "refactor.rewrite.splitLines"
@@ -52,7 +54,7 @@ var RefactorKinds = []string{
 	KindExtractConstant, KindExtractFunction, KindExtractMethod, KindExtractToNewFile, KindExtractVariable,
 	KindInlineCall, KindInlineVariable,
 	KindAddTags, KindChangeQuote, KindEliminateDotImport, KindFillStruct, KindFillSwitch, KindInvertIf,
-	KindJoinLines, KindRemoveTags, KindRemoveUnusedParam, KindSplitLines,
+	KindJoinLines, KindMoveParamLeft, KindMoveParamRight, KindRemoveTags, KindRemoveUnusedParam, KindSplitLines,
 	KindAddTest, KindExtractConstantAll, KindExtractVariableAll,
 }
 
@@ -206,6 +208,7 @@ var producers = []struct {
 	{[]string{KindFillSwitch}, (*actionContext).fillSwitch},
 	{[]string{KindInvertIf}, (*actionContext).invertIf},
 	{[]string{KindJoinLines, KindSplitLines}, (*actionContext).splitJoinLines},
+	{[]string{KindMoveParamLeft, KindMoveParamRight}, (*actionContext).moveParam},
 	{[]string{KindRemoveUnusedParam}, (*actionContext).removeUnusedParam},
 	{[]string{KindEliminateDotImport}, (*actionContext).eliminateDotImport},
 	{[]string{KindAddTags, KindRemoveTags}, (*actionContext).modifyTags},

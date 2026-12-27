@@ -18,13 +18,24 @@ import (
 	"github.com/sivchari/golance/internal/check"
 )
 
-// removableParam identifies a parameter nothing in its function reads.
-type removableParam struct {
+// funcParam identifies a parameter of a top-level function.
+type funcParam struct {
 	decl *ast.FuncDecl
 	fn   *types.Func
 	// index is the parameter's position in the flattened list; field and
 	// name locate it in the syntax, name being -1 for an unnamed one.
 	index, field, name int
+}
+
+// signatureChange is a change to the parameters of a function, made to its
+// declaration and to every call of it.
+type signatureChange struct {
+	decl *ast.FuncDecl
+	fn   *types.Func
+	// params is the edit to the declaration.
+	params Edit
+	// call returns the edits to a call of the function in file of cp.
+	call func(cp *check.CheckedPackage, file *ast.File, call *ast.CallExpr) ([]Edit, error)
 }
 
 // removeUnusedParam offers to delete the unused parameter at the cursor from
@@ -34,40 +45,157 @@ func (c *actionContext) removeUnusedParam() {
 	if !ok {
 		return
 	}
-	// Calls within the package are checked now; those elsewhere when the
-	// action is applied.
-	if _, err := c.paramCallEdits(c.cp, param); err != nil {
-		return
-	}
-	external := param.fn.Exported() && c.pkg.Name() != "main"
-	if external && c.q.Workspace == nil {
-		return
-	}
-	c.add(KindRemoveUnusedParam, "Remove unused parameter", func(ctx context.Context) ([]FileChange, error) {
-		return c.applyRemoveParam(ctx, param, external)
+	c.offerSignatureChange(KindRemoveUnusedParam, "Remove unused parameter", signatureChange{
+		decl: param.decl, fn: param.fn, params: c.withoutParam(param),
+		call: func(cp *check.CheckedPackage, file *ast.File, call *ast.CallExpr) ([]Edit, error) {
+			edit, err := dropArgument(cp.Info(), cp.FileSet().File(file.Pos()), call, param)
+			return []Edit{edit}, err
+		},
 	})
 }
 
-// unusedParamAt returns the unused parameter of a top-level function at the
-// selection.
-func (c *actionContext) unusedParamAt() (removableParam, bool) {
-	decl, _ := enclosing[*ast.FuncDecl](c.path)
-	if decl == nil || !c.signatureFree(decl) {
-		return removableParam{}, false
-	}
-	fn, ok := c.info.Defs[decl.Name].(*types.Func)
+// moveParam offers to swap the parameter at the cursor with the one before or
+// after it, and the arguments of every call with them. The variadic parameter
+// stays last.
+func (c *actionContext) moveParam() {
+	p, ok := c.paramAt()
 	if !ok {
-		return removableParam{}, false
+		return
+	}
+	params, at := p.decl.Type.Params, p.index
+	// The cursor on the type of a group stands for its first name.
+	for i, name := range params.List[p.field].Names {
+		if name.Pos() <= c.start && c.end <= name.End() {
+			at += i
+			break
+		}
+	}
+	movable := params.NumFields()
+	if p.fn.Signature().Variadic() {
+		movable--
+	}
+	// Such a comment could end up beside another parameter.
+	if slices.ContainsFunc(c.file.Comments, func(g *ast.CommentGroup) bool { return params.Pos() < g.Pos() && g.Pos() < params.End() }) {
+		return
+	}
+	for _, move := range []struct {
+		kind, title string
+		first       int
+	}{{KindMoveParamLeft, "Move parameter left", at - 1}, {KindMoveParamRight, "Move parameter right", at}} {
+		if move.first < 0 || move.first+1 >= movable || !c.q.Wants(move.kind) {
+			continue
+		}
+		c.offerSignatureChange(move.kind, move.title, signatureChange{
+			decl: p.decl, fn: p.fn, params: c.swappedParams(params, move.first),
+			call: func(cp *check.CheckedPackage, file *ast.File, call *ast.CallExpr) ([]Edit, error) {
+				return swapArguments(cp, file, call, move.first)
+			},
+		})
+	}
+}
+
+// swappedParams returns the edit that exchanges the parameters at i and i+1,
+// naming together the neighbours that then share a type.
+func (c *actionContext) swappedParams(params *ast.FieldList, i int) Edit {
+	var names, typs []string
+	for _, field := range params.List {
+		if len(field.Names) == 0 {
+			names, typs = append(names, ""), append(typs, c.src(field.Type))
+		}
+		for _, name := range field.Names {
+			names, typs = append(names, name.Name), append(typs, c.src(field.Type))
+		}
+	}
+	names[i], names[i+1] = names[i+1], names[i]
+	typs[i], typs[i+1] = typs[i+1], typs[i]
+
+	list := make([]string, len(names))
+	for j, name := range names {
+		switch {
+		case name == "":
+			list[j] = typs[j]
+		case j+1 < len(typs) && typs[j+1] == typs[j]:
+			list[j] = name
+		default:
+			list[j] = name + " " + typs[j]
+		}
+	}
+	return c.edit(params.Opening+1, params.Closing, strings.Join(list, ", "))
+}
+
+// swapArguments returns the edits that exchange the arguments at i and i+1 of
+// call. It fails if evaluating them in the other order could matter.
+func swapArguments(cp *check.CheckedPackage, file *ast.File, call *ast.CallExpr, i int) ([]Edit, error) {
+	if i+1 >= len(call.Args) {
+		return nil, unsafef("a call passes another call's results through")
+	}
+	a, b := call.Args[i], call.Args[i+1]
+	if !sideEffectFree(cp.Info(), a) || !sideEffectFree(cp.Info(), b) {
+		return nil, unsafef("an argument may have effects")
+	}
+	stray := func(g *ast.CommentGroup) bool {
+		inside := func(arg ast.Expr) bool { return arg.Pos() <= g.Pos() && g.End() <= arg.End() }
+		return call.Lparen < g.Pos() && g.Pos() < call.Rparen && !slices.ContainsFunc(call.Args, inside)
+	}
+	if slices.ContainsFunc(file.Comments, stray) {
+		return nil, unsafef("a comment in a call could end up beside another argument")
+	}
+	tf := cp.FileSet().File(file.Pos())
+	text, ok := cp.FileText(tf.Name())
+	if !ok {
+		return nil, unsafef("no content for %s", tf.Name())
+	}
+	src := func(e ast.Expr) string { return string(text[tf.Offset(e.Pos()):tf.Offset(e.End())]) }
+	return []Edit{
+		{Range: rangeOf(tf, a.Pos(), a.End()), NewText: src(b)},
+		{Range: rangeOf(tf, b.Pos(), b.End()), NewText: src(a)},
+	}, nil
+}
+
+// offerSignatureChange offers change if the calls within the package, which
+// are checked now, can follow it. Those elsewhere are checked when the action
+// is applied.
+func (c *actionContext) offerSignatureChange(kind, title string, change signatureChange) {
+	if _, err := c.callEdits(c.cp, change); err != nil {
+		return
+	}
+	external := change.fn.Exported() && c.pkg.Name() != "main"
+	if external && c.q.Workspace == nil {
+		return
+	}
+	c.add(kind, title, func(ctx context.Context) ([]FileChange, error) {
+		return c.applySignatureChange(ctx, change, external)
+	})
+}
+
+// paramAt returns the parameters at the selection, those of one field, if only
+// the callers of their function depend on its signature. The index is that of
+// the field's first.
+func (c *actionContext) paramAt() (funcParam, bool) {
+	decl, _ := enclosing[*ast.FuncDecl](c.path)
+	if decl == nil {
+		return funcParam{}, false
 	}
 	index := 0
 	for i, field := range decl.Type.Params.List {
 		if c.start >= field.Pos() && c.end <= field.End() {
-			p := removableParam{decl: decl, fn: fn, index: index, field: i, name: -1}
-			return p, len(field.Names) == 0 || c.selectUnused(&p, field)
+			fn, ok := c.info.Defs[decl.Name].(*types.Func)
+			return funcParam{decl: decl, fn: fn, index: index, field: i, name: -1}, ok && c.signatureFree(decl)
 		}
 		index += max(len(field.Names), 1)
 	}
-	return removableParam{}, false
+	return funcParam{}, false
+}
+
+// unusedParamAt returns the unused parameter of a top-level function at the
+// selection.
+func (c *actionContext) unusedParamAt() (funcParam, bool) {
+	p, ok := c.paramAt()
+	if !ok {
+		return funcParam{}, false
+	}
+	field := p.decl.Type.Params.List[p.field]
+	return p, len(field.Names) == 0 || c.selectUnused(&p, field)
 }
 
 // signatureFree reports whether nothing but its callers depends on the
@@ -87,7 +215,7 @@ func (c *actionContext) signatureFree(decl *ast.FuncDecl) bool {
 
 // selectUnused points p at the name of field under the selection, reporting
 // whether nothing reads it.
-func (c *actionContext) selectUnused(p *removableParam, field *ast.Field) bool {
+func (c *actionContext) selectUnused(p *funcParam, field *ast.Field) bool {
 	for j, name := range field.Names {
 		if len(field.Names) > 1 && (c.start < name.Pos() || c.end > name.End()) {
 			continue
@@ -110,14 +238,13 @@ func usesObject(info *types.Info, n ast.Node, obj types.Object) bool {
 	return found
 }
 
-// paramCallEdits returns, per file of cp, the edits dropping the argument for
-// param from each call. It fails if the function is referred to other than
-// by a call, or an argument cannot be dropped without effect.
-func (c *actionContext) paramCallEdits(cp *check.CheckedPackage, param removableParam) (map[*ast.File][]Edit, error) {
-	info := cp.Info()
+// callEdits returns, per file of cp, the edits that bring the calls in cp up to
+// change. It fails if the function is referred to other than by a call, or a
+// call cannot follow the change.
+func (c *actionContext) callEdits(cp *check.CheckedPackage, change signatureChange) (map[*ast.File][]Edit, error) {
 	out := map[*ast.File][]Edit{}
-	for id, obj := range info.Uses {
-		if !c.refersTo(obj, param.fn) {
+	for id, obj := range cp.Info().Uses {
+		if !c.refersTo(obj, change.fn) {
 			continue
 		}
 		file := fileHolding(cp.Files(), id.Pos())
@@ -126,13 +253,13 @@ func (c *actionContext) paramCallEdits(cp *check.CheckedPackage, param removable
 		}
 		call := callOf(file, id)
 		if call == nil {
-			return nil, unsafef("%s is used as a value", param.fn.Name())
+			return nil, unsafef("%s is used as a value", change.fn.Name())
 		}
-		edit, err := dropArgument(info, cp.FileSet().File(file.Pos()), call, param)
+		edits, err := change.call(cp, file, call)
 		if err != nil {
 			return nil, err
 		}
-		out[file] = append(out[file], edit)
+		out[file] = append(out[file], edits...)
 	}
 	return out, nil
 }
@@ -185,7 +312,7 @@ func callOf(file *ast.File, id *ast.Ident) *ast.CallExpr {
 	return nil
 }
 
-func dropArgument(info *types.Info, tf *token.File, call *ast.CallExpr, param removableParam) (Edit, error) {
+func dropArgument(info *types.Info, tf *token.File, call *ast.CallExpr, param funcParam) (Edit, error) {
 	sig := param.fn.Signature()
 	if len(call.Args) == 1 {
 		if tuple, ok := info.TypeOf(call.Args[0]).(*types.Tuple); ok && tuple.Len() > 1 {
@@ -274,7 +401,7 @@ func isParameter(info *types.Info, v *types.Var) bool {
 }
 
 // withoutParam returns the edits removing param from the declaration.
-func (c *actionContext) withoutParam(param removableParam) Edit {
+func (c *actionContext) withoutParam(param funcParam) Edit {
 	fields := param.decl.Type.Params.List
 	field := fields[param.field]
 	span := func(items []ast.Node, i int) Edit {
@@ -293,10 +420,10 @@ func (c *actionContext) withoutParam(param removableParam) Edit {
 	return span(nodes(fields), param.field)
 }
 
-func (c *actionContext) applyRemoveParam(ctx context.Context, param removableParam, external bool) ([]FileChange, error) {
+func (c *actionContext) applySignatureChange(ctx context.Context, change signatureChange, external bool) ([]FileChange, error) {
 	packages := []*check.CheckedPackage{c.cp}
 	if external {
-		referrers, err := c.q.Workspace.Referrers(ctx, c.q.File, c.off(param.decl.Name.Pos()))
+		referrers, err := c.q.Workspace.Referrers(ctx, c.q.File, c.off(change.decl.Name.Pos()))
 		if err != nil {
 			return nil, err
 		}
@@ -308,12 +435,12 @@ func (c *actionContext) applyRemoveParam(ctx context.Context, param removablePar
 	}
 
 	edits := pendingEdits{}
-	edits.add(c.cp, c.file, c.withoutParam(param))
+	edits.add(c.cp, c.file, change.params)
 	for _, cp := range packages {
 		if errs := compileErrors(cp); len(errs) > 0 {
 			return nil, unsafef("package %s has errors: %s", cp.PkgPath(), errs[0].Message)
 		}
-		calls, err := c.paramCallEdits(cp, param)
+		calls, err := c.callEdits(cp, change)
 		if err != nil {
 			return nil, err
 		}
@@ -321,17 +448,17 @@ func (c *actionContext) applyRemoveParam(ctx context.Context, param removablePar
 			edits.add(cp, file, es...)
 		}
 	}
-	if err := c.constrainedCallEdits(ctx, param, edits); err != nil {
+	if err := c.constrainedCallEdits(ctx, change, edits); err != nil {
 		return nil, err
 	}
 	return edits.changes()
 }
 
-// constrainedCallEdits adds the edits dropping the argument for param from
-// the calls in the files that build constraints keep out of the declaring
-// package, each of which is checked apart from it. It fails if such a file
-// leaves a use of the function in doubt.
-func (c *actionContext) constrainedCallEdits(ctx context.Context, param removableParam, edits pendingEdits) error {
+// constrainedCallEdits adds the edits that bring up to change the calls in the
+// files that build constraints keep out of the declaring package, each of
+// which is checked apart from it. It fails if such a file leaves a use of the
+// function in doubt.
+func (c *actionContext) constrainedCallEdits(ctx context.Context, change signatureChange, edits pendingEdits) error {
 	files, err := c.constrainedFiles()
 	if err != nil {
 		return err
@@ -353,13 +480,13 @@ func (c *actionContext) constrainedCallEdits(ctx context.Context, param removabl
 			return refuse("does not parse")
 		}
 		file := cp.Files()[i]
-		if declaresFunc(file, param.fn.Name()) {
-			return refuse("declares another " + param.fn.Name())
+		if declaresFunc(file, change.fn.Name()) {
+			return refuse("declares another " + change.fn.Name())
 		}
-		if namesUnresolved(cp.Info(), file, param.fn.Name()) {
-			return refuse("has a use of " + param.fn.Name() + " the type checker cannot resolve")
+		if namesUnresolved(cp.Info(), file, change.fn.Name()) {
+			return refuse("has a use of " + change.fn.Name() + " the type checker cannot resolve")
 		}
-		calls, err := c.paramCallEdits(cp, param)
+		calls, err := c.callEdits(cp, change)
 		if err != nil {
 			return err
 		}
