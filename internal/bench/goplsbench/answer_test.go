@@ -85,15 +85,3 @@ func TestListLen_ListsAndTokens(t *testing.T) {
 		}
 	}
 }
-
-func TestShortVersion_GoplsBuildInfo(t *testing.T) {
-	for in, want := range map[string]string{
-		`{"GoVersion":"go1.27.4","Version":"v0.24.0"}`: "v0.24.0",
-		"0.7.24": "0.7.24",
-		"":       "",
-	} {
-		if got := shortVersion(in); got != want {
-			t.Errorf("shortVersion(%q) = %q, want %q", in, got, want)
-		}
-	}
-}

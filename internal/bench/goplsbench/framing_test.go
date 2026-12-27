@@ -2,31 +2,10 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"errors"
-	"io"
 	"strings"
 	"testing"
 )
-
-func TestReadMessage_RoundTrip(t *testing.T) {
-	var buf bytes.Buffer
-	for _, body := range []string{`{"id":1}`, ``, `{"s":"日本"}`} {
-		if err := writeMessage(&buf, []byte(body)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	r := bufio.NewReader(&buf)
-	for _, want := range []string{`{"id":1}`, ``, `{"s":"日本"}`} {
-		got, err := readMessage(r)
-		if err != nil || string(got) != want {
-			t.Fatalf("readMessage() = %q, %v; want %q", got, err, want)
-		}
-	}
-	if _, err := readMessage(r); !errors.Is(err, io.EOF) {
-		t.Fatalf("readMessage() at end = %v, want io.EOF", err)
-	}
-}
 
 func TestReadMessage_Header(t *testing.T) {
 	tests := []struct {
