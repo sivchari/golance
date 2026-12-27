@@ -151,7 +151,7 @@ func newTestServer(t *testing.T) (*Server, *graph.Snapshot, string) {
 
 // newTestServerNoIndex builds a Server wired over testdata/module exactly
 // like newTestServer, except s.idx is left at its zero value (nil), so
-// resolverOrWarn reports ok=false against it.
+// resolverFor reports ok=false against it once none is coming.
 //
 // Nothing builds an index here or gives up on one, so imports resolve only
 // from export data already persisted, which another test may or may not have

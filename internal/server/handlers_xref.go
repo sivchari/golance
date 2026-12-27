@@ -451,18 +451,9 @@ func builtinDefLocation(logger *log.Logger, info *langfeat.BuiltinDefInfo) (xref
 // internal/depcheck's package doc) — rather than the line-only,
 // exported-only positions gcexportdata/depCache offer.
 //
-// A root-package target used to be excluded here entirely, to avoid a
-// stale-data race TestE2E_WorktreeSharesIndex once pinned: a save landing
-// while the facts index was still unavailable used to be silently dropped,
-// with no retry once the index later opened, so an early answer risked
-// masking that loss. the unread marks of documentsync.go's handleDidSave
-// closed that gap — a save made during the index-build window is always
-// reindexed once the index opens, whether or not this path already
-// answered a query for it — so the exclusion no longer protects against
-// anything, and cost every cross-package "go to definition" the whole
-// cold-start index build's duration (minutes, on a large workspace) for no
-// benefit: a healthy facts index still always wins once built, since
-// handleDefinition consults it before ever reaching this fallback.
+// A root package is answered here too while the index is being built, which
+// takes minutes on a large workspace. The index wins once it is there, as
+// handleDefinition asks it first.
 //
 // Before falling all the way to depcheck.Decl's source-check, this first
 // tries resolving the same target through the on-disk facts index (an O(1)
