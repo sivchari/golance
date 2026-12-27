@@ -9,10 +9,7 @@ import (
 	"time"
 
 	"github.com/sivchari/golance/internal/graph"
-	"github.com/sivchari/golance/internal/index"
 	"github.com/sivchari/golance/internal/rpc"
-	"github.com/sivchari/golance/internal/store"
-	"github.com/sivchari/golance/internal/xref"
 )
 
 // newReindexRaceServer builds a Server wired over testdata/module exactly
@@ -33,28 +30,11 @@ func newReindexRaceServer(t *testing.T) (s *Server, ws *workspace, idx *indexSta
 	if err != nil {
 		t.Fatalf("graph.Load: %v", err)
 	}
-	db, err := store.Open(filepath.Join(t.TempDir(), "index.db"))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	cas, err := store.OpenCAS(filepath.Join(t.TempDir(), "cas"))
-	if err != nil {
-		t.Fatalf("store.OpenCAS: %v", err)
-	}
-	relative := RelativeIndexPaths(root)
-	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
-		t.Fatalf("index.Build: %v", err)
-	}
-
 	buf = &bytes.Buffer{}
 	logger := log.New(buf, "", 0)
-	rpcServer := rpc.NewServer(rpc.WithLogger(logger))
-	s = New(rpcServer, Options{Logger: logger})
-	s.setWorkspace(root, snap)
-	stopWorkspaceEngineOnCleanup(t, s)
-	idx = &indexState{db: db, cas: cas, resolver: xref.New(db, cas, snap, relative)}
-	s.idx.Store(idx)
+	s = New(rpc.NewServer(rpc.WithLogger(logger)), Options{Logger: logger})
+	idx, _ = newIndex(t, snap, root)
+	installIndex(t, s, snap, root, idx)
 
 	ws = s.workspace()
 	return s, ws, idx, buf

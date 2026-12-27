@@ -2,6 +2,7 @@ package server
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -114,10 +115,13 @@ func TestExternalTest_SelectsTestFilesByBuildSettings(t *testing.T) {
 		{"both", graph.Options{BuildFlags: []string{"-tags=e2e"}, Env: map[string]string{"GOOS": "windows"}}, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			s, paths := newIndexedServerWith(t, module, tt.opts)
+			root := writeModule(t, module)
+			tt.opts.Dir = root
+			s, _ := newIndexedServerAt(t, tt.opts)
+			path := filepath.Join(root, "p", "p_test.go")
 
-			openFile(t, s, paths["p/p_test.go"])
-			got := messages(t, s, paths["p/p_test.go"])
+			openFile(t, s, path)
+			got := messages(t, s, path)
 			slices.Sort(got)
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("external test reports %q, want %q", got, tt.want)

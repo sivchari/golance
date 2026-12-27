@@ -10,10 +10,6 @@ import (
 	"testing"
 
 	"github.com/sivchari/golance/internal/graph"
-	"github.com/sivchari/golance/internal/index"
-	"github.com/sivchari/golance/internal/rpc"
-	"github.com/sivchari/golance/internal/store"
-	"github.com/sivchari/golance/internal/xref"
 	protocol "go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 )
@@ -105,31 +101,7 @@ var (
 `
 	file := writeModuleFile(t, root, "a.go", src)
 
-	snap, err := graph.Load(graph.Options{Dir: root, Offline: true}, "./...")
-	if err != nil {
-		t.Fatalf("graph.Load: %v", err)
-	}
-	db, err := store.Open(filepath.Join(t.TempDir(), "index.db"))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("db.Close: %v", err)
-		}
-	})
-	cas, err := store.OpenCAS(t.TempDir())
-	if err != nil {
-		t.Fatalf("store.OpenCAS: %v", err)
-	}
-	relative := RelativeIndexPaths(root)
-	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
-		t.Fatalf("index.Build: %v", err)
-	}
-	s := New(rpc.NewServer(rpc.WithLogger(newTestLogger(t))), Options{Logger: newTestLogger(t)})
-	s.setWorkspace(root, snap)
-	stopWorkspaceEngineOnCleanup(t, s)
-	s.idx.Store(&indexState{db: db, cas: cas, resolver: xref.New(db, cas, snap, relative)})
+	s, snap := newIndexedServerAt(t, graph.Options{Dir: root, Offline: true})
 	openDoc(t, s, file, src)
 
 	builder := filepath.Join(snap.Packages["strings"].Dir, "builder.go")

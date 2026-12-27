@@ -132,34 +132,7 @@ func TestHandleDidSave_TestFileReindexesNewSymbol(t *testing.T) {
 		const testSrc = "package greet\n\nimport \"testing\"\n\nfunc TestHello(t *testing.T) {\n\tif Hello() == \"\" {\n\t\tt.Fatal(\"empty\")\n\t}\n}\n"
 		testFile := writeModuleFile(t, dir, "greet/greet_test.go", testSrc)
 
-		snap, err := graph.Load(graph.Options{Dir: dir}, "./...")
-		if err != nil {
-			t.Fatalf("graph.Load: %v", err)
-		}
-
-		db, err := store.Open(filepath.Join(t.TempDir(), "index.db"))
-		if err != nil {
-			t.Fatalf("store.Open: %v", err)
-		}
-		t.Cleanup(func() {
-			if err := db.Close(); err != nil {
-				t.Errorf("db.Close: %v", err)
-			}
-		})
-		cas, err := store.OpenCAS(filepath.Join(t.TempDir(), "cas"))
-		if err != nil {
-			t.Fatalf("store.OpenCAS: %v", err)
-		}
-		relative := RelativeIndexPaths(dir)
-		if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
-			t.Fatalf("index.Build: %v", err)
-		}
-
-		rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-		s := New(rpcServer, Options{Logger: newTestLogger(t)})
-		s.setWorkspace(dir, snap)
-		stopWorkspaceEngineOnCleanup(t, s)
-		s.idx.Store(&indexState{db: db, cas: cas, resolver: xref.New(db, cas, snap, relative)})
+		s, _ := newIndexedServerAt(t, graph.Options{Dir: dir})
 
 		openDoc(t, s, testFile, testSrc)
 
@@ -337,35 +310,8 @@ func Echo(name string) string {
 }
 `)
 
-	snap, err := graph.Load(graph.Options{Dir: dir}, "./...")
-	if err != nil {
-		t.Fatalf("graph.Load: %v", err)
-	}
-	db, err := store.Open(filepath.Join(t.TempDir(), "index.db"))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("db.Close: %v", err)
-		}
-	})
-	cas, err := store.OpenCAS(filepath.Join(t.TempDir(), "cas"))
-	if err != nil {
-		t.Fatalf("store.OpenCAS: %v", err)
-	}
-	relative := RelativeIndexPaths(dir)
-	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
-		t.Fatalf("index.Build: %v", err)
-	}
-
-	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-	s = New(rpcServer, Options{Logger: newTestLogger(t)})
-	s.setWorkspace(dir, snap)
-	stopWorkspaceEngineOnCleanup(t, s)
-	idx = &indexState{db: db, cas: cas, resolver: xref.New(db, cas, snap, relative)}
-	s.idx.Store(idx)
-	return s, idx, midFile
+	s, _ = newIndexedServerAt(t, graph.Options{Dir: dir})
+	return s, s.idx.Load(), midFile
 }
 
 // newDepCacheReindexServer builds the leaf/mid/top synthetic module,
@@ -397,35 +343,8 @@ func Run(name string) string {
 }
 `)
 
-	snap, err := graph.Load(graph.Options{Dir: dir}, "./...")
-	if err != nil {
-		t.Fatalf("graph.Load: %v", err)
-	}
-	db, err := store.Open(filepath.Join(t.TempDir(), "index.db"))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("db.Close: %v", err)
-		}
-	})
-	cas, err := store.OpenCAS(filepath.Join(t.TempDir(), "cas"))
-	if err != nil {
-		t.Fatalf("store.OpenCAS: %v", err)
-	}
-	relative := RelativeIndexPaths(dir)
-	if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
-		t.Fatalf("index.Build: %v", err)
-	}
-
-	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-	s = New(rpcServer, Options{Logger: newTestLogger(t)})
-	s.setWorkspace(dir, snap)
-	stopWorkspaceEngineOnCleanup(t, s)
-	idx = &indexState{db: db, cas: cas, resolver: xref.New(db, cas, snap, relative)}
-	s.idx.Store(idx)
-	return s, idx, midFile, topFile
+	s, _ = newIndexedServerAt(t, graph.Options{Dir: dir})
+	return s, s.idx.Load(), midFile, topFile
 }
 
 // TestReindex_PropagatesDependencyAPIChangeToOpenDependent is a regression
@@ -864,33 +783,8 @@ func TestHandleDidOpen_NoSelfHealWhenFresh(t *testing.T) {
 		const greetSrc = "package greet\n\n// Hello returns a greeting.\nfunc Hello() string { return \"hi\" }\n"
 		greetFile := writeModuleFile(t, dir, "greet/greet.go", greetSrc)
 
-		snap, err := graph.Load(graph.Options{Dir: dir}, "./...")
-		if err != nil {
-			t.Fatalf("graph.Load: %v", err)
-		}
-		db, err := store.Open(filepath.Join(t.TempDir(), "index.db"))
-		if err != nil {
-			t.Fatalf("store.Open: %v", err)
-		}
-		t.Cleanup(func() {
-			if err := db.Close(); err != nil {
-				t.Errorf("db.Close: %v", err)
-			}
-		})
-		cas, err := store.OpenCAS(filepath.Join(t.TempDir(), "cas"))
-		if err != nil {
-			t.Fatalf("store.OpenCAS: %v", err)
-		}
-		relative := RelativeIndexPaths(dir)
-		if _, err := index.Build(context.Background(), snap, db, cas, withSharedDepCAS(t, &index.Options{RelativePaths: relative})); err != nil {
-			t.Fatalf("index.Build: %v", err)
-		}
-
-		rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-		s := New(rpcServer, Options{Logger: newTestLogger(t)})
-		s.setWorkspace(dir, snap)
-		stopWorkspaceEngineOnCleanup(t, s)
-		s.idx.Store(&indexState{db: db, cas: cas, resolver: xref.New(db, cas, snap, relative)})
+		s, _ := newIndexedServerAt(t, graph.Options{Dir: dir})
+		db := s.idx.Load().db
 
 		const pkgGreet = "example.com/didopenfresh/greet"
 		before, err := db.GetUnit(context.Background(), store.Hash(pkgGreet))
