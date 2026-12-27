@@ -53,7 +53,7 @@ func sequentialFoldIncomingCalls(ctx context.Context, s *Server, locs []xref.Loc
 		if sf == nil || sf.astFile == nil {
 			continue
 		}
-		fromRange, ok := xrefRangeToLSP(sf.text, sf.toBuffer(loc.Line), loc.Col, loc.EndCol)
+		fromRange, ok := xrefRangeToLSP(sf.text, loc.Line, loc.Col, loc.EndCol)
 		if !ok {
 			continue
 		}

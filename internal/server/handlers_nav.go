@@ -30,8 +30,8 @@ import (
 // rangeFormatting, documentLink, textDocument/completion, and
 // completionItem/resolve.
 func (s *Server) registerNavHandlers() {
-	s.rpc.Handle(protocol.MethodTextDocumentTypeDefinition, rpc.Background, s.forDocument(protocol.MethodTextDocumentTypeDefinition, (*Server).handleTypeDefinition))
-	s.rpc.Handle(protocol.MethodTextDocumentDeclaration, rpc.Background, s.forDocument(protocol.MethodTextDocumentDeclaration, (*Server).handleDeclaration))
+	s.rpc.Handle(protocol.MethodTextDocumentTypeDefinition, rpc.Background, s.forDocument(protocol.MethodTextDocumentTypeDefinition, overUnsaved((*Server).handleTypeDefinition)))
+	s.rpc.Handle(protocol.MethodTextDocumentDeclaration, rpc.Background, s.forDocument(protocol.MethodTextDocumentDeclaration, overUnsaved((*Server).handleDeclaration)))
 	s.rpc.Handle(protocol.MethodTextDocumentDocumentHighlight, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentDocumentHighlight, (*Server).handleDocumentHighlight))
 	s.rpc.Handle(protocol.MethodTextDocumentPrepareRename, rpc.Background, s.forDocument(protocol.MethodTextDocumentPrepareRename, (*Server).handlePrepareRename))
 	s.rpc.Handle(protocol.MethodTextDocumentFoldingRange, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentFoldingRange, (*Server).handleFoldingRange))
@@ -117,7 +117,7 @@ func (s *Server) typeDefinitionBuiltin(info *langfeat.BuiltinDefInfo) (protocol.
 	if !ok {
 		return protocol.LocationSlice(nil), nil
 	}
-	pl, ok := s.correctResultLocation(loc)
+	pl, ok := s.lspLocation(loc)
 	if !ok {
 		return protocol.LocationSlice(nil), nil
 	}
@@ -161,7 +161,7 @@ func (s *Server) typeDefinitionCrossPackage(ctx context.Context, info *langfeat.
 	resolver, resolverOK := s.declaringResolver(ctx, info.PkgPath)
 	if resolverOK {
 		if loc, ok := resolver.TypeDeclaration(ctx, info.PkgPath, info.ObjPath); ok {
-			if pl, ok := s.correctResultLocation(loc); ok {
+			if pl, ok := s.lspLocation(loc); ok {
 				return protocol.LocationSlice{pl}, nil
 			}
 		}
@@ -225,7 +225,7 @@ func (s *Server) dependencyTypeDeclaration(ctx context.Context, info *langfeat.T
 		return protocol.Location{}, false
 	}
 	loc := xref.Location{File: start.Filename, Line: uint32(start.Line), Col: uint32(start.Column), EndCol: uint32(end.Column)}
-	return s.correctResultLocation(loc)
+	return s.lspLocation(loc)
 }
 
 // handleDeclaration answers textDocument/declaration. Go has no separate

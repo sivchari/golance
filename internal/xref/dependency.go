@@ -396,10 +396,11 @@ func (q *methodSetQuery) add(m depindex.Method, name string) {
 	q.names = append(q.names, name)
 }
 
-// dependencyQuery returns the query about the method set of the type or alias
-// typ, whose checked form is named, nil if the check could not resolve it. A
-// dependency's set is read from syntax where possible: its type check may be
-// incomplete (a cgo import, say), which would silently drop methods.
+// dependencyQuery returns the query about the method set of the dependency
+// type or alias typ, whose checked form is named, nil if the check could not
+// resolve it. The set itself is read from syntax where possible: a
+// dependency's type check may be incomplete (a cgo import, say), which would
+// silently drop methods.
 func (r *Resolver) dependencyQuery(ctx context.Context, named *types.Named, typ types.Object) (methodSetQuery, error) {
 	var checked methodSetQuery
 	if named != nil {
@@ -427,63 +428,16 @@ func (r *Resolver) dependencyQuery(ctx context.Context, named *types.Named, typ 
 	return q, nil
 }
 
-// ImplementationsOf is Implementation for a type or method as the caller's own
-// check declares it, with its positions in fset. That check may hold unsaved
-// content, whose positions the index does not have.
-func (r *Resolver) ImplementationsOf(ctx context.Context, obj types.Object, fset *token.FileSet) ([]Location, error) {
-	if obj == nil || obj.Pkg() == nil {
-		return nil, nil
-	}
-	ctx = r.pinExportCache(ctx)
-	obj = depcheck.OriginObject(obj)
-	if _, ok := r.dependencyPath(store.Hash(obj.Pkg().Path())); ok && r.deps != nil {
-		_, dep, err := r.resolveObject(ctx, obj)
-		if err != nil {
-			return nil, err
-		}
-		self, _ := r.declarationOf(dep.obj)
-		return r.objectImplementations(ctx, dep.obj, self)
-	}
-
-	// The declaration asked about, where the index has it, so that it is not
-	// an answer. A type's SymbolID survives edits around it; a method's counts
-	// the methods before it, so it is found by its name.
-	typ, method := obj, ""
-	if fn := methodOf(obj); fn != nil {
-		named := receiverNamed(fn)
-		if named == nil {
-			return nil, nil
-		}
-		typ, method = named.Obj(), fn.Name()
-	}
-	pkgHash, idHash := store.Hash(typ.Pkg().Path()), store.Hash(index.ObjectSymbolID(typ, fset))
-	if method != "" {
-		entries, err := r.ownMethodEntries(ctx, pkgHash, idHash)
-		if err != nil {
-			return nil, err
-		}
-		if i := slices.IndexFunc(entries, func(e store.MethodSymbolEntry) bool { return e.Name == method }); i >= 0 {
-			pkgHash, idHash = entries[i].Entry.MethodPkgHash, entries[i].Entry.MethodIDHash
-		}
-	}
-	// An unsaved declaration is not found, and then there is none to leave out.
-	_, _, self, err := r.symbolByHash(ctx, pkgHash, idHash)
-	if err := ignoreNotFound(err); err != nil {
-		return nil, err
-	}
-	return r.objectImplementations(ctx, obj, self)
-}
-
-// objectImplementations is Implementation for obj, a type or a method declared
-// at self, asked of its method set as obj's type check sees it.
-func (r *Resolver) objectImplementations(ctx context.Context, obj types.Object, self Location) ([]Location, error) {
+// dependencyImplementationsOf is Implementation for a symbol declared outside
+// the workspace.
+func (r *Resolver) dependencyImplementationsOf(ctx context.Context, dep *dependencySymbol) ([]Location, error) {
 	var named *types.Named
 	var typ types.Object // the type or alias whose method set is asked about
-	method := methodOf(obj)
-	switch o := obj.(type) {
+	method := methodOf(dep.obj)
+	switch obj := dep.obj.(type) {
 	case *types.TypeName:
-		named, _ = types.Unalias(o.Type()).(*types.Named)
-		typ = o
+		named, _ = types.Unalias(obj.Type()).(*types.Named)
+		typ = obj
 	case *types.Func:
 		if method != nil {
 			if named = receiverNamed(method); named != nil {
@@ -498,8 +452,10 @@ func (r *Resolver) objectImplementations(ctx context.Context, obj types.Object, 
 	if err != nil {
 		return nil, err
 	}
-	q.self = self
-	if pkg := obj.Pkg(); pkg != nil {
+	// Only the declaration queried is left out: a query on an alias reports
+	// the type it names.
+	q.self, _ = r.declarationOf(dep.obj)
+	if pkg := dep.obj.Pkg(); pkg != nil {
 		q.selfPkg = pkg.Path()
 	}
 	if method != nil {
@@ -508,16 +464,11 @@ func (r *Resolver) objectImplementations(ctx context.Context, obj types.Object, 
 	if len(q.methods) == 0 {
 		return nil, nil
 	}
-	return r.matches(ctx, &q)
-}
-
-// matches answers q over the workspace's types and the dependencies'.
-func (r *Resolver) matches(ctx context.Context, q *methodSetQuery) ([]Location, error) {
-	out, err := r.workspaceMatches(ctx, q)
+	out, err := r.workspaceMatches(ctx, &q)
 	if err != nil {
 		return nil, err
 	}
-	found, err := r.dependencyMatches(ctx, q)
+	found, err := r.dependencyMatches(ctx, &q)
 	if err != nil {
 		return nil, err
 	}
@@ -545,7 +496,15 @@ func (r *Resolver) ErrorImplementations(ctx context.Context, method bool) ([]Loc
 	if method {
 		q.method = fn.Name()
 	}
-	return r.matches(ctx, &q)
+	out, err := r.workspaceMatches(ctx, &q)
+	if err != nil {
+		return nil, err
+	}
+	found, err := r.dependencyMatches(ctx, &q)
+	if err != nil {
+		return nil, err
+	}
+	return finishImplementations(append(out, found...)), nil
 }
 
 // finishImplementations orders locs, without duplicates.

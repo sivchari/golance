@@ -114,7 +114,7 @@ func TestHandleImplementation_UnsavedInterface(t *testing.T) {
 			text := strings.Replace(string(saved), "type I interface {\n\tF()\n}", tt.iface, 1)
 			changeDoc(t, s, file, version, text)
 
-			result, err := s.handleImplementation(context.Background(), mustMarshal(t, &protocol.ImplementationParams{
+			result, err := overUnsaved((*Server).handleImplementation)(s, context.Background(), mustMarshal(t, &protocol.ImplementationParams{
 				TextDocumentPositionParams: protocol.TextDocumentPositionParams{
 					TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
 					Position:     identPositionIn(t, file, []byte(text), tt.method, 1),

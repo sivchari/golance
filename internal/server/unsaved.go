@@ -1,0 +1,301 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"go/token"
+	"go/types"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"weak"
+
+	"github.com/sivchari/golance/internal/check"
+	"github.com/sivchari/golance/internal/index"
+	"github.com/sivchari/golance/internal/store"
+	"github.com/sivchari/golance/internal/typecheck"
+	"github.com/sivchari/golance/internal/xref"
+	"go.lsp.dev/uri"
+)
+
+// unsavedIndex holds what queries built from the content the index has not
+// read, unsaved or just written, for as long as it stays the same. What it
+// holds is replaced and never changed, so mu is held only to read or store it.
+type unsavedIndex struct {
+	mu sync.Mutex
+	// built is what the latest query took from each check.
+	built map[weak.Pointer[check.CheckedPackage]]*unsavedUnit
+	// open is how the latest query found each open file, by path.
+	open map[string]openRecord
+	// view is made of units, see viewOf.
+	units map[uint64]*unsavedUnit
+	view  *xref.Unsaved
+}
+
+// unsavedUnit is what one check built.
+type unsavedUnit struct {
+	saved   uint64            // the blob renames compare the check with
+	renames map[string]string // see index.MemberRenames
+	renamed map[string]string // what facts were written with
+	facts   store.UnitBlob
+}
+
+// openRecord is an open file's content compared with a record of its package.
+type openRecord struct {
+	content  [sha256.Size]byte
+	record   uint64 // the content hash of the record
+	recorded bool   // the record was built from content
+}
+
+// viewOf returns the view of units, the same one for as long as they are.
+func (u *unsavedIndex) viewOf(units map[uint64]*unsavedUnit) *xref.Unsaved {
+	u.mu.Lock()
+	last, view := u.units, u.view
+	u.mu.Unlock()
+	if maps.Equal(last, units) {
+		return view
+	}
+	view = nil
+	if len(units) > 0 {
+		facts, renamed := make(map[uint64]store.UnitBlob, len(units)), make(map[string]string)
+		for hash, unit := range units {
+			facts[hash] = unit.facts
+			maps.Copy(renamed, unit.renamed)
+		}
+		view = xref.NewUnsaved(facts, renamed)
+	}
+	u.mu.Lock()
+	u.units, u.view = units, view
+	u.mu.Unlock()
+	return view
+}
+
+// overUnsaved returns h answering index queries from the content held, where
+// the index has not read it.
+func overUnsaved(h sessionRequest) sessionRequest {
+	return func(s *Server, ctx context.Context, params json.RawMessage) (any, error) {
+		return h(s, s.withUnsaved(ctx), params)
+	}
+}
+
+// withUnsaved returns ctx in which queries of the index read, in place of what
+// it records of them, the packages whose content it has not read. Reading
+// them waits for their checks.
+func (s *Server) withUnsaved(ctx context.Context) context.Context {
+	return xref.WithUnsaved(ctx, func() *xref.Unsaved {
+		units := make(map[uint64]*unsavedUnit)
+		for _, sess := range s.sessions() {
+			sess.addUnsaved(ctx, units)
+		}
+		return s.unsavedIdx.viewOf(units)
+	})
+}
+
+// addUnsaved adds to units, by package hash, the facts of the checks that stand
+// in for what s's index records. A package whose facts cannot be built is left
+// as recorded.
+func (s *Server) addUnsaved(ctx context.Context, units map[uint64]*unsavedUnit) {
+	ws, idx := s.workspace(), s.idx.Load()
+	if ws == nil || idx == nil {
+		return
+	}
+	failed := func(unit string, err error) {
+		if ctx.Err() == nil {
+			s.logger.Printf("server: index unsaved content of %s: %v", unit, err)
+		}
+	}
+	files := s.unrecordedUnits(ctx, ws, idx)
+
+	s.unsavedIdx.mu.Lock()
+	last := s.unsavedIdx.built
+	s.unsavedIdx.mu.Unlock()
+	checks := make(map[*check.CheckedPackage]*unsavedUnit, len(files))
+	// Every package's renames come first: each refers to the others' members.
+	renamed := make(map[string]string)
+	for unit, file := range files {
+		cp, err := ws.engine.Get(ctx, file)
+		if err != nil {
+			failed(unit, err)
+			continue
+		}
+		// An unrecorded package has no blob, and nothing to rename.
+		pointer, _ := idx.db.GetUnit(ctx, store.Hash(unit))
+		u := last[weak.Make(cp)]
+		if u == nil || u.saved != pointer.BlobKey {
+			u = &unsavedUnit{saved: pointer.BlobKey, renames: make(map[string]string)}
+			// An external test package is checked under a path of its own, and
+			// nothing imports it.
+			if pointer.BlobKey != 0 && cp.PkgPath() == unit {
+				if err := memberRenames(ctx, idx, u, cp); err != nil {
+					failed(unit, err)
+				}
+			}
+		}
+		checks[cp] = u
+		maps.Copy(renamed, u.renames)
+	}
+
+	built := make(map[weak.Pointer[check.CheckedPackage]]*unsavedUnit, len(checks))
+	imports := ws.imports(ctx)
+	for cp, u := range checks {
+		if u.facts.Facts == nil || !maps.Equal(u.renamed, renamed) {
+			enc := &typecheck.PathEncoder{Declaring: ws.graphSrc.DeclaringPath, Renamed: renamed, Import: func(path string) (*types.Package, error) {
+				if path == cp.PkgPath() {
+					return cp.Package(), nil
+				}
+				return imports.Import(path)
+			}}
+			facts, err := index.Unsaved(cp.FileSet(), cp.Package(), cp.Info(), cp.Files(), enc)
+			if err != nil {
+				failed(cp.PkgPath(), err)
+				continue
+			}
+			u = &unsavedUnit{saved: u.saved, renames: u.renames, renamed: renamed, facts: facts}
+		}
+		built[weak.Make(cp)] = u
+		units[store.Hash(check.ImportPath(cp.PkgPath()))] = u
+	}
+	s.unsavedIdx.mu.Lock()
+	s.unsavedIdx.built = built
+	s.unsavedIdx.mu.Unlock()
+}
+
+// memberRenames fills u.renames by comparing cp with the export data the index
+// records of its package.
+func memberRenames(ctx context.Context, idx *indexState, u *unsavedUnit, cp *check.CheckedPackage) error {
+	blob, ok, err := idx.cas.Get(ctx, u.saved)
+	if err != nil || !ok {
+		return err
+	}
+	unit, err := store.DecodeUnitBlob(blob)
+	if err != nil {
+		return err
+	}
+	fset := token.NewFileSet()
+	saved, err := typecheck.ReadExport(unit.Export, fset, cp.PkgPath(), typecheck.NewCache())
+	if err != nil {
+		return err
+	}
+	index.MemberRenames(u.renames, fset, saved, cp.FileSet(), cp.Package())
+	return nil
+}
+
+// unrecordedUnits returns a file to check of each package whose facts in the
+// index are not of the content held now, unsaved or written: one with an open
+// file, or a file written on disk, that the index did not read as it is and,
+// when what a package declares differs, each importer of it that is open or was
+// recorded with type errors. An importer that is neither is taken to still mean
+// what it did, although its types may satisfy an interface they did not before.
+// Files written in more packages than markCheckLimit at once are left to the
+// index.
+func (s *Server) unrecordedUnits(ctx context.Context, ws *workspace, idx *indexState) map[string]string {
+	files, open := s.unrecordedOpen(ctx, ws, idx)
+	written := s.unrecordedWritten(ctx, ws, idx)
+	maps.Copy(files, written)
+
+	var declaring []string // packages declaring other than what was recorded
+	changed, _ := s.unsaved.changed()
+	for _, path := range changed {
+		if pkgPath, _, _, ok := ws.graphSrc.PackageForFile(path); ok {
+			declaring = append(declaring, pkgPath)
+		}
+	}
+	for pkgPath := range written {
+		if s.pending.current().has(pkgPath) {
+			declaring = append(declaring, pkgPath)
+		}
+	}
+	for _, pkgPath := range declaring {
+		for _, importer := range ws.snap.ClosureUnits(pkgPath) {
+			if file, ok := open[importer]; ok {
+				files[importer] = file
+				continue
+			}
+			report, err := idx.db.Report(store.Hash(importer))
+			if pkg, ok := ws.snap.Package(importer); ok && err == nil && report != nil && len(pkg.GoFiles) > 0 {
+				files[importer] = pkg.GoFiles[0]
+			}
+		}
+	}
+	return files
+}
+
+// unrecordedOpen returns, by package, an open file of each package of the
+// workspace that has one, and of those among them the index did not read one of
+// as it is held. The disk is read for a file only when its content or the
+// record of its package is not what it was.
+func (s *Server) unrecordedOpen(ctx context.Context, ws *workspace, idx *indexState) (unrecorded, open map[string]string) {
+	unrecorded, open = make(map[string]string), make(map[string]string)
+	relative := RelativeIndexPaths(ws.root)
+	s.unsavedIdx.mu.Lock()
+	last := s.unsavedIdx.open
+	s.unsavedIdx.mu.Unlock()
+	compared := make(map[string]openRecord)
+	for _, path := range s.overlay.OpenFiles() {
+		pkgPath, _, _, ok := ws.graphSrc.PackageForFile(path)
+		if !ok || !strings.HasSuffix(path, ".go") {
+			continue
+		}
+		unit := check.ImportPath(pkgPath)
+		if !ws.graphSrc.IsRoot(pkgPath) && !ws.graphSrc.IsRoot(strings.TrimSuffix(unit, "_test")) {
+			continue
+		}
+		open[unit] = path
+		pointer, err := idx.db.GetUnit(ctx, store.Hash(unit))
+		if err != nil {
+			unrecorded[unit] = path
+			continue
+		}
+		_, _, hash, _ := s.overlay.Get(uri.File(path))
+		r := last[path]
+		if r.content != hash || r.record != pointer.ContentHash {
+			r = openRecord{content: hash, record: pointer.ContentHash}
+			r.recorded = !differsFromDisk(path, hash) && index.Recorded(ws.snap, unit, &pointer, path, relative)
+		}
+		compared[path] = r
+		if !r.recorded {
+			unrecorded[unit] = path
+		}
+	}
+	s.unsavedIdx.mu.Lock()
+	s.unsavedIdx.open = compared
+	s.unsavedIdx.mu.Unlock()
+	return unrecorded, open
+}
+
+// unrecordedWritten returns, by unit, a file of each unit written on disk that
+// the index has not read, and forgets those packages whose units it has. More
+// than markCheckLimit of them are forgotten too: the index rebuilds so many.
+func (s *Server) unrecordedWritten(ctx context.Context, ws *workspace, idx *indexState) map[string]string {
+	upTo, written := s.written.latest(), s.written.current()
+	if written == nil {
+		return nil
+	}
+	relative := RelativeIndexPaths(ws.root)
+	files := make(map[string]string)
+	var recorded []string
+	for pkgPath := range written.paths {
+		read := true
+		for _, unit := range []string{pkgPath, pkgPath + "_test"} {
+			pkg, ok := ws.snap.Package(unit)
+			if !ok || len(pkg.GoFiles) == 0 {
+				continue
+			}
+			pointer, err := idx.db.GetUnit(ctx, store.Hash(unit))
+			if err != nil || !index.Recorded(ws.snap, unit, &pointer, "", relative) {
+				files[unit] = pkg.GoFiles[0]
+				read = false
+			}
+		}
+		if read {
+			recorded = append(recorded, pkgPath)
+		}
+	}
+	if len(files) > markCheckLimit {
+		recorded, files = slices.Collect(maps.Keys(written.paths)), nil
+	}
+	s.written.done(upTo, recorded)
+	return files
+}

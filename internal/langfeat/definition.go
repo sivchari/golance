@@ -127,8 +127,8 @@ func embeddedFieldTarget(info *types.Info, id *ast.Ident, obj types.Object) type
 // parsed into its own dedicated *token.FileSet (see resolveBuiltinIdent),
 // never cp's own or a depcheck.Provider's, so this carries a plain 1-based
 // line/column span instead — the same shape DependencyDefinitionInfo uses,
-// letting the server layer's existing correctResultRange conversion
-// (dirty-buffer-aware, stat-guarded) handle it identically.
+// letting the server layer's existing lspLocation conversion
+// handle it identically.
 type BuiltinDefInfo struct {
 	Filename string
 	Line     int

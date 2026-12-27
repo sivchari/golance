@@ -73,10 +73,10 @@
 // Resolver.exportCache), the same bound r.units already applies to the raw
 // facts/export blob cache.
 //
-// An implementation query at a position reads the facts index and written
-// export data only. Where the index has no position for what is asked, as in
-// unsaved content, the caller passes the object its own check declares to
-// ImplementationsOf; candidates are confirmed the same way. When a
-// candidate's export data fails to decode, the failure is logged once and the
-// facts fingerprints answer for it.
+// This package never sees the check.Engine: it reads its own facts index and
+// previously written export data, and, under [WithUnsaved], facts its caller
+// built from the checks of unsaved content, in place of what the index has of
+// those packages. Those have no export data, so only facts answer for them.
+// When a candidate's export data fails to decode, the failure is logged once
+// and the facts fingerprints answer for it.
 package xref
