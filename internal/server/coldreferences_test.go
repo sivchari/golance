@@ -20,8 +20,8 @@ func TestHandleReferences_DuringIndexBuild_MatchesTheIndex(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	s := newAnsweringServerNoIndex(t)
 	root, snap := s.workspace().root, s.workspace().snap
-	s.indexBuild.begin()
-	t.Cleanup(s.indexBuild.release)
+	s.status.enter(indexBuilding)
+	t.Cleanup(s.status.arrived)
 
 	file := filepath.Join(root, "greet", "greet.go")
 	text, err := os.ReadFile(filepath.Clean(file))
@@ -141,8 +141,8 @@ func TestColdReferences_LeavesChangesToTheIndex(t *testing.T) {
 func TestColdReferences_LeavesOtherSymbolsToTheIndex(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	s := newAnsweringServerNoIndex(t)
-	s.indexBuild.begin()
-	t.Cleanup(s.indexBuild.release)
+	s.status.enter(indexBuilding)
+	t.Cleanup(s.status.arrived)
 
 	file := filepath.Join(s.workspace().root, "greet", "greet.go")
 	text, err := os.ReadFile(filepath.Clean(file))
@@ -161,7 +161,7 @@ func TestColdReferences_LeavesOtherSymbolsToTheIndex(t *testing.T) {
 	}
 	// An index that is only slow to open, as one another session holds is,
 	// leaves everything to it.
-	s.buildingCold.Store(false)
+	s.status.enter(indexRebuilding)
 	if locs, ok := references("Greeting"); ok {
 		t.Errorf("coldReferences(Greeting) with no build = %v, want it left to the index", locs)
 	}

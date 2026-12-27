@@ -173,14 +173,8 @@ type checkedFileResult struct {
 // matching how handleCompletionResolve treats the identical Engine.Get
 // failure).
 //
-// Resolving ws through waitWorkspace, not workspace() directly, means every
-// caller of this — hover, completion, signature help, and
-// textDocument/definition's index-unavailable fallback — blocks briefly
-// (bounded by ctx) rather than answering empty outright when the workspace
-// has not finished its async initial load yet (see handleInitialize's
-// doc): a query landing in that window still gets a real answer once the
-// load completes, instead of only ever seeing "nothing here" for the
-// window's whole duration.
+// ws is from waitWorkspace, so that a query made during the initial load
+// (see handleInitialize) is not answered empty.
 func (s *Server) checkedFile(ctx context.Context, u uri.URI, pos protocol.Position) checkedFileResult {
 	return s.checkedFileFrom(ctx, u, pos, s.resolveCheckedPackage)
 }
@@ -303,7 +297,7 @@ func (s *Server) crossPackageDoc(ctx context.Context, pkgPath, objPath string) s
 		return ""
 	}
 	if pkg, ok := ws.snap.Packages[pkgPath]; ok && pkg.Root {
-		if resolver, ok := s.resolverOrWarn(ctx); ok {
+		if resolver, ok := s.resolverFor(ctx, needOpened); ok {
 			doc, _ := resolver.SymbolDoc(ctx, pkgPath, objPath)
 			return doc
 		}
@@ -421,11 +415,8 @@ func (s *Server) completionDocumentation(doc string) protocol.InlayHintTooltip {
 	return &protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: commentMarkdown(doc, style)}
 }
 
-// handleDocumentSymbol resolves ws through waitWorkspace, not workspace()
-// directly, for the same reason checkedFile does (see its doc): a request
-// arriving during golance's async initial graph load still gets a real
-// answer, bounded by ctx, instead of an empty result for the window's whole
-// duration.
+// handleDocumentSymbol answers from the document's text alone, so it needs no
+// workspace.
 func (s *Server) handleDocumentSymbol(_ context.Context, params json.RawMessage) (any, error) {
 	var p protocol.DocumentSymbolParams
 	if err := protocol.Unmarshal(params, &p); err != nil {

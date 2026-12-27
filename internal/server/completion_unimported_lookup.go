@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/langfeat"
@@ -36,12 +35,11 @@ type packageChoice struct {
 // import graph and of the standard library that the file at the cursor could
 // import.
 type unimportedLookup struct {
-	s        *Server
-	ctx      context.Context
-	ws       *workspace
-	cp       *check.CheckedPackage
-	cf       checkedFileResult
-	deadline time.Time
+	s   *Server
+	ctx context.Context
+	ws  *workspace
+	cp  *check.CheckedPackage
+	cf  checkedFileResult
 
 	std      *stdIndex // nil while it is being made
 	sibling  map[string]bool
@@ -82,10 +80,9 @@ func graphLookup(ws *workspace, cp *check.CheckedPackage) *unimportedLookup {
 func (s *Server) newUnimportedLookup(ctx context.Context, ws *workspace, cf checkedFileResult) *unimportedLookup {
 	l := graphLookup(ws, cf.cp)
 	l.s, l.ctx, l.cf = s, ctx, cf
-	if index, ok := s.stdIndexOf(ctx, ws, s.stdDeadline(stdIndexWait)); ok {
+	if index, ok := s.stdIndexOf(ctx, ws); ok {
 		l.std = index
 	}
-	l.deadline = s.stdDeadline(stdReadWait)
 	// Only the file's own imports need no offering: one of another file's is
 	// the likeliest to be wanted here. A file too broken to parse them keeps
 	// the package's.
@@ -205,7 +202,7 @@ func importableFrom(from, path string) bool {
 // unimportedStdDoc returns the documentation of label in a standard package
 // called name whose source completion has read.
 func (s *Server) unimportedStdDoc(ctx context.Context, ws *workspace, name, label string) string {
-	index, ok := s.stdIndexOf(ctx, ws, s.stdDeadline(stdIndexWait))
+	index, ok := s.stdIndexOf(ctx, ws)
 	if !ok {
 		return ""
 	}

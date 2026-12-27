@@ -1,70 +1,96 @@
 package server
 
-// This file holds the queries that only the index can answer until there is
-// one, so that none of them fails for having been asked too early.
+// This file is the one way a request waits for the workspace and the index, so
+// that none of them is answered differently for having been asked too early.
 
 import (
 	"context"
 
+	"github.com/sivchari/golance/internal/rpc"
 	"github.com/sivchari/golance/internal/xref"
 )
 
-// awaitIndex holds a query until s has its index, or none is coming: the
-// workspace failed to load, or the build ended without one. It fails only when
-// ctx, or s itself, ends the wait. A query waiting here occupies no worker.
-func (s *Server) awaitIndex(ctx context.Context) error {
-	for s.idx.Load() == nil {
-		// Before the workspace is loaded nothing has begun, so there would be
-		// nothing to wait for.
-		if err := s.awaitWorkspace(ctx); err != nil {
-			return err
+// view returns s's workspace and index once what n asks for is there or is not
+// coming, either being nil in the latter case. It fails only when ctx, or s
+// itself, ends the wait. A request waiting here occupies no worker.
+func (s *Server) view(ctx context.Context, n need) (*workspace, *indexState, error) {
+	var at arrival
+	for {
+		changed := s.lacking(n, &at)
+		if changed == nil {
+			return s.workspace(), s.idx.Load(), nil
 		}
-		gate := &s.indexBuild
-		if s.warmOpen.underWay() {
-			gate = &s.warmOpen
+		// A request's own context outlives the connection until the drain
+		// gives it up.
+		var ended <-chan struct{}
+		if s.ctx != nil || s.rpc != nil {
+			ended = s.context().Done()
 		}
-		if !gate.underWay() {
-			return nil
-		}
-		if err := s.whileServing(ctx, gate.wait); err != nil {
-			return err
+		var err error
+		rpc.Await(ctx, func() {
+			select {
+			case <-changed:
+			case <-ctx.Done():
+				err = ctx.Err()
+			case <-ended:
+				err = context.Canceled
+			}
+		})
+		if err != nil {
+			return s.workspace(), nil, err
 		}
 	}
-	return nil
 }
 
-// awaitWorkspace holds a query until s has loaded its workspace or failed to.
-// It fails only when ctx, or s itself, ends the wait.
-func (s *Server) awaitWorkspace(ctx context.Context) error {
-	if s.workspace() != nil || s.wsReady == nil {
+// lacking returns the channel closed at the next change if something n asks for
+// is still coming to a query that arrived at at, nil once it is here or is not
+// coming.
+func (s *Server) lacking(n need, at *arrival) <-chan struct{} {
+	st := &s.status
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if !st.comingLocked(n, at, s.workspace() != nil, s.idx.Load() != nil) {
 		return nil
 	}
-	return s.whileServing(ctx, func(ctx context.Context) error {
-		s.waitWorkspace(ctx)
-		return ctx.Err()
-	})
-}
-
-// whileServing calls wait with a context that ctx or the end of s cancels: a
-// request's own context outlives the connection until the drain gives it up.
-func (s *Server) whileServing(ctx context.Context, wait func(context.Context) error) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	if s.ctx != nil || s.rpc != nil {
-		defer context.AfterFunc(s.context(), cancel)()
+	if st.changed == nil {
+		st.changed = make(chan struct{})
 	}
-	return wait(ctx)
+	return st.changed
 }
 
-// awaitIndexes is awaitIndex for every loaded module, for a query whose answer
-// spans them.
-func (s *Server) awaitIndexes(ctx context.Context) error {
+// waitWorkspace is view for a request that needs only the workspace, nil if
+// none is coming or ctx ended the wait.
+func (s *Server) waitWorkspace(ctx context.Context) *workspace {
+	ws, _, _ := s.view(ctx, needWorkspace)
+	return ws
+}
+
+// awaitIndexes is view for every loaded module, for a query whose answer spans
+// them. A module whose index is not coming holds nothing back.
+func (s *Server) awaitIndexes(ctx context.Context, n need) error {
 	for _, session := range s.sessions() {
-		if err := session.awaitIndex(ctx); err != nil {
-			return err
+		if _, _, err := session.view(ctx, n); err != nil && ctx.Err() != nil {
+			return ctx.Err()
 		}
 	}
 	return nil
+}
+
+// resolverFor returns the resolver of the index once what n asks for is there,
+// ok=false if there is none. The client is told once per index that it is not
+// there, by window/logMessage, which blocks no editor.
+func (s *Server) resolverFor(ctx context.Context, n need) (*xref.Resolver, bool) {
+	_, idx, err := s.view(ctx, n)
+	if err != nil {
+		return nil, false
+	}
+	if idx == nil {
+		if s.status.notice() {
+			s.logMessage("golance: the workspace index is still building; cross-reference queries wait until it completes")
+		}
+		return nil, false
+	}
+	return idx.resolver, true
 }
 
 // declaringResolver is the resolver to ask where pkgPath declares something.
@@ -72,16 +98,7 @@ func (s *Server) awaitIndexes(ctx context.Context) error {
 // for; a dependency's is read from its source meanwhile.
 func (s *Server) declaringResolver(ctx context.Context, pkgPath string) (*xref.Resolver, bool) {
 	if s.isRootPackage(pkgPath) {
-		return s.awaitResolver(ctx)
+		return s.resolverFor(ctx, needIndex)
 	}
-	return s.resolverOrWarn(ctx)
-}
-
-// awaitResolver is resolverOrWarn for a query that has nothing to answer with
-// until there is an index.
-func (s *Server) awaitResolver(ctx context.Context) (*xref.Resolver, bool) {
-	if s.awaitIndex(ctx) != nil {
-		return nil, false
-	}
-	return s.resolverOrWarn(ctx)
+	return s.resolverFor(ctx, needOpened)
 }

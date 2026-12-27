@@ -26,50 +26,13 @@ import (
 	"github.com/sivchari/golance/internal/xref"
 )
 
-// resolverOrWarn returns the current facts-index Resolver, or ok=false if
-// there is none now. On the first such call it logs the reason to the client
-// once via window/logMessage (not showMessage: the index building is routine,
-// not a failure, and some clients render showMessage as a blocking modal — see
-// logMessage's doc); later calls stay silent so a burst of queries during
-// index build does not spam the log. It suits an answer that does without the
-// index meanwhile; one that cannot asks awaitResolver.
-//
-// It first waits for an existing index being opened, giving up, with
-// ok=false, once ctx is done.
-func (s *Server) resolverOrWarn(ctx context.Context) (*xref.Resolver, bool) {
-	if s.warmOpen.wait(ctx) != nil {
-		return nil, false
-	}
-	idx := s.idx.Load()
-	if idx == nil {
-		if s.indexBuildingWarned.CompareAndSwap(false, true) {
-			s.logMessage("golance: the workspace index is still building; cross-reference queries wait until it completes")
-		}
-		return nil, false
-	}
-	return idx.resolver, true
-}
-
 // indexUnavailableError is the LSP error references/implementation/rename
 // answer with when there is no index and none to wait for, instead of an
 // ordinary empty result: an automated client (e.g. an AI coding agent) cannot
 // otherwise tell "0 matches for want of an index" apart from a genuine "0
-// matches, this symbol is really unused". A build under way is not such a
-// case: those requests wait for it (awaitIndex). workspace/symbol needs no
-// index, and answers with it only if no workspace loaded.
-//
-// The message itself distinguishes a build that failed (s.indexFailedWarned —
-// set only when a build attempt finished leaving no index open at all, see
-// warnIndexUnavailable's callers) or ended without an index from one not yet
-// finished: claiming "still building" of the former would mislead a caller
-// into thinking a retry will eventually succeed on its own. feature names the
-// specific request kind (e.g. "references") for the message.
-//
-// A failed initial workspace load (s.wsLoadErr, see failWorkspaceLoad) takes
-// precedence over both: no index build is even attempted without a loaded
-// import graph, so "still building" would be false and a retry of the same
-// request cannot succeed until the user fixes the cause (e.g. an untidy
-// go.mod) — which the message reports verbatim.
+// matches, this symbol is really unused". workspace/symbol needs no index, and
+// answers with it only if no workspace loaded. feature names the request (e.g.
+// "references"), and the message says why there is no index.
 //
 // A request whose ctx is done gets ctx's error instead: it may have found no
 // resolver only for having stopped waiting.
@@ -77,16 +40,7 @@ func (s *Server) indexUnavailableError(ctx context.Context, feature string) erro
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if e := s.wsLoadErr.Load(); e != nil {
-		return rpc.NewError(int32(protocol.LSPErrorCodesRequestFailed), fmt.Sprintf("golance: the workspace failed to load (%v); %s is unavailable until it loads", e.err, feature))
-	}
-	if s.indexFailedWarned.Load() {
-		return rpc.NewError(int32(protocol.LSPErrorCodesRequestFailed), fmt.Sprintf("golance: the workspace index failed to build; %s is unavailable until the next successful build", feature))
-	}
-	if s.indexGivenUp.Load() {
-		return rpc.NewError(int32(protocol.LSPErrorCodesRequestFailed), fmt.Sprintf("golance: the workspace has no index; %s is unavailable until the next successful build", feature))
-	}
-	return rpc.NewError(int32(protocol.LSPErrorCodesRequestFailed), fmt.Sprintf("golance: the workspace index is still building; %s is unavailable until it completes", feature))
+	return rpc.NewError(int32(protocol.LSPErrorCodesRequestFailed), fmt.Sprintf("golance: %s; %s is unavailable", s.status.reason(), feature))
 }
 
 // xrefPosition converts an LSP Position for path's current editor buffer
@@ -253,7 +207,7 @@ func (s *Server) searchDefinition(ctx context.Context, p *protocol.DefinitionPar
 		fallback protocol.LocationSlice
 	)
 	if err := s.untilKnown(ctx, func() (unknown bool) {
-		if resolver, ok = s.resolverOrWarn(ctx); ok {
+		if resolver, ok = s.resolverFor(ctx, needOpened); ok {
 			return false
 		}
 		fallback = s.definitionFallback(ctx, p.TextDocument.URI, p.Position)
@@ -265,7 +219,7 @@ func (s *Server) searchDefinition(ctx context.Context, p *protocol.DefinitionPar
 		// The fallback needs a loaded workspace; with none because the load
 		// failed, an empty result would read as "no definition here" rather
 		// than "golance is broken until go.mod is fixed".
-		if len(fallback) == 0 && s.wsLoadErr.Load() != nil {
+		if len(fallback) == 0 && s.status.loadError() != nil {
 			return nil, s.indexUnavailableError(ctx, "definition")
 		}
 		return fallback, nil
@@ -306,7 +260,7 @@ func (s *Server) searchDefinition(ctx context.Context, p *protocol.DefinitionPar
 // definitionFallback answers handleDefinition from the types of the file
 // asked about (see identifierInFile), which needs no index: for content that
 // is not saved, and for whenever the workspace facts index cannot answer: it
-// has not finished building yet (resolverOrWarn's ok=false), a store query
+// has not finished building yet (resolverFor's ok=false), a store query
 // against it failed, or it legitimately has no entry for this position. A package-QUALIFIER
 // identifier (the "os" in "os.Getenv") resolves via
 // langfeat.PackageNameDefinition to its import spec, tried before
@@ -497,18 +451,9 @@ func builtinDefLocation(logger *log.Logger, info *langfeat.BuiltinDefInfo) (xref
 // internal/depcheck's package doc) — rather than the line-only,
 // exported-only positions gcexportdata/depCache offer.
 //
-// A root-package target used to be excluded here entirely, to avoid a
-// stale-data race TestE2E_WorktreeSharesIndex once pinned: a save landing
-// while the facts index was still unavailable used to be silently dropped,
-// with no retry once the index later opened, so an early answer risked
-// masking that loss. handleDidSave's markDirty/drainDirty (documentsync.go)
-// closed that gap — a save made during the index-build window is always
-// reindexed once the index opens, whether or not this path already
-// answered a query for it — so the exclusion no longer protects against
-// anything, and cost every cross-package "go to definition" the whole
-// cold-start index build's duration (minutes, on a large workspace) for no
-// benefit: a healthy facts index still always wins once built, since
-// handleDefinition consults it before ever reaching this fallback.
+// A root package is answered here too while the index is being built, which
+// takes minutes on a large workspace. The index wins once it is there, as
+// handleDefinition asks it first.
 //
 // Before falling all the way to depcheck.Decl's source-check, this first
 // tries resolving the same target through the on-disk facts index (an O(1)
@@ -600,7 +545,7 @@ func declarationLocation(info *langfeat.DependencyDefinitionInfo) (xref.Location
 // package has no facts recorded), leaving dependencyDefinition to fall back
 // to depcheck.Decl exactly as before.
 func (s *Server) factsIndexDeclaration(ctx context.Context, cf checkedFileResult) (xref.Location, bool) {
-	resolver, ok := s.resolverOrWarn(ctx)
+	resolver, ok := s.resolverFor(ctx, needOpened)
 	if !ok {
 		return xref.Location{}, false
 	}
@@ -701,7 +646,7 @@ func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (
 	if locs, ok := s.coldReferences(ctx, p.TextDocument.URI, p.Position, p.Context.IncludeDeclaration); ok {
 		return s.toLSPLocations(ctx, locs), nil
 	}
-	resolver, ok := s.repairedResolver(ctx)
+	resolver, ok := s.resolverFor(ctx, needCurrent)
 	if !ok {
 		if locs, ok := s.packageNameReferencesFallback(ctx, p.TextDocument.URI, p.Position, p.Context.IncludeDeclaration); ok {
 			return locs, nil
@@ -792,7 +737,7 @@ func (s *Server) handleImplementation(ctx context.Context, params json.RawMessag
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	resolver, ok := s.repairedResolver(ctx)
+	resolver, ok := s.resolverFor(ctx, needCurrent)
 	if !ok {
 		return nil, s.indexUnavailableError(ctx, "implementation")
 	}
@@ -846,25 +791,19 @@ func universeErrorAt(cf checkedFileResult) (method, ok bool) {
 // errorImplementations answers an implementation query on the predeclared
 // error, or on its Error method if method is set, from every session.
 func (s *Server) errorImplementations(ctx context.Context, method bool) (protocol.LocationSlice, error) {
-	found, err := s.onceRecorded(ctx, func() ([]xref.Location, error) {
-		var locs []xref.Location
-		for _, session := range s.sessions() {
-			resolver := session.resolver()
-			if resolver == nil {
-				continue
-			}
-			found, err := resolver.ErrorImplementations(ctx, method)
-			if err != nil {
-				return nil, err
-			}
-			locs = append(locs, found...)
+	var locs []xref.Location
+	for _, session := range s.sessions() {
+		resolver := session.resolver()
+		if resolver == nil {
+			continue
 		}
-		return sortedLocations(locs), nil
-	})
-	if err != nil {
-		return nil, err
+		found, err := resolver.ErrorImplementations(ctx, method)
+		if err != nil {
+			return nil, err
+		}
+		locs = append(locs, found...)
 	}
-	return s.toLSPLocations(ctx, found), nil
+	return s.toLSPLocations(ctx, sortedLocations(locs)), nil
 }
 
 // objectAt returns what the identifier enclosing offset denotes, nil if there

@@ -44,7 +44,7 @@ func (s *Server) appendUnimported(ctx context.Context, cf checkedFileResult, lis
 		items, incomplete = s.unimportedPackages(ctx, ws, cf, uctx)
 	} else {
 		// The import below waits for an index being opened.
-		if s.warmOpen.wait(ctx) != nil {
+		if _, _, err := s.view(ctx, needOpened); err != nil {
 			return
 		}
 		items, incomplete = s.unimportedMembers(ctx, ws, cf, uctx)
@@ -152,7 +152,7 @@ func (l *unimportedLookup) members(c packageChoice, prefix string) (items []lang
 			return nil, true, err
 		}
 	}
-	source, ok := l.s.stdPackageOf(l.ctx, l.std, c.path, l.deadline)
+	source, ok := l.s.stdPackageOf(l.ctx, l.std, c.path)
 	if !ok {
 		return nil, true, nil
 	}

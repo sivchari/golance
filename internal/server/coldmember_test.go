@@ -27,12 +27,11 @@ func newAnsweringServerOver(t *testing.T, module map[string]string) (s *Server, 
 		t.Fatalf("graph.Load: %v", err)
 	}
 	s = New(rpc.NewServer(rpc.WithLogger(newTestLogger(t))), Options{Logger: newTestLogger(t)})
-	s.buildingCold.Store(true)
 	s.setWorkspace(dir, snap)
 	stopWorkspaceEngineOnCleanup(t, s)
 	awaitServerPersisting(t, s)
-	s.indexBuild.begin()
-	t.Cleanup(s.indexBuild.release)
+	s.status.enter(indexBuilding)
+	t.Cleanup(s.status.arrived)
 	return s, paths
 }
 

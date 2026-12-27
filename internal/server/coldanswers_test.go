@@ -92,8 +92,11 @@ func newIndexlessFixture(t *testing.T, building bool) coldFixture {
 	f.s = newWorkspaceOnlyServerAt(t, root, snap)
 	openDoc(t, f.s, f.main, coldMain)
 	// As buildIndex does once it has found no index to open.
-	f.s.buildingCold.Store(building)
-	f.s.indexBuild.begin()
+	phase := indexRebuilding // an index being opened, or replaced
+	if building {
+		phase = indexBuilding
+	}
+	f.s.status.enter(phase)
 	// The check every request starts from is done before any is timed.
 	if cf := f.s.checkedFile(t.Context(), uri.File(f.main), protocol.Position{}); !cf.ok || cf.cp.Partial() == building {
 		t.Fatalf("checkedFile = ok %v, want a package partial only with the index being opened", cf.ok)
@@ -117,11 +120,13 @@ func (f coldFixture) expect(t *testing.T, waits bool, request func(context.Conte
 	return early
 }
 
-// open builds the index and installs it, as the end of a cold build does.
+// open builds the index, installs it and, as revalidateIndex does next,
+// compares it with the files.
 func (f coldFixture) open(t *testing.T) {
 	t.Helper()
 	idx, _ := newIndex(t, f.s.workspace().snap, f.root)
 	f.s.installWarmIndex(idx)
+	f.s.recheckAfterWarmComparison()
 }
 
 // at returns the position in main.go of the text following before.

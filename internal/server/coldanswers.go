@@ -16,12 +16,15 @@ const joinedChecks = 2
 // untilKnown calls answer, which reports whether it lacks what only the index
 // can tell, again each time the index being built may have told it, until it
 // lacks nothing or no index is coming. It fails only when ctx ends a wait.
+//
+// It only answers earlier: what answer knows without the index is what it would
+// know with it, so a query waits, by view, for what it cannot answer alone.
 func (s *Server) untilKnown(ctx context.Context, answer func() (unknown bool)) error {
 	joined := joinedChecks
 	for answer() {
 		switch {
-		case s.indexBuild.underWay():
-			if err := s.indexBuild.wait(ctx); err != nil {
+		case s.status.state().coming():
+			if _, _, err := s.view(ctx, needIndex); err != nil {
 				return err
 			}
 		case s.gateLifted() && joined > 0:

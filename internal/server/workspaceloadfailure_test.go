@@ -238,10 +238,10 @@ func TestWaitWorkspace_ReturnsPromptlyAfterGraphLoadFailure(t *testing.T) {
 
 // TestGraphLoadFailure_RequestsFailFastWithLoadError verifies references and
 // definition answer with RequestFailed carrying the load error, immediately,
-// rather than blocking for the request timeout and returning null.
+// rather than waiting until the client gives up.
 func TestGraphLoadFailure_RequestsFailFastWithLoadError(t *testing.T) {
 	f := newLoadFailureFixture(t)
-	waitFor(t, "load failure to be recorded", func() bool { return f.s.wsLoadErr.Load() != nil })
+	waitFor(t, "load failure to be recorded", func() bool { return f.s.status.loadError() != nil })
 
 	file := filepath.Join(f.root, "greet", "greet.go")
 	pos := protocol.Position{Line: 3, Character: 6}
@@ -309,7 +309,7 @@ func TestGraphLoadFailure_ShowsErrorMessageToClient(t *testing.T) {
 // the workspace, and clears the recorded failure.
 func TestGraphLoadFailure_GoModChangeRetriesLoad(t *testing.T) {
 	f := newLoadFailureFixture(t)
-	waitFor(t, "load failure to be recorded", func() bool { return f.s.wsLoadErr.Load() != nil })
+	waitFor(t, "load failure to be recorded", func() bool { return f.s.status.loadError() != nil })
 	if f.s.workspace() != nil {
 		t.Fatal("workspace installed despite the failed load")
 	}
@@ -334,8 +334,8 @@ func TestGraphLoadFailure_GoModChangeRetriesLoad(t *testing.T) {
 	}
 
 	waitFor(t, "workspace to install after the go.mod change", func() bool { return f.s.workspace() != nil })
-	if e := f.s.wsLoadErr.Load(); e != nil {
-		t.Errorf("wsLoadErr = %+v after a successful retry, want nil", e)
+	if e := f.s.status.loadError(); e != nil {
+		t.Errorf("load error = %+v after a successful retry, want nil", e)
 	}
 	waitFor(t, "retry guard to reset", func() bool { return !f.s.wsLoadRetrying.Load() })
 }

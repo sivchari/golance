@@ -239,8 +239,8 @@ func TestDefinition_FromTheLastCheckWaitsForNoIndex(t *testing.T) {
 	engine.Wait()
 	// As at a startup whose index is still being opened.
 	s.idx.Store(nil)
-	s.warmOpen.begin()
-	defer s.warmOpen.release()
+	s.status.enter(indexOpening)
+	defer s.status.arrived()
 
 	for call, want := range map[string]string{"g()": "a.go", "ToUpper": "strings.go"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

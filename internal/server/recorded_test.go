@@ -23,17 +23,36 @@ func TestRootExportSource_Blob_TellsOfAnOutOfDateRecord(t *testing.T) {
 			s, root := newStaleServer(t)
 			ws := s.workspace()
 			source := newRootExportSource(ws.graphSrc, s.overlay, s.idx.Load, RelativeIndexPaths(root))
-			source.outOfDate = s.pending.observe
+			source.outOfDate = s.recordOutOfDate
 			// No event tells the server of this.
 			writeTempFile(t, filepath.Join(root, "a"), "a.go", tt.content)
 
 			if _, ok := source.blob(context.Background(), staleA); ok != tt.served {
 				t.Errorf("blob() ok = %v, want %v", ok, tt.served)
 			}
-			if got := s.pending.current().has(staleA); got == tt.served {
+			if got := s.status.stale().has(staleA); got == tt.served {
 				t.Errorf("a pending = %v, want %v", got, !tt.served)
 			}
 		})
+	}
+}
+
+// An analysis asks for the export data of every import, dependencies included.
+func TestRootExportSource_Blob_LeavesADependencyAlone(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	writeTempFile(t, root, "go.mod", "module example.com/dep\n\ngo 1.26\n")
+	writeTempFile(t, root, "a.go", "package a\n\nimport \"errors\"\n\nvar Err = errors.New(\"a\")\n")
+	s, _ := newRootExportTestServerAt(t, root)
+	t.Cleanup(s.watch.Stop)
+
+	source := newRootExportSource(s.workspace().graphSrc, s.overlay, s.idx.Load, RelativeIndexPaths(root))
+	source.outOfDate = func(pkgPath string) { t.Errorf("outOfDate(%s), want no call", pkgPath) }
+
+	if _, ok := source.blob(context.Background(), "errors"); ok {
+		t.Error("blob(errors) ok = true, want false")
 	}
 }
 

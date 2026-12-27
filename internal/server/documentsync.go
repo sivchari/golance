@@ -36,8 +36,8 @@ import (
 // finishing (see lifecycle.go) — is queued via markPendingOpen instead of
 // dropped: setWorkspace's own drainPendingOpens applies the same
 // SetFocus/Invalidate to it once a workspace becomes available, mirroring
-// handleDidSave's identical markDirty/drainDirty queue for a save landing
-// while s.idx is nil — including its own re-check-after-mark race guard
+// what handleDidSave leaves unread for a save landing while s.idx is nil —
+// including a re-check-after-mark race guard
 // (see below): setWorkspace's Store/close/drainPendingOpens sequence can
 // complete entirely in the window between this handler's own workspace()
 // read and its markPendingOpen call, in which case that drain already ran
@@ -205,7 +205,7 @@ func (s *Server) recheckImporters(ws *workspace, path string) {
 // handleDidSave refreshes the document's overlay with the saved text (if
 // the client included it), schedules a recheck, and reindexes the saved
 // package in the background — immediately if the facts index is ready, or
-// once it becomes ready otherwise (see markDirty/drainDirty), rather than
+// once it becomes ready otherwise (see openIndexAfterBuild), rather than
 // simply dropping the save: the facts index is nil not just before the
 // very first successful build, but also briefly whenever revalidateIndex
 // swaps out a stale one for a rebuilt one.
@@ -247,32 +247,16 @@ func (s *Server) handleDidSave(ctx context.Context, params json.RawMessage) erro
 	if !ok {
 		return nil
 	}
-	s.written.mark(pkgPath)
+	s.status.wrote(pkgPath)
 	// Until the reindex below, or a later one, has read it, unless the save
 	// changed nothing its importers see.
 	s.markOutdated(ctx, pkgPath, path)
 	idx := s.idx.Load()
 	if idx == nil {
-		s.markDirty(pkgPath)
-		if s.indexGivenUp.Load() {
+		// Read once there is an index, see openIndexAfterBuild.
+		if s.status.state() == indexNone {
 			// No reindex is going to tell the importers.
 			s.discardDerived(ws, ws.snap.ClosureUnits(pkgPath))
-		}
-		// Re-read s.idx: openIndexAfterBuild may have installed it and
-		// already drained the dirty set in the window between our own Load
-		// above and markDirty just now, in which case this save's pkgPath
-		// would otherwise sit unindexed until some unrelated later change
-		// happens to drain it again. If that race did happen, idx is
-		// non-nil here, and draining ourselves closes the gap; if it
-		// didn't, this is simply nil again and openIndexAfterBuild's own
-		// eventual drainDirty call picks pkgPath up as usual. Either way
-		// this is at most a harmless duplicate reindex, never a lost one.
-		if idx = s.idx.Load(); idx != nil {
-			s.spawn(func(ctx context.Context) {
-				s.idxMu.Lock()
-				defer s.idxMu.Unlock()
-				s.drainDirty(ctx, ws)
-			})
 		}
 		return nil
 	}
@@ -285,55 +269,6 @@ func (s *Server) handleDidSave(ctx context.Context, params json.RawMessage) erro
 	// abandoning it mid-write.
 	s.spawn(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath) })
 	return nil
-}
-
-// markDirty records pkgPath as saved while no facts index was available
-// (see handleDidSave), pending reindex once one becomes available (see
-// drainDirty).
-func (s *Server) markDirty(pkgPath string) {
-	s.dirtyMu.Lock()
-	defer s.dirtyMu.Unlock()
-	if s.dirtyPkgs == nil {
-		s.dirtyPkgs = make(map[string]bool)
-	}
-	s.dirtyPkgs[pkgPath] = true
-}
-
-// takeDirty returns every package path recorded via markDirty since the
-// last takeDirty call, clearing the set.
-func (s *Server) takeDirty() []string {
-	s.dirtyMu.Lock()
-	defer s.dirtyMu.Unlock()
-	if len(s.dirtyPkgs) == 0 {
-		return nil
-	}
-	pkgs := make([]string, 0, len(s.dirtyPkgs))
-	for p := range s.dirtyPkgs {
-		pkgs = append(pkgs, p)
-	}
-	s.dirtyPkgs = nil
-	return pkgs
-}
-
-// drainDirty reindexes every package markDirty recorded while the facts
-// index was unavailable, if it is available now — a no-op if s.idx is
-// still nil, or if nothing is dirty. Called from two places that can each
-// observe s.idx transition from nil to installed: openIndexAfterBuild,
-// right after installing a freshly built index, and handleDidSave itself,
-// when a save's own idx.Load() raced that installation (see its doc). Both
-// ultimately drain the same underlying set, so a call from both in that
-// race window just reindexes the same package(s) twice — extra work, never
-// a lost save.
-//
-// s.idxMu must be held: it keeps the database open.
-func (s *Server) drainDirty(ctx context.Context, ws *workspace) {
-	idx := s.idx.Load()
-	if idx == nil {
-		return
-	}
-	for _, pkgPath := range s.takeDirty() {
-		_ = s.reindex(ctx, ws, idx, pkgPath)
-	}
 }
 
 // handleDidClose stops tracking the document's overlay content (its
@@ -545,7 +480,7 @@ func reindexDBClosedUnderfoot(err error) bool {
 // The returned error is nil on success or on reindexDBClosedUnderfoot's own
 // benign bail-out, and non-nil for every other failure — logged here either
 // way, so this package's own two fire-and-forget callers (handleDidSave's
-// s.rpc.Go dispatch, drainDirty's loop) can keep ignoring it exactly as
+// s.rpc.Go dispatch, openIndexAfterBuild) can keep ignoring it exactly as
 // before, while repairIndexPackagesLocked (indexer.go), which cannot afford
 // to drop a self-heal failure silently, uses it to report the failure to
 // the client instead of only to this log.
@@ -566,7 +501,9 @@ func (s *Server) reindexPackages(ctx context.Context, ws *workspace, idx *indexS
 	progress := s.startReindexProgress(index.Affected(saved, pkgPaths))
 	defer progress.end()
 	// An event later than this may be of a state the run does not read.
-	upTo := s.pending.latest()
+	upTo := s.status.latest()
+	// Nothing else is coming to read what of pkgPaths this run does not.
+	defer s.status.fail(upTo, func(pkgPath string) bool { return slices.Contains(pkgPaths, pkgPath) })
 	var read []string
 	opts := &index.Options{RelativePaths: RelativeIndexPaths(ws.root), DepCAS: s.depExportCAS, Checked: func(pkgPath string, err error) {
 		switch {
@@ -596,7 +533,7 @@ func (s *Server) reindexPackages(ctx context.Context, ws *workspace, idx *indexS
 	ws.rootFallback.Forget(importers)
 	// After what was decoded from the old records is gone, and before the
 	// rechecks below.
-	s.pending.done(upTo, read)
+	s.status.read(upTo, read)
 	for _, path := range s.overlay.OpenFiles() {
 		if pkg, ok := s.pkgPathForFile(path); ok && slices.Contains(changed, pkg) {
 			s.unsaved.reindexed(path)

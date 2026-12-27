@@ -10,10 +10,8 @@ package server
 // incomingCalls instead answers from the persisted reverse reference index
 // (internal/xref.Resolver.References, built over internal/store's
 // PostingsFor postings), the same machinery textDocument/references uses,
-// and so shares its readiness contract: while the index is still building,
-// it answers indexUnavailableError (LSPErrorCodesRequestFailed) rather than
-// an empty result -- see resolverOrWarn's doc for why an empty result is
-// unsafe there.
+// and so waits for the index as that does: with none to wait for, it answers
+// indexUnavailableError, whose doc says why not an empty result.
 
 import (
 	"context"
@@ -129,7 +127,7 @@ func (s *Server) sameFileCallHierarchyLocation(file string, r langfeat.Range) (p
 // library or module dependency package otherwise.
 //
 // A root package's declaration waits for an index being built. unavailable is
-// true only when there is none to wait for (resolverOrWarn's ok=false):
+// true only when there is none to wait for (resolverFor's ok=false):
 // dependencyFuncDeclaration always declines a root package regardless of
 // index readiness (see its own doc), so ok=false there does not by itself
 // mean "no declaration exists" -- see isRootPackage's doc for why this
@@ -296,7 +294,7 @@ func (s *Server) handleIncomingCalls(ctx context.Context, params json.RawMessage
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	resolver, ok := s.repairedResolver(ctx)
+	resolver, ok := s.resolverFor(ctx, needCurrent)
 	if !ok {
 		return nil, s.indexUnavailableError(ctx, "call hierarchy incoming calls")
 	}

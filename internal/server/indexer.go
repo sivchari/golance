@@ -322,31 +322,6 @@ func (s *Server) switchToPrivateIndex() {
 	s.logMessage("golance: " + msg)
 }
 
-// tryWarmOpen opens root's existing per-root index database and CAS
-// directly, if the database exists, without waiting for any revalidation.
-// This lets cross-reference queries answer immediately on a second-or-later
-// session instead of waiting for a rebuild pass that — CAS-hit fast paths
-// aside — still has to enumerate every workspace package before confirming
-// nothing changed. It reports ok=false if no database exists yet, in which
-// case the caller should fall back to buildIndex.
-//
-// If the shared database exists but is currently locked by another live
-// session (store.IsLocked), this clones it into the session's own private
-// index and opens that instead (cloneLockedSharedIndex) — reusing bytes
-// already on disk rather than paying a full indexer-subprocess rebuild for
-// them. Only if that clone-and-open itself fails does this report ok=false
-// exactly as the "no database yet" case does: buildIndex's subsequent
-// dbPath call then resolves to the (already switched-to) private path, so
-// it builds and opens that instead of repeating the same failed
-// shared-path attempt.
-//
-// The database opened here may be stale — built under a different
-// toolchain, or missing changes made outside this session since it was
-// last built — since this does not check the build fingerprint or
-// otherwise revalidate anything. handleInitialize pairs a successful
-// warm-open with revalidateIndex, which checks in the background and
-// triggers a rebuild if it finds anything stale; until that finishes,
-// queries simply answer from whatever this opened.
 // newResolver builds an xref.Resolver over db/cas/snap, wired with s's own
 // logger (xref.Resolver.SetLogger) so an implementation query that comes
 // back empty leaves a server-side diagnostic trail explaining why (see
@@ -362,15 +337,35 @@ func (s *Server) newResolver(db *store.DB, cas *store.CAS, snap *graph.Snapshot,
 	return r
 }
 
+// tryWarmOpen opens root's index on disk, or a copy of a sibling checkout's,
+// reporting ok=false if there is none to open and one has to be built.
+//
+// Queries that can do without an index (needOpened) are held only while a
+// database nobody else holds is opened: the phase is indexBuilding while one is
+// copied or waited for. One another session holds is copied (see
+// cloneLockedSharedIndex); should that fail, ok is false and dbPath names
+// this session's own database, which the build fills. What is opened may be
+// behind the files, so queries that need the index wait for revalidateIndex.
 func (s *Server) tryWarmOpen(root string) (*indexState, bool) {
-	// Whichever way the index is come by, queries wait no longer than this.
-	stop := s.warmOpen.releaseAfter(lockedOpenLimit)
-	defer stop()
 	dbPath := s.dbPath(root)
 	if _, err := os.Stat(dbPath); err != nil {
+		s.status.enter(indexBuilding)
 		return s.trySeedFromSibling(root, dbPath)
 	}
-	db, err := store.Open(dbPath)
+	db, err := store.TryOpen(dbPath)
+	if store.IsLocked(err) {
+		s.status.enter(indexBuilding)
+		// Another session keeps the database for as long as it runs, so it
+		// is copied. A sweep of the CAS only reads it, and soon lets go.
+		reader, readErr := store.OpenReadOnlyTimeout(dbPath, time.Nanosecond)
+		if store.IsLocked(readErr) {
+			return s.cloneLockedSharedIndex(root, dbPath)
+		}
+		if readErr == nil {
+			_ = reader.Close()
+		}
+		db, err = store.Open(dbPath)
+	}
 	if err != nil {
 		if store.IsLocked(err) {
 			return s.cloneLockedSharedIndex(root, dbPath)
@@ -662,7 +657,7 @@ func samplePkgs(pkgs []string) string {
 // Store(nil)/Close, and never runs a second indexer subprocess
 // concurrently with the first's.
 func (s *Server) revalidateIndex(ctx context.Context, root string) {
-	lag := s.indexLag.fallBehind()
+	n := s.status.ask()
 	s.idxMu.Lock()
 	defer s.idxMu.Unlock()
 	// Deferred calls run last first: queries go on, then the diagnostics are
@@ -670,14 +665,18 @@ func (s *Server) revalidateIndex(ctx context.Context, root string) {
 	var refresh *index.StatRefresh
 	defer func() { s.writeStatRefresh(refresh) }()
 	defer s.publishVerifiedDiagnostics()
-	defer s.indexLag.caughtUp(lag)
+	defer s.status.answered(n)
 	pkgs, wholeDBStale, refresh := s.compareIndex(ctx)
-	s.recheckAfterWarmComparison()
 	seeded := false
 	if idx := s.idx.Load(); idx != nil {
 		seeded = idx.seeded
 	}
 	action := chooseIndexRevalidateAction(pkgs, wholeDBStale, seeded)
+	if action == indexRevalidateRebuild {
+		// Before the queries held for the comparison are let go.
+		s.status.enter(indexRebuilding)
+	}
+	s.recheckAfterWarmComparison()
 	// A rebuild drops the open index (below), which makes every dependency
 	// import unresolvable until it finishes — the visible symptom being
 	// "invalid type" on files that were fine a moment ago. Log why it was
@@ -703,10 +702,9 @@ func (s *Server) revalidateIndex(ctx context.Context, root string) {
 	if action == indexRevalidateNone {
 		return
 	}
-	s.indexLag.abandon()
 	refresh = nil // of the database about to be replaced
-	// Begun first, so that no query finds neither an index nor one coming.
-	s.indexBuild.begin()
+	// Announced first, so that no query finds neither an index nor one coming.
+	s.status.enter(indexRebuilding)
 	s.dropIndexLocked()
 	// rebuild=true: unlike buildIndex's cold-start call (no warm-opened
 	// index existed to distrust), this branch is discarding one that was
@@ -739,7 +737,7 @@ func (s *Server) revalidateIndex(ctx context.Context, root string) {
 // edit, a watched-file event), so without this the only trace of a
 // deterministically-failing package was a log file most users never open —
 // see loadWorkspaceAsync's doc for the self-heal contract this reports on.
-// logMessage, not showMessage: like resolverOrWarn's own "index still
+// logMessage, not showMessage: like resolverFor's own "index still
 // building" notice, this describes an expected, self-resolving gap (the
 // next edit to any of these packages repairs it) rather than a failure
 // severe enough to warrant a modal.
@@ -793,15 +791,16 @@ func (s *Server) compareIndex(ctx context.Context) (pkgs []string, wholeDBStale 
 	}
 	// Taken before the files are read: a later event is of a state they may
 	// not show.
-	upTo := s.pending.latest()
+	upTo := s.status.latest()
 	pkgs, wholeDBStale, refresh, err := index.CompareStale(ctx, ws.snap.Saved(), idx.db, index.DefaultToolchainFingerprint(), "", RelativeIndexPaths(ws.root))
 	if err != nil {
 		s.logger.Printf("golance: revalidate index: %v", err)
+		s.status.fail(upTo, everyPackage)
 		return nil, false, nil
 	}
 	// A database stale as a whole says nothing about single packages.
 	if !wholeDBStale {
-		s.pending.settle(upTo, s.outdated(ctx, ws, idx, pkgs))
+		s.status.settle(upTo, s.outdated(ctx, ws, idx, pkgs))
 	}
 	return pkgs, wholeDBStale, refresh
 }
@@ -875,8 +874,7 @@ func (s *Server) buildIndexLocked(ctx context.Context, root string, rebuild bool
 	if s.configSwitching.Load() {
 		return
 	}
-	s.indexGivenUp.Store(false)
-	s.indexBuild.begin()
+	s.status.build()
 	dbPath := s.dbPath(root)
 	if s.runIndexBuild(ctx, root, dbPath, rebuild) {
 		s.switchToPrivateIndex()
@@ -893,8 +891,7 @@ func (s *Server) giveUpOnIndexIfMissing(ctx context.Context) {
 		return
 	}
 	s.withdrawPublished()
-	s.indexGivenUp.Store(true)
-	s.indexBuild.release()
+	s.status.enter(indexNone)
 	if ws := s.workspace(); ws != nil {
 		s.recheckOpenFilesAfterIndexReady(ws)
 	}
@@ -1059,9 +1056,9 @@ func shouldDiscardDepCache(rebuild, locked bool, idx *indexState) bool {
 
 // openIndexAfterBuild opens dbPath and this session's CAS directory and
 // installs them as the server's facts index, once the indexer subprocess
-// that was building them has exited. On success, it also reindexes any
-// package handleDidSave recorded dirty while no index was available (see
-// drainDirty), so a save that landed during that window is not lost.
+// that was building them has exited. On success, it also reindexes every
+// package still unread, so that a save made while no index was available is
+// not lost.
 //
 // waitErr is the subprocess's exit error (nil on success). If waitErr is
 // non-nil and dbPath does not exist at all, this reports the original
@@ -1133,25 +1130,19 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 		return false
 	}
 	s.idx.Store(&indexState{db: db, cas: cas, resolver: s.newResolver(db, cas, ws.snap, RelativeIndexPaths(ws.root))})
-	// Reset both one-time notice flags now that the index is genuinely
-	// queryable again: indexUnavailableError and resolverOrWarn's own
-	// logMessage key their wording off indexFailedWarned/indexBuildingWarned,
-	// which — left permanently true from an earlier failed or in-flight
-	// build — would otherwise keep describing a now-stale state (e.g. still
-	// claiming "failed to build" long after a later revalidateIndex rebuild
-	// succeeded) the next time s.idx goes nil again.
-	s.indexBuildingWarned.Store(false)
-	s.indexFailedWarned.Store(false)
-	s.indexGivenUp.Store(false)
 	s.logger.Printf("golance: workspace index is now ready")
 	s.indexDiags.verified.Store(true) // just built from disk
-	s.drainDirty(ctx, ws)
+	// What changed while there was no index to write to. idxMu keeps the
+	// database open.
+	if paths := s.status.paths(); len(paths) > 0 {
+		_ = s.reindexPackages(ctx, ws, s.idx.Load(), paths, nil)
+	}
 	// Before the release: a query that waited must not be answered from a
 	// check made while there was no index.
 	s.recheckOpenFilesAfterIndexReady(ws)
 	// After what was saved during the build is recorded, for the queries that
 	// waited to answer from it.
-	s.indexBuild.release()
+	s.status.arrived()
 	s.publishIndexDiagnostics()
 	return false
 }
@@ -1161,9 +1152,8 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 // openIndexAfterBuild), or that none is coming. Without it, publishDiagnostics
 // published only the syntax errors of a package the cold-build gate left
 // partial, and each such file's cached CheckedPackage was itself checked
-// against those same unresolved imports — drainDirty alone does not cover this: it only reindexes a
-// package handleDidSave explicitly marked dirty while the index was nil
-// (see markDirty/takeDirty's own doc), leaving a file that was opened
+// against those same unresolved imports — reading what is unread does not
+// cover this: it only reindexes what changed, leaving a file that was opened
 // during the cold build and never subsequently edited or saved stuck
 // showing stale (suppressed, then simply absent) diagnostics until the
 // user touches it. ws.engine.InvalidateDependency is the existing
@@ -1174,9 +1164,6 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 // to dirs the engine already knows about, which every currently open file
 // already is.
 func (s *Server) recheckOpenFilesAfterIndexReady(ws *workspace) {
-	// Whatever is checked from here on is not to make another closure, and is
-	// analyzed, though the gate may not be released yet.
-	s.buildingCold.Store(false)
 	if ws.depCache.handOver() {
 		// What the closure held is most of the heap, and is returned to the
 		// system now rather than when the collector gets to it. Deferred until
@@ -1285,7 +1272,7 @@ func (s *Server) cleanupOrphanedPrivateIndexes(root string) {
 }
 
 func (s *Server) warnIndexUnavailable(detail string) {
-	if s.indexFailedWarned.CompareAndSwap(false, true) {
+	if s.status.failBuild() {
 		s.showMessage(protocol.MessageTypeWarning, "golance: "+detail+"; cross-reference features are unavailable until the next successful index build")
 		return
 	}
