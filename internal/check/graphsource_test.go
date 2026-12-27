@@ -2,9 +2,11 @@ package check
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/overlay"
 )
 
 // loadTestSnapshot loads root's module restricted to pattern, e.g.
@@ -31,6 +33,38 @@ func pkgPathForDir(t *testing.T, snap *graph.Snapshot, dir string) string {
 	}
 	t.Fatalf("snapshot has no package with Dir = %q", dir)
 	return ""
+}
+
+// readRecorder records the files it is asked to read.
+type readRecorder struct {
+	*overlay.Overlay
+	read []string
+}
+
+func (r *readRecorder) ReadFile(path string) ([]byte, error) {
+	r.read = append(r.read, path)
+	return r.Overlay.ReadFile(path)
+}
+
+// TestGraphSource_PackageForFile_InPackageTest asserts that finding the
+// package of an in-package test file reads no other file: only a "_test"
+// package clause makes the base package's name matter, and every request on
+// the file asks.
+func TestGraphSource_PackageForFile_InPackageTest(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("testdata", "module"))
+	if err != nil {
+		t.Fatalf("abs testdata root: %v", err)
+	}
+	reader := &readRecorder{Overlay: overlay.New()}
+	g := NewGraphSource(loadTestSnapshot(t, root, "./withtests/..."), reader)
+	test := filepath.Join(root, "withtests", "withtests_test.go")
+
+	if _, _, _, ok := g.PackageForFile(test); !ok {
+		t.Fatalf("PackageForFile(%s): ok = false, want true", test)
+	}
+	if others := slices.DeleteFunc(reader.read, func(path string) bool { return path == test }); len(others) > 0 {
+		t.Errorf("PackageForFile(%s) also read %v", test, others)
+	}
 }
 
 // TestGraphSource_Retarget_ReflectsNewSnapshot covers Retarget's contract: a

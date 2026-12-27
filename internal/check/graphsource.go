@@ -253,7 +253,9 @@ func (g *GraphSource) externalTestPkgPathFor(path string, pkg *graph.Package) (s
 		return "", false
 	}
 	name, ok := g.packageClauseName(path)
-	if !ok {
+	// Only a "_test" clause makes the base package's name matter, which
+	// takes reading another file.
+	if !ok || !strings.HasSuffix(name, "_test") {
 		return "", false
 	}
 	baseName, ok := g.basePackageName(pkg)
