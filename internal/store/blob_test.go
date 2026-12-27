@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/binary"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -32,100 +33,38 @@ func TestBuilderRoundTrip(t *testing.T) {
 		t.Fatalf("NewView() error = %v", err)
 	}
 
-	checkBuilderRoundTripCounts(t, v)
-	checkBuilderRoundTripFoo(t, v)
-	checkBuilderRoundTripBar(t, v)
-	checkBuilderRoundTripLookup(t, v)
-	checkBuilderRoundTripFiles(t, v)
-	checkBuilderRoundTripRefsSorted(t, v)
-}
-
-func checkBuilderRoundTripCounts(t *testing.T, v *View) {
-	t.Helper()
-	if got, want := v.SymbolCount(), 2; got != want {
-		t.Fatalf("SymbolCount() = %d, want %d", got, want)
+	foo, errFoo := v.SymbolAt(0)
+	bar, errBar := v.SymbolAt(1)
+	file, errFile := v.FileAt(0)
+	first, errFirst := v.RefAt(0)
+	second, errSecond := v.RefAt(1)
+	if err := errors.Join(errFoo, errBar, errFile, errFirst, errSecond); err != nil {
+		t.Fatalf("read the view: %v", err)
 	}
-	if got, want := v.RefsCount(), 2; got != want {
-		t.Fatalf("RefsCount() = %d, want %d", got, want)
-	}
-	if got, want := v.FileCount(), 2; got != want {
-		t.Fatalf("FileCount() = %d, want %d", got, want)
-	}
-}
-
-func checkBuilderRoundTripFoo(t *testing.T, v *View) {
-	t.Helper()
-	foo, err := v.SymbolAt(0)
-	if err != nil {
-		t.Fatalf("SymbolAt(0) error = %v", err)
-	}
-	if got, want := foo.Name(), "Foo"; got != want {
-		t.Errorf("SymbolAt(0).Name() = %q, want %q", got, want)
-	}
-	if got, want := foo.Doc(), "Foo does things."; got != want {
-		t.Errorf("SymbolAt(0).Doc() = %q, want %q", got, want)
-	}
-	if got, want := foo.Sig(), "func Foo()"; got != want {
-		t.Errorf("SymbolAt(0).Sig() = %q, want %q", got, want)
-	}
-	if got, want := foo.Kind(), uint8(1); got != want {
-		t.Errorf("SymbolAt(0).Kind() = %d, want %d", got, want)
-	}
-	if got, want := foo.Line(), uint32(10); got != want {
-		t.Errorf("SymbolAt(0).Line() = %d, want %d", got, want)
-	}
-}
-
-func checkBuilderRoundTripBar(t *testing.T, v *View) {
-	t.Helper()
-	bar, err := v.SymbolAt(1)
-	if err != nil {
-		t.Fatalf("SymbolAt(1) error = %v", err)
-	}
-	if got, want := bar.Doc(), ""; got != want {
-		t.Errorf("SymbolAt(1).Doc() = %q, want empty", got)
-	}
-}
-
-func checkBuilderRoundTripLookup(t *testing.T, v *View) {
-	t.Helper()
-	sym, ok := v.LookupSymbol(Hash("pkg#Bar"))
+	found, ok := v.LookupSymbol(Hash("pkg#Bar"))
 	if !ok {
 		t.Fatal("LookupSymbol(Bar) not found")
-	}
-	if got, want := sym.Name(), "Bar"; got != want {
-		t.Errorf("LookupSymbol(Bar).Name() = %q, want %q", got, want)
 	}
 	if _, ok := v.LookupSymbol(Hash("pkg#DoesNotExist")); ok {
 		t.Error("LookupSymbol(unknown) = found, want not found")
 	}
-}
 
-func checkBuilderRoundTripFiles(t *testing.T, v *View) {
-	t.Helper()
-	f0, err := v.FileAt(0)
-	if err != nil || f0 != "a.go" {
-		t.Errorf("FileAt(0) = %q, %v, want %q, nil", f0, err, "a.go")
+	type read struct {
+		symbols, refs, files                          int
+		fooName, fooDoc, fooSig, barDoc, found, file0 string
+		fooKind                                       uint8
+		fooLine, firstRefLine, secondRefLine          uint32
 	}
-}
-
-// checkBuilderRoundTripRefsSorted verifies the refs table comes back sorted
-// by (fileIdx, line, col) regardless of insertion order.
-func checkBuilderRoundTripRefsSorted(t *testing.T, v *View) {
-	t.Helper()
-	r0, err := v.RefAt(0)
-	if err != nil {
-		t.Fatalf("RefAt(0) error = %v", err)
+	got := read{
+		v.SymbolCount(), v.RefsCount(), v.FileCount(),
+		foo.Name(), foo.Doc(), foo.Sig(), bar.Doc(), found.Name(), file,
+		foo.Kind(),
+		foo.Line(), first.Line(), second.Line(),
 	}
-	if got, want := r0.Line(), uint32(11); got != want {
-		t.Errorf("RefAt(0).Line() = %d, want %d (refs table not sorted)", got, want)
-	}
-	r1, err := v.RefAt(1)
-	if err != nil {
-		t.Fatalf("RefAt(1) error = %v", err)
-	}
-	if got, want := r1.Line(), uint32(12); got != want {
-		t.Errorf("RefAt(1).Line() = %d, want %d", got, want)
+	// The refs table is sorted by (file, line, col), not by insertion.
+	want := read{2, 2, 2, "Foo", "Foo does things.", "func Foo()", "", "Bar", "a.go", 1, 10, 11, 12}
+	if got != want {
+		t.Errorf("view holds %+v, want %+v", got, want)
 	}
 }
 

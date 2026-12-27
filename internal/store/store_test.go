@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -59,29 +60,6 @@ func TestDBUnitPointerRoundTrip(t *testing.T) {
 	}
 }
 
-// SourceKey follows the file list, and only when set.
-func TestDBUnitPointerRoundTrip_SourceKey(t *testing.T) {
-	db := openTestDB(t)
-	for name, want := range map[string]UnitPointer{
-		"set":            {BlobKey: 7, SourceKey: 11, Files: []FileStat{{Path: "/a.go", Size: 10, ModTimeNanos: 1234}}},
-		"set, no files":  {BlobKey: 7, SourceKey: 11, Files: []FileStat{}},
-		"unset":          {BlobKey: 7, Files: []FileStat{{Path: "/a.go", Size: 10, ModTimeNanos: 1234}}},
-		"unset, no file": {BlobKey: 7, Files: []FileStat{}},
-	} {
-		hash := Hash(name)
-		if err := db.PutUnit(&UnitEntry{PkgHash: hash, Pointer: want}); err != nil {
-			t.Fatalf("PutUnit(%s): %v", name, err)
-		}
-		got, err := db.GetUnit(context.Background(), hash)
-		if err != nil {
-			t.Fatalf("GetUnit(%s): %v", name, err)
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("GetUnit(%s) = %+v, want %+v", name, got, want)
-		}
-	}
-}
-
 func TestDBPutUnitAppliesIndexEntries(t *testing.T) {
 	db := openTestDB(t)
 	entry := UnitEntry{
@@ -111,29 +89,15 @@ func TestDBPutUnitAppliesIndexEntries(t *testing.T) {
 	}
 }
 
-func TestDBPutUnitsBatch(t *testing.T) {
-	db := openTestDB(t)
-	entries := []UnitEntry{
-		{PkgHash: 1, Pointer: UnitPointer{BlobKey: 10, ContentHash: 1}},
-		{PkgHash: 2, Pointer: UnitPointer{BlobKey: 20, ContentHash: 2}},
-	}
-	if err := db.PutUnitsBatch(entries); err != nil {
-		t.Fatalf("PutUnitsBatch() error = %v", err)
-	}
-	for _, e := range entries {
-		got, err := db.GetUnit(context.Background(), e.PkgHash)
-		if err != nil || got.BlobKey != e.Pointer.BlobKey {
-			t.Errorf("pkgHash %d: GetUnit() = %+v, %v, want BlobKey %d", e.PkgHash, got, err, e.Pointer.BlobKey)
-		}
-	}
-}
-
 func TestDBPutUnitPointersBatchLeavesIndexUntouched(t *testing.T) {
 	db := openTestDB(t)
 	if err := db.PutUnit(&UnitEntry{
 		PkgHash: 1,
 		Pointer: UnitPointer{BlobKey: 10, ContentHash: 1},
-		Index:   PackageIndexEntries{Names: []NameEntry{{Name: "Foo", IDHash: 100}}},
+		Index: PackageIndexEntries{
+			Names:    []NameEntry{{Name: "Foo", IDHash: 100}},
+			Postings: []PostingEntry{{TargetPkgHash: 100, TargetIDHash: 200, File: "a.go", Line: 1, Col: 1, EndCol: 2}},
+		},
 	}); err != nil {
 		t.Fatalf("PutUnit() error = %v", err)
 	}
@@ -150,6 +114,10 @@ func TestDBPutUnitPointersBatchLeavesIndexUntouched(t *testing.T) {
 	names, err := db.LookupNamePrefix(context.Background(), "foo")
 	if err != nil || len(names["foo"]) != 1 {
 		t.Errorf("LookupNamePrefix(foo) after PutUnitPointersBatch = %v, %v, want the original index entry untouched", names, err)
+	}
+	recs, err := db.PostingsFor(context.Background(), 100, 200)
+	if err != nil || len(recs) != 1 {
+		t.Errorf("PostingsFor() after PutUnitPointersBatch = %+v, %v, want the original posting untouched", recs, err)
 	}
 }
 
@@ -180,18 +148,19 @@ func TestDBNameIndexPrefixScan(t *testing.T) {
 
 // TestPutUnitsBatch_IndexEntriesDedupeAcrossPackages covers the shape the
 // per-entry key layout exists for: many packages contributing the same
-// name, method, and SymbolID string in one batch must each appear exactly
+// name, methods, and SymbolID string in one batch must each appear exactly
 // once, with every field of a method entry intact.
 func TestPutUnitsBatch_IndexEntriesDedupeAcrossPackages(t *testing.T) {
 	db := openTestDB(t)
 	method := MethodEntry{PkgHash: 1, TypeSymbolIDHash: 2, MethodPkgHash: 3, MethodIDHash: 4, Fingerprint: 5}
+	other := MethodEntry{PkgHash: 2, TypeSymbolIDHash: 20}
 	var entries []UnitEntry
 	for i := range uint64(50) {
 		entries = append(entries, UnitEntry{
 			PkgHash: i + 1,
 			Index: PackageIndexEntries{
 				Names:   []NameEntry{{Name: "New", IDHash: i%10 + 1}, {Name: "NewThing", IDHash: 99}},
-				Methods: []MethodSymbolEntry{{Name: "String", Entry: method}},
+				Methods: []MethodSymbolEntry{{Name: "String", Entry: method}, {Name: "String", Entry: other}},
 				SymStrs: []SymStrEntry{{IDHash: 7, SymbolID: "p#New"}, {IDHash: 7, SymbolID: "q#New"}},
 			},
 		})
@@ -212,8 +181,9 @@ func TestPutUnitsBatch_IndexEntriesDedupeAcrossPackages(t *testing.T) {
 	}
 
 	methods, err := db.LookupMethod(context.Background(), "String")
-	if err != nil || len(methods) != 1 || methods[0] != method {
-		t.Errorf("LookupMethod(String) = %v, %v, want [%v]", methods, err, method)
+	slices.SortFunc(methods, func(a, b MethodEntry) int { return cmp.Compare(a.PkgHash, b.PkgHash) })
+	if want := []MethodEntry{method, other}; err != nil || !slices.Equal(methods, want) {
+		t.Errorf("LookupMethod(String) = %v, %v, want %v", methods, err, want)
 	}
 	if methods, err := db.LookupMethod(context.Background(), "Str"); err != nil || methods != nil {
 		t.Errorf("LookupMethod(Str) = %v, %v, want nil, nil (a method-name prefix must not match)", methods, err)
@@ -228,94 +198,78 @@ func TestPutUnitsBatch_IndexEntriesDedupeAcrossPackages(t *testing.T) {
 	}
 }
 
-func TestDBMethodIndex(t *testing.T) {
-	db := openTestDB(t)
-	first := MethodSymbolEntry{Name: "String", Entry: MethodEntry{PkgHash: 1, TypeSymbolIDHash: 10}}
-	second := MethodSymbolEntry{Name: "String", Entry: MethodEntry{PkgHash: 2, TypeSymbolIDHash: 20}}
-	// The duplicate must not create a second entry.
-	methods := []MethodSymbolEntry{first, second, first}
-	if err := db.PutUnitsBatch([]UnitEntry{{PkgHash: 1, Index: PackageIndexEntries{Methods: methods}}}); err != nil {
-		t.Fatalf("PutUnitsBatch() error = %v", err)
-	}
-
-	entries, err := db.LookupMethod(context.Background(), "String")
-	if err != nil {
-		t.Fatalf("LookupMethod() error = %v", err)
-	}
-	if len(entries) != 2 {
-		t.Fatalf("LookupMethod(String) returned %d entries, want 2: %v", len(entries), entries)
-	}
-
-	if entries, err := db.LookupMethod(context.Background(), "Unknown"); err != nil || entries != nil {
-		t.Errorf("LookupMethod(Unknown) = %v, %v, want nil, nil", entries, err)
-	}
-}
-
-func TestHashDeterministic(t *testing.T) {
-	// Persisted hashes must be stable across process restarts, so pin the
-	// exact FNV-1a value rather than comparing two in-process calls.
+// Hashes and symbol IDs are persisted, so their exact forms are pinned rather
+// than two calls of one process compared.
+func TestPersistedIdentifiers(t *testing.T) {
 	if got := Hash("foo"); got != 0xdcb27518fed9d577 {
 		t.Errorf("Hash(\"foo\") = %#x, want %#x (FNV-1a)", got, uint64(0xdcb27518fed9d577))
 	}
-	if Hash("foo") == Hash("bar") {
-		t.Error("Hash(\"foo\") == Hash(\"bar\"), want different hashes for different inputs")
-	}
-}
-
-func TestBuildSymbolID(t *testing.T) {
 	if got, want := BuildSymbolID("example.com/pkg", "Foo"), "example.com/pkg#Foo"; got != want {
 		t.Errorf("BuildSymbolID() = %q, want %q", got, want)
 	}
 }
 
-// TestOpen_DiscardsDatabaseMissingSchemaVersion verifies that Open discards
-// and recreates a database whose meta bucket exists (so some earlier Open
-// has run against it) but does not record the current schemaVersion —
-// exactly the shape of a real pre-CAS golance database: it wrote the same
-// "unit" bucket encoding UnitPointer still uses today (so a stale record
-// decodes without error), but its BlobKey fields only ever resolved against
-// that older build's own blob storage, never today's CAS. Opening it as-is
-// would silently serve dangling BlobKey pointers for every package not yet
-// reprocessed by a fresh build.
-func TestOpen_DiscardsDatabaseMissingSchemaVersion(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "index.db")
-
-	db, err := Open(path)
+// editMeta changes the meta bucket of the closed database at path, as another
+// build of golance would have left it.
+func editMeta(t *testing.T, path string, edit func(meta *bbolt.Bucket) error) {
+	t.Helper()
+	bdb, err := bbolt.Open(path, 0o600, nil)
 	if err != nil {
-		t.Fatalf("Open() error = %v", err)
+		t.Fatalf("bbolt.Open: %v", err)
 	}
-	if err := db.PutUnit(&UnitEntry{PkgHash: 1, Pointer: UnitPointer{BlobKey: 7, ContentHash: 9}}); err != nil {
-		t.Fatalf("PutUnit() error = %v", err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatalf("Close() error = %v", err)
-	}
-
-	if err := stripSchemaVersion(t, path); err != nil {
-		t.Fatalf("stripSchemaVersion() error = %v", err)
-	}
-
-	reopened, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open() on a version-less database error = %v", err)
-	}
-	t.Cleanup(func() {
-		if err := reopened.Close(); err != nil {
-			t.Errorf("Close() error = %v", err)
-		}
-	})
-
-	if _, err := reopened.GetUnit(context.Background(), 1); !errors.Is(err, ErrNotFound) {
-		t.Errorf("GetUnit(1) after reopening a version-less database = %v, want ErrNotFound (stale data must be discarded, not silently served)", err)
+	err = bdb.Update(func(tx *bbolt.Tx) error { return edit(tx.Bucket(bucketMeta)) })
+	if err := errors.Join(err, bdb.Close()); err != nil {
+		t.Fatalf("edit meta bucket: %v", err)
 	}
 }
 
-// TestOpen_SecondOpenOnLockedDatabaseReturnsAnErrorInsteadOfHanging is a
-// regression test for the second-editor-window scenario: without
-// Options.Timeout, bbolt.Open retries its exclusive flock indefinitely and
-// never returns, which used to hang the second session's "initialize"
-// request forever. Open must now fail with a clear, wrapped
-// bbolt.ErrTimeout well within openTimeout instead of blocking.
+func olderSchema(meta *bbolt.Bucket) error {
+	return meta.Put(schemaVersionKey, binary.LittleEndian.AppendUint16(nil, schemaVersion-1))
+}
+
+// TestOpen_DiscardsDatabaseOfAnotherSchema covers a database whose records
+// would otherwise be served: one written before the version was recorded still
+// decodes, with BlobKeys that no CAS resolves, and one of an older version has
+// buckets in a layout that misdecodes rather than errs.
+func TestOpen_DiscardsDatabaseOfAnotherSchema(t *testing.T) {
+	for name, edit := range map[string]func(*bbolt.Bucket) error{
+		"no version":    func(meta *bbolt.Bucket) error { return meta.Delete(schemaVersionKey) },
+		"older version": olderSchema,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "index.db")
+			db, err := Open(path)
+			if err != nil {
+				t.Fatalf("Open() error = %v", err)
+			}
+			err = db.PutUnit(&UnitEntry{PkgHash: 1, Pointer: UnitPointer{BlobKey: 7, ContentHash: 9}})
+			if err := errors.Join(err, db.Close()); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			editMeta(t, path, edit)
+
+			reopened, err := Open(path)
+			if err != nil {
+				t.Fatalf("Open() of the edited database error = %v", err)
+			}
+			t.Cleanup(func() {
+				if err := reopened.Close(); err != nil {
+					t.Errorf("Close() error = %v", err)
+				}
+			})
+			if _, err := reopened.GetUnit(context.Background(), 1); !errors.Is(err, ErrNotFound) {
+				t.Errorf("GetUnit(1) = %v, want ErrNotFound", err)
+			}
+			if !reopened.WasRecreated() {
+				t.Error("WasRecreated() = false after Open discarded the database, want true")
+			}
+		})
+	}
+}
+
+// Without Options.Timeout, bbolt.Open retries its exclusive flock forever,
+// which hung the initialize request of a second editor window. Nor may the
+// locked file be taken for a corrupt one and replaced.
 func TestOpen_SecondOpenOnLockedDatabaseReturnsAnErrorInsteadOfHanging(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "index.db")
 
@@ -341,6 +295,9 @@ func TestOpen_SecondOpenOnLockedDatabaseReturnsAnErrorInsteadOfHanging(t *testin
 	}
 	if !IsLocked(err) {
 		t.Errorf("IsLocked(%v) = false, want true", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("locked database file removed by a second Open: %v", err)
 	}
 }
 
@@ -418,83 +375,6 @@ func TestTryClaimAbandoned_MissingFile(t *testing.T) {
 	}
 }
 
-// stripSchemaVersion deletes path's schemaVersionKey in place, simulating a
-// database written before that key existed.
-func stripSchemaVersion(t *testing.T, path string) error {
-	t.Helper()
-	bdb, err := bbolt.Open(path, 0o600, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = bdb.Close() }()
-	return bdb.Update(func(tx *bbolt.Tx) error {
-		return tx.Bucket(bucketMeta).Delete(schemaVersionKey)
-	})
-}
-
-// writeSchemaVersion overwrites path's recorded schemaVersion in place,
-// simulating a database a previous, older build of golance already wrote —
-// as opposed to stripSchemaVersion's "written before the key existed at
-// all" case.
-func writeSchemaVersion(t *testing.T, path string, version uint16) error {
-	t.Helper()
-	bdb, err := bbolt.Open(path, 0o600, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = bdb.Close() }()
-	b := make([]byte, 2)
-	binary.LittleEndian.PutUint16(b, version)
-	return bdb.Update(func(tx *bbolt.Tx) error {
-		return tx.Bucket(bucketMeta).Put(schemaVersionKey, b)
-	})
-}
-
-// TestOpen_DiscardsDatabaseWithOldSchemaVersion is
-// TestOpen_DiscardsDatabaseMissingSchemaVersion's counterpart for the
-// MethodEntry schema bump (unitVersion/schemaVersion 1 -> 2, see
-// store.go's schemaVersion doc): a database explicitly recorded under the
-// PRIOR numeric version -- not just one missing the key entirely -- must
-// also be discarded and recreated, since its "method" bucket posting lists
-// were written in an older layout and would otherwise misdecode instead of
-// erroring outright (see the doc for why a decode-error check alone cannot
-// catch this).
-func TestOpen_DiscardsDatabaseWithOldSchemaVersion(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "index.db")
-
-	db, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open() error = %v", err)
-	}
-	if err := db.PutUnit(&UnitEntry{PkgHash: 1, Pointer: UnitPointer{BlobKey: 7, ContentHash: 9}}); err != nil {
-		t.Fatalf("PutUnit() error = %v", err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatalf("Close() error = %v", err)
-	}
-
-	if err := writeSchemaVersion(t, path, schemaVersion-1); err != nil {
-		t.Fatalf("writeSchemaVersion() error = %v", err)
-	}
-
-	reopened, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open() on an old-schema-version database error = %v", err)
-	}
-	t.Cleanup(func() {
-		if err := reopened.Close(); err != nil {
-			t.Errorf("Close() error = %v", err)
-		}
-	})
-
-	if _, err := reopened.GetUnit(context.Background(), 1); !errors.Is(err, ErrNotFound) {
-		t.Errorf("GetUnit(1) after reopening an old-schema-version database = %v, want ErrNotFound (stale data must be discarded, not silently served)", err)
-	}
-	if !reopened.WasRecreated() {
-		t.Error("WasRecreated() = false after Open discarded a stale schema, want true")
-	}
-}
-
 // TestOpen_DiscardStaleHoldsLockThroughout verifies that discarding a
 // schema-stale database happens without ever releasing path's OS-level
 // exclusive lock: while resetStale's write transaction is in flight, a
@@ -513,9 +393,7 @@ func TestOpen_DiscardStaleHoldsLockThroughout(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
-	if err := writeSchemaVersion(t, path, schemaVersion-1); err != nil {
-		t.Fatalf("writeSchemaVersion() error = %v", err)
-	}
+	editMeta(t, path, olderSchema)
 
 	probed := make(chan struct{})
 	prev := testResetStaleHook
@@ -552,76 +430,28 @@ func TestOpen_DiscardStaleHoldsLockThroughout(t *testing.T) {
 	}
 }
 
-// TestWasRecreated_FreshDatabaseIsFalse verifies WasRecreated is false for a
-// brand new file — there was nothing on disk yet to distrust (see
-// discardStale's doc), so this is not the "schema rebuild" event Compact
-// should key off.
-func TestWasRecreated_FreshDatabaseIsFalse(t *testing.T) {
-	db := openTestDB(t)
-	if db.WasRecreated() {
-		t.Error("WasRecreated() = true for a brand new database, want false")
-	}
-}
-
-// TestWasRecreated_OrdinaryReopenIsFalse verifies that reopening an
-// already-current database (the ordinary warm-open path) does not report
-// WasRecreated — only the Open call that actually discards a stale schema
-// does (see TestOpen_DiscardsDatabaseWithOldSchemaVersion).
-func TestWasRecreated_OrdinaryReopenIsFalse(t *testing.T) {
+// Only an Open that discards a database reports WasRecreated, which Compact
+// keys off: neither a new file nor an ordinary reopen does.
+func TestWasRecreated_NothingDiscardedIsFalse(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "index.db")
-	db, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open() error = %v", err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatalf("Close() error = %v", err)
-	}
-
-	reopened, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open() error = %v", err)
-	}
-	t.Cleanup(func() {
-		if err := reopened.Close(); err != nil {
-			t.Errorf("Close() error = %v", err)
+	for _, open := range []string{"new file", "reopen"} {
+		db, err := Open(path)
+		if err != nil {
+			t.Fatalf("Open() of a %s error = %v", open, err)
 		}
-	})
-	if reopened.WasRecreated() {
-		t.Error("WasRecreated() = true reopening an already-current database, want false")
+		if db.WasRecreated() {
+			t.Errorf("WasRecreated() = true for a %s, want false", open)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatalf("Close() error = %v", err)
+		}
 	}
 }
 
-// TestPutCASDirRoundTrip verifies CASDir returns whatever PutCASDir last
-// recorded, and ErrNotFound before anything was ever recorded — the meta
-// value internal/server's CAS GC reads back out of every candidate index
-// database to decide which ones share a given CAS directory (see
-// (*DB).CASDir's own doc for why a filename cannot answer this instead).
+// TestPutCASDirRoundTrip verifies CASDir returns what PutCASDir recorded, and
+// that the database is also listed as a member of the directory, which the CAS
+// GC reads without opening it.
 func TestPutCASDirRoundTrip(t *testing.T) {
-	db := openTestDB(t)
-
-	if _, err := db.CASDir(); !errors.Is(err, ErrNotFound) {
-		t.Errorf("CASDir() before PutCASDir = %v, want ErrNotFound", err)
-	}
-
-	dir := filepath.Join(t.TempDir(), "cas-abc123")
-	if err := db.PutCASDir(dir); err != nil {
-		t.Fatalf("PutCASDir() error = %v", err)
-	}
-	got, err := db.CASDir()
-	if err != nil {
-		t.Fatalf("CASDir() error = %v", err)
-	}
-	if got != dir {
-		t.Errorf("CASDir() = %q, want %q", got, dir)
-	}
-}
-
-// TestPutCASDirRecordsMember verifies PutCASDir also records this
-// database's own path as a member of dir, discoverable via CASMembers
-// without ever opening the database itself -- what internal/server's CAS
-// GC relies on to attribute a candidate to a CAS directory before knowing
-// whether that candidate can even be opened (see CASMembers' own doc).
-func TestPutCASDirRecordsMember(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "index.db")
 	db, err := Open(dbPath)
 	if err != nil {
@@ -629,17 +459,19 @@ func TestPutCASDirRecordsMember(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
+	if _, err := db.CASDir(); !errors.Is(err, ErrNotFound) {
+		t.Errorf("CASDir() before PutCASDir = %v, want ErrNotFound", err)
+	}
+
 	dir := t.TempDir()
 	if err := db.PutCASDir(dir); err != nil {
 		t.Fatalf("PutCASDir() error = %v", err)
 	}
-
-	members, err := CASMembers(dir)
-	if err != nil {
-		t.Fatalf("CASMembers() error = %v", err)
+	if got, err := db.CASDir(); err != nil || got != dir {
+		t.Errorf("CASDir() = %q, %v, want %q", got, err, dir)
 	}
-	if len(members) != 1 || members[0] != dbPath {
-		t.Errorf("CASMembers(%q) = %v, want [%q]", dir, members, dbPath)
+	if members, err := CASMembers(dir); err != nil || !slices.Equal(members, []string{dbPath}) {
+		t.Errorf("CASMembers(%q) = %v, %v, want [%q]", dir, members, err, dbPath)
 	}
 }
 

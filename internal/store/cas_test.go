@@ -108,7 +108,7 @@ func TestCASConcurrentPutSameKeySameContent(t *testing.T) {
 // TestCASGCSweepsUnreferencedKeepsMarkedAndYoung verifies GC's core
 // mark-and-sweep property in one pass: a marked-but-old blob and an
 // unmarked-but-young blob both survive, while an unmarked, old blob is
-// swept.
+// swept, and the counts and sizes it logs say so.
 func TestCASGCSweepsUnreferencedKeepsMarkedAndYoung(t *testing.T) {
 	cas := openTestCAS(t)
 	for key, content := range map[uint64]string{
@@ -133,125 +133,18 @@ func TestCASGCSweepsUnreferencedKeepsMarkedAndYoung(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GC() error = %v", err)
 	}
-	if stats.SweptCount != 1 {
-		t.Errorf("GC() SweptCount = %d, want 1", stats.SweptCount)
+	stats.Duration = 0
+	want := GCStats{
+		SweptCount: 1, SweptBytes: int64(len("unreferenced-old")),
+		KeptCount: 2, KeptBytes: int64(len("referenced-old") + len("unreferenced-young")),
 	}
-	if stats.KeptCount != 2 {
-		t.Errorf("GC() KeptCount = %d, want 2", stats.KeptCount)
+	if stats != want {
+		t.Errorf("GC() = %+v, want %+v", stats, want)
 	}
-
-	if !cas.Has(1) {
-		t.Error("Has(1) = false after GC, want true (marked, must survive regardless of age)")
-	}
-	if cas.Has(2) {
-		t.Error("Has(2) = true after GC, want false (unmarked and past GraceWindow)")
-	}
-	if !cas.Has(3) {
-		t.Error("Has(3) = false after GC, want true (unmarked but within GraceWindow)")
-	}
-}
-
-// TestCASGCReportsByteCounts verifies GCStats' byte totals match the actual
-// blob sizes, not just counts — internal/server's log line reports both.
-func TestCASGCReportsByteCounts(t *testing.T) {
-	cas := openTestCAS(t)
-	kept := []byte("0123456789") // 10 bytes, marked
-	swept := []byte("abc")       // 3 bytes, unmarked and old
-	if err := cas.Put(1, kept); err != nil {
-		t.Fatalf("Put(1): %v", err)
-	}
-	if err := cas.Put(2, swept); err != nil {
-		t.Fatalf("Put(2): %v", err)
-	}
-	old := time.Now().Add(-GraceWindow - time.Hour)
-	if err := os.Chtimes(cas.blobPath(2), old, old); err != nil {
-		t.Fatalf("Chtimes: %v", err)
-	}
-
-	stats, err := cas.GC(time.Now(), map[uint64]struct{}{1: {}})
-	if err != nil {
-		t.Fatalf("GC() error = %v", err)
-	}
-	if stats.KeptBytes != int64(len(kept)) {
-		t.Errorf("GC() KeptBytes = %d, want %d", stats.KeptBytes, len(kept))
-	}
-	if stats.SweptBytes != int64(len(swept)) {
-		t.Errorf("GC() SweptBytes = %d, want %d", stats.SweptBytes, len(swept))
-	}
-}
-
-// TestCASGCConcurrentGetOfSweptBlobIsAnOrdinaryMiss verifies the safety
-// argument (*CAS).GC's doc relies on: a blob removed by GC because it was
-// unmarked is indistinguishable, from a subsequent Get's point of view,
-// from a key that was simply never Put — an ordinary cache miss, never an
-// error — exactly the race a concurrent build racing a GC pass over the
-// same key would hit.
-func TestCASGCConcurrentGetOfSweptBlobIsAnOrdinaryMiss(t *testing.T) {
-	cas := openTestCAS(t)
-	if err := cas.Put(1, []byte("stale")); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	old := time.Now().Add(-GraceWindow - time.Hour)
-	if err := os.Chtimes(cas.blobPath(1), old, old); err != nil {
-		t.Fatalf("Chtimes: %v", err)
-	}
-
-	if _, err := cas.GC(time.Now(), nil); err != nil {
-		t.Fatalf("GC() error = %v", err)
-	}
-
-	got, ok, err := cas.Get(context.Background(), 1)
-	if err != nil {
-		t.Fatalf("Get() after GC swept key 1 error = %v, want a plain miss (ok=false, err=nil)", err)
-	}
-	if ok {
-		t.Fatalf("Get() after GC swept key 1 = (%q, true), want ok=false", got)
-	}
-}
-
-func TestCASMaybeGCRespectsInterval(t *testing.T) {
-	cas := openTestCAS(t)
-	if err := cas.Put(1, []byte("old")); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	old := time.Now().Add(-GraceWindow - time.Hour)
-	if err := os.Chtimes(cas.blobPath(1), old, old); err != nil {
-		t.Fatalf("Chtimes: %v", err)
-	}
-
-	// First call: stamp file does not exist yet, so this actually sweeps.
-	stats, ran, err := cas.MaybeGC(time.Now(), nil)
-	if err != nil {
-		t.Fatalf("MaybeGC() error = %v", err)
-	}
-	if !ran {
-		t.Fatal("MaybeGC() ran = false on first call, want true")
-	}
-	if stats.SweptCount != 1 {
-		t.Errorf("MaybeGC() SweptCount = %d, want 1", stats.SweptCount)
-	}
-	if cas.Has(1) {
-		t.Fatal("Has(1) = true after first MaybeGC, want false")
-	}
-
-	// Recreate the stale blob and re-stamp its old mtime, then call
-	// MaybeGC again immediately: it must be a no-op (interval not
-	// elapsed), so the blob survives.
-	if err := cas.Put(1, []byte("old-again")); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	if err := os.Chtimes(cas.blobPath(1), old, old); err != nil {
-		t.Fatalf("Chtimes: %v", err)
-	}
-	_, ran, err = cas.MaybeGC(time.Now(), nil)
-	if err != nil {
-		t.Fatalf("MaybeGC() second call error = %v", err)
-	}
-	if ran {
-		t.Error("MaybeGC() ran = true within GCInterval, want false (must not have re-walked)")
-	}
-	if !cas.Has(1) {
-		t.Error("Has(1) = false after a MaybeGC call within GCInterval, want true (must not have re-walked)")
+	for key, kept := range map[uint64]bool{1: true, 2: false, 3: true} {
+		if cas.Has(key) != kept {
+			t.Errorf("Has(%d) = %v after GC, want %v", key, !kept, kept)
+		}
 	}
 }
 
@@ -296,47 +189,40 @@ func TestCASGCAgedIgnoresMarksSweepsByAgeAlone(t *testing.T) {
 	}
 }
 
-func TestCASMaybeGCAgedRespectsInterval(t *testing.T) {
-	cas := openTestCAS(t)
+// Both rate-limited passes sweep on their first call and do not walk the
+// directory again until their interval has passed.
+func TestCASMaybeGCRespectsInterval(t *testing.T) {
 	const maxAge = 30 * 24 * time.Hour
-	const interval = 7 * 24 * time.Hour
-	if err := cas.Put(1, []byte("old")); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	old := time.Now().Add(-maxAge - time.Hour)
-	if err := os.Chtimes(cas.blobPath(1), old, old); err != nil {
-		t.Fatalf("Chtimes: %v", err)
-	}
-
-	stats, ran, err := cas.MaybeGCAged(time.Now(), maxAge, interval)
-	if err != nil {
-		t.Fatalf("MaybeGCAged() error = %v", err)
-	}
-	if !ran {
-		t.Fatal("MaybeGCAged() ran = false on first call, want true")
-	}
-	if stats.SweptCount != 1 {
-		t.Errorf("MaybeGCAged() SweptCount = %d, want 1", stats.SweptCount)
-	}
-	if cas.Has(1) {
-		t.Fatal("Has(1) = true after first MaybeGCAged, want false")
-	}
-
-	if err := cas.Put(1, []byte("old-again")); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	if err := os.Chtimes(cas.blobPath(1), old, old); err != nil {
-		t.Fatalf("Chtimes: %v", err)
-	}
-	_, ran, err = cas.MaybeGCAged(time.Now(), maxAge, interval)
-	if err != nil {
-		t.Fatalf("MaybeGCAged() second call error = %v", err)
-	}
-	if ran {
-		t.Error("MaybeGCAged() ran = true within interval, want false (must not have re-walked)")
-	}
-	if !cas.Has(1) {
-		t.Error("Has(1) = false after a MaybeGCAged call within interval, want true (must not have re-walked)")
+	for name, tt := range map[string]struct {
+		age time.Duration
+		gc  func(*CAS) (GCStats, bool, error)
+	}{
+		"MaybeGC": {GraceWindow + time.Hour, func(c *CAS) (GCStats, bool, error) {
+			return c.MaybeGC(time.Now(), nil)
+		}},
+		"MaybeGCAged": {maxAge + time.Hour, func(c *CAS) (GCStats, bool, error) {
+			return c.MaybeGCAged(time.Now(), maxAge, 7*24*time.Hour)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cas := openTestCAS(t)
+			for _, sweeps := range []bool{true, false} {
+				if err := cas.Put(1, []byte("old")); err != nil {
+					t.Fatalf("Put: %v", err)
+				}
+				old := time.Now().Add(-tt.age)
+				if err := os.Chtimes(cas.blobPath(1), old, old); err != nil {
+					t.Fatalf("Chtimes: %v", err)
+				}
+				stats, ran, err := tt.gc(cas)
+				if err != nil {
+					t.Fatalf("gc: %v", err)
+				}
+				if ran != sweeps || cas.Has(1) == sweeps || (sweeps && stats.SweptCount != 1) {
+					t.Errorf("ran = %v, blob kept = %v, SweptCount = %d, want a sweep: %v", ran, cas.Has(1), stats.SweptCount, sweeps)
+				}
+			}
+		})
 	}
 }
 

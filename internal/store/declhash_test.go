@@ -5,10 +5,10 @@ import (
 	"testing"
 )
 
-// A record ends with whichever of SourceKey and DeclHash it holds, and one of
-// neither is as long as before either existed.
+// A record ends, after its file list, with whichever of SourceKey and DeclHash
+// it holds, and one of neither is as long as before either existed.
 func TestUnitPointer_OptionalKeys(t *testing.T) {
-	base := UnitPointer{BlobKey: 1, ContentHash: 2, ExportHash: 3, ToolchainFingerprint: "go", Files: []FileStat{}}
+	base := UnitPointer{BlobKey: 1, ContentHash: 2, ExportHash: 3, ToolchainFingerprint: "go", Files: []FileStat{{Path: "/a.go", Size: 10, ModTimeNanos: 1234}}}
 	plain := len(encodeUnitPointer(&base))
 	tests := []struct {
 		name      string

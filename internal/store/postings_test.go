@@ -1,22 +1,15 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
 	"reflect"
 	"runtime"
-	"sort"
+	"slices"
 	"testing"
 )
-
-// sortRecordsBySrc returns recs sorted by SrcPkgHash, so assertions do not
-// depend on PostingsFor's own (unspecified) scan order.
-func sortRecordsBySrc(recs []PostingRecord) []PostingRecord {
-	out := append([]PostingRecord(nil), recs...)
-	sort.Slice(out, func(i, j int) bool { return out[i].SrcPkgHash < out[j].SrcPkgHash })
-	return out
-}
 
 // testUint32 converts n to uint32 for building small fixed test fixtures
 // where n is always a known-small literal, panicking (unlike t.Fatalf, this
@@ -36,6 +29,10 @@ func TestDBPostingsForRoundTrip(t *testing.T) {
 		targetID  = 200
 		srcPkg    = 1
 	)
+	if recs, err := db.PostingsFor(context.Background(), targetPkg, targetID); err != nil || len(recs) != 0 {
+		t.Fatalf("PostingsFor() of an empty database = %+v, %v, want no records", recs, err)
+	}
+
 	entry := UnitEntry{
 		PkgHash: srcPkg,
 		Pointer: UnitPointer{BlobKey: 7, ContentHash: 9},
@@ -73,25 +70,16 @@ func TestDBPostingsForRoundTrip(t *testing.T) {
 	}
 }
 
-func TestDBPostingsForNoEntries(t *testing.T) {
-	db := openTestDB(t)
-	recs, err := db.PostingsFor(context.Background(), 1, 2)
-	if err != nil {
-		t.Fatalf("PostingsFor() error = %v", err)
-	}
-	if len(recs) != 0 {
-		t.Errorf("PostingsFor() = %+v, want no records", recs)
-	}
-}
-
+// The sources are written one at a time and as one batch, the two ways a
+// posting reaches the database.
 func TestDBPostingsForMultipleSources(t *testing.T) {
 	db := openTestDB(t)
 	const (
 		targetPkg = 100
 		targetID  = 200
 	)
-	for _, src := range []uint64{1, 2, 3} {
-		e := UnitEntry{
+	source := func(src uint64) UnitEntry {
+		return UnitEntry{
 			PkgHash: src,
 			Pointer: UnitPointer{BlobKey: src, ContentHash: src},
 			Index: PackageIndexEntries{
@@ -100,9 +88,13 @@ func TestDBPostingsForMultipleSources(t *testing.T) {
 				},
 			},
 		}
-		if err := db.PutUnit(&e); err != nil {
-			t.Fatalf("PutUnit(src=%d) error = %v", src, err)
-		}
+	}
+	first := source(1)
+	if err := db.PutUnit(&first); err != nil {
+		t.Fatalf("PutUnit() error = %v", err)
+	}
+	if err := db.PutUnitsBatch([]UnitEntry{source(2), source(3)}); err != nil {
+		t.Fatalf("PutUnitsBatch() error = %v", err)
 	}
 
 	recs, err := db.PostingsFor(context.Background(), targetPkg, targetID)
@@ -112,7 +104,8 @@ func TestDBPostingsForMultipleSources(t *testing.T) {
 	if len(recs) != 3 {
 		t.Fatalf("PostingsFor() = %d records, want 3", len(recs))
 	}
-	recs = sortRecordsBySrc(recs)
+	// PostingsFor's scan order is unspecified.
+	slices.SortFunc(recs, func(a, b PostingRecord) int { return cmp.Compare(a.SrcPkgHash, b.SrcPkgHash) })
 	for i, src := range []uint64{1, 2, 3} {
 		if recs[i].SrcPkgHash != src {
 			t.Errorf("recs[%d].SrcPkgHash = %d, want %d", i, recs[i].SrcPkgHash, src)
@@ -213,53 +206,6 @@ func TestDBPostingsManifestDrivenReplaceLeavesOtherSourcesAlone(t *testing.T) {
 	}
 	if len(recs) != 1 || recs[0].SrcPkgHash != srcB {
 		t.Fatalf("PostingsFor() after reindexing srcA away = %+v, want exactly srcB's posting untouched", recs)
-	}
-}
-
-func TestDBPostingsPutUnitsBatch(t *testing.T) {
-	db := openTestDB(t)
-	const targetPkg, targetID = 100, 200
-	entries := []UnitEntry{
-		{PkgHash: 1, Pointer: UnitPointer{BlobKey: 1, ContentHash: 1}, Index: PackageIndexEntries{
-			Postings: []PostingEntry{{TargetPkgHash: targetPkg, TargetIDHash: targetID, File: "a.go", Line: 1, Col: 1, EndCol: 2}},
-		}},
-		{PkgHash: 2, Pointer: UnitPointer{BlobKey: 2, ContentHash: 2}, Index: PackageIndexEntries{
-			Postings: []PostingEntry{{TargetPkgHash: targetPkg, TargetIDHash: targetID, File: "b.go", Line: 2, Col: 1, EndCol: 2}},
-		}},
-	}
-	if err := db.PutUnitsBatch(entries); err != nil {
-		t.Fatalf("PutUnitsBatch() error = %v", err)
-	}
-	recs, err := db.PostingsFor(context.Background(), targetPkg, targetID)
-	if err != nil || len(recs) != 2 {
-		t.Fatalf("PostingsFor() = %+v, %v, want 2 records", recs, err)
-	}
-}
-
-// TestDBPutUnitPointersBatchLeavesPostingsUntouched is
-// TestDBPutUnitPointersBatchLeavesIndexUntouched's postings counterpart: a
-// stat-only pointer refresh must never disturb the postings index.
-func TestDBPutUnitPointersBatchLeavesPostingsUntouched(t *testing.T) {
-	db := openTestDB(t)
-	const targetPkg, targetID = 100, 200
-	if err := db.PutUnit(&UnitEntry{
-		PkgHash: 1,
-		Pointer: UnitPointer{BlobKey: 10, ContentHash: 1},
-		Index: PackageIndexEntries{
-			Postings: []PostingEntry{{TargetPkgHash: targetPkg, TargetIDHash: targetID, File: "a.go", Line: 1, Col: 1, EndCol: 2}},
-		},
-	}); err != nil {
-		t.Fatalf("PutUnit() error = %v", err)
-	}
-
-	refreshed := UnitPointer{BlobKey: 10, ContentHash: 1, Files: []FileStat{{Path: "/a.go", Size: 1, ModTimeNanos: 2}}}
-	if err := db.PutUnitPointersBatch(map[uint64]UnitPointer{1: refreshed}); err != nil {
-		t.Fatalf("PutUnitPointersBatch() error = %v", err)
-	}
-
-	recs, err := db.PostingsFor(context.Background(), targetPkg, targetID)
-	if err != nil || len(recs) != 1 {
-		t.Fatalf("PostingsFor() after PutUnitPointersBatch = %+v, %v, want the original posting untouched", recs, err)
 	}
 }
 
