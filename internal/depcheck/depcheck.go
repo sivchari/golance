@@ -409,14 +409,6 @@ func (p *Provider) Checked() int64 {
 	return p.checked
 }
 
-// LenWithBodies returns the number of packages currently held in the
-// full-body LRU (see PackageWithBodies).
-func (p *Provider) LenWithBodies() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.fullLRU.len()
-}
-
 // CheckedWithBodies returns the number of times PackageWithBodies has
 // actually run a fresh full-body check. Test-observability hook, mirroring
 // Checked.

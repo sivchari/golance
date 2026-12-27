@@ -114,7 +114,6 @@ type exportResolver struct {
 	cache    *typecheck.Cache
 	pkgs     map[string]*types.Package
 	complete map[string]bool
-	resets   int64 // count of resetLocked calls triggered by a decode failure; see Provider.ExportResolverResets
 
 	sf flight.Group[decodeResult]
 }
@@ -140,7 +139,6 @@ func (r *exportResolver) resetLocked() {
 	r.cache = typecheck.NewCache()
 	r.pkgs = make(map[string]*types.Package)
 	r.complete = make(map[string]bool)
-	r.resets++
 }
 
 // decodeResult is what resolve's concurrent callers share: ok is false only when
@@ -309,21 +307,4 @@ func (p *Provider) Decoded() int64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.decoded
-}
-
-// ExportResolverResets returns the number of times p's exportResolver
-// self-healed a gcexportdata.Read failure by discarding its entire decode
-// generation and retrying (see exportResolver.resolve's own doc). Zero if
-// SetExportSource was never called (no exportResolver exists at all).
-// Test-observability hook, mirroring Decoded.
-func (p *Provider) ExportResolverResets() int64 {
-	p.mu.Lock()
-	r := p.exports
-	p.mu.Unlock()
-	if r == nil {
-		return 0
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.resets
 }
