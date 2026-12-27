@@ -169,6 +169,9 @@ type UnimportedContext struct {
 	// an imported package or a value) — a shape-2 candidate. Empty for a
 	// bare lexical-position prefix instead (shape 1).
 	Selector string
+	// Declared reports, in shape 1, whether a name already means something
+	// at the cursor: an import added under it would not be what it names.
+	Declared func(name string) bool
 }
 
 // Unimported reports the UnimportedContext for the cursor at offset in
@@ -200,7 +203,15 @@ func Unimported(cp *check.CheckedPackage, text []byte, file string, offset int) 
 	if prefix == "" {
 		return UnimportedContext{}, false
 	}
-	return UnimportedContext{Prefix: prefix}, true
+	scope := cp.Package().Scope()
+	if inner := scope.Innermost(ctxPos); inner != nil {
+		scope = inner
+	}
+	declared := func(name string) bool {
+		_, obj := scope.LookupParent(name, ctxPos)
+		return obj != nil
+	}
+	return UnimportedContext{Prefix: prefix, Declared: declared}, true
 }
 
 // UnimportedPackageCandidate names a graph-known package that could satisfy

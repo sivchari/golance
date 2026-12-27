@@ -47,6 +47,9 @@ type unimportedLookup struct {
 	sibling  map[string]bool
 	used     map[string]bool
 	imported map[string]bool // by the file itself
+	// declared, if set, reports the names not to offer a package under (see
+	// langfeat.UnimportedContext).
+	declared func(name string) bool
 }
 
 // graphLookup returns a lookup over the import graph of ws alone.
@@ -145,6 +148,10 @@ func (l *unimportedLookup) named(name string) []packageChoice {
 // there are more.
 func (l *unimportedLookup) packagesStartingWith(prefix string) (candidates []langfeat.UnimportedPackageCandidate, more bool) {
 	choices := l.startingWith(prefix)
+	// Such a name takes no place among the few.
+	if l.declared != nil {
+		choices = slices.DeleteFunc(choices, func(c packageChoice) bool { return l.declared(c.name) })
+	}
 	more = len(choices) > maxUnimportedPackages
 	for _, c := range choices[:min(len(choices), maxUnimportedPackages)] {
 		candidates = append(candidates, langfeat.UnimportedPackageCandidate{Name: c.name, ImportPath: c.path})

@@ -41,7 +41,7 @@ func (s *Server) appendUnimported(ctx context.Context, cf checkedFileResult, lis
 	var items []langfeat.CompletionItem
 	var incomplete bool
 	if uctx.Selector == "" {
-		items, incomplete = s.unimportedPackages(ctx, ws, cf, uctx.Prefix)
+		items, incomplete = s.unimportedPackages(ctx, ws, cf, uctx)
 	} else {
 		// The import below waits for an index being opened.
 		if s.warmOpen.wait(ctx) != nil {
@@ -56,15 +56,16 @@ func (s *Server) appendUnimported(ctx context.Context, cf checkedFileResult, lis
 }
 
 // unimportedPackages returns, for a shape-1 lookup, the packages whose name
-// starts with prefix.
-func (s *Server) unimportedPackages(ctx context.Context, ws *workspace, cf checkedFileResult, prefix string) (items []langfeat.CompletionItem, incomplete bool) {
+// starts with uctx.Prefix and means nothing at the cursor yet.
+func (s *Server) unimportedPackages(ctx context.Context, ws *workspace, cf checkedFileResult, uctx langfeat.UnimportedContext) (items []langfeat.CompletionItem, incomplete bool) {
 	l := s.newUnimportedLookup(ctx, ws, cf)
-	candidates, more := l.packagesStartingWith(prefix)
+	l.declared = uctx.Declared
+	candidates, more := l.packagesStartingWith(uctx.Prefix)
 	incomplete = l.std == nil || more
 	if len(candidates) == 0 {
 		return nil, incomplete
 	}
-	return langfeat.UnimportedPackageItems(cf.path, cf.text, prefix, candidates), incomplete
+	return langfeat.UnimportedPackageItems(cf.path, cf.text, uctx.Prefix, candidates), incomplete
 }
 
 // unimportedPackageCandidates returns the packages of ws's import graph to

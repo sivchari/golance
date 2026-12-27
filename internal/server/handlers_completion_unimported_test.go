@@ -202,6 +202,34 @@ func TestUnimportedMemberItems_ImportErrorIsLogged(t *testing.T) {
 	}
 }
 
+// TestHandleCompletion_UnimportedPackageNamedInScope checks that a package is
+// not offered under a name the cursor already sees, even where that name
+// itself cannot be used.
+func TestHandleCompletion_UnimportedPackageNamedInScope(t *testing.T) {
+	for _, tt := range []struct {
+		name, declare string
+		want          bool
+	}{
+		{name: "free name", declare: "other := 1\n\t_ = other", want: true},
+		{name: "name of a variable", declare: "greet := 1\n\t_ = greet"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _, root := newTestServer(t)
+			path := filepath.Join(root, "unimported", "unimported.go")
+			text := "package unimported\n\nfunc f() {\n\t" + tt.declare + "\n\tvar x gree\n}\n"
+			didOpenFile(t, s, path, text)
+
+			items := completionItemsAt(t, s, path, []byte(text), "var x gree")
+			got := slices.ContainsFunc(items, func(item protocol.CompletionItem) bool {
+				return item.Label == "greet" && item.Kind == protocol.CompletionItemKindModule
+			})
+			if got != tt.want {
+				t.Errorf("package greet offered = %v, want %v, in %+v", got, tt.want, items)
+			}
+		})
+	}
+}
+
 // TestHandleCompletion_NewerThanTheFile checks that what the standard library
 // got after the file's Go version is not offered, whether or not the file
 // imports its package yet.
