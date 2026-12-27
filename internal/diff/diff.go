@@ -1,5 +1,5 @@
 // Package diff computes the byte-range edits needed to turn one text into
-// another, at line granularity, using Myers' shortest-edit-script
+// another, and where its lines went, using Myers' shortest-edit-script
 // algorithm (E. Myers, "An O(ND) Difference Algorithm and Its Variations",
 // 1986) — the same algorithm gopls's own internal/diff package uses for
 // textDocument/formatting (gopls@v0.23.0's internal/golang/format.go,
@@ -13,7 +13,11 @@
 // from a minimal formatting edit.
 package diff
 
-import "strings"
+import (
+	"math"
+	"slices"
+	"strings"
+)
 
 // Edit describes replacing the half-open byte range [Start, End) of the
 // "before" text passed to Lines with New. Start and End always fall on a
@@ -29,10 +33,42 @@ type Edit struct {
 // shortest-edit-script algorithm. It returns nil if before and after split
 // into identical lines.
 func Lines(before, after []byte) []Edit {
-	beforeLines, beforeOffsets := splitLines(before)
-	afterLines, _ := splitLines(after)
-	ops := diffLines(beforeLines, afterLines)
-	return editsFromOps(ops, afterLines, beforeOffsets)
+	a, offsets := splitLines(before)
+	b, _ := splitLines(after)
+	var edits []Edit
+	for _, h := range hunks(a, b) {
+		edits = append(edits, Edit{Start: offsets[h.aStart], End: offsets[h.aEnd], New: strings.Join(b[h.bStart:h.bEnd], "")})
+	}
+	return edits
+}
+
+// LineMap returns where the lines of before are in after, both numbered from 1.
+// A replaced line is at the same place among what replaces it, and a line with
+// no counterpart keeps its number.
+func LineMap(before, after []byte) func(line uint32) uint32 {
+	a, _ := splitLines(before)
+	b, _ := splitLines(after)
+	hs := hunks(a, b)
+	return func(line uint32) uint32 {
+		i, shift := int(line)-1, 0
+		for _, h := range hs {
+			if i < h.aStart {
+				break
+			}
+			if i < h.aEnd {
+				if i-h.aStart >= h.bEnd-h.bStart {
+					return line
+				}
+				shift = h.bStart - h.aStart
+				break
+			}
+			shift = h.bEnd - h.aEnd
+		}
+		if mapped := i + shift; mapped >= 0 && mapped < len(b) && mapped < math.MaxUint32 {
+			return uint32(mapped) + 1
+		}
+		return line
+	}
 }
 
 // splitLines splits text into lines, each retaining its own trailing '\n'
@@ -67,20 +103,52 @@ const (
 	opInsert
 )
 
-// op is one step of a shortest edit script, in document order: an equal
-// or delete step references its line in "before" (aIdx); an equal or
-// insert step references its line in "after" (bIdx).
-type op struct {
-	kind opKind
-	aIdx int
-	bIdx int
-}
+// maxScript bounds the lines a script may delete and insert. Myers' memory grows
+// with that number, so past it what lies between the equal ends is replaced as
+// one.
+const maxScript = 2000
 
-// diffLines returns the shortest edit script transforming a into b, as a
-// sequence of equal/delete/insert ops in document order.
-func diffLines(a, b []string) []op {
-	trace, offset := shortestEditTrace(a, b)
-	return backtrack(len(a), len(b), trace, offset)
+// hunk is a run of lines of before, [aStart, aEnd), and those of after,
+// [bStart, bEnd), replacing it.
+type hunk struct{ aStart, aEnd, bStart, bEnd int }
+
+// hunks returns where b differs from a, in order.
+func hunks(a, b []string) []hunk {
+	// Two states of a file are mostly equal at both ends, which takes no search.
+	head := 0
+	for head < min(len(a), len(b)) && a[head] == b[head] {
+		head++
+	}
+	tail := 0
+	for tail < min(len(a), len(b))-head && a[len(a)-1-tail] == b[len(b)-1-tail] {
+		tail++
+	}
+	a, b = a[head:len(a)-tail], b[head:len(b)-tail]
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	trace, offset, ok := shortestEditTrace(a, b)
+	if !ok {
+		return []hunk{{head, head + len(a), head, head + len(b)}}
+	}
+	var hs []hunk
+	x, y, open := head, head, false
+	for _, kind := range backtrack(len(a), len(b), trace, offset) {
+		if kind == opEqual {
+			x, y, open = x+1, y+1, false
+			continue
+		}
+		if !open {
+			hs, open = append(hs, hunk{x, x, y, y}), true
+		}
+		if kind == opDelete {
+			x++
+		} else {
+			y++
+		}
+		hs[len(hs)-1].aEnd, hs[len(hs)-1].bEnd = x, y
+	}
+	return hs
 }
 
 // shortestEditTrace runs Myers' greedy O(ND) algorithm and returns the
@@ -88,13 +156,10 @@ func diffLines(a, b []string) []op {
 // shortest edit script: trace[d] is V as it stood immediately before d's
 // own diagonals were computed. offset centers each V array so k (which
 // ranges over [-d, d]) maps to index offset+k, avoiding negative slice
-// indices.
-func shortestEditTrace(a, b []string) (trace [][]int, offset int) {
+// indices. ok is false for a script longer than maxScript.
+func shortestEditTrace(a, b []string) (trace [][]int, offset int, ok bool) {
 	n, m := len(a), len(b)
-	maxD := n + m
-	if maxD == 0 {
-		return nil, 0
-	}
+	maxD := min(n+m, maxScript)
 	offset = maxD
 	v := make([]int, 2*maxD+1)
 	for d := 0; d <= maxD; d++ {
@@ -113,19 +178,19 @@ func shortestEditTrace(a, b []string) (trace [][]int, offset int) {
 			}
 			v[offset+k] = x
 			if x >= n && y >= m {
-				return trace, offset
+				return trace, offset, true
 			}
 		}
 	}
-	return trace, offset // unreachable: d == n+m always finds x>=n && y>=m
+	return nil, 0, false
 }
 
 // backtrack walks trace from the end (a and b both fully consumed) back to
 // the start, recovering the shortest edit script in reverse, then reverses
 // it into document order.
-func backtrack(n, m int, trace [][]int, offset int) []op {
+func backtrack(n, m int, trace [][]int, offset int) []opKind {
 	x, y := n, m
-	var ops []op
+	var ops []opKind
 	for d := len(trace) - 1; d >= 0; d-- {
 		v := trace[d]
 		k := x - y
@@ -139,65 +204,19 @@ func backtrack(n, m int, trace [][]int, offset int) []op {
 		prevY := prevX - prevK
 
 		for x > prevX && y > prevY {
-			ops = append(ops, op{kind: opEqual, aIdx: x - 1, bIdx: y - 1})
+			ops = append(ops, opEqual)
 			x--
 			y--
 		}
 		if d > 0 {
 			if x == prevX {
-				ops = append(ops, op{kind: opInsert, bIdx: y - 1})
+				ops = append(ops, opInsert)
 			} else {
-				ops = append(ops, op{kind: opDelete, aIdx: x - 1})
+				ops = append(ops, opDelete)
 			}
 			x, y = prevX, prevY
 		}
 	}
-	for i, j := 0, len(ops)-1; i < j; i, j = i+1, j-1 {
-		ops[i], ops[j] = ops[j], ops[i]
-	}
+	slices.Reverse(ops)
 	return ops
-}
-
-// editsFromOps converts ops (in document order) into the minimal set of
-// byte-range Edits against "before"'s own text: each maximal run of
-// consecutive delete/insert ops (bounded by equal ops, or by the start/end
-// of the file) becomes a single Edit, using beforeOffsets to convert
-// before-line indices into byte offsets and afterLines to fetch inserted
-// lines' text.
-func editsFromOps(ops []op, afterLines []string, beforeOffsets []int) []Edit {
-	var edits []Edit
-	var pending *Edit
-	var pendingLines []string
-	lastAEnd := 0 // before-line index just past the most recently seen equal op
-
-	flush := func() {
-		if pending == nil {
-			return
-		}
-		pending.New = strings.Join(pendingLines, "")
-		edits = append(edits, *pending)
-		pending = nil
-		pendingLines = nil
-	}
-
-	for _, o := range ops {
-		switch o.kind {
-		case opEqual:
-			flush()
-			lastAEnd = o.aIdx + 1
-		case opDelete:
-			if pending == nil {
-				pending = &Edit{Start: beforeOffsets[o.aIdx], End: beforeOffsets[o.aIdx+1]}
-			} else {
-				pending.End = beforeOffsets[o.aIdx+1]
-			}
-		case opInsert:
-			if pending == nil {
-				pending = &Edit{Start: beforeOffsets[lastAEnd], End: beforeOffsets[lastAEnd]}
-			}
-			pendingLines = append(pendingLines, afterLines[o.bIdx])
-		}
-	}
-	flush()
-	return edits
 }
