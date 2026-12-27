@@ -8,7 +8,6 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/sivchari/golance/internal/overlay"
 	"go.lsp.dev/protocol"
@@ -396,8 +395,12 @@ func TestEngine_Invalidate_InvalidatesBothVariants(t *testing.T) {
 			t.Fatalf("Get(withtests_ext_test.go): %v", err)
 		}
 
+		// The two Gets published both units; only what follows counts.
+		mu.Lock()
+		clear(seen)
+		mu.Unlock()
 		e.Invalidate(dir)
-		time.Sleep(300 * time.Millisecond)
+		e.Wait()
 
 		mu.Lock()
 		defer mu.Unlock()
