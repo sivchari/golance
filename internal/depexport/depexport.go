@@ -566,17 +566,18 @@ func (c *Cache) digest(pkgPath, _ string) uint64 {
 	return n.key
 }
 
+// GOROOT returns the GOROOT of the user's toolchain, asking the go command
+// once per process.
+func GOROOT() string { return defaultGOROOT() }
+
 // defaultGOROOT resolves the USER's actual toolchain GOROOT — deliberately
 // NOT runtime.GOROOT(), which returns the GOROOT baked into THIS BINARY's
 // own build (wrong the moment the binary runs on a different machine than
 // it was built on, e.g. a goreleaser-built release binary: SA1019 flags
 // runtime.GOROOT as deprecated for exactly this reason since Go 1.24).
-// Mirrors internal/langfeat's identical goroot resolution (`go env GOROOT`,
-// the officially supported way to locate it, falling back to $GOROOT when
-// the go binary is not on PATH) rather than importing that package's
-// unexported helper: langfeat is a higher-level UI package depending on
-// internal/check/depcheck, not a dependency this low-level package should
-// take on. Computed once per process for the same reason
+// `go env GOROOT` is the officially supported way to locate it, with $GOROOT
+// as the fallback when the go binary is not on PATH. Computed once per
+// process for the same reason
 // defaultGOModCache is: a `go env` subprocess per Cache construction would
 // add a spawn to every first call for no benefit, and GOROOT cannot change
 // without a process restart in practice.

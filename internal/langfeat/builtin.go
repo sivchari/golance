@@ -10,28 +10,15 @@ import (
 	"go/token"
 	"go/types"
 	"log"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/tools/go/ast/astutil"
-)
 
-// goroot resolves the toolchain's GOROOT once: "go env GOROOT" is the
-// supported way to locate it (runtime.GOROOT is deprecated since Go 1.24
-// and wrong for a relocated binary), with the GOROOT environment variable
-// as a fallback when the go binary is not on PATH.
-var goroot = sync.OnceValue(func() string {
-	if out, err := exec.Command("go", "env", "GOROOT").Output(); err == nil {
-		if root := strings.TrimSpace(string(out)); root != "" {
-			return root
-		}
-	}
-	return os.Getenv("GOROOT")
-})
+	"github.com/sivchari/golance/internal/depexport"
+)
 
 // parseBuiltinFile parses the toolchain's $GOROOT/src/builtin/builtin.go —
 // gopls's own resolution target for every universe (predeclared) identifier
@@ -46,7 +33,7 @@ var goroot = sync.OnceValue(func() string {
 // builtinRetryInterval while failing — see loadBuiltinFile below, which
 // memoizes it.
 func parseBuiltinFile() (*ast.File, *token.FileSet, error) {
-	root := goroot()
+	root := depexport.GOROOT()
 	if root == "" {
 		return nil, nil, errors.New("langfeat: GOROOT could not be determined")
 	}
@@ -240,7 +227,7 @@ func hoverBuiltin(obj types.Object, info *HoverInfo) {
 // loadUnsafeFile parses the toolchain's unsafe.go, which documents the
 // declarations of package unsafe.
 func loadUnsafeFile() (*ast.File, *token.FileSet, error) {
-	root := goroot()
+	root := depexport.GOROOT()
 	if root == "" {
 		return nil, nil, errors.New("langfeat: GOROOT could not be determined")
 	}
