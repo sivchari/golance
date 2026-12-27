@@ -94,7 +94,7 @@ func (r *Resolver) resolveWithDependency(ctx context.Context, file string, line,
 // dependencyPath returns the package path of pkgHash if the facts index does
 // not cover it.
 func (r *Resolver) dependencyPath(pkgHash uint64) (string, bool) {
-	path, ok := r.pkgPathByHash[pkgHash]
+	path, ok := r.snap.PathOfHash(pkgHash)
 	if !ok {
 		return "", false
 	}

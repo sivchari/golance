@@ -94,8 +94,6 @@ type Resolver struct {
 	interfacesSatisfiedByMethodMemo *confirmMemo[methodMemoKey, []resolvedSymbol]
 	confirmRuns                     atomic.Int64 // confirmation-run counter; see confirmRunCount
 
-	pkgPathByHash map[uint64]string
-
 	root     string // snap.Dir(); the base a relative-format stored path joins onto
 	relative bool   // whether db's UnitPointers and cas's blobs store paths relative to root
 
@@ -162,10 +160,6 @@ func WithConfirmMemoCapacity(n int) Option {
 // back onto snap.Dir() to become the absolute path every Location this
 // Resolver returns must carry.
 func New(db *store.DB, cas *store.CAS, snap *graph.Snapshot, relative bool, opts ...Option) *Resolver {
-	pkgPathByHash := make(map[uint64]string, len(snap.Packages))
-	for path := range snap.Packages {
-		pkgPathByHash[store.Hash(path)] = path
-	}
 	r := &Resolver{
 		db:                              db,
 		cas:                             cas,
@@ -178,7 +172,6 @@ func New(db *store.DB, cas *store.CAS, snap *graph.Snapshot, relative bool, opts
 		embeddingInterfacesMemo:         newConfirmMemo[candidateKey, candidateOccurrences](confirmMemoCapacity),
 		implementedInterfacesMemo:       newConfirmMemo[candidateKey, candidateOccurrences](confirmMemoCapacity),
 		interfacesSatisfiedByMethodMemo: newConfirmMemo[methodMemoKey, []resolvedSymbol](confirmMemoCapacity),
-		pkgPathByHash:                   pkgPathByHash,
 		root:                            snap.Dir(),
 		relative:                        relative,
 	}
@@ -279,12 +272,12 @@ func (r *Resolver) readBlob(ctx context.Context, pkgHash, blobKey uint64) ([]byt
 	return blob, nil
 }
 
-// pkgPathForHash returns pkgHash's import path via r.pkgPathByHash, falling
+// pkgPathForHash returns pkgHash's import path via PathOfHash, falling
 // back to its hex form on the rare miss (a pkgHash unitBlob is asked about
 // that names no package in the current snapshot at all), so an error
 // message always names something instead of going blank.
 func (r *Resolver) pkgPathForHash(pkgHash uint64) string {
-	if p, ok := r.pkgPathByHash[pkgHash]; ok {
+	if p, ok := r.snap.PathOfHash(pkgHash); ok {
 		return p
 	}
 	return fmt.Sprintf("pkg#%x", pkgHash)

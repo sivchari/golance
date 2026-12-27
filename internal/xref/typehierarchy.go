@@ -95,7 +95,7 @@ func (r *Resolver) candidateItems(ctx context.Context, candidates candidateOccur
 			}
 			return nil, err
 		}
-		pkgPath, ok := r.pkgPathByHash[k.PkgHash]
+		pkgPath, ok := r.snap.PathOfHash(k.PkgHash)
 		if !ok {
 			diag.skipCandidate(k, errUnknownDefiningPackage)
 			continue

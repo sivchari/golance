@@ -37,6 +37,8 @@ import (
 	"time"
 
 	"golang.org/x/tools/go/packages"
+
+	"github.com/sivchari/golance/internal/store"
 )
 
 // loadMode is the main go/packages.Load mode graph requests for the whole
@@ -180,9 +182,11 @@ type Snapshot struct {
 	extra       map[string]*Package
 	extraDigest string
 
-	// files and dirs are built from Packages on first use.
+	// files and dirs, and hashes, are built from Packages on first use.
 	tables      sync.Once
 	files, dirs map[string]string
+	hashing     sync.Once
+	hashes      map[uint64]string
 }
 
 // Options configures a Load call.
@@ -787,6 +791,19 @@ func (s *Snapshot) buildTables() {
 			s.files[f] = path
 		}
 	}
+}
+
+// PathOfHash returns the import path of the package of s whose store.Hash,
+// the key the facts index knows it by, is h.
+func (s *Snapshot) PathOfHash(h uint64) (string, bool) {
+	s.hashing.Do(func() {
+		s.hashes = make(map[uint64]string, len(s.Packages))
+		for path := range s.Packages {
+			s.hashes[store.Hash(path)] = path
+		}
+	})
+	path, ok := s.hashes[h]
+	return path, ok
 }
 
 // IsExternalTestOfRoot reports whether pkg is the external "_test" package of
