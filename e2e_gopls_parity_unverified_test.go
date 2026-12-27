@@ -178,13 +178,15 @@ func TestE2E_GoplsParity_CodeLens(t *testing.T) {
 	cgoFile := filepath.Join(root, "codelenscgo", "codelenscgo.go")
 
 	gl := startClient(t, root)
-	initializeWithCodeLenses(t, gl, root, map[string]bool{"test": true})
+	if gl.initialize(t, root, withTestLens).Capabilities.CodeLensProvider == nil {
+		t.Error("InitializeResult.Capabilities.CodeLensProvider = nil, want non-nil")
+	}
 	gl.openFile(t, generateFile)
 	gl.openFile(t, testFile)
 	gl.openFile(t, cgoFile)
 
 	gp := startGoplsClient(t, root)
-	initializeWithCodeLenses(t, gp, root, map[string]bool{"test": true})
+	gp.initialize(t, root, withTestLens)
 	gp.openFile(t, generateFile)
 	gp.openFile(t, testFile)
 	gp.openFile(t, cgoFile)

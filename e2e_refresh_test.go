@@ -57,10 +57,43 @@ func TestE2ERefreshOnWorkspaceReady(t *testing.T) {
 	}
 
 	c := startClientIn(t, root, fakeHome)
-	initializeWithInlayRefresh(t, c, root)
+	supported := true
+	c.initialize(t, root, func(p *protocol.InitializeParams) {
+		p.Capabilities.Workspace = &protocol.WorkspaceClientCapabilities{
+			InlayHint: &protocol.InlayHintWorkspaceClientCapabilities{RefreshSupport: &supported},
+		}
+	})
 	defer c.stop(t)
 
 	// No didOpen, no didChange: if this arrives, it can only be
 	// revalidateGraph's setWorkspace call firing refreshOnWorkspaceReady.
-	timeUntilServerRequest(t, c, protocol.MethodWorkspaceInlayHintRefresh)
+	waitForServerRequest(t, c, protocol.MethodWorkspaceInlayHintRefresh)
+
+	// The recheck an edit causes pushes it again. The one the open causes is
+	// awaited first, and any other dropped, so that neither passes for it.
+	file := filepath.Join(root, "a", "a.go")
+	c.openFile(t, file)
+	c.waitForDiagnostics(t, file)
+	waitForServerRequest(t, c, protocol.MethodWorkspaceInlayHintRefresh)
+	for len(c.requests) > 0 {
+		<-c.requests
+	}
+	c.changeFile(t, file, 2, "package a\n\nfunc Add(x, y int) int { return y + x }\n")
+	waitForServerRequest(t, c, protocol.MethodWorkspaceInlayHintRefresh)
+}
+
+// waitForServerRequest blocks until the server sends a request for method.
+func waitForServerRequest(t *testing.T, c *lspClient, method string) {
+	t.Helper()
+	deadline := time.After(e2eRequestBudget)
+	for {
+		select {
+		case r := <-c.requests:
+			if r.method == method {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("no server-initiated %s within %s", method, e2eRequestBudget)
+		}
+	}
 }

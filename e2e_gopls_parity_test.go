@@ -380,11 +380,13 @@ func TestE2E_GoplsParity_InlayHint_GenericCall(t *testing.T) {
 	// too, via the same "hints" initializationOptions key gopls itself
 	// defines (golance's own ResolveHints mirrors that key 1:1).
 	gl := startClient(t, root)
-	initializeWithHints(t, gl, root, nil)
+	gl.initialize(t, root)
 	gl.openFile(t, testFile)
 
 	gp := startGoplsClient(t, root)
-	initializeWithHints(t, gp, root, map[string]bool{"functionTypeParameters": true})
+	gp.initialize(t, root, func(p *protocol.InitializeParams) {
+		p.InitializationOptions = protocol.LSPAny(`{"hints":{"functionTypeParameters":true}}`)
+	})
 	gp.openFile(t, testFile)
 
 	gpHints := requestInlayHints(t, gp, testFile, fullRange)
