@@ -13,7 +13,7 @@ import (
 // path. Embedding *overlay.Overlay (rather than reimplementing
 // overlay.FileReader from scratch) means it still satisfies dirLister and
 // openChecker via promoted methods, exactly like the real reader
-// Engine.readFile type-asserts for in production.
+// Engine.ReadFile type-asserts for in production.
 type countingReader struct {
 	*overlay.Overlay
 
@@ -47,7 +47,7 @@ func (r *countingReader) total() int {
 // any file from disk to recompute resolveFiles' package-clause filter and
 // contentHash's staleness check — both run unconditionally on every Get,
 // including a cache hit, so without memoization by disk (mtime, size) (see
-// Engine.readFile) every repeated Get on an unchanged package pays a full
+// Engine.ReadFile) every repeated Get on an unchanged package pays a full
 // disk read of every file in it just to confirm nothing changed. This is
 // what made hover ~50-60ms on a large real-world package even though the
 // type check itself was already cached and free.

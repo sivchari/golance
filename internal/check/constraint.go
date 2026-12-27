@@ -59,7 +59,7 @@ func (e *Engine) excludedUnitFiles(path string, candidates []string) []string {
 	}
 	admit := func(string) bool { return false }
 	if src, has := e.snap.(constraintSource); has {
-		if a, ok := src.BuiltWith(path, e.readFile); ok {
+		if a, ok := src.BuiltWith(path, e.ReadFile); ok {
 			admit = a
 		} else {
 			admit = func(f string) bool { return !e.fileExcluded(f) }

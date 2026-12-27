@@ -358,7 +358,7 @@ func canonicalPackageName(pi pkgInfo, candidates []string, clauseName func(strin
 	return "", fmt.Errorf("check: no package clause found among %v", candidates)
 }
 
-// fileCacheEntry is one readFile memoization: path's content as of modTime
+// fileCacheEntry is one ReadFile memoization: path's content as of modTime
 // and size, both read straight from the same os.Stat call that validates
 // it.
 type fileCacheEntry struct {
@@ -370,7 +370,7 @@ type fileCacheEntry struct {
 
 // openChecker is an optional capability of an Engine's reader: if it can
 // report whether a single path is currently open in the editor (as
-// *overlay.Overlay does), readFile never memoizes it — an open document's
+// *overlay.Overlay does), ReadFile never memoizes it — an open document's
 // content can change (DidChange) without its on-disk mtime moving, so
 // caching it by disk stat would risk serving stale content after an unsaved
 // edit. A reader without this capability is never memoized at all, which is
@@ -379,20 +379,22 @@ type openChecker interface {
 	IsOpen(path string) bool
 }
 
-// readFile returns path's content through e.reader (overlay-aware), the
+// ReadFile returns path's content through e.reader (overlay-aware), the
 // same as calling e.reader.ReadFile directly, except a path the reader
 // reports as not open (see openChecker) is memoized by disk (mtime, size)
-// in e.fc. Both resolveFiles' package-clause filter (packageClauseName) and
-// readUnit read every candidate file of a package on every single Get —
+// in e.fc. The content must not be modified.
+//
+// Both resolveFiles' package-clause filter (packageClauseName) and readUnit
+// read every candidate file of a package on every single Get —
 // including a Get that ends up being an unchanged-content cache hit, since
 // readUnit's hash is what Get compares against the cache to know that.
 // Without this, a package of N files pays N full reads-and-parses plus N
 // full reads-and-hashes on every request that touches it, even when
 // nothing has changed since the last one; with it, an unchanged disk file
-// costs one os.Stat both times it is asked for; readFile is measurably the
+// costs one os.Stat both times it is asked for; ReadFile is measurably the
 // dominant cost of a warm, repeated hover otherwise (see
 // TestEngine_Get_RepeatedGetOnUnchangedPackageAvoidsDiskRereads).
-func (e *Engine) readFile(path string) ([]byte, error) {
+func (e *Engine) ReadFile(path string) ([]byte, error) {
 	f := e.lookFile(path)
 	return f.data, f.err
 }

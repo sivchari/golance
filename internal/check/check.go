@@ -41,7 +41,7 @@ const (
 	defaultMaxBytes = 6 << 20
 
 	// maxFileCache bounds Engine.fc, the per-file disk-content cache (see
-	// Engine.readFile): large enough to hold every file of the biggest
+	// Engine.ReadFile): large enough to hold every file of the biggest
 	// packages a session is likely to touch without materializing an
 	// entire workspace's source in memory.
 	maxFileCache = 4096
@@ -404,9 +404,9 @@ type Engine struct {
 	// compiled holds what CompilesWith has answered, under its own lock.
 	compiled compiledMemo
 
-	// fcMu guards fc, the per-file disk-content cache backing readFile, and
+	// fcMu guards fc, the per-file disk-content cache backing ReadFile, and
 	// meta, what is derived from each file's content (see fileMeta). A
-	// separate lock from mu: readFile is called from inside a recheck
+	// separate lock from mu: ReadFile is called from inside a recheck
 	// (parseFiles, contentHash), which never holds mu, and giving it its
 	// own lock keeps a slow disk read from contending with Get's own
 	// bookkeeping on unrelated directories.
