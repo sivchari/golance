@@ -41,9 +41,9 @@ const (
 // expression or type being completed.
 type expectation struct {
 	typ types.Type
-	// variadic marks typ as the element of a variadic parameter, so a
-	// slice of it can be spread.
-	variadic bool
+	// spread marks the place a slice of typ can be spread: the first of the
+	// variadic arguments, with none after it.
+	spread bool
 	// condition marks the whole condition of an "if" or "for", which often
 	// starts with a value about to be compared.
 	condition bool
@@ -681,7 +681,7 @@ func paramExpectation(sig *types.Signature, call *ast.CallExpr, j int) (expectat
 		param := sig.Params().At(n - 1)
 		e.typ, e.name = param.Type(), param.Name()
 		if slice, ok := e.typ.Underlying().(*types.Slice); ok && !call.Ellipsis.IsValid() {
-			e.typ, e.variadic = slice.Elem(), true
+			e.typ, e.spread = slice.Elem(), j == n-1 && len(call.Args) <= n
 		}
 	case j < n:
 		param := sig.Params().At(j)
@@ -836,7 +836,7 @@ func (c *completer) appendExpectation(call *ast.CallExpr, j, i int) expectation 
 		return e
 	}
 	if s, ok := underlyingOf(c.argType(call, 0)).(*types.Slice); ok {
-		return expectation{typ: s.Elem(), variadic: true}
+		return expectation{typ: s.Elem(), spread: j == 1 && len(call.Args) <= 2}
 	}
 	return expectation{}
 }

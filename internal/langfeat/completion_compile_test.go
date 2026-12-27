@@ -19,6 +19,12 @@ func TestCompletion_OnlyWhatCompiles(t *testing.T) {
 			src:   scHeader + "func f() {\n\tonlyT<>\n}\n",
 			label: "onlyTests",
 		},
+		{
+			name:  "a slice before another variadic argument is not spread",
+			src:   scHeader + "func join(sep string, parts ...string) {}\n\nfunc f(names []string) {\n\tjoin(\",\", nam<>, \"z\")\n}\n",
+			label: "names",
+			want:  `join(",", names, "z")`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
