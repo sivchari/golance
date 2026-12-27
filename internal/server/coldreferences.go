@@ -11,7 +11,6 @@ import (
 	"go/ast"
 	"go/build"
 	"go/types"
-	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -33,15 +32,22 @@ import (
 const maxColdReferenceDirs = 16
 
 // coldReferences answers references to a package-level declaration while the
-// index is being built, by type-checking the packages that can name it. ok is
-// false where the index has to answer: for methods, fields and locals, for a
-// name too widely used, and whenever a check might be incomplete.
+// index is being built, by type-checking the packages that can name it, and to
+// a local one from the check of its file. ok is false where the index has to
+// answer: for methods and fields, for a name too widely used, and whenever a
+// check might be incomplete.
 func (s *Server) coldReferences(ctx context.Context, u uri.URI, pos protocol.Position, includeDecl bool) (locs []xref.Location, ok bool) {
-	ws, obj, ok := s.coldReferenceTarget(ctx, u, pos)
+	ws, cp, obj, ok := s.coldReferenceTarget(ctx, u, pos)
 	if !ok {
 		return nil, false
 	}
+	if isLocal(obj) {
+		return localReferences(cp, obj, includeDecl)
+	}
 	pkgPath, name := obj.Pkg().Path(), obj.Name()
+	if pkg, found := ws.snap.Package(pkgPath); !found || !pkg.Root {
+		return nil, false
+	}
 	files, ok := s.filesNaming(ws, pkgPath, name)
 	if !ok {
 		return nil, false
@@ -71,25 +77,27 @@ func (s *Server) coldReferences(ctx context.Context, u uri.URI, pos protocol.Pos
 	return sortedLocations(locs), true
 }
 
-// coldReferenceTarget returns the workspace's package-level declaration at pos
-// if references to it are to be answered ahead of the index.
-func (s *Server) coldReferenceTarget(ctx context.Context, u uri.URI, pos protocol.Position) (*workspace, types.Object, bool) {
+// coldReferenceTarget returns the declaration at pos of a file of the
+// workspace, and the check it was found in, if references to it are to be
+// answered ahead of the index: a package-level or a local one.
+func (s *Server) coldReferenceTarget(ctx context.Context, u uri.URI, pos protocol.Position) (*workspace, *check.CheckedPackage, types.Object, bool) {
 	// A request may arrive before the workspace is loaded, and an index about
 	// to be opened from disk answers soon enough.
 	ws := s.waitWorkspace(ctx)
 	if ws == nil || ws.depCache.cold == nil || s.warmOpen.wait(ctx) != nil || !s.answeringCold() || (s.set != nil && !s.set.single()) {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	cf := s.identifierInFile(ctx, u, pos)
 	if !cf.ok || s.idx.Load() != nil || cf.cp.Partial() {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	obj, err := langfeat.ObjectAt(cf.cp, cf.path, cf.offset)
-	if err != nil || !isPackageLevel(obj) {
-		return nil, nil, false
+	if err != nil || !isPackageLevel(obj) && !isLocal(obj) {
+		return nil, nil, nil, false
 	}
-	pkg, found := ws.snap.Package(obj.Pkg().Path())
-	return ws, obj, found && pkg.Root
+	// The index holds only the workspace's own files.
+	in, found := ws.snap.Package(ws.dirToPkg[filepath.Dir(cf.path)])
+	return ws, cf.cp, obj, found && in.Root
 }
 
 // isPackageLevel reports whether obj is declared in its package's scope.
@@ -168,11 +176,9 @@ func usesOf(cp *check.CheckedPackage, pkgPath, name string, includeDecl bool) []
 		if !isPackageLevel(obj) || obj.Name() != name || obj.Pkg().Path() != pkgPath {
 			return
 		}
-		start, end := cp.FileSet().Position(id.Pos()), cp.FileSet().Position(id.End())
-		if _, ok := cp.FileText(start.Filename); !ok || start.Line > math.MaxInt32 {
-			return
+		if loc, ok := xrefLocation(cp, id); ok {
+			locs = append(locs, loc)
 		}
-		locs = append(locs, xref.Location{File: start.Filename, Line: uint32(start.Line), Col: uint32(start.Column), EndCol: uint32(end.Column)}) //nolint:gosec // bounded by the file
 	}
 	for id, obj := range cp.Info().Uses {
 		add(id, obj)
