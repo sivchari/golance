@@ -5,6 +5,7 @@ project_name: golance
 before:
   hooks:
     - go mod tidy
+    - sh scripts/third-party-notices.sh THIRD_PARTY_NOTICES
 
 builds:
   - id: golance
@@ -33,6 +34,7 @@ archives:
         formats: ['zip']
     files:
       - LICENSE
+      - THIRD_PARTY_NOTICES
       - README.md
     ids:
       - golance
