@@ -10,10 +10,8 @@ package server
 // incomingCalls instead answers from the persisted reverse reference index
 // (internal/xref.Resolver.References, built over internal/store's
 // PostingsFor postings), the same machinery textDocument/references uses,
-// and so shares its readiness contract: while the index is still building,
-// it answers indexUnavailableError (LSPErrorCodesRequestFailed) rather than
-// an empty result -- see resolverFor's doc for why an empty result is
-// unsafe there.
+// and so waits for the index as that does: with none to wait for, it answers
+// indexUnavailableError, whose doc says why not an empty result.
 
 import (
 	"context"
