@@ -161,9 +161,15 @@ func (a *Analysis) dependenciesRely(roots []string, search *typeSearch) bool {
 	if cgo && len(search.structs) > 0 {
 		return true
 	}
-	for _, path := range dependencies {
+	for _, path := range sortedKeys(dependencies) {
 		pkg, err := a.src.Importer.ImportFrom(path, "", 0)
 		if err != nil || !pkg.Complete() {
+			// One that only excluded files import, such as a package for
+			// another system, types no built code, and checking every
+			// dependent would not read it either.
+			if !dependencies[path] {
+				continue
+			}
 			return true
 		}
 		scope := pkg.Scope()
@@ -178,10 +184,10 @@ func (a *Analysis) dependenciesRely(roots []string, search *typeSearch) bool {
 }
 
 // dependencies returns the packages outside the workspace that those of paths
-// import, directly or through packages of the workspace, in order, and whether
-// any of them uses cgo. A dependency's type can arrive through a package that
-// knows nothing of paths.
-func (w *workspace) dependencies(paths map[string]bool) (imported []string, cgo bool) {
+// import, directly or through packages of the workspace, each with whether a
+// file the configuration builds imports it, and whether any of them uses cgo. A
+// dependency's type can arrive through a package that knows nothing of paths.
+func (w *workspace) dependencies(paths map[string]bool) (imported map[string]bool, cgo bool) {
 	out := make(map[string]bool)
 	seen := make(map[string]bool)
 	queue := sortedKeys(paths)
@@ -201,12 +207,12 @@ func (w *workspace) dependencies(paths map[string]bool) (imported []string, cgo 
 				case w.owns(imp):
 					queue = append(queue, imp)
 				default:
-					out[imp] = true
+					out[imp] = out[imp] || !f.excluded
 				}
 			}
 		}
 	}
-	return slices.Sorted(maps.Keys(out)), cgo
+	return out, cgo
 }
 
 // typeSearch looks through types for an interface requiring a method of one
