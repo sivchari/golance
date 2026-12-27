@@ -210,6 +210,12 @@ var _ = a.Third
 			want: []string{"d/d.go:6: Closed() {}"},
 		},
 		{
+			name:   "definition of a declaration not saved yet",
+			buffer: edit("func Use() int {", "func Third() {}\n\nfunc Use() int {"), ask: askDefinition,
+			file: "c/c.go", ident: "Third", occurrence: 1,
+			want: []string{"a/a.go:12: Third() {}"},
+		},
+		{
 			name: "references to a method a test file declares", buffer: moved, ask: askReferences,
 			file: "a/export_test.go", ident: "Peek", occurrence: 1,
 			want: []string{"a/export_test.go:3: Peek() {}", "a/peek_test.go:5: Peek"},

@@ -649,17 +649,20 @@ func (s *Server) importDefinition(cf checkedFileResult) (xref.Location, bool) {
 	if !ok || len(pkg.GoFiles) == 0 {
 		return xref.Location{}, false
 	}
-	return packageClauseLocation(pkg.GoFiles[0])
+	src, err := s.overlay.ReadFile(pkg.GoFiles[0])
+	if err != nil {
+		return xref.Location{}, false
+	}
+	return packageClauseLocation(pkg.GoFiles[0], src)
 }
 
-// packageClauseLocation parses file's package clause fresh from disk and
-// returns a Location for its package name identifier -- e.g. the "io" in
-// "package io" -- rather than the bare "package" keyword, consistent with
-// every other Location this package returns pointing at a name span, not a
-// keyword.
-func packageClauseLocation(file string) (xref.Location, bool) {
+// packageClauseLocation returns a Location for the package name identifier of
+// file, holding src -- e.g. the "io" in "package io" -- rather than the bare
+// "package" keyword, consistent with every other Location this package returns
+// pointing at a name span, not a keyword.
+func packageClauseLocation(file string, src []byte) (xref.Location, bool) {
 	fset := token.NewFileSet()
-	astFile, err := parser.ParseFile(fset, file, nil, parser.PackageClauseOnly)
+	astFile, err := parser.ParseFile(fset, file, src, parser.PackageClauseOnly)
 	if err != nil || astFile.Name == nil {
 		return xref.Location{}, false
 	}

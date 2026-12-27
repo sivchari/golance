@@ -123,6 +123,9 @@ type Package struct {
 	// Errors are the go command's complaints about this package, such as
 	// that nothing provides it or that it closes an import cycle.
 	Errors []string `json:"errors,omitempty"`
+	// Unsaved is set on a package Edited added: the files it lists may exist
+	// in the editor alone.
+	Unsaved bool `json:"-"`
 
 	// build is the owning Snapshot's build configuration; see Excluded.
 	build *buildConfig
@@ -181,6 +184,8 @@ type Snapshot struct {
 	// had the content extraDigest.
 	extra       map[string]*Package
 	extraDigest string
+	// unsaved is set if Edited added a package.
+	unsaved bool
 
 	// files and dirs, and hashes, are built from Packages on first use.
 	tables      sync.Once

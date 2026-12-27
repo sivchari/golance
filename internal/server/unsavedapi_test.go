@@ -282,6 +282,9 @@ func TestHandleDidOpen_UnsavedFileJoinsItsPackage(t *testing.T) {
 				if got := messages(t, s, dep); len(got) != 0 {
 					t.Errorf("dependent reports %q, want none", got)
 				}
+				if got := definitionAt(t, s, dep, uses, strings.Index(uses, "W()")); !strings.Contains(got, "w.go") {
+					t.Errorf("definition of W = %s, want the unsaved file", got)
+				}
 
 				closeFile(t, s, added)
 				pauseEditing()

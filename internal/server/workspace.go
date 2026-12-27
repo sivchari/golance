@@ -716,6 +716,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	defer s.setWorkspaceMu.Unlock()
 
 	old := s.ws.Load()
+	snap = s.editor.apply(snap)
 	depProvider, depExportProvider, depExports := s.ensureDepProvider(snap)
 	reuse := old != nil && old.root == root && old.depProvider == depProvider
 
@@ -725,12 +726,16 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		engine       *check.Engine
 		rootFallback *check.Engine
 		imports      check.Importer
+		// changed holds the packages a reused engine may hold checks
+		// against an earlier state of.
+		changed []string
 	)
 	if reuse {
 		graphSrc = old.graphSrc
 		graphSrc.Retarget(snap)
 		depCache = old.depCache
-		depCache.invalidate(changedExportSet(old.snap, snap))
+		changed = changedExportSet(old.snap, snap)
+		depCache.invalidate(changed)
 		engine = old.engine
 		rootFallback = old.rootFallback
 		imports = old.imports
@@ -873,7 +878,11 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	// queues a path via markPendingOpen while s.workspace() is nil, so
 	// nothing is pending here again once it is not.
 	s.drainPendingOpens(newWS)
+	// Spawned, as it takes the lock held here.
+	s.spawn(func(context.Context) { s.editorChanged(s.overlay.OpenFiles()...) })
 	if reuse {
+		// Nothing else tells a check of what imports a package that is gone.
+		engine.InvalidateDependency(closureDirs(newWS, changed))
 		s.recheckNewlyCovered(old, newWS)
 	}
 	if replaced {
@@ -1148,6 +1157,7 @@ func (s *Server) watchedFilesChanged(changes []protocol.FileEvent) {
 
 	sawGoFile := false
 	reload := false
+	var unlisted []string
 	var knownDirs map[string]bool
 	for _, ch := range changes {
 		path := ch.URI.FsPath()
@@ -1162,6 +1172,10 @@ func (s *Server) watchedFilesChanged(changes []protocol.FileEvent) {
 			continue
 		}
 		sawGoFile = true
+		if s.editor.unlisted(filepath.Dir(path)) {
+			unlisted = append(unlisted, path)
+			continue
+		}
 		if knownDirs == nil {
 			knownDirs = packageDirs(ws.snap)
 		}
@@ -1175,6 +1189,7 @@ func (s *Server) watchedFilesChanged(changes []protocol.FileEvent) {
 		s.markChanged(changes)
 		s.watch.onEvent(ws.root, reload)
 	}
+	s.editorChanged(unlisted...)
 }
 
 // markChanged records as pending, until the revalidation that has to follow
@@ -1261,14 +1276,8 @@ func isModuleFile(path string) bool {
 //     coalesce a create immediately followed by a write into one Changed
 //     event) — same reasoning, only a reload can discover it.
 //
-// A file landing in a directory the graph has never seen at all is a
-// brand-new package. Discovering that would need its own `go list` on
-// every single such event to even find out (unlike the two cases above,
-// where knownDirs and PackageOfFile already answer it for free), so this v0.1
-// scope deliberately does not: a brand-new package is picked up on the
-// next restart instead, rather than paying a `go list` per stray Created
-// event (e.g. a scratch file dropped in the workspace outside any package,
-// or transient files an external tool creates and removes in one burst).
+// A file landing in a directory the loaded graph has no package for never gets
+// here: that is editorGraph's, which lists the directory alone.
 func needsGraphReload(ws *workspace, knownDirs map[string]bool, ch protocol.FileEvent) bool {
 	path := ch.URI.FsPath()
 	if ws.snap.PackageOfFile(path) != "" {
@@ -1304,8 +1313,7 @@ func packageDirs(snap *graph.Snapshot) map[string]bool {
 // external .go file changes (see watch.go). If reload is true, the import
 // graph is reloaded from scratch first (see revalidateGraph) — a
 // new/removed file in an already-known package can only be discovered that
-// way (see needsGraphReload); a brand-new package is not discovered here at
-// all, deferred to the next restart (see needsGraphReload's doc) — and
+// way (see needsGraphReload) — and
 // revalidateGraph itself already revalidates the facts index against the
 // snapshot it installs, so there is nothing further to do here in that
 // case. Otherwise, the facts index is revalidated directly against the

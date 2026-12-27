@@ -33,30 +33,58 @@ type Finder struct {
 // It never changes go.mod: the paths may be imports nobody has saved, so
 // -mod=mod, which would have go add a requirement for them, is overridden.
 func (f *Finder) Lookup(ctx context.Context, opts Options, paths []string) (map[string]*Package, error) {
-	goflags, err := f.goFlags(&opts)
+	roots, err := f.load(ctx, &opts, &packages.Config{}, paths)
 	if err != nil {
-		return nil, fmt.Errorf("graph: look up %s: %w", strings.Join(paths, " "), err)
+		return nil, err
 	}
-	cfg := &packages.Config{
-		Context:    ctx,
-		Mode:       loadMode,
-		Dir:        opts.Dir,
-		BuildFlags: opts.BuildFlags,
-		Env:        opts.environ(),
+	return fromPackages(visited(roots), nil), nil
+}
+
+// LookupDirs is Lookup for the packages of the directories dirs, which it loads
+// as Load loads the workspace, reading the files of overlay, by path, in place
+// of those on disk. Those of dirs are roots.
+func (f *Finder) LookupDirs(ctx context.Context, opts Options, dirs []string, overlay map[string][]byte) (map[string]*Package, error) {
+	roots, err := f.load(ctx, &opts, &packages.Config{Tests: true, Overlay: overlay}, dirs)
+	if err != nil {
+		return nil, err
 	}
+	rootSet := make(map[string]bool, len(roots))
+	for _, p := range roots {
+		if p.ForTest == "" && !isSyntheticTestBinary(p) {
+			rootSet[p.PkgPath] = true
+		}
+	}
+	pkgs := fromPackages(visited(withoutTestMains(roots)), rootSet)
+	excludeDirectories(pkgs, opts.Dir, opts.appliedFilters())
+	return pkgs, nil
+}
+
+// load runs the go command for patterns under opts and what cfg already says.
+func (f *Finder) load(ctx context.Context, opts *Options, cfg *packages.Config, patterns []string) ([]*packages.Package, error) {
+	goflags, err := f.goFlags(opts)
+	if err != nil {
+		return nil, fmt.Errorf("graph: look up %s: %w", strings.Join(patterns, " "), err)
+	}
+	cfg.Context, cfg.Mode, cfg.Dir = ctx, loadMode, opts.Dir
+	cfg.BuildFlags, cfg.Env = opts.BuildFlags, opts.environ()
 	if mayRewriteGoMod(cfg.BuildFlags, goflags) {
 		cfg.BuildFlags = append(slices.Clone(cfg.BuildFlags), "-mod=readonly")
 	}
-	loaded, err := packages.Load(cfg, paths...)
+	loaded, err := packages.Load(cfg, patterns...)
 	if err != nil {
-		return nil, fmt.Errorf("graph: look up %s: %w", strings.Join(paths, " "), err)
+		return nil, fmt.Errorf("graph: look up %s: %w", strings.Join(patterns, " "), err)
 	}
+	return loaded, nil
+}
+
+// visited returns roots and every package they import.
+func visited(roots []*packages.Package) []*packages.Package {
 	var all []*packages.Package
-	packages.Visit(loaded, func(p *packages.Package) bool {
+	packages.Visit(roots, func(p *packages.Package) bool {
 		all = append(all, p)
 		return true
 	}, nil)
-	return fromPackages(all, nil), nil
+	return all
 }
 
 // Prime reads what Lookup needs to know under opts, ahead of the first one.
@@ -128,12 +156,76 @@ func (s *Snapshot) With(pkgs map[string]*Package) *Snapshot {
 	if len(added) == 0 {
 		return s
 	}
-	next := newSnapshot(merged, s.dir)
-	next.loadOpts, next.build, next.buildFlagsFP, next.toolchain = s.loadOpts, s.build, s.buildFlagsFP, s.toolchain
-	next.modules = s.modules
+	next := s.derive(merged)
 	maps.Copy(added, s.extra)
 	next.extra, next.extraDigest = added, moduleContentDigest(s.dir)
 	return next
+}
+
+// derive returns a snapshot of pkgs, loaded as s was.
+func (s *Snapshot) derive(pkgs map[string]*Package) *Snapshot {
+	next := newSnapshot(pkgs, s.dir)
+	next.loadOpts, next.build, next.buildFlagsFP, next.toolchain = s.loadOpts, s.build, s.buildFlagsFP, s.toolchain
+	next.modules, next.extra, next.extraDigest = s.modules, s.extra, s.extraDigest
+	return next
+}
+
+// Edited returns s as the editor has it: with those of added, the result of a
+// LookupDirs, that s has no files for, and with Importers and ClosureUnits also
+// counting imports, which holds by importing package what only unsaved content
+// imports. It returns s itself if there is neither.
+func (s *Snapshot) Edited(added map[string]*Package, imports map[string][]string) *Snapshot {
+	if len(added) == 0 && len(imports) == 0 {
+		return s
+	}
+	merged := maps.Clone(s.Packages)
+	unsaved := false
+	for path, pkg := range added {
+		if old, ok := merged[path]; ok && len(old.GoFiles) > 0 {
+			continue
+		}
+		p := *pkg
+		p.build, p.Unsaved = s.build, true
+		merged[path], unsaved = &p, true
+	}
+	next := s.derive(merged)
+	next.unsaved = unsaved
+	for importer, paths := range imports {
+		for _, path := range paths {
+			if _, ok := merged[path]; ok && !slices.Contains(next.revDeps[path], importer) {
+				next.revDeps[path] = append(next.revDeps[path], importer)
+				slices.Sort(next.revDeps[path])
+			}
+		}
+	}
+	return next
+}
+
+// Saved returns s as what reads the files a package lists needs it: a package
+// Edited added lists those that are on disk, and is left out if none is.
+func (s *Snapshot) Saved() *Snapshot {
+	if !s.unsaved {
+		return s
+	}
+	missing := func(path string) bool {
+		_, err := os.Stat(path)
+		return err != nil
+	}
+	saved := maps.Clone(s.Packages)
+	for path, pkg := range s.Packages {
+		if !pkg.Unsaved {
+			continue
+		}
+		p := *pkg
+		p.GoFiles = slices.DeleteFunc(slices.Clone(p.GoFiles), missing)
+		p.TestGoFiles = slices.DeleteFunc(slices.Clone(p.TestGoFiles), missing)
+		if len(p.GoFiles) == 0 && len(p.TestGoFiles) == 0 {
+			delete(saved, path)
+			continue
+		}
+		saved[path] = &p
+	}
+	return s.derive(saved)
 }
 
 // Keep returns s, a newer load of prev's workspace, extended by the packages

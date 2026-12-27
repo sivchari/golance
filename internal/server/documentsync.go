@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -156,6 +157,8 @@ func (s *Server) handleDidChange(_ context.Context, params json.RawMessage) erro
 // open packages that import it, directly or not.
 func (s *Server) recheckChanged(ws *workspace, path string) {
 	// Recorded first, so that every check scheduled below sees it.
+	s.editorChanged(path)
+	ws = cmp.Or(s.workspace(), ws)
 	declarations := s.unsaved.update(path)
 	// The edited package goes first: the engine holds dependency rechecks
 	// back only while an edited one is outstanding.
@@ -354,6 +357,7 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	unsavedContent := s.differsFromDisk(path)
 	s.overlay.DidClose(&p)
 	s.symbolsChanged(path)
+	s.editorChanged(path)
 	s.answers.drop(path)
 	if unsavedContent {
 		// The index may have been built from what is being discarded.
@@ -557,7 +561,9 @@ func (s *Server) reindexPackages(ctx context.Context, ws *workspace, idx *indexS
 	defer s.invalidateClosedRecheck()
 	// Even a failed run may have dropped what was recorded.
 	defer s.publishIndexDiagnostics()
-	progress := s.startReindexProgress(index.Affected(ws.snap, pkgPaths))
+	// The index holds what is saved.
+	saved := ws.snap.Saved()
+	progress := s.startReindexProgress(index.Affected(saved, pkgPaths))
 	defer progress.end()
 	// An event later than this may be of a state the run does not read.
 	upTo := s.pending.latest()
@@ -571,7 +577,7 @@ func (s *Server) reindexPackages(ctx context.Context, ws *workspace, idx *indexS
 		}
 		progress.checked(pkgPath)
 	}}
-	stats, err := index.ReindexPackages(ctx, ws.snap, idx.db, idx.cas, pkgPaths, diskReadFile, opts)
+	stats, err := index.ReindexPackages(ctx, saved, idx.db, idx.cas, pkgPaths, diskReadFile, opts)
 	if err != nil {
 		if reindexDBClosedUnderfoot(err) {
 			return nil

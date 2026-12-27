@@ -437,10 +437,17 @@ func (s *Server) extendWorkspace(configKey string, pkgs map[string]*graph.Packag
 	if old == nil || old.snap.ConfigKey() != configKey {
 		return
 	}
-	snap := old.snap.With(pkgs)
-	if snap == old.snap {
+	loaded := s.editor.base()
+	snap := loaded.With(pkgs)
+	if snap == loaded {
 		return
 	}
+	s.putGraphLocked(old, s.editor.apply(snap))
+}
+
+// putGraphLocked puts snap in place of old's graph, keeping everything checked.
+// s.setWorkspaceMu must be held.
+func (s *Server) putGraphLocked(old *workspace, snap *graph.Snapshot) {
 	// The providers learn the new packages in place: their key is set so that
 	// the next reload, finding the same dependencies, keeps them too.
 	s.depProviderMu.Lock()
@@ -454,4 +461,5 @@ func (s *Server) extendWorkspace(configKey string, pkgs map[string]*graph.Packag
 	ws.snap = snap
 	ws.pkgNameIndex = buildPkgNameIndex(snap)
 	s.ws.Store(&ws)
+	s.refreshIndexResolver(ws.root, snap, s.idx.Load())
 }
