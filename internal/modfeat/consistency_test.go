@@ -18,7 +18,7 @@ require (
 replace example.com/local => ./local
 `
 
-func TestCheckSums(t *testing.T) {
+func TestSumDiagnostics(t *testing.T) {
 	tests := []struct {
 		name, sum string
 		want      int
@@ -28,21 +28,21 @@ func TestCheckSums(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := CheckSums(parse(t, required), []byte(tt.sum)); len(got) != tt.want {
-				t.Errorf("CheckSums = %+v, want %d", got, tt.want)
+			if got := SumDiagnostics(parse(t, required), []byte(tt.sum)); len(got) != tt.want {
+				t.Errorf("SumDiagnostics = %+v, want %d", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestCheckVendor(t *testing.T) {
+func TestVendorDiagnostics(t *testing.T) {
 	all := "# example.com/a v1.0.0\n## explicit\n# example.com/local v0.0.0 => ./local\n"
-	if got := CheckVendor(parse(t, required), []byte(all)); got != nil {
-		t.Errorf("CheckVendor(consistent) = %+v", got)
+	if got := VendorDiagnostics(parse(t, required), []byte(all)); got != nil {
+		t.Errorf("VendorDiagnostics(consistent) = %+v", got)
 	}
-	got := CheckVendor(parse(t, required), []byte("# example.com/a v0.9.0\n"))
+	got := VendorDiagnostics(parse(t, required), []byte("# example.com/a v0.9.0\n"))
 	if len(got) != 1 || got[0].Fixes[0].Command.Action != ActionVendor || !strings.HasPrefix(got[0].Message, "inconsistent vendoring") {
-		t.Errorf("CheckVendor(stale) = %+v", got)
+		t.Errorf("VendorDiagnostics(stale) = %+v", got)
 	}
 }
 

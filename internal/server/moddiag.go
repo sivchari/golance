@@ -219,7 +219,7 @@ func (s *Server) consistencyDiagnostics(dir string, f *modfile.File) []modfeat.D
 	}
 	// A vendored build reads no go.sum.
 	if txt, err := s.overlay.ReadFile(filepath.Join(dir, vendorDir, "modules.txt")); err == nil {
-		return modfeat.CheckVendor(f, txt)
+		return modfeat.VendorDiagnostics(f, txt)
 	}
 	// In a workspace go.work.sum may hold what go.sum lacks.
 	if gowork := s.goworkSetting(); !s.key.ignoreWork && graph.FindWorkFile(dir, gowork) != "" {
@@ -229,7 +229,7 @@ func (s *Server) consistencyDiagnostics(dir string, f *modfile.File) []modfeat.D
 	if err != nil && !os.IsNotExist(err) {
 		return nil
 	}
-	return modfeat.CheckSums(f, sum)
+	return modfeat.SumDiagnostics(f, sum)
 }
 
 func (s *Server) workDiagnostics(path string, text []byte) []modfeat.Diagnostic {
