@@ -152,7 +152,7 @@ func (l *unimportedLookup) members(c packageChoice, prefix string) (items []lang
 			return nil, true, err
 		}
 	}
-	source, ok := l.s.stdPackageOf(l.ctx, l.std, c.path, l.deadline)
+	source, ok := l.s.stdPackageOf(l.ctx, l.std, c.path)
 	if !ok {
 		return nil, true, nil
 	}

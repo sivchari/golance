@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"go.lsp.dev/protocol"
 )
@@ -26,7 +25,6 @@ func TestLocalSetting_GroupsImports(t *testing.T) {
 		"unset/a.go":    "package app\n",
 	}, codeActionClient{})
 	s.setCompletionClient(snippetClient())
-	s.completions.stdWait = time.Minute
 	s.applyInitializationOptions(protocol.LSPAny(`{"local": "example.com/a/core", "completeFunctionCalls": false}`))
 	var path string // the file of the running subtest
 

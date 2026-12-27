@@ -95,8 +95,8 @@ type Server struct {
 	// requestTimeout bounds how long a single Background-priority request
 	// (see dispatchRequest) may run before its context is canceled with
 	// context.DeadlineExceeded; Interactive requests are never bounded by
-	// it. Set once by NewServer from GOLANCE_REQUEST_TIMEOUT (or
-	// defaultRequestTimeout); <= 0 disables the bound entirely.
+	// it. Set once by NewServer from GOLANCE_REQUEST_TIMEOUT; <= 0, as it is
+	// without that, sets no bound.
 	requestTimeout time.Duration
 
 	conn *conn
@@ -156,24 +156,15 @@ func defaultBackgroundWorkers() int {
 // drain's own doc for why shutdown must not wait unboundedly.
 const defaultDrainTimeout = 30 * time.Second
 
-// defaultRequestTimeout is requestTimeout's default, set by NewServer.
-const defaultRequestTimeout = 60 * time.Second
-
-// requestTimeoutFromEnv reads requestTimeout's override, GOLANCE_REQUEST_TIMEOUT
-// (a time.Duration string, e.g. "90s"), once at NewServer rather than per
-// request: a request-scoped read would let the bound change mid-session for
-// no benefit, since nothing in this process ever needs to change it after
-// startup. An unset, empty, or unparseable value keeps
-// defaultRequestTimeout; a parsed value <= 0 disables the bound (see
-// requestTimeout's own doc).
+// requestTimeoutFromEnv reads requestTimeout from GOLANCE_REQUEST_TIMEOUT (a
+// time.Duration string, e.g. "90s"), once at NewServer: nothing needs to
+// change it after startup. Unset or unparseable, there is no bound: an answer
+// that is long in coming is still the answer, and a client that has given up
+// on it cancels it.
 func requestTimeoutFromEnv() time.Duration {
-	v := os.Getenv("GOLANCE_REQUEST_TIMEOUT")
-	if v == "" {
-		return defaultRequestTimeout
-	}
-	d, err := time.ParseDuration(v)
+	d, err := time.ParseDuration(os.Getenv("GOLANCE_REQUEST_TIMEOUT"))
 	if err != nil {
-		return defaultRequestTimeout
+		return 0
 	}
 	return d
 }

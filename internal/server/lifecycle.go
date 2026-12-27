@@ -166,7 +166,7 @@ func (s *Server) loadWorkspaceAsync(ctx context.Context, root string) {
 	if !s.loadInitialWorkspace(root) {
 		return
 	}
-	s.warmStdIndex(ctx)
+	s.warmStdIndex()
 	s.buildIndex(ctx, root)
 	s.revalidateIndex(ctx, root)
 
@@ -191,9 +191,8 @@ func (s *Server) loadInitialWorkspace(root string) bool {
 		snap, err = graphLoad(loadOpts, patterns...)
 		if err != nil {
 			s.logger.Printf("server: initialize: load import graph: %v", err)
-			// Logging alone leaves every waitWorkspace caller parked until its
-			// request timeout and the client none the wiser; see
-			// failWorkspaceLoad.
+			// Logging alone leaves every waitWorkspace caller parked until the
+			// client gives up and none the wiser; see failWorkspaceLoad.
 			s.failWorkspaceLoad(root, err)
 			return false
 		}
