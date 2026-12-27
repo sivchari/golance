@@ -92,8 +92,9 @@ func TestE2E_SameWorkspaceConcurrentSessionsFallBackToPrivateIndex(t *testing.T)
 		t.Fatal("session B: textDocument/references returned nothing from its session-private index")
 	}
 
-	privateBefore := privateIndexFiles(t, fakeHome)
-	if len(privateBefore) == 0 {
+	// Waited for, as references can be answered from checks while the copy is
+	// still being made.
+	if !eventually(e2eIndexBudget, func() bool { return len(privateIndexFiles(t, fakeHome)) > 0 }) {
 		t.Fatal("no session-private index file found under the fake cache dir; want session B to have fallen back to one")
 	}
 

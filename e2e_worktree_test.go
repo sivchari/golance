@@ -138,6 +138,16 @@ func waitForReference(t *testing.T, c *lspClient, declFile string, decl protocol
 	return got
 }
 
+// awaitSeed reports whether the log of the one session sharing fakeHome says,
+// within e2eIndexBudget, that it seeded its index from a sibling checkout's. A
+// definition is answered without waiting for that.
+func awaitSeed(t *testing.T, fakeHome string) bool {
+	t.Helper()
+	return eventually(e2eIndexBudget, func() bool {
+		return strings.Contains(stderrLogContent(t, fakeHome), "seeded index from a sibling checkout's database")
+	})
+}
+
 // startAndAwaitIndex starts a golance session for root (sharing fakeHome),
 // opens appFile, and blocks until the session's index becomes ready, or
 // e2eIndexBudget elapses. It returns the client, the build's parsed stats
@@ -175,10 +185,8 @@ func startAndAwaitIndex(t *testing.T, root, fakeHome, appFile string) (c *lspCli
 // package. Because no indexer subprocess ever runs for worktree B, no
 // $/progress "golance/index" notification is ever sent for it either — see
 // startAndAwaitIndex's own doc, used only for worktree A below.
-// definitionAt/waitForNonEmptyLocations's own bounded retry is what
-// actually waits out the seed for worktree B, the same "warm reopen, no
-// progress" shape TestE2E_WorktreeSelfHealsMissingPackageFacts documents
-// for its own worktree B session.
+// Worktree B's first definition may be answered from source while the seed
+// is still under way, so awaitSeed is what waits for that.
 func TestE2E_WorktreeSharesIndex(t *testing.T) {
 	skipUnlessE2E(t)
 
@@ -219,8 +227,8 @@ func TestE2E_WorktreeSharesIndex(t *testing.T) {
 	// file is now exclusively worktree B's own — safe to assert on
 	// directly (see stderrLogContent's own doc on why that is not true
 	// while two sessions still share fakeHome concurrently).
-	if log := stderrLogContent(t, fakeHome); !strings.Contains(log, "seeded index from a sibling checkout's database") {
-		t.Errorf("worktree B's log does not show the sibling-seed path was taken:\n%s", log)
+	if !awaitSeed(t, fakeHome) {
+		t.Errorf("worktree B's log does not show the sibling-seed path was taken:\n%s", stderrLogContent(t, fakeHome))
 	}
 
 	// Editing worktree B alone must reindex that change into B's own index:
@@ -241,6 +249,11 @@ func TestE2E_WorktreeSharesIndex(t *testing.T) {
 	waitForReference(t, b, otherUtilFile, mustPos(t, otherUtilSrc, "func Product", "Product"),
 		otherCallerFile, mustRange(t, otherCallerSrc, "util.Product(", "Product"))
 	b.stop(t)
+
+	// The seeded index is caught up in process, with no build of its own.
+	if log := stderrLogContent(t, fakeHome); strings.Contains(log, "workspace index is now ready") {
+		t.Errorf("worktree B built an index despite the seed:\n%s", log)
+	}
 
 	// Worktree A's index still says what A's files say: its own caller uses
 	// Sum, and nothing of B's is in the answer.
@@ -481,6 +494,11 @@ func TestE2E_WorktreeSelfHealsMissingPackageFacts(t *testing.T) {
 	b.openFile(t, otherAppFile)
 	if got := definitionAt(t, b, otherAppFile, locs.sumCallInApp); len(got) != 1 {
 		t.Fatalf("worktree B: want exactly 1 definition location, got %d: %+v", len(got), got)
+	}
+	// Stopping before the seed is done would leave the session below nothing
+	// to warm-open.
+	if !awaitSeed(t, fakeHome) {
+		t.Fatalf("worktree B did not seed its index:\n%s", stderrLogContent(t, fakeHome))
 	}
 	b.stop(t)
 
