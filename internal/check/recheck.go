@@ -80,20 +80,15 @@ func (e *Engine) CheckDetached(ctx context.Context, dir string, externalTest boo
 	if err != nil {
 		return nil, err
 	}
-	return e.checkWhole(ctx, key, pi, false)
-}
-
-// checkWhole builds key's unit. keepParsed retains the parsed files for the
-// unit's next check.
-func (e *Engine) checkWhole(ctx context.Context, key unitKey, pi pkgInfo, keepParsed bool) (*CheckedPackage, error) {
 	src, err := e.readUnit(pi, key.dir)
 	if err != nil {
 		return nil, err
 	}
-	return e.checkSource(ctx, key, pi, src, keepParsed)
+	return e.checkSource(ctx, key, pi, src, false)
 }
 
-// checkSource is checkWhole of the files src holds.
+// checkSource type-checks key's unit from the files src holds. keepParsed
+// retains the parsed files for the unit's next check.
 func (e *Engine) checkSource(ctx context.Context, key unitKey, pi pkgInfo, src *unitSource, keepParsed bool) (*CheckedPackage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
