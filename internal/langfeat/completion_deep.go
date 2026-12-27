@@ -163,56 +163,78 @@ func (s *deepSearch) expand(next []deepNode, node *deepNode, depth int) []deepNo
 // visit rates obj, a member of node, and keeps it if it is among the best.
 func (s *deepSearch) visit(node *deepNode, obj types.Object, addressable bool, base float64, depth int) {
 	s.visits++
-	c := s.c
-	name := obj.Name()
-	// The typed text has to start the chain or the name (see deepMatch),
-	// which is cheap to tell before anything else.
-	if name == "_" || !hasPrefixFold(name, c.prefix) && !hasPrefixFold(node.chain, c.prefix) || s.settled(depth) {
+	// Rating costs far more than telling that no rating would do.
+	if s.settled(depth) || !s.mayKeep(node, obj) {
 		return
+	}
+	if cand, ok := s.rate(node, obj, addressable, base); ok {
+		s.keep(&cand)
+	}
+}
+
+// mayKeep reports whether obj, a member of node, could be kept at all, as far
+// as its name and its kind tell.
+func (s *deepSearch) mayKeep(node *deepNode, obj types.Object) bool {
+	name := obj.Name()
+	// The typed text has to start the chain or the name (see deepMatch).
+	if name == "_" || !hasPrefixFold(name, s.c.prefix) && !hasPrefixFold(node.chain, s.c.prefix) {
+		return false
 	}
 	// Only a call without arguments can be written for the user, except of a
 	// package's function, whose arguments the snippet holds.
 	if isFuncObject(obj) && node.pkg == nil && !takesNothing(obj) {
-		return
+		return false
 	}
-	// Rating costs far more than telling that no rating would do.
 	most := s.ceiling
 	if obj.Exported() {
 		most /= unexportedBonus
 	}
-	if !s.keeps(most * (1 - node.cost)) {
-		return
-	}
+	return s.keeps(most * (1 - node.cost))
+}
+
+// rate returns obj, reached through node, as a candidate, and reports whether
+// it yields what is expected and would be among the best.
+func (s *deepSearch) rate(node *deepNode, obj types.Object, addressable bool, base float64) (candidate, bool) {
 	cand := candidate{
 		obj: obj, kind: kindForObject(obj),
 		member: true, viaPackage: node.viaPackage,
 	}
-	// What has the expected type only once addressed, converted or indexed
-	// is not looked for this far.
-	if !c.weigh(&cand, base, addressable) || !cand.typed || cand.fit.prefix != "" || cand.fit.conv != nil || len(cand.fit.suffix) > 0 {
-		return
+	if !s.c.weigh(&cand, base, addressable) || !cand.fitsAsWritten() {
+		return cand, false
 	}
 	cand.score *= 1 - node.cost
 	if !s.keeps(cand.score) {
-		return
+		return cand, false
 	}
-	cand.label = node.chain + name
-	match := c.deepMatch(cand.label, name)
+	cand.label = node.chain + obj.Name()
+	match := s.c.deepMatch(cand.label, obj.Name())
 	if match == 0 {
-		return
+		return cand, false
 	}
 	cand.score *= match
 	if !s.keeps(cand.score) {
 		s.cut = true
-		return
+		return cand, false
 	}
-	c.penalizeDeprecated(&cand)
+	return cand, true
+}
+
+// fitsAsWritten reports whether c has the expected type without being
+// addressed, dereferenced, converted or indexed, which is not looked for
+// behind other candidates.
+func (c *candidate) fitsAsWritten() bool {
+	return c.typed && c.fit.prefix == "" && c.fit.conv == nil && len(c.fit.suffix) == 0
+}
+
+// keep puts cand among the best.
+func (s *deepSearch) keep(cand *candidate) {
+	s.c.penalizeDeprecated(cand)
 	// Of equal scores the one found first stays ahead, as gopls keeps it.
 	at := len(s.top)
 	for at > 0 && s.top[at-1].score < cand.score {
 		at--
 	}
-	s.top = slices.Insert(s.top, at, cand)
+	s.top = slices.Insert(s.top, at, *cand)
 	if len(s.top) > maxDeepItems {
 		s.top, s.cut = s.top[:maxDeepItems], true
 	}
@@ -237,38 +259,42 @@ func takesNothing(obj types.Object) bool {
 	return ok && sig.Params().Len() == 0 && sig.Results().Len() == 1 && sig.TypeParams().Len() == 0
 }
 
-// descend appends to next the node reaching what obj, a member of parent
-// spelled name, leads to: its members, or those of its result if it is a
-// method that takes nothing. A package's functions are not called to reach
-// further: that would suggest running code nobody asked for.
-func (s *deepSearch) descend(next []deepNode, parent *deepNode, obj types.Object, name string, addressable bool) []deepNode {
-	var node deepNode
+// stepThrough returns the node that obj, a member of parent, leads to: its
+// members, or those of its result if it is a method that takes nothing, which
+// is then written with call after its name. ok is false if it leads nowhere. A
+// package's functions are not called to reach further: that would suggest
+// running code nobody asked for.
+func stepThrough(parent *deepNode, obj types.Object, addressable bool) (node deepNode, call string, ok bool) {
 	switch o := obj.(type) {
 	case *types.PkgName:
-		node = deepNode{pkg: o.Imported(), viaPackage: true}
+		return deepNode{pkg: o.Imported(), viaPackage: true}, "", true
 	case *types.Var:
 		// Below the cursor, what a func type declares is not looked at.
 		if o.Embedded() || parent.chain != "" && isFuncType(o.Type()) {
-			return next
+			break
 		}
-		node = deepNode{t: o.Type(), addressable: addressable}
+		return deepNode{t: o.Type(), addressable: addressable}, "", true
 	case *types.Func:
 		if parent.pkg != nil || !takesNothing(o) {
-			return next
+			break
 		}
-		node = deepNode{t: o.Signature().Results().At(0).Type()}
-		name += "()"
-	default:
-		return next
+		return deepNode{t: o.Signature().Results().At(0).Type()}, "()", true
 	}
-	if s.c.hidden(obj) || node.pkg == nil && (!hasMembers(node.t) || parent.cycles(node.t)) {
+	return deepNode{}, "", false
+}
+
+// descend appends to next the node reaching what obj, a member of parent
+// spelled name, leads to (see stepThrough).
+func (s *deepSearch) descend(next []deepNode, parent *deepNode, obj types.Object, name string, addressable bool) []deepNode {
+	node, call, ok := stepThrough(parent, obj, addressable)
+	if !ok || s.c.hidden(obj) || node.pkg == nil && (!hasMembers(node.t) || parent.cycles(node.t)) {
 		return next
 	}
 	node.cost = parent.cost + selectorCostOf(obj)
 	if !s.keeps(s.ceiling * (1 - node.cost)) {
 		return next // nothing through obj can rank among the best
 	}
-	node.chain = parent.chain + name + "."
+	node.chain = parent.chain + name + call + "."
 	node.viaPackage = node.viaPackage || parent.viaPackage
 	node.seen = parent.seen
 	if node.t != nil {
