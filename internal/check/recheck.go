@@ -184,8 +184,7 @@ func (e *Engine) typeCheck(ctx context.Context, key unitKey, cp *CheckedPackage,
 	if pkg != nil {
 		// Resolved by the requests that need it, after the check's context has
 		// ended: nothing here may hold up the diagnostics.
-		cp.declared = typecheck.NewDeclarations(pkg, e.opts.Declaring,
-			func() types.ImporterFrom { return e.newImporter(context.Background()) })
+		cp.declared = typecheck.NewDeclarations(pkg, e.opts.Declaring, e.declarationsImporter(imp))
 	}
 	cp.typeErrs, cp.notes, cp.pending = applyImportProblems(files, typeErrs, problems)
 	cp.partial = e.partial(imp, problems)
