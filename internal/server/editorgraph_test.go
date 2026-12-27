@@ -75,6 +75,10 @@ func (c newPackageCase) run(t *testing.T) {
 	create := func() {
 		if c.opened {
 			openContent(t, s, added, newContent)
+			synctest.Wait()
+			if got := asked.Load(); got != 1 {
+				t.Errorf("before any time passed the go command was asked %d times, want once", got)
+			}
 		} else {
 			writeNewFile(t, added, newContent)
 			s.watchedFilesChanged([]protocol.FileEvent{{URI: uri.File(added), Type: protocol.FileChangeTypeCreated}})
