@@ -404,97 +404,56 @@ func TestRunCASGC_LockedOtherDatabaseDefersTheWholeSweep(t *testing.T) {
 	}
 }
 
-// TestRunCASGC_UndecodableOwnRecordDefersTheSweep regression-tests M7: an
-// undecodable "unit" record in ownDB itself (not merely another database
-// this round could not open) must feed the same deferred-sweep signal a
-// locked candidate does, rather than being silently skipped by
-// CollectBlobKeys with no way for RunCASGC to know its own mark set is
-// incomplete.
-func TestRunCASGC_UndecodableOwnRecordDefersTheSweep(t *testing.T) {
-	casPath := filepath.Join(t.TempDir(), "cas")
-	cas, err := store.OpenCAS(casPath)
-	if err != nil {
-		t.Fatalf("store.OpenCAS: %v", err)
-	}
-	if err := cas.Put(1, []byte("blob")); err != nil {
-		t.Fatalf("Put(1): %v", err)
-	}
-	backdateBlob(t, casPath, 1)
+// A record that cannot be decoded, in the own database or in another one of the
+// same CAS, leaves the mark set incomplete: nothing is swept, and the log says
+// which database it was.
+func TestRunCASGC_UndecodableRecordDefersTheSweep(t *testing.T) {
+	for _, name := range []string{"own", "other"} {
+		t.Run(name, func(t *testing.T) {
+			casPath := filepath.Join(t.TempDir(), "cas")
+			cas, err := store.OpenCAS(casPath)
+			if err != nil {
+				t.Fatalf("store.OpenCAS: %v", err)
+			}
+			if err := cas.Put(1, []byte("blob")); err != nil {
+				t.Fatalf("Put(1): %v", err)
+			}
+			backdateBlob(t, casPath, 1)
 
-	cacheDir := casGCTestCache(t)
-	ownPath, own := openOwnCASGCTestDB(t, cacheDir)
-	// blob 1 is referenced only by the undecodable record below; if
-	// RunCASGC failed to defer, it would look unreferenced and be swept.
-	if err := store.PutRawUnitRecord(own, 1, []byte{0xff, 0xff}); err != nil {
-		t.Fatalf("PutRawUnitRecord: %v", err)
-	}
+			cacheDir := casGCTestCache(t)
+			ownPath, own := openOwnCASGCTestDB(t, cacheDir)
+			bad, culprit := own, "own"
+			if name == "other" {
+				culprit = filepath.Join(cacheDir, "index-other.db")
+				if bad, err = store.Open(culprit); err != nil {
+					t.Fatalf("store.Open(other): %v", err)
+				}
+				if err := bad.PutCASDir(casPath); err != nil {
+					t.Fatalf("PutCASDir(other): %v", err)
+				}
+			}
+			// Blob 1 is referenced by this record alone.
+			if err := store.PutRawUnitRecord(bad, 1, []byte{0xff, 0xff}); err != nil {
+				t.Fatalf("PutRawUnitRecord: %v", err)
+			}
+			if name == "other" {
+				if err := bad.Close(); err != nil {
+					t.Fatalf("close other db: %v", err)
+				}
+			}
 
-	logf, logged := captureLogf()
-	stats, ran := RunCASGC(logf, casPath, ownPath, own, true)
-	if ran {
-		t.Error("RunCASGC(force=true) ran = true with an undecodable record in ownDB, want false (deferred)")
-	}
-	if stats != (store.GCStats{}) {
-		t.Errorf("RunCASGC stats = %+v, want zero value when deferred", stats)
-	}
-	if !cas.Has(1) {
-		t.Error("blob 1 was swept despite an undecodable own-DB record making the mark set incomplete, want kept")
-	}
-	if !loggedLineContains(*logged, "undecodable", "own") {
-		t.Errorf("logged lines %v do not explain the own-DB decode failure", *logged)
-	}
-}
-
-// TestRunCASGC_UndecodableOtherRecordDefersTheSweep is
-// TestRunCASGC_UndecodableOwnRecordDefersTheSweep's counterpart for a
-// database found via collectOtherCASMarks rather than ownDB: an
-// undecodable record there must count toward the returned unreadable total
-// exactly like a locked candidate does (see collectOtherCASMarks's own
-// doc), rather than being silently swallowed by the discarded `_ =
-// db.CollectBlobKeys(marks)` this replaces.
-func TestRunCASGC_UndecodableOtherRecordDefersTheSweep(t *testing.T) {
-	casPath := filepath.Join(t.TempDir(), "cas")
-	cas, err := store.OpenCAS(casPath)
-	if err != nil {
-		t.Fatalf("store.OpenCAS: %v", err)
-	}
-	if err := cas.Put(1, []byte("blob")); err != nil {
-		t.Fatalf("Put(1): %v", err)
-	}
-	backdateBlob(t, casPath, 1)
-
-	cacheDir := casGCTestCache(t)
-	ownPath, own := openOwnCASGCTestDB(t, cacheDir)
-
-	otherPath := filepath.Join(cacheDir, "index-other.db")
-	other, err := store.Open(otherPath)
-	if err != nil {
-		t.Fatalf("store.Open(other): %v", err)
-	}
-	if err := other.PutCASDir(casPath); err != nil {
-		t.Fatalf("PutCASDir(other): %v", err)
-	}
-	// blob 1 is referenced only by this undecodable record.
-	if err := store.PutRawUnitRecord(other, 1, []byte{0xff, 0xff}); err != nil {
-		t.Fatalf("PutRawUnitRecord: %v", err)
-	}
-	if err := other.Close(); err != nil {
-		t.Fatalf("close other db: %v", err)
-	}
-
-	logf, logged := captureLogf()
-	stats, ran := RunCASGC(logf, casPath, ownPath, own, true)
-	if ran {
-		t.Error("RunCASGC(force=true) ran = true with an undecodable record in another candidate database, want false (deferred)")
-	}
-	if stats != (store.GCStats{}) {
-		t.Errorf("RunCASGC stats = %+v, want zero value when deferred", stats)
-	}
-	if !cas.Has(1) {
-		t.Error("blob 1 was swept despite an undecodable other-DB record making the mark set incomplete, want kept")
-	}
-	if !loggedLineContains(*logged, otherPath, "undecodable") {
-		t.Errorf("logged lines %v do not name %s's decode failure", *logged, otherPath)
+			logf, logged := captureLogf()
+			stats, ran := RunCASGC(logf, casPath, ownPath, own, true)
+			if ran || stats != (store.GCStats{}) {
+				t.Errorf("RunCASGC = (%+v, %v), want a deferred sweep", stats, ran)
+			}
+			if !cas.Has(1) {
+				t.Error("blob 1 was swept though the mark set was incomplete")
+			}
+			if !loggedLineContains(*logged, culprit, "undecodable") {
+				t.Errorf("logged lines %v do not name the %s database's decode failure", *logged, name)
+			}
+		})
 	}
 }
 

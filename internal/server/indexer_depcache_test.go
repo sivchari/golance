@@ -32,48 +32,12 @@ func TestShouldDiscardDepCache(t *testing.T) {
 	}
 }
 
-// TestDepCacheHolder_Reset verifies depCacheHolder.reset's own contract: it
-// discards every decoded *types.Package and cached decode failure by
-// swapping in a fresh (fset, cache) pair, in place — the same object other
-// holders of *depCacheHolder (engineImporter.depCache, baked into
-// ws.engine's own Importer closure at setWorkspace construction time)
-// continue to reference afterward.
-func TestDepCacheHolder_Reset(t *testing.T) {
-	d := newDepCacheHolder(stubExportSource{}, nil, nil, func() bool { return true })
-
-	if _, err := d.decodeExport("example.com/bogus", []byte("not real export data")); err == nil {
-		t.Fatal("decodeExport(garbage) succeeded unexpectedly; want a decode error recorded in the cache")
-	}
-	oldFset, oldCache := d.fset, d.cache
-	if oldCache.FailedLen() != 1 {
-		t.Fatalf("cache.FailedLen() = %d before reset, want 1", oldCache.FailedLen())
-	}
-
-	d.reset()
-
-	if d.fset == oldFset {
-		t.Error("reset() left the old *token.FileSet in place, want a fresh one")
-	}
-	if d.cache == oldCache {
-		t.Error("reset() left the old *typecheck.Cache in place, want a fresh one")
-	}
-	if d.cache.FailedLen() != 0 {
-		t.Errorf("cache.FailedLen() after reset() = %d, want 0", d.cache.FailedLen())
-	}
-}
-
-// stubExportSource is a typecheck.ExportSource that never has any data,
-// enough for TestDepCacheHolder_Reset's decodeExport call, which supplies
-// its own (invalid) export bytes directly rather than routing through this
-// source.
-type stubExportSource struct{}
-
-func (stubExportSource) ExportData(string) ([]byte, bool, error) { return nil, false, nil }
-
 // TestServer_DiscardStaleDepCache verifies discardStaleDepCache's own two
 // cases: it resets the current workspace's depCache when one is installed,
 // and is a silent no-op when s.workspace() is nil (Stop raced it, or the
-// session never got past its initial graph load).
+// session never got past its initial graph load). The reset is in place, as
+// the engine's importer holds the same holder, and replaces the FileSet along
+// with the packages.
 func TestServer_DiscardStaleDepCache(t *testing.T) {
 	t.Run("resets the installed workspace's depCache", func(t *testing.T) {
 		s, _ := newTestServerNoIndex(t)
@@ -85,8 +49,13 @@ func TestServer_DiscardStaleDepCache(t *testing.T) {
 			t.Fatalf("cache.FailedLen() = %d before discardStaleDepCache, want 1", ws.depCache.cache.FailedLen())
 		}
 
+		fset := ws.depCache.fset
+
 		s.discardStaleDepCache()
 
+		if ws.depCache.fset == fset {
+			t.Error("discardStaleDepCache() left the old *token.FileSet in place, want a fresh one")
+		}
 		if ws.depCache.cache.FailedLen() != 0 {
 			t.Errorf("cache.FailedLen() after discardStaleDepCache() = %d, want 0", ws.depCache.cache.FailedLen())
 		}
