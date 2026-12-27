@@ -32,6 +32,14 @@ func local() {
 	x := 1
 	_ = x
 }
+
+func (t *T) m(b *strings.Builder) int { return t.F + b.Len() }
+
+type I interface{ N() }
+
+type u struct{}
+
+func (u) Exported(i I) { i.N() }
 `
 
 // browsedAt checks a module holding browsed and returns the offset at the end
@@ -60,16 +68,26 @@ func TestDocTargetAt(t *testing.T) {
 		{"a function of another package", "strings.Rep", "func strings.Repeat", "Repeat"},
 		{"a constant in use", `"x", Ma`, "const Max", "Max"},
 		{"a type", "type T", "type T", "T"},
-		{"a method", "func (t *T) M", "method T.M", "T.M"},
-		{"a field stands for its type", "struct{ F", "type T", "T"},
-		{"the second of two variables", "var a, b", "var b", "b"},
-		{"inside a variable declaration", "var zero in", "var zero", "zero"},
-		{"a local stands for its function", "_ = x", "func local", "local"},
-		{"init has no documentation", "func ini", "package p", ""},
-		{"a builtin", "var zero int", "var zero", "zero"},
+		{"a method", "func (t *T) M", "method (*T).M", "T.M"},
+		{"a method of another package", "b.Le", "method strings.(*Builder).Len", "Builder.Len"},
+		{"an interface method is listed with its type", "i.N", "method (I).N", "I"},
+		{"an unexported method stands for its type", "func (t *T) m", "type T", "T"},
+		{"a method of an unexported type", "func (u) Expo", "package p", ""},
+		{"a field", "struct{ F", "package p", ""},
+		{"an unexported variable", "var a, b", "package p", ""},
+		{"a local", "_ = x", "package p", ""},
+		{"init", "func ini", "package p", ""},
+		{"inside a declaration, on no name", "const Max = 1", "const Max", "Max"},
+		{"a predeclared name", "var zero int", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := langfeat.DocTargetAt(cp, path, at(tc.at))
+			if tc.title == "" {
+				if err == nil {
+					t.Errorf("got %q, want no documentation", got.Title)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("DocTargetAt: %v", err)
 			}
@@ -87,9 +105,6 @@ func TestRenderDoc(t *testing.T) {
 		{"Max", "## Max"},
 		{"T", "## type T"},
 		{"T.M", "### func (*T) M"},
-		// Unexported declarations are listed when one is asked for.
-		{"b", "## a, b"},
-		{"local", "## func local"},
 	} {
 		markdown, line, err := langfeat.RenderDoc("example.com/m/p", files, tc.symbol)
 		if err != nil {
@@ -159,20 +174,22 @@ func TestFilterAssembly(t *testing.T) {
 // is offered.
 func TestDocTargetAt_TestFiles(t *testing.T) {
 	const (
-		internalTest = "package p\n\nfunc helper() int { return Max }\n"
-		externalTest = "package p_test\n\nimport \"example.com/m/p\"\n\nfunc other() int { return p.Max }\n"
+		internalTest = "package p\n\nfunc Helper() int { return Max }\n"
+		externalTest = "package p_test\n\nimport \"example.com/m/p\"\n\nfunc Other() int { return p.Max }\n"
+		onlyTest     = "package q_test\n"
 	)
-	root := writeModule(t, map[string]string{"p/p.go": browsed, "p/p_test.go": internalTest, "p/x_test.go": externalTest})
+	root := writeModule(t, map[string]string{"p/p.go": browsed, "p/p_test.go": internalTest, "p/x_test.go": externalTest, "q/x_test.go": onlyTest})
 	engine := moduleEngine(t, root)
 	for _, tc := range []struct{ name, file, src, at, title string }{
-		{"a test helper stands for the package", "p_test.go", internalTest, "func help", "package p"},
-		{"a documented constant used by a test", "p_test.go", internalTest, "return Ma", "const Max"},
-		{"a constant used by an external test", "x_test.go", externalTest, "p.Ma", "const example.com/m/p.Max"},
-		{"an external test helper", "x_test.go", externalTest, "func oth", ""},
-		{"an external test package", "x_test.go", externalTest, "package p_te", ""},
+		{"a test helper stands for the package", "p/p_test.go", internalTest, "func Help", "package p"},
+		{"a documented constant used by a test", "p/p_test.go", internalTest, "return Ma", "const Max"},
+		{"a constant used by an external test", "p/x_test.go", externalTest, "p.Ma", "const p.Max"},
+		{"an external test helper", "p/x_test.go", externalTest, "func Oth", "package p"},
+		{"an external test package", "p/x_test.go", externalTest, "package p_te", "package p"},
+		{"an external test of no package", "q/x_test.go", onlyTest, "package q_te", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(root, "p", tc.file)
+			path := filepath.Join(root, tc.file)
 			cp := checkModuleFile(t, engine, path)
 			got, err := langfeat.DocTargetAt(cp, path, strings.Index(tc.src, tc.at)+len(tc.at))
 			if tc.title == "" {

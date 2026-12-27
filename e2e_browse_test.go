@@ -176,7 +176,7 @@ func TestE2EBrowseDocumentationAndAssembly(t *testing.T) {
 	c.initializeShowing(t, root)
 	c.openFile(t, path)
 
-	doc, content, line := c.show(t, c.browseAction(t, path, "func (t *T) Up", "Browse documentation for method T.Upper"))
+	doc, content, line := c.show(t, c.browseAction(t, path, "func (t *T) Up", "Browse documentation for method (*T).Upper"))
 	if got := strings.Split(content, "\n")[line]; got != "### func (*T) Upper" {
 		t.Errorf("the cursor is on %q in:\n%s", got, content)
 	}
