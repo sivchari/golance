@@ -314,18 +314,19 @@ func TestGraphLoadFailure_GoModChangeRetriesLoad(t *testing.T) {
 		t.Fatal("workspace installed despite the failed load")
 	}
 
-	// A change that is not module-structural must not trigger a retry.
+	// A change that is not module-structural must not trigger a retry, even
+	// one that would succeed. A retry is marked before the handler returns, and
+	// installs the workspace before its mark is cleared.
+	f.succeed.Store(true)
 	if err := f.s.handleDidChangeWatchedFiles(context.Background(), mustMarshal(t, &protocol.DidChangeWatchedFilesParams{
 		Changes: []protocol.FileEvent{{URI: uri.File(filepath.Join(f.root, "greet", "greet.go")), Type: protocol.FileChangeTypeChanged}},
 	})); err != nil {
 		t.Fatalf("handleDidChangeWatchedFiles(greet.go): %v", err)
 	}
-	time.Sleep(50 * time.Millisecond)
-	if f.s.workspace() != nil {
+	if f.s.wsLoadRetrying.Load() || f.s.workspace() != nil {
 		t.Fatal("a .go change retried the load; only module files should")
 	}
 
-	f.succeed.Store(true)
 	if err := f.s.handleDidChangeWatchedFiles(context.Background(), mustMarshal(t, &protocol.DidChangeWatchedFilesParams{
 		Changes: []protocol.FileEvent{{URI: uri.File(filepath.Join(f.root, "go.mod")), Type: protocol.FileChangeTypeChanged}},
 	})); err != nil {

@@ -6,10 +6,11 @@ import (
 	"log"
 	"path/filepath"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/rpc"
+	"github.com/sivchari/golance/internal/store"
 )
 
 // newReindexRaceServer builds a Server wired over testdata/module exactly
@@ -62,60 +63,37 @@ func TestBeginReindex_RejectsOnceIndexSuperseded(t *testing.T) {
 	}
 }
 
-// TestReindexWG_RebuildCloseWaitsForRegisteredReindex is the core
-// regression test for the mechanism fixed in documentsync.go/indexer.go: a
-// reindex already registered via beginReindex must complete — and only
-// then may revalidateIndex's rebuild branch proceed past its own
-// s.reindexWG.Wait() to Store(nil)-and-Close the database that write is
-// using. Before reindexWG existed, nothing prevented that Close from
-// running concurrently with (or strictly before) a detached reindex's own
-// persist call, producing the "database not open" failure
-// TestDidOpenDidChangeReflectedInHover could intermittently panic on (a
-// background reindex logging via t.Logf after the test itself had already
-// returned) — reproducible before this fix via
-// `go test -race -run TestDidOpenDidChangeReflectedInHover -count=50`.
-//
-// This test drives the exact same sequence deterministically instead of
-// relying on goroutine-scheduling luck: register, confirm the simulated
-// rebuild's Wait() blocks, run the real write while it is still blocked,
-// signal completion, and confirm Wait() only then unblocks — with the
-// close that follows succeeding on a database no in-flight write could
-// still be touching.
-func TestReindexWG_RebuildCloseWaitsForRegisteredReindex(t *testing.T) {
-	s, ws, idx, buf := newReindexRaceServer(t)
+// Dropping the index, as a rebuild does, closes its database only once every
+// registered reindex is done writing to it.
+func TestDropIndex_WaitsForRegisteredReindex(t *testing.T) {
+	s, _, idx, _ := newReindexRaceServer(t)
 
-	if !s.beginReindex(idx) {
-		t.Fatal("beginReindex() = false, want true")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if !s.beginReindex(idx) {
+			t.Fatal("beginReindex() = false, want true")
+		}
+		dropped := make(chan struct{})
+		go func() {
+			defer close(dropped)
+			s.idxMu.Lock()
+			defer s.idxMu.Unlock()
+			s.dropIndexLocked()
+		}()
 
-	waitDone := make(chan struct{})
-	go func() {
+		synctest.Wait()
+		if _, err := idx.db.GetUnit(t.Context(), store.Hash(reindexRaceTestPkg)); err != nil {
+			t.Errorf("the database cannot be read while a reindex is registered: %v", err)
+		}
+
+		s.reindexWG.Done()
+		<-dropped
+		// A WaitGroup stays the bubble's until waited for inside it, which a
+		// drop that does not wait would leave to the cleanups.
 		s.reindexWG.Wait()
-		close(waitDone)
-	}()
-
-	select {
-	case <-waitDone:
-		t.Fatal("reindexWG.Wait() returned before the registered reindex called Done — a concurrent rebuild could have closed idx.db while the write below was still in flight")
-	case <-time.After(50 * time.Millisecond):
-		// Still correctly blocked: safe to perform the registered write now.
-	}
-
-	_ = s.reindex(context.Background(), ws, idx, reindexRaceTestPkg)
-	s.reindexWG.Done()
-
-	select {
-	case <-waitDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("reindexWG.Wait() did not return after the registered reindex's own Done()")
-	}
-
-	if err := idx.db.Close(); err != nil {
-		t.Errorf("close after the registered write completed: %v", err)
-	}
-	if buf.String() != "" {
-		t.Errorf("unexpected log output during a clean registered write: %q", buf.String())
-	}
+		if _, err := idx.db.GetUnit(t.Context(), store.Hash(reindexRaceTestPkg)); err == nil {
+			t.Error("the dropped index's database was not closed")
+		}
+	})
 }
 
 // TestReindex_DatabaseClosedExternally_SkipsSilently pins

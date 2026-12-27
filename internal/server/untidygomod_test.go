@@ -3,7 +3,6 @@ package server
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"go.lsp.dev/protocol"
 
@@ -31,12 +30,8 @@ func TestLoadWorkspaceAsync_UntidyGoModWarnsOnce(t *testing.T) {
 		f.untidy.Store(true)
 	})
 
+	// The load warns, if it does, before it installs the workspace.
 	waitFor(t, "workspace to install", func() bool { return f.s.workspace() != nil })
-	waitFor(t, "untidy go.mod warning", func() bool { return len(f.out.warnings(t)) > 0 })
-
-	// Settle: loadWorkspaceAsync keeps running (index warm-open, revalidate)
-	// after setWorkspace, and a duplicate warning would land in that window.
-	time.Sleep(100 * time.Millisecond)
 	warnings := f.out.warnings(t)
 	if len(warnings) != 1 {
 		t.Fatalf("got %d warnings, want exactly 1: %+v", len(warnings), warnings)
@@ -59,7 +54,6 @@ func TestLoadWorkspaceAsync_TidyGoModDoesNotWarn(t *testing.T) {
 	f := newLoadFixture(t, func(f *loadFailureFixture) { f.succeed.Store(true) })
 
 	waitFor(t, "workspace to install", func() bool { return f.s.workspace() != nil })
-	time.Sleep(100 * time.Millisecond)
 	if w := f.out.warnings(t); len(w) != 0 {
 		t.Fatalf("got warnings for a tidy module: %+v", w)
 	}
@@ -79,14 +73,16 @@ func TestWarnIfUntidyGoMod_OncePerUntidyStretch(t *testing.T) {
 	tidy := &graph.Snapshot{}
 	count := func() int { return len(f.out.warnings(t)) }
 
+	// A warning is written before warnIfUntidyGoMod returns.
 	f.s.warnIfUntidyGoMod(untidy)
 	f.s.warnIfUntidyGoMod(untidy)
-	time.Sleep(100 * time.Millisecond)
 	if n := count(); n != 1 {
 		t.Fatalf("still-untidy reloads produced %d warnings in total, want 1", n)
 	}
 
 	f.s.warnIfUntidyGoMod(tidy)
 	f.s.warnIfUntidyGoMod(untidy)
-	waitFor(t, "warning after go.mod became tidy and untidy again", func() bool { return count() == 2 })
+	if n := count(); n != 2 {
+		t.Fatalf("untidy again after being tidy made %d warnings in total, want 2", n)
+	}
 }

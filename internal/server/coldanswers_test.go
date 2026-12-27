@@ -43,10 +43,6 @@ func main() {
 type box struct{ inner dep.T }
 `
 
-// coldGrace is how long an answer that must wait for the index is watched for
-// arriving anyway.
-const coldGrace = time.Second
-
 // coldFixture is a Server without its index yet: either one is being built,
 // and the imports of main.go come from their sources, or an existing one is
 // still being opened, and they cannot be had.
@@ -149,24 +145,14 @@ func (f coldFixture) answer(t *testing.T, waits bool, request func(context.Conte
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), patience)
 	defer cancel()
-	type result struct {
-		value any
-		err   error
-	}
-	done := make(chan result, 1)
-	go func() {
-		value, err := request(ctx)
-		done <- result{value, err}
-	}()
+	var r outcome
 	if waits {
-		select {
-		case r := <-done:
-			t.Fatalf("answered %+v, %v before the index was open", r.value, r.err)
-		case <-time.After(coldGrace):
-		}
+		answered := newWaitingStart(t)(ctx, "the request", request)
 		f.open(t)
+		r = <-answered
+	} else {
+		r.value, r.err = request(ctx)
 	}
-	r := <-done
 	if r.err != nil {
 		t.Fatalf("request: %v", r.err)
 	}
@@ -250,11 +236,12 @@ func TestHandleHover_ColdBuildCanceled(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := tt.fixture(t)
-			ctx, cancel := context.WithTimeout(t.Context(), coldGrace)
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			got, err := tt.request(t, f)(ctx)
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Errorf("answer = %+v, %v; want the request's own error", got, err)
+			answered := newWaitingStart(t)(ctx, tt.name, tt.request(t, f))
+			cancel()
+			if a := <-answered; !errors.Is(a.err, context.Canceled) {
+				t.Errorf("answer = %+v, %v; want the request's own error", a.value, a.err)
 			}
 		})
 	}
@@ -264,24 +251,14 @@ func TestHandleHover_ColdBuildCanceled(t *testing.T) {
 func TestHandleHover_ColdBuildGivenUp(t *testing.T) {
 	t.Run("index being opened", func(t *testing.T) {
 		f := newOpeningFixture(t)
-		request := f.hover(t, f.at(t, "\t", "v :="))
-		done := make(chan any, 1)
-		go func() {
-			got, err := request(t.Context())
-			if err != nil {
-				t.Errorf("hover: %v", err)
-			}
-			done <- got
-		}()
-		select {
-		case got := <-done:
-			t.Fatalf("answered %+v while the index was still being built", got)
-		case <-time.After(coldGrace):
-		}
+		answered := newWaitingStart(t)(t.Context(), "hover", f.hover(t, f.at(t, "\t", "v :=")))
 		f.s.giveUpOnIndexIfMissing(t.Context())
 		select {
-		case got := <-done:
-			if text := hoverResult(t, got); !strings.Contains(text, "var v dep.T") {
+		case a := <-answered:
+			if a.err != nil {
+				t.Fatalf("hover: %v", a.err)
+			}
+			if text := hoverResult(t, a.value); !strings.Contains(text, "var v dep.T") {
 				t.Errorf("hover = %q, want it to contain %q", text, "var v dep.T")
 			}
 		case <-time.After(patience):

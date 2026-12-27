@@ -208,22 +208,10 @@ func TestRequests_DuringIndexBuild_WaitAndAnswerAsAfterwards(t *testing.T) {
 		t.Fatalf("hover without the index = %#v, %v, want the declaration", early, err)
 	}
 
-	type answer struct {
-		name  string
-		value any
-		err   error
-	}
-	answers := make(chan answer, len(requests))
+	start := newWaitingStart(t)
+	answers := make(map[string]<-chan outcome, len(requests))
 	for name, request := range requests {
-		go func() {
-			value, err := request(ctx)
-			answers <- answer{name, value, err}
-		}()
-	}
-	select {
-	case a := <-answers:
-		t.Fatalf("%s answered %#v, %v without the index", a.name, a.value, a.err)
-	case <-time.After(coldGrace):
+		answers[name] = start(ctx, name, request)
 	}
 	f.open(t)
 
@@ -231,12 +219,12 @@ func TestRequests_DuringIndexBuild_WaitAndAnswerAsAfterwards(t *testing.T) {
 		t.Errorf("hover once built = %#v, %v, want %#v as during the build", after, err, early)
 	}
 	during := make(map[string]any, len(requests))
-	for range requests {
-		a := <-answers
+	for name, answered := range answers {
+		a := <-answered
 		if a.err != nil {
-			t.Errorf("%s sent during the build: %v", a.name, a.err)
+			t.Errorf("%s sent during the build: %v", name, a.err)
 		}
-		during[a.name] = a.value
+		during[name] = a.value
 	}
 	for name, request := range requests {
 		after, err := request(ctx)
@@ -254,29 +242,18 @@ func TestRequests_DuringIndexBuild_CanceledByTheClient(t *testing.T) {
 	requests := indexRequests(t, f)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	type ended struct {
-		name string
-		err  error
-	}
-	done := make(chan ended, len(requests))
+	start := newWaitingStart(t)
+	answers := make(map[string]<-chan outcome, len(requests))
 	for name, request := range requests {
-		go func() {
-			_, err := request(ctx)
-			done <- ended{name, err}
-		}()
-	}
-	select {
-	case e := <-done:
-		t.Fatalf("%s ended without the index: %v", e.name, e.err)
-	case <-time.After(coldGrace):
+		answers[name] = start(ctx, name, request)
 	}
 	cancel()
-	for range requests {
+	for name, answered := range answers {
 		select {
-		case e := <-done:
+		case a := <-answered:
 			// A request still checking its file finds nothing to say instead.
-			if e.err != nil && !errors.Is(e.err, context.Canceled) {
-				t.Errorf("%s canceled during the build: error = %v", e.name, e.err)
+			if a.err != nil && !errors.Is(a.err, context.Canceled) {
+				t.Errorf("%s canceled during the build: error = %v", name, a.err)
 			}
 		case <-time.After(patience):
 			t.Fatal("a canceled request did not end")
@@ -289,18 +266,9 @@ func TestRequests_BuildEndedWithoutIndex_Fail(t *testing.T) {
 	requests := indexRequests(t, f)
 	ctx, cancel := context.WithTimeout(t.Context(), patience)
 	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		_, err := requests["references of a method"](ctx)
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		t.Fatalf("answered %v without the index", err)
-	case <-time.After(coldGrace):
-	}
+	answered := newWaitingStart(t)(ctx, "references of a method", requests["references of a method"])
 	f.s.giveUpOnIndexIfMissing(t.Context())
-	if err := <-done; err == nil {
+	if a := <-answered; a.err == nil {
 		t.Error("references after the build ended without an index: error = nil")
 	}
 	for _, name := range []string{"implementation", "workspace symbol", "rename"} {
