@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -396,17 +397,13 @@ func TestDependencyDefinition_NoIdentifier(t *testing.T) {
 // genericDefinitionCase is one row of the matrix TestDependencyDefinition_Generics
 // and TestDependencyDefinition_Generics_GoplsParity both drive: substr/skip
 // locate the query position in genericuse.go's text (mustIndex(substr) +
-// skip, landing on the target identifier), and either topLevel (a top-level
-// FuncDecl/TypeSpec name) or memberOf+memberName (a struct field, a method
-// with a receiver of memberOf, or an interface method spec) identifies where
-// genericdep.go's independent parse expects the result to land.
+// skip, landing on the target identifier), and decl is the text of
+// genericdep.go the result is to point at, with "|" after the name.
 type genericDefinitionCase struct {
-	name       string
-	substr     string
-	skip       int
-	topLevel   string
-	memberOf   string
-	memberName string
+	name   string
+	substr string
+	skip   int
+	decl   string
 }
 
 // genericDefinitionCases is the acceptance matrix for "Go to Definition"
@@ -430,120 +427,16 @@ type genericDefinitionCase struct {
 //     TypeName per declaration; see depcheck.OriginObject's doc), so these
 //     two rows are no-regression checks too.
 var genericDefinitionCases = []genericDefinitionCase{
-	{name: "field on instantiated generic type", substr: "b.Msg", skip: len("b."), memberOf: "Box", memberName: "Msg"},
-	{name: "value receiver method on instantiated generic type", substr: "b.ValueDescribe", skip: len("b."), memberOf: "Box", memberName: "ValueDescribe"},
-	{name: "pointer receiver method on instantiated generic type", substr: "b.PointerDescribe", skip: len("b."), memberOf: "Box", memberName: "PointerDescribe"},
-	{name: "field promoted from embedded instantiated generic struct", substr: "w.Msg", skip: len("w."), memberOf: "Box", memberName: "Msg"},
-	{name: "method promoted from embedded instantiated generic struct", substr: "w.ValueDescribe", skip: len("w."), memberOf: "Box", memberName: "ValueDescribe"},
-	{name: "generic function, explicit type argument", substr: "genericdep.Identity[", skip: len("genericdep."), topLevel: "Identity"},
-	{name: "generic function, inferred type argument", substr: "genericdep.Identity(", skip: len("genericdep."), topLevel: "Identity"},
-	{name: "type parameter's own constraint method call", substr: "return t.String()", skip: len("return t."), memberOf: "Stringer", memberName: "String"},
-	{name: "generic type used as a type name", substr: "var TypeNameVar genericdep.", skip: len("var TypeNameVar genericdep."), topLevel: "Box"},
-	{name: "type alias of a nested instantiation", substr: "var AliasVar genericdep.", skip: len("var AliasVar genericdep."), topLevel: "BoxOfInner"},
-}
-
-// wantMemberDeclPos returns the (line, column) of memberName's declaring
-// identifier in filename -- a struct field, a method with a receiver of
-// typeName, or an interface method spec -- parsed independently of any
-// checker, mirroring wantDeclPosition's ground-truth role for top-level
-// declarations.
-func wantMemberDeclPos(t *testing.T, filename, typeName, memberName string) (line, col int) {
-	t.Helper()
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, filename, nil, 0)
-	if err != nil {
-		t.Fatalf("parse %s: %v", filename, err)
-	}
-	var found *ast.Ident
-	for _, decl := range f.Decls {
-		switch d := decl.(type) {
-		case *ast.FuncDecl:
-			if id := methodDeclIdent(d, typeName, memberName); id != nil {
-				found = id
-			}
-		case *ast.GenDecl:
-			if id := typeMemberDeclIdent(d, typeName, memberName); id != nil {
-				found = id
-			}
-		}
-	}
-	if found == nil {
-		t.Fatalf("no field/method %s.%s found in %s", typeName, memberName, filename)
-	}
-	p := fset.Position(found.Pos())
-	return p.Line, p.Column
-}
-
-// methodDeclIdent returns memberName's declaring identifier if d is a
-// method (value or pointer receiver, generic or not) on typeName.
-func methodDeclIdent(d *ast.FuncDecl, typeName, memberName string) *ast.Ident {
-	if d.Recv == nil || len(d.Recv.List) != 1 || d.Name.Name != memberName {
-		return nil
-	}
-	if receiverBaseName(d.Recv.List[0].Type) != typeName {
-		return nil
-	}
-	return d.Name
-}
-
-// receiverBaseName strips a pointer and any generic type arguments off a
-// method receiver's type expression to get the declared type's own name.
-func receiverBaseName(expr ast.Expr) string {
-	if star, ok := expr.(*ast.StarExpr); ok {
-		expr = star.X
-	}
-	switch rt := expr.(type) {
-	case *ast.Ident:
-		return rt.Name
-	case *ast.IndexExpr:
-		if id, ok := rt.X.(*ast.Ident); ok {
-			return id.Name
-		}
-	case *ast.IndexListExpr:
-		if id, ok := rt.X.(*ast.Ident); ok {
-			return id.Name
-		}
-	}
-	return ""
-}
-
-// typeMemberDeclIdent returns memberName's declaring identifier if d
-// declares typeName as a struct with that field or an interface with that
-// method spec.
-func typeMemberDeclIdent(d *ast.GenDecl, typeName, memberName string) *ast.Ident {
-	var found *ast.Ident
-	for _, spec := range d.Specs {
-		ts, ok := spec.(*ast.TypeSpec)
-		if !ok || ts.Name.Name != typeName {
-			continue
-		}
-		switch tt := ts.Type.(type) {
-		case *ast.StructType:
-			if id := lastNamedIdent(tt.Fields, memberName); id != nil {
-				found = id
-			}
-		case *ast.InterfaceType:
-			if id := lastNamedIdent(tt.Methods, memberName); id != nil {
-				found = id
-			}
-		}
-	}
-	return found
-}
-
-// lastNamedIdent returns the last identifier named memberName among
-// fields' names (struct fields or interface method specs share this
-// *ast.FieldList shape).
-func lastNamedIdent(fields *ast.FieldList, memberName string) *ast.Ident {
-	var found *ast.Ident
-	for _, field := range fields.List {
-		for _, name := range field.Names {
-			if name.Name == memberName {
-				found = name
-			}
-		}
-	}
-	return found
+	{name: "field on instantiated generic type", substr: "b.Msg", skip: len("b."), decl: "Msg| *T\n}"},
+	{name: "value receiver method on instantiated generic type", substr: "b.ValueDescribe", skip: len("b."), decl: "ValueDescribe|() string"},
+	{name: "pointer receiver method on instantiated generic type", substr: "b.PointerDescribe", skip: len("b."), decl: "PointerDescribe|() string"},
+	{name: "field promoted from embedded instantiated generic struct", substr: "w.Msg", skip: len("w."), decl: "Msg| *T\n}"},
+	{name: "method promoted from embedded instantiated generic struct", substr: "w.ValueDescribe", skip: len("w."), decl: "ValueDescribe|() string"},
+	{name: "generic function, explicit type argument", substr: "genericdep.Identity[", skip: len("genericdep."), decl: "Identity|[T any]"},
+	{name: "generic function, inferred type argument", substr: "genericdep.Identity(", skip: len("genericdep."), decl: "Identity|[T any]"},
+	{name: "type parameter's own constraint method call", substr: "return t.String()", skip: len("return t."), decl: "String|() string"},
+	{name: "generic type used as a type name", substr: "var TypeNameVar genericdep.", skip: len("var TypeNameVar genericdep."), decl: "Box|[T any] struct"},
+	{name: "type alias of a nested instantiation", substr: "var AliasVar genericdep.", skip: len("var AliasVar genericdep."), decl: "BoxOfInner| = "},
 }
 
 // TestDependencyDefinition_Generics is the red-then-green regression test
@@ -583,17 +476,14 @@ func TestDependencyDefinition_Generics(t *testing.T) {
 				t.Errorf("Filename = %q, want it to end with genericdep/genericdep.go", got.Filename)
 			}
 
-			var wantLine, wantCol int
-			var wantName string
-			if tt.topLevel != "" {
-				wantLine, wantCol = wantDeclPosition(t, got.Filename, tt.topLevel)
-				wantName = tt.topLevel
-			} else {
-				wantLine, wantCol = wantMemberDeclPos(t, got.Filename, tt.memberOf, tt.memberName)
-				wantName = tt.memberName
+			dep, err := os.ReadFile(filepath.Clean(got.Filename))
+			if err != nil {
+				t.Fatalf("read %s: %v", got.Filename, err)
 			}
+			wantName, rest, _ := strings.Cut(tt.decl, "|")
+			wantLine, wantCol := lineCol(dep, mustIndex(t, dep, wantName+rest))
 			if got.Line != wantLine || got.Col != wantCol {
-				t.Errorf("position = %d:%d, want %d:%d (from parsing %s directly)", got.Line, got.Col, wantLine, wantCol, got.Filename)
+				t.Errorf("position = %d:%d, want %d:%d (%q in %s)", got.Line, got.Col, wantLine, wantCol, tt.decl, got.Filename)
 			}
 			if got.EndCol != got.Col+len(wantName) {
 				t.Errorf("EndCol = %d, want %d (Col + len(%q))", got.EndCol, got.Col+len(wantName), wantName)
@@ -704,210 +594,87 @@ func TestDependencyDefinition_Generics_GoplsParity(t *testing.T) {
 	}
 }
 
-// TestPackageNameDefinition_PlainImport covers "Go to Definition" on a
-// plain, unaliased package-qualifier identifier ("fmt" in "fmt.Println"):
-// before PackageNameDefinition existed, both SamePackageDefinition and
-// DependencyDefinition declined this case outright (a *types.PkgName's
-// Pkg() reports the importing package, so both mistook it for a
-// same-package identifier, then failed to find an *ast.Ident at the
-// PkgName's own Pos() -- the unaliased import's quoted path string
-// literal, not an identifier -- and silently returned nil, nil). The
-// result should land on the whole quoted path string in the import spec,
-// matching gopls@v0.23.0 (verified manually; see
-// TestPackageNameDefinition_GoplsParity for an automated check).
-func TestPackageNameDefinition_PlainImport(t *testing.T) {
+// TestPackageNameDefinition pins where gopls goes from a package qualifier:
+// the import's name, or its quoted path where it has none. The selector after
+// the dot is left to DependencyDefinition.
+func TestPackageNameDefinition(t *testing.T) {
 	reader := overlay.New()
 	cp, path := newCheckedPackage(t, reader, "packagename", "packagename.go")
 	text, err := reader.ReadFile(path)
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
-	offset := mustIndex(t, text, "fmt.Println(")
 
-	got, err := langfeat.PackageNameDefinition(cp, path, offset)
-	if err != nil {
-		t.Fatalf("PackageNameDefinition: %v", err)
+	tests := []struct {
+		name string
+		at   string // the text whose start, plus skip, is queried
+		skip int
+		want string // the source the result starts, "|" after its range; "" for none
+	}{
+		{name: "an import without a name", at: "fmt.Println(", want: `"fmt"|`},
+		{name: "a named import", at: "str.ToUpper(", want: `str| "strings"`},
+		{name: "the selector", at: "fmt.Println(", skip: len("fmt.")},
 	}
-	if got == nil {
-		t.Fatal("PackageNameDefinition returned nil, want the \"fmt\" import spec")
-	}
-	if got.File != path {
-		t.Errorf("File = %q, want %q", got.File, path)
-	}
-	wantStart := mustIndex(t, text, `"fmt"`)
-	wantEnd := wantStart + len(`"fmt"`)
-	if got.Range.StartOffset != wantStart || got.Range.EndOffset != wantEnd {
-		t.Errorf("Range = [%d,%d), want [%d,%d) (the quoted \"fmt\" path literal)", got.Range.StartOffset, got.Range.EndOffset, wantStart, wantEnd)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := langfeat.PackageNameDefinition(cp, path, mustIndex(t, text, tt.at)+tt.skip)
+			if err != nil {
+				t.Fatalf("PackageNameDefinition: %v", err)
+			}
+			if tt.want == "" {
+				if got != nil {
+					t.Errorf("PackageNameDefinition = %+v, want nil", got)
+				}
+				return
+			}
+			name, rest, _ := strings.Cut(tt.want, "|")
+			start := mustIndex(t, text, name+rest)
+			want := langfeat.Range{StartOffset: start, EndOffset: start + len(name)}
+			if got == nil || got.File != path || got.Range != want {
+				t.Errorf("PackageNameDefinition = %+v, want %+v of %s", got, want, path)
+			}
+		})
 	}
 }
 
-// TestPackageNameDefinition_AliasedImport covers the explicitly-aliased
-// case ("str" in "str.ToUpper", importing "strings" as "str"): here
-// PkgName.Pos() is the alias identifier's own position, which IS an
-// *ast.Ident, so this case happened to already work via
-// SamePackageDefinition before PackageNameDefinition existed -- this pins
-// it still resolves correctly now that PackageNameDefinition runs first.
-func TestPackageNameDefinition_AliasedImport(t *testing.T) {
+// The facts index records no package name, so its references are those of its
+// own file.
+func TestPackageNameReferences(t *testing.T) {
 	reader := overlay.New()
 	cp, path := newCheckedPackage(t, reader, "packagename", "packagename.go")
 	text, err := reader.ReadFile(path)
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
-	offset := mustIndex(t, text, "str.ToUpper(")
 
-	got, err := langfeat.PackageNameDefinition(cp, path, offset)
-	if err != nil {
-		t.Fatalf("PackageNameDefinition: %v", err)
+	tests := []struct {
+		name        string
+		at          string
+		skip        int
+		includeDecl bool
+		want        []string // the sources the ranges start, nil for none
+	}{
+		{name: "an import without a name", at: "fmt.Println(", includeDecl: true, want: []string{`"fmt"`, "fmt.Println(", "fmt.Sprintf("}},
+		{name: "without the declaration", at: "fmt.Sprintf(", want: []string{"fmt.Println(", "fmt.Sprintf("}},
+		{name: "a named import", at: "str.ToUpper(", includeDecl: true, want: []string{`str "strings"`, "str.ToUpper("}},
+		{name: "the selector", at: "fmt.Println(", skip: len("fmt."), includeDecl: true},
 	}
-	if got == nil {
-		t.Fatal("PackageNameDefinition returned nil, want the aliased \"str\" import spec")
-	}
-	wantStart := mustIndex(t, text, `str "strings"`)
-	wantEnd := wantStart + len("str")
-	if got.Range.StartOffset != wantStart || got.Range.EndOffset != wantEnd {
-		t.Errorf("Range = [%d,%d), want [%d,%d) (the \"str\" alias identifier)", got.Range.StartOffset, got.Range.EndOffset, wantStart, wantEnd)
-	}
-}
-
-// TestPackageNameDefinition_SelectorReturnsNil guards against regressing
-// the already-working selector-after-the-dot path: PackageNameDefinition
-// must decline (nil, nil) when the cursor is on "Println" itself, not its
-// "fmt" qualifier, leaving definitionFallback's existing
-// DependencyDefinition call the one to answer it.
-func TestPackageNameDefinition_SelectorReturnsNil(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "packagename", "packagename.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "fmt.Println(") + len("fmt.")
-
-	got, err := langfeat.PackageNameDefinition(cp, path, offset)
-	if err != nil {
-		t.Fatalf("PackageNameDefinition: %v", err)
-	}
-	if got != nil {
-		t.Errorf("PackageNameDefinition = %+v, want nil (cursor is on the selector, not the package qualifier)", got)
-	}
-}
-
-// TestPackageNameReferences_PlainImportIncludeDecl covers references on a
-// plain, unaliased package-qualifier identifier used twice in the same
-// file, with the import spec's own declaration included: the same gap
-// PackageNameDefinition closes on the definition side (the facts index
-// never records a *types.PkgName as an indexable symbol at all), scoped to
-// the current file (see PackageNameReferences' doc for why file-local is
-// the chosen scope).
-func TestPackageNameReferences_PlainImportIncludeDecl(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "packagename", "packagename.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "fmt.Println(")
-
-	got, err := langfeat.PackageNameReferences(cp, path, offset, true)
-	if err != nil {
-		t.Fatalf("PackageNameReferences: %v", err)
-	}
-
-	declStart := mustIndex(t, text, `"fmt"`)
-	printlnStart := mustIndex(t, text, "fmt.Println(")
-	sprintfStart := mustIndex(t, text, "fmt.Sprintf(")
-	want := []int{declStart, printlnStart, sprintfStart}
-
-	if len(got) != len(want) {
-		t.Fatalf("PackageNameReferences returned %d ranges, want %d: %+v", len(got), len(want), got)
-	}
-	for i, r := range got {
-		if r.StartOffset != want[i] {
-			t.Errorf("ranges[%d].StartOffset = %d, want %d", i, r.StartOffset, want[i])
-		}
-	}
-}
-
-// TestPackageNameReferences_PlainImportExcludeDecl is
-// TestPackageNameReferences_PlainImportIncludeDecl with includeDecl=false:
-// only the two qualifier uses, not the import spec itself.
-func TestPackageNameReferences_PlainImportExcludeDecl(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "packagename", "packagename.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "fmt.Sprintf(")
-
-	got, err := langfeat.PackageNameReferences(cp, path, offset, false)
-	if err != nil {
-		t.Fatalf("PackageNameReferences: %v", err)
-	}
-
-	printlnStart := mustIndex(t, text, "fmt.Println(")
-	sprintfStart := mustIndex(t, text, "fmt.Sprintf(")
-	want := []int{printlnStart, sprintfStart}
-
-	if len(got) != len(want) {
-		t.Fatalf("PackageNameReferences returned %d ranges, want %d: %+v", len(got), len(want), got)
-	}
-	for i, r := range got {
-		if r.StartOffset != want[i] {
-			t.Errorf("ranges[%d].StartOffset = %d, want %d", i, r.StartOffset, want[i])
-		}
-	}
-}
-
-// TestPackageNameReferences_AliasedImport covers the aliased case: the
-// declaration range is the alias identifier itself, not the quoted path.
-func TestPackageNameReferences_AliasedImport(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "packagename", "packagename.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "str.ToUpper(")
-
-	got, err := langfeat.PackageNameReferences(cp, path, offset, true)
-	if err != nil {
-		t.Fatalf("PackageNameReferences: %v", err)
-	}
-
-	declStart := mustIndex(t, text, `str "strings"`)
-	useStart := mustIndex(t, text, "str.ToUpper(")
-	want := []int{declStart, useStart}
-
-	if len(got) != len(want) {
-		t.Fatalf("PackageNameReferences returned %d ranges, want %d: %+v", len(got), len(want), got)
-	}
-	for i, r := range got {
-		if r.StartOffset != want[i] {
-			t.Errorf("ranges[%d].StartOffset = %d, want %d", i, r.StartOffset, want[i])
-		}
-	}
-}
-
-// TestPackageNameReferences_SelectorReturnsNil guards against regressing
-// the already-working selector-after-the-dot references path: the cursor
-// on "Println" itself (not its "fmt" qualifier) must return (nil, nil), not
-// a wrong result.
-func TestPackageNameReferences_SelectorReturnsNil(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "packagename", "packagename.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "fmt.Println(") + len("fmt.")
-
-	got, err := langfeat.PackageNameReferences(cp, path, offset, true)
-	if err != nil {
-		t.Fatalf("PackageNameReferences: %v", err)
-	}
-	if got != nil {
-		t.Errorf("PackageNameReferences = %+v, want nil (cursor is on the selector, not the package qualifier)", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := langfeat.PackageNameReferences(cp, path, mustIndex(t, text, tt.at)+tt.skip, tt.includeDecl)
+			if err != nil {
+				t.Fatalf("PackageNameReferences: %v", err)
+			}
+			var starts, want []int
+			for _, r := range got {
+				starts = append(starts, r.StartOffset)
+			}
+			for _, w := range tt.want {
+				want = append(want, mustIndex(t, text, w))
+			}
+			if !slices.Equal(starts, want) || (tt.want == nil && got != nil) {
+				t.Errorf("PackageNameReferences = %+v, want ranges starting at %v", got, want)
+			}
+		})
 	}
 }
