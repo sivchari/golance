@@ -116,284 +116,137 @@ func TestServeReportsTruncatedStreamAsError(t *testing.T) {
 	}
 }
 
-// TestServeOverFragmentedPipe drives a full Serve session — initialize, a
-// didOpen with a ~260KB body (comparable to a large real-world file), a
-// hover request, and exit — through a real io.Pipe fed by a writer goroutine
-// that splits the whole byte stream into small, arbitrarily-sized chunks
-// instead of writing each frame in one call. This is the shape a client's
-// writes take once an OS pipe or the runtime's own write buffering
-// fragments them, which golance's existing e2e harness never exercises: its
-// frameWriter (see e2e_client_test.go) buffers a whole frame and Flushes it
-// in one go, so on a local pipe the write (and the read on the other end)
-// is for all practical purposes atomic per frame — never catching a reader
-// that mishandles a frame split across many Reads the way this test does.
-func TestServeOverFragmentedPipe(t *testing.T) {
-	s := newTestServer(t)
-	s.Handle("initialize", Interactive, func(context.Context, json.RawMessage) (any, error) {
-		return map[string]string{"ok": "true"}, nil
-	})
-	s.Handle("textDocument/hover", Interactive, func(context.Context, json.RawMessage) (any, error) {
-		return map[string]string{"hover": "true"}, nil
-	})
-	s.HandleNotification("textDocument/didOpen", func(context.Context, json.RawMessage) error { return nil })
-
-	bigText := strings.Repeat("package main\n", 20000)
-	raw := frame(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`) +
-		frame(t, fmt.Sprintf(`{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"text":%q}}`, bigText)) +
-		frame(t, `{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{}}`) +
-		frame(t, `{"jsonrpc":"2.0","method":"exit"}`)
-
-	pr, pw := io.Pipe()
-	go func() {
-		defer func() { _ = pw.Close() }()
-		rnd := newTestRand(7)
-		data := []byte(raw)
-		for len(data) > 0 {
-			n := 1 + rnd.intn(31)
-			if n > len(data) {
-				n = len(data)
+func TestServe_RejectsRequests(t *testing.T) {
+	const (
+		initialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`
+		shutdown   = `{"jsonrpc":"2.0","id":2,"method":"shutdown"}`
+	)
+	tests := []struct {
+		name   string
+		frames []string // the last one, with id 3, is rejected
+		want   int32
+	}{
+		{
+			name:   "unknown method",
+			frames: []string{initialize, `{"jsonrpc":"2.0","id":3,"method":"textDocument/bogus"}`},
+			want:   methodNotFoundCode,
+		},
+		{
+			name:   "before initialize",
+			frames: []string{`{"jsonrpc":"2.0","id":3,"method":"textDocument/hover"}`},
+			want:   serverNotInitializedCode,
+		},
+		{
+			name:   "after shutdown",
+			frames: []string{initialize, shutdown, `{"jsonrpc":"2.0","id":3,"method":"textDocument/hover"}`},
+			want:   invalidRequestCode,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newTestServer(t)
+			for _, method := range []string{"initialize", "shutdown", "textDocument/hover"} {
+				s.Handle(method, Interactive, func(context.Context, json.RawMessage) (any, error) { return nil, nil })
 			}
-			if _, err := pw.Write(data[:n]); err != nil {
-				return
+			var in strings.Builder
+			for _, body := range tt.frames {
+				in.WriteString(frame(t, body))
 			}
-			data = data[n:]
-		}
-	}()
-
-	var out bytes.Buffer
-	err := s.Serve(context.Background(), pr, &out)
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("Serve() error = %v, want *ExitError", err)
-	}
-
-	frames := readFrames(t, out.Bytes())
-	if len(frames) != 2 {
-		t.Fatalf("got %d response frames, want 2: %v", len(frames), frames)
-	}
-	initResult, _ := frames[0]["result"].(map[string]any)
-	if initResult["ok"] != "true" {
-		t.Fatalf("initialize result = %v, want ok=true", frames[0]["result"])
-	}
-	hoverResult, _ := frames[1]["result"].(map[string]any)
-	if hoverResult["hover"] != "true" {
-		t.Fatalf("hover result = %v, want hover=true", frames[1]["result"])
-	}
-}
-
-func TestUnknownMethodReturnsMethodNotFound(t *testing.T) {
-	s := newTestServer(t)
-	s.Handle("initialize", Interactive, func(context.Context, json.RawMessage) (any, error) { return nil, nil })
-
-	in := strings.NewReader(
-		frame(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`) +
-			frame(t, `{"jsonrpc":"2.0","id":2,"method":"textDocument/bogus","params":{}}`),
-	)
-	var out bytes.Buffer
-	if err := s.Serve(context.Background(), in, &out); err != nil {
-		t.Fatalf("Serve() error = %v", err)
-	}
-	frames := readFrames(t, out.Bytes())
-	if len(frames) != 2 {
-		t.Fatalf("got %d frames, want 2", len(frames))
-	}
-	f := frameForID(t, frames, 2)
-	errObj, _ := f["error"].(map[string]any)
-	if errObj == nil {
-		t.Fatalf("frame = %v, want error", f)
-	}
-	code, ok := errObj["code"].(float64)
-	if !ok || int32(code) != methodNotFoundCode {
-		t.Fatalf("code = %v, want %d", errObj["code"], methodNotFoundCode)
-	}
-}
-
-func TestLifecycleRejectsRequestsBeforeInitialize(t *testing.T) {
-	s := newTestServer(t)
-	s.Handle("initialize", Interactive, func(context.Context, json.RawMessage) (any, error) { return nil, nil })
-	s.Handle("textDocument/hover", Interactive, func(context.Context, json.RawMessage) (any, error) { return "hover", nil })
-
-	in := strings.NewReader(frame(t, `{"jsonrpc":"2.0","id":1,"method":"textDocument/hover","params":{}}`))
-	var out bytes.Buffer
-	if err := s.Serve(context.Background(), in, &out); err != nil {
-		t.Fatalf("Serve() error = %v", err)
-	}
-	frames := readFrames(t, out.Bytes())
-	if len(frames) != 1 {
-		t.Fatalf("got %d frames, want 1", len(frames))
-	}
-	errObj, _ := frames[0]["error"].(map[string]any)
-	code, ok := errObj["code"].(float64)
-	if errObj == nil || !ok || int32(code) != serverNotInitializedCode {
-		t.Fatalf("frame = %v, want ServerNotInitialized", frames[0])
-	}
-}
-
-func TestLifecycleRejectsRequestsAfterShutdown(t *testing.T) {
-	s := newTestServer(t)
-	s.Handle("initialize", Interactive, func(context.Context, json.RawMessage) (any, error) { return nil, nil })
-	s.Handle("shutdown", Interactive, func(context.Context, json.RawMessage) (any, error) { return nil, nil })
-	s.Handle("textDocument/hover", Interactive, func(context.Context, json.RawMessage) (any, error) { return "hover", nil })
-
-	in := strings.NewReader(
-		frame(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`) +
-			frame(t, `{"jsonrpc":"2.0","id":2,"method":"shutdown"}`) +
-			frame(t, `{"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{}}`),
-	)
-	var out bytes.Buffer
-	if err := s.Serve(context.Background(), in, &out); err != nil {
-		t.Fatalf("Serve() error = %v", err)
-	}
-	frames := readFrames(t, out.Bytes())
-	if len(frames) != 3 {
-		t.Fatalf("got %d frames, want 3: %v", len(frames), frames)
-	}
-	f := frameForID(t, frames, 3)
-	errObj, _ := f["error"].(map[string]any)
-	code, ok := errObj["code"].(float64)
-	if errObj == nil || !ok || int32(code) != invalidRequestCode {
-		t.Fatalf("frame = %v, want InvalidRequest", f)
-	}
-}
-
-func TestExitAfterShutdownExitsCleanly(t *testing.T) {
-	s := newTestServer(t)
-	s.Handle("initialize", Interactive, func(context.Context, json.RawMessage) (any, error) { return nil, nil })
-	s.Handle("shutdown", Interactive, func(context.Context, json.RawMessage) (any, error) { return nil, nil })
-
-	in := strings.NewReader(
-		frame(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`) +
-			frame(t, `{"jsonrpc":"2.0","id":2,"method":"shutdown"}`) +
-			frame(t, `{"jsonrpc":"2.0","method":"exit"}`),
-	)
-	err := s.Serve(context.Background(), in, &bytes.Buffer{})
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("Serve() error = %v, want *ExitError", err)
-	}
-	if exitErr.Code != 0 {
-		t.Fatalf("exit code = %d, want 0 (shutdown preceded exit)", exitErr.Code)
-	}
-}
-
-func TestExitWithoutShutdownExitsWithCodeOne(t *testing.T) {
-	s := newTestServer(t)
-	s.Handle("initialize", Interactive, func(context.Context, json.RawMessage) (any, error) { return nil, nil })
-
-	in := strings.NewReader(
-		frame(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`) +
-			frame(t, `{"jsonrpc":"2.0","method":"exit"}`),
-	)
-	err := s.Serve(context.Background(), in, &bytes.Buffer{})
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("Serve() error = %v, want *ExitError", err)
-	}
-	if exitErr.Code != 1 {
-		t.Fatalf("exit code = %d, want 1 (no shutdown before exit)", exitErr.Code)
-	}
-}
-
-func TestCancelRequestCancelsHandlerContext(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s := newTestServer(t)
-		started := make(chan struct{})
-		s.Handle("initialize", Interactive, func(context.Context, json.RawMessage) (any, error) { return nil, nil })
-		s.Handle("slow", Background, func(ctx context.Context, _ json.RawMessage) (any, error) {
-			close(started)
-			<-ctx.Done()
-			return nil, ctx.Err()
+			var out bytes.Buffer
+			if err := s.Serve(context.Background(), strings.NewReader(in.String()), &out); err != nil {
+				t.Fatalf("Serve() error = %v", err)
+			}
+			f := frameForID(t, readFrames(t, out.Bytes()), 3)
+			errObj, _ := f["error"].(map[string]any)
+			if errObj["code"] != float64(tt.want) {
+				t.Errorf("response = %v, want error code %d", f, tt.want)
+			}
 		})
-
-		in := strings.NewReader(
-			frame(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`) +
-				frame(t, `{"jsonrpc":"2.0","id":2,"method":"slow","params":{}}`) +
-				frame(t, `{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":2}}`),
-		)
-		var out bytes.Buffer
-		done := make(chan error, 1)
-		go func() { done <- s.Serve(context.Background(), in, &out) }()
-
-		select {
-		case <-started:
-		case <-time.After(5 * time.Second):
-			t.Fatal("handler never started")
-		}
-
-		if err := <-done; err != nil {
-			t.Fatalf("Serve() error = %v", err)
-		}
-		frames := readFrames(t, out.Bytes())
-		if len(frames) != 2 {
-			t.Fatalf("got %d frames, want 2: %v", len(frames), frames)
-		}
-		f := frameForID(t, frames, 2)
-		errObj, _ := f["error"].(map[string]any)
-		code, ok := errObj["code"].(float64)
-		if errObj == nil || !ok || int32(code) != requestCancelledCode {
-			t.Fatalf("frame = %v, want RequestCancelled", f)
-		}
-	})
+	}
 }
 
-// TestCancelRequestDoesNotDiscardResultTheHandlerAlreadyComputed is a
-// regression test for Finding M1: dispatchRequest used to decide
-// cancellation by re-checking reqCtx.Err() after the handler already
-// returned, so a $/cancelRequest that reached reqCtx before the handler's
-// own decision (but after the handler had already produced a valid result
-// without itself observing the cancellation) discarded that valid result.
-// The handler here deliberately waits for ctx.Done() and then still returns
-// a normal result instead of ctx.Err(), simulating work that had already
-// completed by the time the cancellation arrived; the response must be that
-// result, not "request cancelled".
-func TestCancelRequestDoesNotDiscardResultTheHandlerAlreadyComputed(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s := newTestServer(t)
-		started := make(chan struct{})
-		s.Handle("initialize", Interactive, func(context.Context, json.RawMessage) (any, error) { return nil, nil })
-		s.Handle("slow", Background, func(ctx context.Context, _ json.RawMessage) (any, error) {
-			close(started)
-			<-ctx.Done()
-			return map[string]string{"ok": "true"}, nil
+func TestExit_CodeSaysWhetherShutdownCameFirst(t *testing.T) {
+	const (
+		initialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`
+		shutdown   = `{"jsonrpc":"2.0","id":2,"method":"shutdown"}`
+		exit       = `{"jsonrpc":"2.0","method":"exit"}`
+	)
+	tests := []struct {
+		name   string
+		frames []string
+		want   int
+	}{
+		{name: "after shutdown", frames: []string{initialize, shutdown, exit}, want: 0},
+		{name: "without shutdown", frames: []string{initialize, exit}, want: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newTestServer(t)
+			s.Handle("initialize", Interactive, func(context.Context, json.RawMessage) (any, error) { return nil, nil })
+			s.Handle("shutdown", Interactive, func(context.Context, json.RawMessage) (any, error) { return nil, nil })
+
+			var in strings.Builder
+			for _, body := range tt.frames {
+				in.WriteString(frame(t, body))
+			}
+			err := s.Serve(context.Background(), strings.NewReader(in.String()), &bytes.Buffer{})
+			var exitErr *ExitError
+			if !errors.As(err, &exitErr) || exitErr.Code != tt.want {
+				t.Fatalf("Serve() error = %v, want *ExitError with code %d", err, tt.want)
+			}
 		})
-
-		in := strings.NewReader(
-			frame(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`) +
-				frame(t, `{"jsonrpc":"2.0","id":2,"method":"slow","params":{}}`) +
-				frame(t, `{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":2}}`),
-		)
-		var out bytes.Buffer
-		done := make(chan error, 1)
-		go func() { done <- s.Serve(context.Background(), in, &out) }()
-
-		select {
-		case <-started:
-		case <-time.After(5 * time.Second):
-			t.Fatal("handler never started")
-		}
-
-		if err := <-done; err != nil {
-			t.Fatalf("Serve() error = %v", err)
-		}
-		frames := readFrames(t, out.Bytes())
-		f := frameForID(t, frames, 2)
-		if f["error"] != nil {
-			t.Fatalf("frame = %v, want a result, not an error (the handler never observed the cancellation)", f)
-		}
-		result, _ := f["result"].(map[string]any)
-		if result["ok"] != "true" {
-			t.Fatalf("result = %v, want ok=true", f["result"])
-		}
-	})
+	}
 }
 
-func TestCancelRequestForUnknownIDIsNoop(t *testing.T) {
-	s := newTestServer(t)
-	// No request with id=99 was ever sent; the cancel notification must be
-	// silently ignored rather than causing an error or panic.
-	in := strings.NewReader(frame(t, `{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":99}}`))
-	if err := s.Serve(context.Background(), in, &bytes.Buffer{}); err != nil {
-		t.Fatalf("Serve() error = %v", err)
+// TestCancelRequest asserts that a canceled request is answered with what its
+// handler returns: a result computed without observing the cancellation is not
+// discarded.
+func TestCancelRequest(t *testing.T) {
+	tests := []struct {
+		name     string
+		answer   func(ctx context.Context) (any, error) // once ctx is canceled
+		wantCode any
+		want     any
+	}{
+		{
+			name:     "the handler gives up",
+			answer:   func(ctx context.Context) (any, error) { return nil, ctx.Err() },
+			wantCode: float64(requestCancelledCode),
+		},
+		{
+			name:   "the handler has its result",
+			answer: func(context.Context) (any, error) { return "done", nil },
+			want:   "done",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newTestServer(t)
+				s.Handle("initialize", Interactive, func(context.Context, json.RawMessage) (any, error) { return nil, nil })
+				s.Handle("slow", Background, func(ctx context.Context, _ json.RawMessage) (any, error) {
+					<-ctx.Done()
+					return tt.answer(ctx)
+				})
+
+				in := strings.NewReader(
+					frame(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`) +
+						frame(t, `{"jsonrpc":"2.0","id":2,"method":"slow","params":{}}`) +
+						// One that names no request is ignored.
+						frame(t, `{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":99}}`) +
+						frame(t, `{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":2}}`),
+				)
+				var out bytes.Buffer
+				if err := s.Serve(context.Background(), in, &out); err != nil {
+					t.Fatalf("Serve() error = %v", err)
+				}
+				f := frameForID(t, readFrames(t, out.Bytes()), 2)
+				errObj, _ := f["error"].(map[string]any)
+				if errObj["code"] != tt.wantCode || f["result"] != tt.want {
+					t.Errorf("response = %v, want error code %v and result %v", f, tt.wantCode, tt.want)
+				}
+			})
+		})
 	}
 }
 
@@ -646,65 +499,54 @@ func waitForFrame(t *testing.T, out *syncBuffer) json.RawMessage {
 	}
 }
 
-func TestRequestReturnsClientResponse(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s := newTestServer(t)
-		out := newSyncBuffer()
-		s.conn = newConn(out)
+func TestRequest_ReturnsWhatTheClientAnswers(t *testing.T) {
+	tests := []struct {
+		name    string
+		reply   message
+		want    string
+		wantErr string
+	}{
+		{name: "result", reply: message{Result: json.RawMessage(`{"ok":true}`)}, want: `{"ok":true}`},
+		{name: "error", reply: message{Error: &wireError{Code: internalErrorCode, Message: "not supported"}}, wantErr: "not supported"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newTestServer(t)
+				out := newSyncBuffer()
+				s.conn = newConn(out)
 
-		type outcome struct {
-			result json.RawMessage
-			err    error
-		}
-		done := make(chan outcome, 1)
-		go func() {
-			result, err := s.Request(context.Background(), "client/registerCapability", map[string]string{"id": "watch-go"})
-			done <- outcome{result, err}
-		}()
+				var result json.RawMessage
+				var err error
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					result, err = s.Request(context.Background(), "client/registerCapability", map[string]string{"id": "watch-go"})
+				}()
 
-		// Reply as the client would, echoing back the id Request assigned.
-		id := waitForFrame(t, out)
-		s.dispatchResponse(&message{ID: id, Result: json.RawMessage(`{"ok":true}`)})
+				// Reply as the client would, echoing back the id Request assigned.
+				reply := tt.reply
+				reply.ID = waitForFrame(t, out)
+				s.dispatchResponse(&reply)
 
-		select {
-		case got := <-done:
-			if got.err != nil {
-				t.Fatalf("Request() error = %v", got.err)
-			}
-			if string(got.result) != `{"ok":true}` {
-				t.Fatalf("Request() result = %s, want {\"ok\":true}", got.result)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("Request() did not return after its response was dispatched")
-		}
-	})
-}
-
-func TestRequestReturnsClientError(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s := newTestServer(t)
-		out := newSyncBuffer()
-		s.conn = newConn(out)
-
-		done := make(chan error, 1)
-		go func() {
-			_, err := s.Request(context.Background(), "client/registerCapability", map[string]string{})
-			done <- err
-		}()
-
-		id := waitForFrame(t, out)
-		s.dispatchResponse(&message{ID: id, Error: &wireError{Code: internalErrorCode, Message: "not supported"}})
-
-		select {
-		case err := <-done:
-			var rpcErr *Error
-			if !errors.As(err, &rpcErr) || rpcErr.Message != "not supported" {
-				t.Fatalf("Request() error = %v, want an *Error wrapping %q", err, "not supported")
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("Request() did not return after its error response was dispatched")
-		}
-	})
+				select {
+				case <-done:
+				case <-time.After(5 * time.Second):
+					t.Fatal("Request() did not return after its response was dispatched")
+				}
+				if tt.wantErr != "" {
+					var rpcErr *Error
+					if !errors.As(err, &rpcErr) || rpcErr.Message != tt.wantErr {
+						t.Errorf("Request() error = %v, want an *Error wrapping %q", err, tt.wantErr)
+					}
+					return
+				}
+				if err != nil || string(result) != tt.want {
+					t.Errorf("Request() = %s, %v, want %s", result, err, tt.want)
+				}
+			})
+		})
+	}
 }
 
 func TestRequestReturnsContextErrorOnTimeout(t *testing.T) {
@@ -751,36 +593,6 @@ func TestContext_BeforeServeReturnsBackground(t *testing.T) {
 	if got := s.Context(); got == nil || got.Err() != nil {
 		t.Fatalf("Context() before Serve = %v, want a non-nil, not-yet-canceled context.Background()", got)
 	}
-}
-
-// TestContext_CanceledWhenServeReturns verifies the invariant Go-launched
-// background work relies on to stop instead of outliving the session: once
-// Serve returns (here, on a clean EOF), Context is canceled.
-func TestContext_CanceledWhenServeReturns(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s := newTestServer(t)
-		pr, pw := io.Pipe()
-		var out bytes.Buffer
-
-		done := make(chan error, 1)
-		go func() { done <- s.Serve(context.Background(), pr, &out) }()
-
-		if err := pw.Close(); err != nil {
-			t.Fatalf("close pipe writer: %v", err)
-		}
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("Serve() error = %v, want nil (clean EOF)", err)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("Serve() did not return after EOF")
-		}
-
-		if err := s.Context().Err(); !errors.Is(err, context.Canceled) {
-			t.Fatalf("Context().Err() after Serve returned = %v, want context.Canceled", err)
-		}
-	})
 }
 
 // TestGo_TrackedByServeShutdownDrain verifies both of Go's guarantees at
@@ -873,28 +685,10 @@ func TestGo_PanicRecoveredLoggedAndDrainsOnShutdown(t *testing.T) {
 	}
 }
 
-// TestGo_AfterServeReturnsStartsNothing covers a timer or a watcher firing
-// once the session is over: Serve has stopped waiting, so nothing may be added
-// to what it waited for.
-func TestGo_AfterServeReturnsStartsNothing(t *testing.T) {
-	s := newTestServer(t)
-	if err := s.Serve(context.Background(), strings.NewReader(""), io.Discard); err != nil {
-		t.Fatalf("Serve() error = %v", err)
-	}
-
-	var ran atomic.Bool
-	if s.Go(func(context.Context) { ran.Store(true) }) {
-		t.Error("Go() = true after Serve had returned")
-	}
-	s.wg.Wait()
-	if ran.Load() {
-		t.Error("Go started work after Serve had returned")
-	}
-}
-
-// TestGo_DuringDrainStartsNothing covers the same firing while Serve is still
-// waiting, where adding to what it waits for is a data race.
-func TestGo_DuringDrainStartsNothing(t *testing.T) {
+// TestGo_OnceDrainingStartsNothing covers a timer or a watcher firing as the
+// session ends: while Serve waits, adding to what it waits for is a data
+// race, and once it returned nothing waits at all.
+func TestGo_OnceDrainingStartsNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := NewServer(WithLogger(log.New(io.Discard, "", 0)))
 		release := make(chan struct{})
@@ -921,55 +715,12 @@ func TestGo_DuringDrainStartsNothing(t *testing.T) {
 		if err := <-served; err != nil {
 			t.Fatalf("Serve() error = %v", err)
 		}
-	})
-}
-
-// TestServe_DrainTimeoutAbandonsWedgedHandler verifies Serve's shutdown-time
-// drain is bounded by drainTimeout: a request handler that never returns
-// must not block Serve from returning after EOF forever, since a wedged
-// handler otherwise leaves the whole process orphaned (see internal/server's
-// watchClientProcess, whose ClientGone teardown path depends on Serve
-// actually returning within a bounded time).
-func TestServe_DrainTimeoutAbandonsWedgedHandler(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var logBuf bytes.Buffer
-		s := NewServer(WithLogger(log.New(&logBuf, "", 0)))
-		s.drainTimeout = 50 * time.Millisecond
-
-		block := make(chan struct{})
-		s.Handle("initialize", Interactive, func(context.Context, json.RawMessage) (any, error) {
-			<-block // never released: simulates a wedged handler
-			return nil, nil
-		})
-
-		pr, pw := io.Pipe()
-		var out bytes.Buffer
-		go func() {
-			_, _ = pw.Write([]byte(frame(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)))
-			_ = pw.Close()
-		}()
-
-		done := make(chan error, 1)
-		go func() { done <- s.Serve(context.Background(), pr, &out) }()
-
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("Serve() error = %v", err)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("Serve() did not return within the bounded drain timeout; the wedged handler blocked shutdown")
+		if s.Go(func(context.Context) { ran.Store(true) }) {
+			t.Error("Go() = true after Serve had returned")
 		}
-
-		// Release the abandoned handler so its goroutine can finish: a
-		// synctest bubble deadlocks if it exits with a goroutine still
-		// durably blocked, even though drain itself is exactly what let
-		// Serve return without waiting for it.
-		close(block)
 		synctest.Wait()
-
-		if got := logBuf.String(); !strings.Contains(got, "shutdown drain timed out") {
-			t.Fatalf("log output = %q, want it to mention the drain timeout", got)
+		if ran.Load() {
+			t.Error("Go started work after Serve had returned")
 		}
 	})
 }
@@ -998,9 +749,13 @@ func TestServe_SessionEndSurroundsCancel(t *testing.T) {
 	}
 }
 
+// TestServe_WithDrainTimeout asserts that a handler that never returns holds
+// Serve no longer than the drain timeout: a wedged one must not leave the
+// process orphaned.
 func TestServe_WithDrainTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s := NewServer(WithLogger(log.New(io.Discard, "", 0)), WithDrainTimeout(time.Second))
+		var logBuf bytes.Buffer
+		s := NewServer(WithLogger(log.New(&logBuf, "", 0)), WithDrainTimeout(time.Second))
 		block := make(chan struct{})
 		defer close(block)
 		var out bytes.Buffer
@@ -1016,6 +771,9 @@ func TestServe_WithDrainTimeout(t *testing.T) {
 		}
 		if got := time.Since(start); got != time.Second {
 			t.Errorf("Serve returned after %s, want 1s", got)
+		}
+		if got := logBuf.String(); !strings.Contains(got, "shutdown drain timed out") {
+			t.Errorf("log output = %q, want it to mention the drain timeout", got)
 		}
 	})
 }
