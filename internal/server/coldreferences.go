@@ -47,7 +47,7 @@ func (s *Server) coldReferences(ctx context.Context, u uri.URI, pos protocol.Pos
 	}
 	// The build reads the files of a package once, so after a change a check of
 	// an importer may be against what is no longer there.
-	if changed, _ := s.unsaved.changed(); len(changed) > 0 || s.pending.current() != nil {
+	if changed, _ := s.unsaved.changed(); len(changed) > 0 || s.status.stale() != nil {
 		return nil, false
 	}
 	pkgPath, name := obj.Pkg().Path(), obj.Name()

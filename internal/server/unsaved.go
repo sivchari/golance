@@ -300,7 +300,7 @@ func (s *Server) unrecordedUnits(ctx context.Context, ws *workspace, idx *indexS
 		}
 	}
 	for pkgPath := range written {
-		if s.pending.current().has(pkgPath) {
+		if s.status.stale().has(pkgPath) {
 			declaring = append(declaring, pkgPath)
 		}
 	}
@@ -374,14 +374,14 @@ func (s *Server) unrecordedOpen(ctx context.Context, ws *workspace, idx *indexSt
 // the index has not read, and forgets those packages whose units it has. More
 // than markCheckLimit of them are forgotten too: the index rebuilds so many.
 func (s *Server) unrecordedWritten(ctx context.Context, ws *workspace, idx *indexState) map[string]string {
-	upTo, written := s.written.latest(), s.written.current()
-	if written == nil {
+	upTo, written := s.status.latest(), s.status.paths()
+	if len(written) == 0 {
 		return nil
 	}
 	relative := RelativeIndexPaths(ws.root)
 	files := make(map[string]string)
 	var recorded []string
-	for pkgPath := range written.paths {
+	for _, pkgPath := range written {
 		read := true
 		for _, unit := range []string{pkgPath, pkgPath + "_test"} {
 			pkg, ok := ws.snap.Package(unit)
@@ -399,8 +399,8 @@ func (s *Server) unrecordedWritten(ctx context.Context, ws *workspace, idx *inde
 		}
 	}
 	if len(files) > markCheckLimit {
-		recorded, files = slices.Collect(maps.Keys(written.paths)), nil
+		recorded, files = written, nil
 	}
-	s.written.done(upTo, recorded)
+	s.status.recorded(upTo, recorded)
 	return files
 }

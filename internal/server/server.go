@@ -291,12 +291,8 @@ type Server struct {
 	// never registered (and so never attempted) at all.
 	reindexWG sync.WaitGroup
 
-	// pending is the packages changed since the index read them.
-	pending pendingPackages
-	// written is the packages with a file written on disk that no query has yet
-	// found the index to have recorded, see unrecordedUnits. pending leaves out
-	// those whose change the packages importing them cannot see.
-	written pendingPackages
+	// status is what the index has yet to read.
+	status indexStatus
 
 	// warmCompare is set from installing an index opened from disk until it
 	// is first compared with the files, see recheckAfterWarmComparison.
@@ -386,16 +382,6 @@ type Server struct {
 	// keep agreeing on the same path.
 	usePrivateIndex atomic.Bool
 
-	// dirtyMu guards dirtyPkgs.
-	dirtyMu sync.Mutex
-	// dirtyPkgs records package import paths handleDidSave saved while
-	// s.idx was nil (index still building, or briefly swapped out mid
-	// revalidateIndex), pending reindex once an index becomes available —
-	// see markDirty/takeDirty/drainDirty. Without this, such a save was
-	// simply lost until some unrelated later change happened to touch the
-	// same package again.
-	dirtyPkgs map[string]bool
-
 	// wsReady is closed exactly once, by whichever comes first: the first
 	// setWorkspace call to install a workspace, or failWorkspaceLoad
 	// recording that the initial load failed (see waitWorkspace) —
@@ -447,8 +433,6 @@ type Server struct {
 	// path — would never have its buffer focused (exempted from the check
 	// engine's LRU eviction) or its first diagnostics recheck scheduled,
 	// until some unrelated later edit happened to touch the same package.
-	// Mirrors dirtyPkgs' identical queue-until-available pattern for a
-	// didSave landing while s.idx is nil.
 	pendingOpens map[string]bool
 }
 

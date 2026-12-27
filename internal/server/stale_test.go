@@ -69,7 +69,7 @@ func (c *staleChecker) check(t *testing.T, when string) *engineImporter {
 	rootExport.outOfDate = c.s.recordOutOfDate
 	ei := &engineImporter{
 		unsaved:    c.s.unsaved,
-		pending:    &c.s.pending,
+		pending:    &c.s.status,
 		depCache:   ws.depCache,
 		graphSrc:   ws.graphSrc,
 		rootExport: rootExport,
@@ -147,7 +147,7 @@ func TestEngineImporter_ChangedPackage_KeepsOneIdentity(t *testing.T) {
 					s.idxMu.Lock()
 					defer s.idxMu.Unlock()
 					event.tell(t, s, path)
-					if got := s.pending.current().has(staleA); got != edit.fromSource {
+					if got := s.status.stale().has(staleA); got != edit.fromSource {
 						t.Errorf("a pending = %v, want %v", got, edit.fromSource)
 					}
 					ei := c.check(t, "before the reindex")

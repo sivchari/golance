@@ -40,17 +40,17 @@ func TestHandleDidOpen_ReturnsBeforeTheIndexIsCompared(t *testing.T) {
 		TextDocument: protocol.TextDocumentItem{URI: uri.File(file), Version: 1, Text: src},
 	})
 
-	s.pending.mu.Lock()
+	s.status.mu.Lock()
 	opened := make(chan error, 1)
 	go func() { opened <- s.handleDidOpen(context.Background(), params) }()
 	select {
 	case err := <-opened:
-		s.pending.mu.Unlock()
+		s.status.mu.Unlock()
 		if err != nil {
 			t.Fatalf("handleDidOpen: %v", err)
 		}
 	case <-time.After(30 * time.Second):
-		s.pending.mu.Unlock()
+		s.status.mu.Unlock()
 		<-opened
 		t.Fatal("handleDidOpen waited for the comparison with the index")
 	}
@@ -59,7 +59,7 @@ func TestHandleDidOpen_ReturnsBeforeTheIndexIsCompared(t *testing.T) {
 	deadline := time.Now().Add(reindexWait)
 	for {
 		_, err := idx.db.GetUnit(context.Background(), store.Hash("example.com/openwait/b"))
-		if err == nil && !s.pending.current().has("example.com/openwait/b") {
+		if err == nil && !s.status.stale().has("example.com/openwait/b") {
 			break
 		}
 		if err != nil && !errors.Is(err, store.ErrNotFound) {

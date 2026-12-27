@@ -764,7 +764,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// synchronously, only later during an actual recheck, so this
 		// two-phase ordering is safe — mirrors engine's own identical
 		// bootstrap just below.
-		ei := &engineImporter{depCache: depCache, graphSrc: graphSrc, rootExport: rootExport, unsaved: s.unsaved, pending: &s.pending, goVersion: s.moduleVersions.GoVersion}
+		ei := &engineImporter{depCache: depCache, graphSrc: graphSrc, rootExport: rootExport, unsaved: s.unsaved, pending: &s.status, goVersion: s.moduleVersions.GoVersion}
 		imports = ei.importer
 		engine = check.New(graphSrc, s.overlay, ei.importer, check.Options{
 			OnResult:       s.publishDiagnostics,
@@ -1014,11 +1014,11 @@ func (s *Server) workspaceReadyRefreshes() []func(context.Context) {
 // not only the one that might have mattered — costs nothing worth
 // special-casing around.
 func (s *Server) revalidateGraph(opts graph.Options, patterns []string) {
-	upTo := s.pending.latest()
+	upTo := s.status.latest()
 	switched, ok := s.reloadGraph(opts, patterns)
 	if !ok {
 		// No comparison follows to read what changed.
-		s.pending.fail(upTo, everyPackage)
+		s.status.fail(upTo, everyPackage)
 		return
 	}
 	s.recheckGoVersionChanges()
@@ -1194,9 +1194,9 @@ func (s *Server) markChanged(changes []protocol.FileEvent) {
 			paths[pkgPath] = append(paths[pkgPath], path)
 		}
 	}
-	s.written.mark(slices.Collect(maps.Keys(paths))...)
+	s.status.wrote(slices.Collect(maps.Keys(paths))...)
 	if len(paths) > markCheckLimit {
-		s.pending.mark(slices.Collect(maps.Keys(paths))...)
+		s.status.mark(slices.Collect(maps.Keys(paths))...)
 		return
 	}
 	for pkgPath, changed := range paths {

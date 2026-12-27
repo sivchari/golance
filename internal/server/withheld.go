@@ -86,7 +86,7 @@ func (ei *engineImporter) sourceRoutes() *sourceRoutes {
 	if idx == nil || idx.db == nil {
 		return nil
 	}
-	of := unindexed{withheld: idx.db.Withheld(), pending: ei.pending.current()}
+	of := unindexed{withheld: idx.db.Withheld(), pending: ei.pending.stale()}
 	if of.empty() {
 		return nil
 	}
