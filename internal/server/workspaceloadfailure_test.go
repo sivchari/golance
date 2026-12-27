@@ -129,9 +129,12 @@ func newLoadFixture(t *testing.T, setup func(*loadFailureFixture)) *loadFailureF
 	graphLoad = func(graph.Options, ...string) (*graph.Snapshot, error) {
 		if f.succeed.Load() {
 			if f.untidy.Load() {
-				flagged := *snap
+				flagged, err := orig(graph.Options{Dir: root}, "./...")
+				if err != nil {
+					return nil, err
+				}
 				flagged.UsedTempModFile = true
-				return &flagged, nil
+				return flagged, nil
 			}
 			return snap, nil
 		}

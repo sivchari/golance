@@ -199,7 +199,7 @@ func (s *Server) unsavedReport(ctx context.Context, ws *workspace, pkgPath strin
 	if !ok {
 		return index.Report{}, false
 	}
-	cp, err := ws.engine.CheckDetached(ctx, pkg.Dir, isExternalTestOfRoot(ws.snap, pkg))
+	cp, err := ws.engine.CheckDetached(ctx, pkg.Dir, ws.snap.IsExternalTestOfRoot(pkg))
 	if err != nil {
 		if ctx.Err() == nil {
 			s.logger.Printf("server: check %s against unsaved content: %v", pkgPath, err)
@@ -250,7 +250,7 @@ func (s *Server) recheckTargets(ws *workspace, paths []string, limit int) []stri
 func externalTestOf(snap *graph.Snapshot, pkgPath string) (string, bool) {
 	for _, importer := range snap.Importers(pkgPath) {
 		pkg, ok := snap.Package(importer)
-		if ok && pkg.ForTest == pkgPath && isExternalTestOfRoot(snap, pkg) {
+		if ok && pkg.ForTest == pkgPath && snap.IsExternalTestOfRoot(pkg) {
 			return importer, true
 		}
 	}

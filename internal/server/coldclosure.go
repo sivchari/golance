@@ -68,7 +68,7 @@ func (s *Server) buildOpenClosures(ctx context.Context) {
 	}
 	var paths []string
 	for _, file := range s.openFiles() {
-		pkg, ok := ws.snap.Package(ws.dirToPkg[filepath.Dir(file)])
+		pkg, ok := ws.snap.Package(ws.snap.PackageOfDir(filepath.Dir(file)))
 		if !ok {
 			continue
 		}

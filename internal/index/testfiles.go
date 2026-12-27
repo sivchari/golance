@@ -24,9 +24,9 @@ import (
 // if its own package clause matches pkg's canonical (non-test) package
 // name, so the external "_test"-suffixed test package contributes nothing
 // here either. That package gets its own, separate facts-index unit instead
-// (see isExternalTestOfRoot and processUnit's own handling of pkg.GoFiles),
-// mirroring how internal/check.Engine gives it its own variantExternalTest
-// unit rather than folding it into the base package's.
+// (see graph.Snapshot.IsExternalTestOfRoot and processUnit's own handling of
+// pkg.GoFiles), mirroring how internal/check.Engine gives it its own
+// variantExternalTest unit rather than folding it into the base package's.
 //
 // pkg itself being that external test package (pkg.ForTest != "") reports
 // no test files at all: its own GoFiles, reported directly by the graph
@@ -140,31 +140,4 @@ func includedGoFiles(pkg *graph.Package, reader FileReader) []string {
 		return pkg.GoFiles
 	}
 	return included
-}
-
-// isExternalTestOfRoot reports whether pkg is a workspace directory's
-// external "_test"-suffixed test package: pkg.ForTest names a Root package
-// sharing pkg's own directory. graph.go's fromPackages already gives such a
-// package its own real, distinct pkgPath (see graph.Package.ForTest's own
-// doc) — internal/index's units are already keyed by pkgPath, so unlike
-// internal/check.GraphSource (which synthesizes an on-demand marker
-// pkgPath, needed there for editor-overlay-aware, not-yet-graph-known
-// files) nothing further needs synthesizing here; scheduler.go's
-// schedulableRoot uses this directly to decide which directories get a
-// second, independent facts-index unit alongside their base package,
-// mirroring check.Engine's own two-variants-per-directory model
-// (variantBase/variantExternalTest).
-//
-// The directory check excludes the rare intermediate-test-variant case
-// documented on graph.Package.ForTest: a ForTest-tagged entry whose real
-// files live in a completely different directory (e.g. a GOROOT package
-// rebuilt specially for a workspace test's own context, never otherwise
-// reached) is not this directory's own test package at all, and must not
-// be scheduled or resolved as though it were.
-func isExternalTestOfRoot(snap *graph.Snapshot, pkg *graph.Package) bool {
-	if pkg.ForTest == "" {
-		return false
-	}
-	base, ok := snap.Packages[pkg.ForTest]
-	return ok && base.Root && base.Dir == pkg.Dir
 }

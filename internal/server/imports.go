@@ -452,7 +452,6 @@ func (s *Server) extendWorkspace(configKey string, pkgs map[string]*graph.Packag
 
 	ws := *old
 	ws.snap = snap
-	ws.fileToPkg, ws.dirToPkg = indexFiles(snap)
 	ws.pkgNameIndex = buildPkgNameIndex(snap)
 	s.ws.Store(&ws)
 }

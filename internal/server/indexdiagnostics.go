@@ -289,7 +289,7 @@ func closedFileDiagnostics(snap *graph.Snapshot, reports []index.Report, read fu
 // inWorkspace reports whether pkg is checked as part of the workspace: a
 // workspace package or the external test package of one.
 func inWorkspace(snap *graph.Snapshot, pkg *graph.Package) bool {
-	return pkg.Root || isExternalTestOfRoot(snap, pkg)
+	return pkg.Root || snap.IsExternalTestOfRoot(pkg)
 }
 
 // checkedAfter reports whether the index checks imp no earlier than pkg, which

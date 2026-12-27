@@ -277,7 +277,7 @@ func TestEngine_Get_ExternalTestPackageResolvesBaseExported(t *testing.T) {
 	if !ok {
 		t.Fatalf("snapshot source = %T, want *GraphSource", e.snap)
 	}
-	if _, ok := src.idx.Load().snap.Package(cp.PkgPath()); ok {
+	if _, ok := src.Snapshot().Package(cp.PkgPath()); ok {
 		t.Errorf("snap.Package(%q) resolved, want the external test unit's pkgPath to be unknown to the import graph (scope guard: excluded from index/xref lookups by construction)", cp.PkgPath())
 	}
 

@@ -94,8 +94,6 @@ type Resolver struct {
 	interfacesSatisfiedByMethodMemo *confirmMemo[methodMemoKey, []resolvedSymbol]
 	confirmRuns                     atomic.Int64 // confirmation-run counter; see confirmRunCount
 
-	fileToPkg     map[string]string
-	dirToPkg      map[string]string
 	pkgPathByHash map[uint64]string
 
 	root     string // snap.Dir(); the base a relative-format stored path joins onto
@@ -164,48 +162,9 @@ func WithConfirmMemoCapacity(n int) Option {
 // back onto snap.Dir() to become the absolute path every Location this
 // Resolver returns must carry.
 func New(db *store.DB, cas *store.CAS, snap *graph.Snapshot, relative bool, opts ...Option) *Resolver {
-	fileToPkg := make(map[string]string)
-	dirToPkg := make(map[string]string, len(snap.Packages))
 	pkgPathByHash := make(map[uint64]string, len(snap.Packages))
-	for path, pkg := range snap.Packages {
+	for path := range snap.Packages {
 		pkgPathByHash[store.Hash(path)] = path
-		// fileToPkg/dirToPkg deliberately index root (workspace) packages
-		// only, even though snap.Packages also carries the whole transitive
-		// closure (module dependencies and the standard library — see
-		// internal/graph's loadMode doc): the facts index this Resolver
-		// reads from only ever covers schedulable packages
-		// (internal/index/scheduler.go's schedulableRoot: every root package,
-		// plus each one's own external "_test" package, if it has one), so a
-		// genuine dependency file's own pkgPath would resolve here only to
-		// send resolveAt straight into a GetUnit call that can never
-		// succeed. Excluding it here instead makes pkgPathForFile report
-		// "not part of any known package" for a dependency file exactly like
-		// it already does for a genuinely unresolvable one (e.g. a testdata
-		// fixture) — the same ordinary, low-noise miss
-		// internal/server.definitionFallback's ad-hoc
-		// CheckedPackage/SamePackageDefinition/DependencyDefinition chain
-		// already answers on its own, rather than a wrapped "read facts for
-		// X: store: not found" that reads like a genuine index failure for
-		// what is, for every dependency file, an entirely expected outcome.
-		if pkg.Root {
-			for _, f := range pkg.GoFiles {
-				fileToPkg[f] = path
-			}
-			dirToPkg[pkg.Dir] = path
-			continue
-		}
-		// A directory's external "_test" package (isExternalTestOfRoot) gets
-		// its own fileToPkg entries, under its own distinct pkgPath — never
-		// a dirToPkg entry, for the identical misrouting reason
-		// internal/server.setWorkspace's own copy of this exclusion
-		// documents: it can share pkg.Dir with the base package it tests, so
-		// only files the graph already positively knows to be its own
-		// (pkg.GoFiles, from a real go/packages node) are added.
-		if isExternalTestOfRoot(snap, pkg) {
-			for _, f := range pkg.GoFiles {
-				fileToPkg[f] = path
-			}
-		}
 	}
 	r := &Resolver{
 		db:                              db,
@@ -219,8 +178,6 @@ func New(db *store.DB, cas *store.CAS, snap *graph.Snapshot, relative bool, opts
 		embeddingInterfacesMemo:         newConfirmMemo[candidateKey, candidateOccurrences](confirmMemoCapacity),
 		implementedInterfacesMemo:       newConfirmMemo[candidateKey, candidateOccurrences](confirmMemoCapacity),
 		interfacesSatisfiedByMethodMemo: newConfirmMemo[methodMemoKey, []resolvedSymbol](confirmMemoCapacity),
-		fileToPkg:                       fileToPkg,
-		dirToPkg:                        dirToPkg,
 		pkgPathByHash:                   pkgPathByHash,
 		root:                            snap.Dir(),
 		relative:                        relative,
@@ -427,7 +384,7 @@ func (r *Resolver) fieldDefinedAt(ctx context.Context, file string, line, col ui
 // defining package's facts. When the defining package itself has no facts
 // recorded — always the case for a standard-library or module dependency
 // symbol, since the facts index only ever covers root (workspace) packages
-// (see New's fileToPkg doc), and occasionally a root package whose own
+// (see pkgPathForFile), and occasionally a root package whose own
 // facts build has not happened yet — this still returns ref's own
 // (PkgHash, IDHash) rather than failing outright: that pair is exactly what
 // addRef (internal/index/facts.go) already wrote into the reverse posting
@@ -772,55 +729,28 @@ func (r *Resolver) Invalidate(pkgPaths []string) {
 }
 
 // pkgPathForFile resolves file to its containing package's import path,
-// among schedulable (root, or a root's own external "_test") packages only
-// — see New's doc for why a genuine dependency file is deliberately never
-// found here. A directory's own external "_test" package file resolves
-// directly via r.fileToPkg (see New's isExternalTestOfRoot handling), to
-// its own distinct pkgPath rather than the base package's, since the two
-// packages' facts live in separate units (see isExternalTestOfRoot).
+// among the packages the facts index covers: root packages and their external
+// "_test" packages (internal/index/scheduler.go's schedulableRoot). A
+// dependency file is deliberately not found: resolving it would only send
+// resolveAt into a GetUnit call that cannot succeed, and read as an index
+// failure, while internal/server.definitionFallback answers it on its own.
 //
-// r.fileToPkg (built from graph.Package.GoFiles) never lists an in-package
-// _test.go file at all — internal/graph's loadMode loads without
-// packages.Config.Tests, the same gap testFilesInPackage exists to close
-// for the facts index itself (see internal/index/testfiles.go) — so a
-// position inside one always misses there. This falls back to matching
-// file's directory against a known package's Dir, mirroring
-// internal/check.GraphSource.PackageForFile's identical fallback and
-// internal/server.workspace's dirToPkg.
-//
-// The directory fallback alone is not enough to trust file: it also matches
-// an unrelated ad-hoc file sitting in the same directory, which
-// testFilesInPackage does not fold into the base unit's facts. Rather than
-// duplicate that package-clause filtering here, this returns the
-// directory's candidate pkgPath as-is and lets resolveAt's subsequent
-// fileIndexOf lookup against the unit's own facts file table — the source
-// of truth for what was actually indexed — reject file if it never made it
-// in.
+// An external test package's file resolves to that package's own path, its
+// facts being a separate unit. graph.Package.GoFiles never lists an
+// in-package _test.go file (internal/graph loads it in the test variant only),
+// so such a file goes by its directory. That also matches an unrelated ad-hoc
+// file of the directory; resolveAt's fileIndexOf lookup against the unit's own
+// file table, the record of what was indexed, rejects it.
 func (r *Resolver) pkgPathForFile(file string) (string, bool) {
-	if pkgPath, ok := r.fileToPkg[file]; ok {
-		return pkgPath, true
+	path := r.snap.PackageOfFile(file)
+	if pkg, ok := r.snap.Package(path); ok && (pkg.Root || pkg.ForTest != "") {
+		return path, true
 	}
-	pkgPath, ok := r.dirToPkg[filepath.Dir(file)]
-	return pkgPath, ok
-}
-
-// isExternalTestOfRoot reports whether pkg is a workspace directory's
-// external "_test"-suffixed test package: pkg.ForTest names a Root package
-// sharing pkg's own directory. Mirrors internal/index's and
-// internal/server's identically-named predicates (kept as separate copies
-// per package, the same way this package's own root-only exclusion already
-// mirrors internal/check.GraphSource's).
-//
-// The directory check excludes the rare intermediate-test-variant case
-// documented on graph.Package.ForTest: a ForTest-tagged entry whose real
-// files live in a completely different directory is not this directory's
-// own test package at all.
-func isExternalTestOfRoot(snap *graph.Snapshot, pkg *graph.Package) bool {
-	if pkg.ForTest == "" {
-		return false
+	path = r.snap.PackageOfDir(filepath.Dir(file))
+	if pkg, ok := r.snap.Package(path); ok && pkg.Root {
+		return path, true
 	}
-	base, ok := snap.Packages[pkg.ForTest]
-	return ok && base.Root && base.Dir == pkg.Dir
+	return "", false
 }
 
 // fileIndexOf returns the index of file (an absolute path) in v's file

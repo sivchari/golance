@@ -114,8 +114,8 @@ func TestHandleDidOpen_QueuedBeforeWorkspaceReadyThenDrained(t *testing.T) {
 
 // TestHandleDidSave_TestFileReindexesNewSymbol is a regression test for
 // pkgPathForFile's directory fallback (see server.go): before it existed,
-// saving an in-package _test.go file resolved no package at all — ws.
-// fileToPkg is built from graph.Package.GoFiles alone, which never
+// saving an in-package _test.go file resolved no package at all —
+// PackageOfFile goes by graph.Package.GoFiles alone, which never
 // includes test files (see internal/graph's loadMode) — so handleDidSave
 // silently returned without ever reindexing it. It saves greet_test.go
 // with a newly added, test-only exported symbol and polls workspace/symbol
