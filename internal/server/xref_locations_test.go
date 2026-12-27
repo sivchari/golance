@@ -9,7 +9,6 @@ import (
 
 	"go.lsp.dev/protocol"
 
-	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/xref"
 )
 
@@ -76,11 +75,8 @@ func TestXrefFileEntryRangeFor_MatchesXrefRangeToLSP(t *testing.T) {
 	for name, text := range equivalenceFixtures {
 		t.Run(name, func(t *testing.T) {
 			b := []byte(text)
-			e := &xrefFileEntry{
-				text:       b,
-				lineStarts: buildLineStarts(b),
-				conv:       overlay.NewUTF16PositionConverter(b),
-			}
+			s := &Server{overlay: newTestOverlay()}
+			e := s.xrefFileEntryFor(writeTempFile(t, t.TempDir(), "a.go", text), map[string]*xrefFileEntry{})
 			maxLine := sweepBound(t, len(e.lineStarts))
 			maxCol := sweepBound(t, len(b))
 			for line := uint32(0); line <= maxLine; line++ {
