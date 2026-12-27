@@ -453,7 +453,7 @@ func (b *factBatch) analyzeDependency(ctx context.Context, n *factNode) (set *fa
 		facts:  newPassFacts(pkg.Types, b.lookupFacts),
 		report: func(*goanalysis.Analyzer, *goanalysis.Diagnostic) {},
 	}
-	if err := b.d.run(ctx, run, runnable(passes, pkg.Broken)); err != nil {
+	if err := b.d.run(ctx, run, runnable(passes, pkg.Broken || lacksTypes(pkg))); err != nil {
 		return newFactSet(), false
 	}
 	return run.facts.exported(), clean && imported
