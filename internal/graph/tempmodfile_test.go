@@ -101,18 +101,23 @@ func (f *untidyFixture) assertUntouched(t *testing.T) {
 
 // TestLoad_UntidyGoModFallsBackToTempModFile pins issue #163: an untidy
 // go.mod must still load, without golance writing to the user's go.mod or
-// go.sum, and without the throwaway copy leaking into the snapshot.
+// go.sum, and without the throwaway copy leaking into the snapshot or into the
+// fingerprint that keys the caches, where its path would differ on every Load.
 func TestLoad_UntidyGoModFallsBackToTempModFile(t *testing.T) {
 	f := newUntidyFixture(t)
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
 
-	snap, err := Load(Options{Dir: f.dir}, "./...")
+	flags := []string{"-tags=foo"}
+	snap, err := Load(Options{Dir: f.dir, BuildFlags: flags}, "./...")
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 	if !snap.UsedTempModFile {
 		t.Error("UsedTempModFile = false, want true for a snapshot produced by the temporary go.mod fallback")
+	}
+	if got, want := snap.BuildFlagsFingerprint(), buildFlagsFingerprint(flags, os.Environ()); got != want {
+		t.Errorf("BuildFlagsFingerprint = %q, want %q (computed from the caller's flags only)", got, want)
 	}
 	if pkg, ok := snap.Package("example.com/untidy"); !ok || !pkg.Root {
 		t.Errorf("Package(example.com/untidy) = %v, %v; want a Root package", pkg, ok)
@@ -135,33 +140,6 @@ func TestLoad_UntidyGoModFallsBackToTempModFile(t *testing.T) {
 				t.Errorf("package %s references the removed temp dir: %s", path, p)
 			}
 		}
-	}
-}
-
-// TestLoad_UntidyGoModFallbackKeepsBuildFlagsFingerprint verifies the temp
-// -modfile/-mod flags never reach the fingerprint, which keys the graph cache
-// and facts index: a temp path there would change on every Load.
-func TestLoad_UntidyGoModFallbackKeepsBuildFlagsFingerprint(t *testing.T) {
-	f := newUntidyFixture(t)
-
-	snap, err := Load(Options{Dir: f.dir, BuildFlags: []string{"-tags=foo"}}, "./...")
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if !snap.UsedTempModFile {
-		t.Fatal("UsedTempModFile = false, want true")
-	}
-	if want := buildFlagsFingerprint([]string{"-tags=foo"}, os.Environ()); snap.BuildFlagsFingerprint() != want {
-		t.Errorf("BuildFlagsFingerprint = %q, want %q (computed from the caller's flags only)", snap.BuildFlagsFingerprint(), want)
-	}
-}
-
-// TestLoad_TidyModuleDoesNotUseTempModFile verifies the fallback is not
-// taken, and the flag stays false, when the plain load succeeds.
-func TestLoad_TidyModuleDoesNotUseTempModFile(t *testing.T) {
-	snap := loadDepFixture(t)
-	if snap.UsedTempModFile {
-		t.Error("UsedTempModFile = true for a tidy module")
 	}
 }
 

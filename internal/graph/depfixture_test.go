@@ -37,8 +37,14 @@ func loadDepFixture(t *testing.T) *Snapshot {
 // doc): a Root package is always type-checked straight from source (see
 // internal/index/scheduler.go's doc and internal/check) and never has its
 // own export data produced or consulted at all.
+//
+// A module this tidy also loads with its own go.mod, not the temporary copy an
+// untidy one falls back to.
 func TestLoad_RootPackagesAreMarkedRoot(t *testing.T) {
 	snap := loadDepFixture(t)
+	if snap.UsedTempModFile {
+		t.Error("UsedTempModFile = true for a tidy module")
+	}
 
 	pkg, ok := snap.Package(depfixturePkg)
 	if !ok {

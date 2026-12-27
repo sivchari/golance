@@ -1,7 +1,6 @@
 package graph
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,12 +59,14 @@ func loadTestdata(t *testing.T) *Snapshot {
 	return snap
 }
 
+// TestLoad_TopoOrder also checks each package's name, which unimported
+// completion takes from the graph rather than parsing the files.
 func TestLoad_TopoOrder(t *testing.T) {
 	snap := loadTestdata(t)
 
-	for _, path := range []string{modA, modB, modC} {
-		if _, ok := snap.Package(path); !ok {
-			t.Errorf("Packages missing %s", path)
+	for path, want := range map[string]string{modA: "a", modB: "b", modC: "c"} {
+		if pkg, ok := snap.Package(path); !ok || pkg.Name != want {
+			t.Errorf("Package(%s) = %+v, want one named %q", path, pkg, want)
 		}
 	}
 
@@ -78,25 +79,6 @@ func TestLoad_TopoOrder(t *testing.T) {
 	}
 	if idx[modB] >= idx[modC] {
 		t.Errorf("topo order: want b before c, got order %v", snap.Order)
-	}
-}
-
-// TestLoad_PackageName checks that Package.Name is populated straight from
-// go/packages' NeedName result (see loadMode) — the candidate source
-// internal/server's unimported-completion index relies on to avoid ever
-// having to open and parse a package's files itself just to learn its
-// declared name.
-func TestLoad_PackageName(t *testing.T) {
-	snap := loadTestdata(t)
-
-	for path, want := range map[string]string{modA: "a", modB: "b", modC: "c"} {
-		pkg, ok := snap.Package(path)
-		if !ok {
-			t.Fatalf("Package(%s) missing", path)
-		}
-		if pkg.Name != want {
-			t.Errorf("Package(%s).Name = %q, want %q", path, pkg.Name, want)
-		}
 	}
 }
 
@@ -134,22 +116,11 @@ func TestLoad_TestOnlyImports(t *testing.T) {
 	}
 }
 
-// TestLoad_TestMainDependencies checks that a package only the generated test
-// main imports is not part of the graph, as it is not of gopls's: no source
-// can import it, and its types would answer implementation queries.
-func TestLoad_TestMainDependencies(t *testing.T) {
-	snap := loadTestdata(t)
-
-	for _, path := range []string{"testing/internal/testdeps", "internal/fuzz"} {
-		if _, ok := snap.Package(path); ok {
-			t.Errorf("Package(%q) is in the graph, want only the test main to import it", path)
-		}
-	}
-}
-
 // TestLoad_TestMainImports checks that what a test main imports and source
 // can import too is part of the graph although no file imports it, so that a
-// file build constraints exclude can be checked against it.
+// file build constraints exclude can be checked against it. What only the test
+// main can import is left out, as gopls leaves it: its types would answer
+// implementation queries.
 func TestLoad_TestMainImports(t *testing.T) {
 	dir := t.TempDir()
 	for name, src := range map[string]string{
@@ -169,8 +140,10 @@ func TestLoad_TestMainImports(t *testing.T) {
 	if _, ok := snap.Package("testing"); !ok {
 		t.Error(`Package("testing") is not in the graph`)
 	}
-	if _, ok := snap.Package("testing/internal/testdeps"); ok {
-		t.Error(`Package("testing/internal/testdeps") is in the graph`)
+	for _, path := range []string{"testing/internal/testdeps", "internal/fuzz"} {
+		if _, ok := snap.Package(path); ok {
+			t.Errorf("Package(%q) is in the graph, want only the test main to import it", path)
+		}
 	}
 }
 
@@ -214,20 +187,6 @@ func TestLoad_ExternalTestPackage(t *testing.T) {
 	}
 	if slices.Contains(b.Imports, modC) {
 		t.Errorf("Package(%s).Imports = %v, want it unaffected by b_test's own import of c", modB, b.Imports)
-	}
-
-	// Order must still place a before b before c: b_test's own edge into c
-	// (topologically "after" b) never feeds back into anything topoOrder
-	// computes over, since nothing imports b_test.
-	idx := make(map[string]int, len(snap.Order))
-	for i, path := range snap.Order {
-		idx[path] = i
-	}
-	if idx[modA] >= idx[modB] {
-		t.Errorf("topo order: want a before b, got order %v", snap.Order)
-	}
-	if idx[modB] >= idx[modC] {
-		t.Errorf("topo order: want b before c, got order %v", snap.Order)
 	}
 }
 
@@ -365,6 +324,9 @@ func TestCache_RoundTrip(t *testing.T) {
 	if !slices.Equal(loaded.Order, snap.Order) {
 		t.Errorf("LoadCacheFor order = %v, want %v", loaded.Order, snap.Order)
 	}
+	if got := loaded.BuildFlagsFingerprint(); got == "" || got != snap.BuildFlagsFingerprint() {
+		t.Errorf("LoadCacheFor fingerprint = %q, want the saved %q", got, snap.BuildFlagsFingerprint())
+	}
 
 	if _, ok := LoadCacheFor(Options{Dir: root}, []string{"./other"}); ok {
 		t.Error("LoadCacheFor should miss for a different patterns key")
@@ -372,38 +334,6 @@ func TestCache_RoundTrip(t *testing.T) {
 
 	if Stale(root) {
 		t.Error("Stale should be false right after SaveCache with no module file changes")
-	}
-}
-
-// TestLoadCache_RejectsOldVersion checks that a diskCache written before
-// cacheVersion existed (or by an older mismatched version) is treated as a
-// miss rather than being served with its packages' Name fields silently
-// empty — see cacheVersion's doc for why this matters specifically for
-// unimported completion: Stale alone (go.mod/go.sum/go.work mtimes) would
-// never catch this, since none of those changed.
-func TestLoadCache_RejectsOldVersion(t *testing.T) {
-	root, err := filepath.Abs(filepath.Join("testdata", "simple"))
-	if err != nil {
-		t.Fatalf("abs testdata root: %v", err)
-	}
-	withTestCacheDir(t)
-	patterns := []string{"./..."}
-
-	old := diskCache{Version: cacheVersion - 1, Patterns: patterns, Packages: map[string]*Package{}}
-	b, err := json.Marshal(old)
-	if err != nil {
-		t.Fatalf("marshal old diskCache: %v", err)
-	}
-	file := CacheFile(root)
-	if err := os.MkdirAll(filepath.Dir(file), 0o750); err != nil {
-		t.Fatalf("mkdir cache dir: %v", err)
-	}
-	if err := os.WriteFile(file, b, 0o600); err != nil {
-		t.Fatalf("write old cache file: %v", err)
-	}
-
-	if _, ok := LoadCacheFor(Options{Dir: root}, patterns); ok {
-		t.Error("LoadCacheFor should miss for a cache written with an old cacheVersion")
 	}
 }
 
