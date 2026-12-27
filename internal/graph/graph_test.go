@@ -34,7 +34,7 @@ func TestLoadMode_NeverRequestsExportFile(t *testing.T) {
 
 // withTestCacheDir points cacheBaseDir at a fresh t.TempDir() for the
 // duration of t, restoring the previous value once t completes. This is the
-// seam every test touching CacheFile/SaveCache/LoadCache/Stale must go
+// seam every test touching CacheFile/SaveCache/LoadCacheFor/Stale must go
 // through: cacheBaseDir's production default (os.UserCacheDir()) ignores
 // XDG_CACHE_HOME on darwin, so setting that environment variable alone does
 // not isolate these calls from the developer's real
@@ -355,19 +355,19 @@ func TestCache_RoundTrip(t *testing.T) {
 		t.Fatalf("SaveCache: %v", err)
 	}
 
-	loaded, ok := LoadCache(root, patterns, nil)
+	loaded, ok := LoadCacheFor(Options{Dir: root}, patterns)
 	if !ok {
-		t.Fatal("LoadCache: ok=false after SaveCache")
+		t.Fatal("LoadCacheFor: ok=false after SaveCache")
 	}
 	if len(loaded.Packages) != len(snap.Packages) {
-		t.Errorf("LoadCache package count = %d, want %d", len(loaded.Packages), len(snap.Packages))
+		t.Errorf("LoadCacheFor package count = %d, want %d", len(loaded.Packages), len(snap.Packages))
 	}
 	if !slices.Equal(loaded.Order, snap.Order) {
-		t.Errorf("LoadCache order = %v, want %v", loaded.Order, snap.Order)
+		t.Errorf("LoadCacheFor order = %v, want %v", loaded.Order, snap.Order)
 	}
 
-	if _, ok := LoadCache(root, []string{"./other"}, nil); ok {
-		t.Error("LoadCache should miss for a different patterns key")
+	if _, ok := LoadCacheFor(Options{Dir: root}, []string{"./other"}); ok {
+		t.Error("LoadCacheFor should miss for a different patterns key")
 	}
 
 	if Stale(root) {
@@ -402,8 +402,8 @@ func TestLoadCache_RejectsOldVersion(t *testing.T) {
 		t.Fatalf("write old cache file: %v", err)
 	}
 
-	if _, ok := LoadCache(root, patterns, nil); ok {
-		t.Error("LoadCache should miss for a cache written with an old cacheVersion")
+	if _, ok := LoadCacheFor(Options{Dir: root}, patterns); ok {
+		t.Error("LoadCacheFor should miss for a cache written with an old cacheVersion")
 	}
 }
 

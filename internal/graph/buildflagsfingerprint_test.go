@@ -83,7 +83,7 @@ func TestLoad_BuildFlagsFingerprint_DiffersByBuildFlags(t *testing.T) {
 }
 
 // TestCache_RoundTrip_PreservesBuildFlagsFingerprint verifies SaveCache/
-// LoadCache round-trip snap.BuildFlagsFingerprint(): without this, a
+// LoadCacheFor round-trip snap.BuildFlagsFingerprint(): without this, a
 // snapshot restored from the on-disk graph cache (the normal cold-start
 // path) would always report an empty fingerprint regardless of what it was
 // when saved, silently reopening the H3 gap for every cache-hit reload.
@@ -103,11 +103,11 @@ func TestCache_RoundTrip_PreservesBuildFlagsFingerprint(t *testing.T) {
 	if err := SaveCache(root, patterns, nil, snap); err != nil {
 		t.Fatalf("SaveCache: %v", err)
 	}
-	loaded, ok := LoadCache(root, patterns, nil)
+	loaded, ok := LoadCacheFor(Options{Dir: root}, patterns)
 	if !ok {
-		t.Fatal("LoadCache: ok=false after SaveCache")
+		t.Fatal("LoadCacheFor: ok=false after SaveCache")
 	}
 	if loaded.BuildFlagsFingerprint() != snap.BuildFlagsFingerprint() {
-		t.Errorf("LoadCache BuildFlagsFingerprint() = %q, want %q (the value SaveCache was given)", loaded.BuildFlagsFingerprint(), snap.BuildFlagsFingerprint())
+		t.Errorf("LoadCacheFor BuildFlagsFingerprint() = %q, want %q (the value SaveCache was given)", loaded.BuildFlagsFingerprint(), snap.BuildFlagsFingerprint())
 	}
 }

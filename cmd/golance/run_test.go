@@ -257,7 +257,7 @@ func writeTinyModule(t *testing.T) string {
 }
 
 // TestLoadGraph_ReusesCacheWhenNotStale verifies that a second loadGraph
-// call for the same root reuses the on-disk graph cache (graph.LoadCache)
+// call for the same root reuses the on-disk graph cache (graph.LoadCacheFor)
 // instead of re-running `go list`, and that touching go.mod (making the
 // cache stale per graph.Stale) forces a fresh load again.
 func TestLoadGraph_ReusesCacheWhenNotStale(t *testing.T) {

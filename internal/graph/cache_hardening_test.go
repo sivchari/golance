@@ -4,7 +4,7 @@ package graph
 // shared graph cache key had no go.mod/go.sum content hash and no
 // environment fingerprint, so a worktree on a different branch (or a
 // differently-configured environment) could be served a contaminated
-// snapshot from LoadCache with no way to detect the mismatch before
+// snapshot from LoadCacheFor with no way to detect the mismatch before
 // revalidateGraph eventually corrected it in the background.
 
 import (
@@ -18,7 +18,7 @@ import (
 // newTestSnapshot returns an otherwise-empty Snapshot with buildFlagsFP set
 // exactly as Load would set it for this test process's own environment, so
 // a test exercising ModuleDigest alone does not also (incidentally, for the
-// wrong reason) trip the unrelated BuildFlagsFP check LoadCache now also
+// wrong reason) trip the unrelated BuildFlagsFP check LoadCacheFor now also
 // performs.
 func newTestSnapshot() *Snapshot {
 	return &Snapshot{
@@ -28,7 +28,7 @@ func newTestSnapshot() *Snapshot {
 }
 
 // TestLoadCache_RejectsModuleContentChangeEvenWithOlderMtime verifies
-// LoadCache's ModuleDigest check catches a go.mod content change Stale's
+// LoadCacheFor's ModuleDigest check catches a go.mod content change Stale's
 // mtime-only comparison would miss: the rewritten go.mod is deliberately
 // back-dated well before the cache file's own mtime, reproducing exactly
 // the blind spot Stale's own doc describes for a cache SHARED across
@@ -47,8 +47,8 @@ func TestLoadCache_RejectsModuleContentChangeEvenWithOlderMtime(t *testing.T) {
 	if err := SaveCache(root, patterns, nil, snap); err != nil {
 		t.Fatalf("SaveCache: %v", err)
 	}
-	if _, ok := LoadCache(root, patterns, nil); !ok {
-		t.Fatal("LoadCache = not ok immediately after SaveCache with go.mod unchanged, want a hit")
+	if _, ok := LoadCacheFor(Options{Dir: root}, patterns); !ok {
+		t.Fatal("LoadCacheFor = not ok immediately after SaveCache with go.mod unchanged, want a hit")
 	}
 
 	if err := os.WriteFile(goMod, []byte("module example.com/modchange\n\ngo 1.26\n\nrequire example.com/other v1.0.0\n"), 0o600); err != nil {
@@ -62,8 +62,8 @@ func TestLoadCache_RejectsModuleContentChangeEvenWithOlderMtime(t *testing.T) {
 	if Stale(root) {
 		t.Fatal("Stale(root) = true after back-dating the rewritten go.mod, want false — this test needs Stale's own mtime blind spot to reproduce, not merely a newer mtime that Stale alone would already catch")
 	}
-	if _, ok := LoadCache(root, patterns, nil); ok {
-		t.Error("LoadCache = ok despite go.mod content differing from what SaveCache recorded, want a miss (ModuleDigest should have caught it)")
+	if _, ok := LoadCacheFor(Options{Dir: root}, patterns); ok {
+		t.Error("LoadCacheFor = ok despite go.mod content differing from what SaveCache recorded, want a miss (ModuleDigest should have caught it)")
 	}
 }
 
@@ -85,8 +85,8 @@ func TestLoadCache_RejectsGoWorkAppearingAfterSave(t *testing.T) {
 	if err := SaveCache(root, patterns, nil, snap); err != nil {
 		t.Fatalf("SaveCache: %v", err)
 	}
-	if _, ok := LoadCache(root, patterns, nil); !ok {
-		t.Fatal("LoadCache = not ok immediately after SaveCache with go.work absent (as it was at save time), want a hit")
+	if _, ok := LoadCacheFor(Options{Dir: root}, patterns); !ok {
+		t.Fatal("LoadCacheFor = not ok immediately after SaveCache with go.work absent (as it was at save time), want a hit")
 	}
 
 	goWork := filepath.Join(root, "go.work")
@@ -98,8 +98,8 @@ func TestLoadCache_RejectsGoWorkAppearingAfterSave(t *testing.T) {
 		t.Fatalf("chtimes go.work: %v", err)
 	}
 
-	if _, ok := LoadCache(root, patterns, nil); ok {
-		t.Error("LoadCache = ok after go.work appeared since SaveCache, want a miss")
+	if _, ok := LoadCacheFor(Options{Dir: root}, patterns); ok {
+		t.Error("LoadCacheFor = ok after go.work appeared since SaveCache, want a miss")
 	}
 }
 
@@ -112,7 +112,7 @@ func otherGOARCH() string {
 	return "arm64"
 }
 
-// TestLoadCache_RejectsBuildFlagsFingerprintMismatch verifies LoadCache
+// TestLoadCache_RejectsBuildFlagsFingerprintMismatch verifies LoadCacheFor
 // recomputes buildFlagsFingerprint against the CURRENT process environment
 // and rejects a cache saved under a different one, rather than only ever
 // round-tripping whatever BuildFlagsFP happened to be saved (which is all
@@ -131,13 +131,13 @@ func TestLoadCache_RejectsBuildFlagsFingerprintMismatch(t *testing.T) {
 	if err := SaveCache(root, patterns, nil, snap); err != nil {
 		t.Fatalf("SaveCache: %v", err)
 	}
-	if _, ok := LoadCache(root, patterns, nil); !ok {
-		t.Fatal("LoadCache = not ok immediately after SaveCache with the environment unchanged, want a hit")
+	if _, ok := LoadCacheFor(Options{Dir: root}, patterns); !ok {
+		t.Fatal("LoadCacheFor = not ok immediately after SaveCache with the environment unchanged, want a hit")
 	}
 
 	t.Setenv("GOARCH", otherGOARCH())
 
-	if _, ok := LoadCache(root, patterns, nil); ok {
-		t.Error("LoadCache = ok despite GOARCH differing from the environment SaveCache ran under, want a miss")
+	if _, ok := LoadCacheFor(Options{Dir: root}, patterns); ok {
+		t.Error("LoadCacheFor = ok despite GOARCH differing from the environment SaveCache ran under, want a miss")
 	}
 }
