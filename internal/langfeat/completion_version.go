@@ -8,6 +8,7 @@ import (
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/stdversion"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // FileGoMinor returns the minor version of the Go 1 release the language of
@@ -53,15 +54,19 @@ func (c *completer) tooNew(obj types.Object) bool {
 // newerObjects returns the objects of pkg added after the Go 1 release minor.
 func newerObjects(pkg *types.Package, minor int) map[types.Object]bool {
 	objects := map[types.Object]bool{}
-	for _, name := range stdversion.Newer(pkg.Path(), minor) {
-		typeName, member, isMember := strings.Cut(name, ".")
-		obj := pkg.Scope().Lookup(typeName)
-		if isMember && obj != nil {
-			obj, _, _ = types.LookupFieldOrMethod(obj.Type(), true, pkg, member)
+	names := stdversion.Newer(pkg.Path(), minor)
+	// pkg may be one the check did not import itself, and still being filled.
+	typecheck.ReadScopes(func() {
+		for _, name := range names {
+			typeName, member, isMember := strings.Cut(name, ".")
+			obj := pkg.Scope().Lookup(typeName)
+			if isMember && obj != nil {
+				obj, _, _ = types.LookupFieldOrMethod(obj.Type(), true, pkg, member)
+			}
+			if obj != nil {
+				objects[obj] = true
+			}
 		}
-		if obj != nil {
-			objects[obj] = true
-		}
-	}
+	})
 	return objects
 }
