@@ -173,16 +173,6 @@ func buildRegistry() []*Analyzer {
 // Analyzers returns every known analyzer, sorted by name.
 func Analyzers() []*Analyzer { return slices.Clone(registry) }
 
-// DefaultSettings returns the "analyses" setting's default: whether each
-// known analyzer runs.
-func DefaultSettings() map[string]bool {
-	out := make(map[string]bool, len(registry))
-	for _, a := range registry {
-		out[a.Name()] = !a.NonDefault
-	}
-	return out
-}
-
 // Enabled returns the analyzers to run under settings, the "analyses" map
 // from analyzer name to on or off, with the "staticcheck" setting unset.
 // Names absent from settings keep their default, and unknown names are

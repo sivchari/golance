@@ -6,11 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	goanalysis "golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/modernize"
-	"golang.org/x/tools/go/analysis/suite/fix"
-	"golang.org/x/tools/go/analysis/suite/vet"
 )
 
 // defaultAnalyzers is every analyzer golance runs unless told otherwise.
@@ -65,37 +60,16 @@ var optionalAnalyzers = []string{"appendclipped", "fieldalignment", "shadow", "s
 // unusedvariable only attach fixes to type errors.
 var unimplemented = []string{"fillreturns", "unusedvariable"}
 
-func TestDefaultSettings_ExplicitDefaultSet(t *testing.T) {
+// A suite that gains an analyzer must not change what golance offers or runs
+// without someone deciding so.
+func TestEnabled_ExplicitDefaultSet(t *testing.T) {
 	t.Parallel()
-	var on, off []string
-	for name, enabled := range DefaultSettings() {
-		if enabled {
-			on = append(on, name)
-		} else {
-			off = append(off, name)
-		}
-	}
-	assertSameNames(t, "on by default", on, slices.Concat(defaultAnalyzers, defaultStaticcheck))
-	assertSameNames(t, "off by default", off, slices.Concat(optionalAnalyzers, optionalStaticcheck))
+	assertSameNames(t, "on by default", analyzerNames(Enabled(nil)), slices.Concat(defaultAnalyzers, defaultStaticcheck))
+	assertSameNames(t, "known", analyzerNames(Analyzers()),
+		slices.Concat(defaultAnalyzers, optionalAnalyzers, defaultStaticcheck, optionalStaticcheck))
 }
 
-// A suite that gains an analyzer must not change what golance runs without
-// someone deciding so.
-func TestRegistry_ClassifiesEveryUpstreamAnalyzer(t *testing.T) {
-	t.Parallel()
-	classified := slices.Concat(defaultAnalyzers, optionalAnalyzers)
-	upstream := slices.Concat(vet.Suite, fix.Suite, modernize.Suite, []*goanalysis.Analyzer{
-		modernize.AppendClippedAnalyzer, modernize.BLoopAnalyzer,
-		modernize.FmtAppendfAnalyzer, modernize.SlicesDeleteAnalyzer,
-	})
-	for _, a := range upstream {
-		if !slices.Contains(classified, a.Name) {
-			t.Errorf("%s is in an x/tools suite but listed neither as default nor as optional", a.Name)
-		}
-	}
-}
-
-func TestDefaultSettings_GoplsParity(t *testing.T) {
+func TestEnabled_GoplsParity(t *testing.T) {
 	if _, err := exec.LookPath("gopls"); err != nil {
 		t.Skip("gopls not found on PATH; skipping golance-vs-gopls parity check")
 	}
@@ -128,7 +102,7 @@ func TestDefaultSettings_GoplsParity(t *testing.T) {
 		}
 	}
 	// An analyzer this gopls does not have has no default to compare with;
-	// TestDefaultSettings_ExplicitDefaultSet still holds golance's own.
+	// TestEnabled_ExplicitDefaultSet still holds golance's own.
 	known := make(map[string]bool, len(api.Analyzers))
 	for _, a := range api.Analyzers {
 		known[a.Name] = true
@@ -186,26 +160,19 @@ func TestEnabledWithStaticcheck(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var got []string
-			for _, a := range EnabledWithStaticcheck(tc.analyses, tc.staticcheck) {
-				if a.Staticcheck {
-					got = append(got, a.Name())
-				}
-			}
-			assertSameNames(t, "enabled staticcheck checks", got, tc.want)
+			// The setting does not touch the other analyzers.
+			got := analyzerNames(EnabledWithStaticcheck(tc.analyses, tc.staticcheck))
+			assertSameNames(t, "enabled analyzers", got, slices.Concat(defaultAnalyzers, tc.want))
 		})
 	}
 }
 
-// The staticcheck setting does not touch the other analyzers.
-func TestEnabledWithStaticcheck_LeavesOtherAnalyzers(t *testing.T) {
-	t.Parallel()
-	off := false
-	var got []string
-	for _, a := range EnabledWithStaticcheck(nil, &off) {
-		got = append(got, a.Name())
+func analyzerNames(analyzers []*Analyzer) []string {
+	names := make([]string, len(analyzers))
+	for i, a := range analyzers {
+		names[i] = a.Name()
 	}
-	assertSameNames(t, "enabled with staticcheck off", got, defaultAnalyzers)
+	return names
 }
 
 func assertSameNames(t *testing.T, what string, got, want []string) {
