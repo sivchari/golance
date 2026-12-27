@@ -6,9 +6,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -133,6 +135,32 @@ func TestEditorGraph_NewPackage(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, tt.run)
 		})
+	}
+}
+
+// TestEditorGraph_QueriesWaitForANewPackage asserts that a query of the index
+// waits for it to have read a package the editor graph has just found.
+func TestEditorGraph_QueriesWaitForANewPackage(t *testing.T) {
+	s, paths := newIndexedServer(t)
+	added := filepath.Join(filepath.Dir(filepath.Dir(paths["dep/d.go"])), "newpkg", "n.go")
+	writeNewFile(t, added, newContent)
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	s.idxMu.Lock() // no reindex begins
+	unlock := sync.OnceFunc(s.idxMu.Unlock)
+	defer unlock()
+	openContent(t, s, added, newContent)
+	waitFor(t, "queries to wait for the new package", func() bool {
+		_, _, err := s.view(canceled, needCurrent)
+		return err != nil
+	})
+	unlock()
+
+	ctx, done := context.WithTimeout(context.Background(), 30*time.Second)
+	defer done()
+	if _, _, err := s.view(ctx, needCurrent); err != nil {
+		t.Fatalf("the new package was not read: %v", err)
 	}
 }
 
