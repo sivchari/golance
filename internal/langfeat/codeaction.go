@@ -7,9 +7,7 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
-	"path"
 	"slices"
-	"strings"
 
 	"golang.org/x/tools/go/ast/astutil"
 	"golang.org/x/tools/imports"
@@ -345,65 +343,29 @@ func AddImportFix(file string, text []byte, offset int, name string, candidates 
 	}
 	actions := make([]CodeAction, 0, len(candidates))
 	for _, c := range candidates {
-		action, err := addImportAction(file, text, offset, name, c)
+		imported, err := importInsertEdit(file, text, c.PackageName, c.ImportPath)
 		if err != nil {
 			return nil, err
 		}
-		actions = append(actions, action)
+		qualified := Edit{Range: Range{StartOffset: offset, EndOffset: offset}, NewText: c.PackageName + "."}
+		actions = append(actions, CodeAction{
+			Title: fmt.Sprintf("Import %q as %s", c.ImportPath, c.PackageName),
+			Kind:  ActionQuickFix,
+			Edits: []Edit{imported, qualified},
+		})
 	}
 	return actions, nil
 }
 
-// addImportAction qualifies the identifier at offset with c.PackageName
-// and adds an import for c.ImportPath, working from a disposable parse of
-// the already-qualified text rather than mutating any AST shared with a
-// cached CheckedPackage. The result is reformatted through OrganizeImports
-// so the added import is sorted and grouped the same way
-// source.organizeImports would leave it.
-func addImportAction(file string, text []byte, offset int, name string, c ImportCandidate) (CodeAction, error) {
-	qualified := make([]byte, 0, len(text)+len(c.PackageName)+1)
-	qualified = append(qualified, text[:offset]...)
-	qualified = append(qualified, c.PackageName...)
-	qualified = append(qualified, '.')
-	qualified = append(qualified, text[offset:]...)
-
-	astFile, fset, err := parseSource(file, qualified)
-	if err != nil {
-		return CodeAction{}, fmt.Errorf("langfeat: qualify %s with %s: %w", name, c.PackageName, err)
-	}
-	astutil.AddNamedImport(fset, astFile, "", c.ImportPath)
-
-	var buf bytes.Buffer
-	if err := format.Node(&buf, fset, astFile); err != nil {
-		return CodeAction{}, fmt.Errorf("langfeat: print %s: %w", file, err)
-	}
-	out, err := OrganizeImports(file, buf.Bytes())
-	if err != nil {
-		return CodeAction{}, fmt.Errorf("langfeat: organize imports for %s: %w", file, err)
-	}
-
-	return CodeAction{
-		Title: fmt.Sprintf("Import %q as %s", c.ImportPath, c.PackageName),
-		Kind:  ActionQuickFix,
-		Edits: []Edit{{Range: Range{StartOffset: 0, EndOffset: len(text)}, NewText: string(out)}},
-	}, nil
-}
-
 // importInsertEdit returns the minimal-diff Edit that adds an import for
-// importPath (aliased as pkgName only when its assumed name — derived from
-// importPath alone, see assumedPackageName — would not already resolve to
-// pkgName) into file's current content text, sorted into its import block
-// the same way gofmt would leave it (via ast.SortImports). Used by
-// langfeat.UnimportedPackageItems/UnimportedMemberItems: unlike
-// addImportAction, which qualifies an already-typed unqualified identifier
-// before adding its import, this adds only the import declaration — text
-// still has no reference to importPath at the time this runs, since the
-// completion's own primary edit (inserting the identifier or member name
-// itself) is a separate, client-applied edit. That is also why this
-// formats through go/format rather than OrganizeImports/goimports: goimports
-// treats an import nothing in the source yet references as unused and
-// deletes it right back out, which is correct for source.organizeImports
-// but wrong here.
+// importPath (naming it pkgName only when goimportsName does not tell that
+// from the path) into file's current content text, sorted into its import block
+// the same way gofmt would leave it (via ast.SortImports). Unimported
+// completion and the add-import fix use it, and write what refers to the
+// import as an edit of their own, so text does not refer to importPath yet.
+// That is why this formats through go/format rather than
+// OrganizeImports/goimports: goimports treats an import nothing refers to as
+// unused and deletes it right back out.
 func importInsertEdit(file string, text []byte, pkgName, importPath string) (Edit, error) {
 	// Only the imports are read and written: the rest is not this edit's
 	// business, often does not parse while being typed, and is too much to
@@ -417,7 +379,7 @@ func importInsertEdit(file string, text []byte, pkgName, importPath string) (Edi
 		}
 	}
 	name := ""
-	if assumedPackageName(importPath) != pkgName {
+	if goimportsName(importPath) != pkgName {
 		name = pkgName
 	}
 	astutil.AddNamedImport(fset, astFile, name, importPath)
@@ -458,17 +420,4 @@ func parseImports(file string, text []byte) ([]byte, *ast.File, *token.FileSet, 
 	header := text[:end]
 	astFile, fset, err := parseSource(file, header)
 	return header, astFile, fset, err
-}
-
-// assumedPackageName approximates goimports' importPathToAssumedName: the
-// name an import needing no alias gives, which is the last segment, not
-// counting a major version such as "v2". Unlike goimports it keeps the
-// suffix of "gopkg.in/yaml.v2"; a wrong guess only ever costs a redundant
-// alias, since the alias is the package's declared name.
-func assumedPackageName(importPath string) string {
-	base := path.Base(importPath)
-	if len(base) > 1 && base[0] == 'v' && strings.Trim(base[1:], "0123456789") == "" && path.Dir(importPath) != "." {
-		return path.Base(path.Dir(importPath))
-	}
-	return base
 }
