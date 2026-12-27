@@ -152,7 +152,7 @@ func dbConfigKey(path string) string {
 // invocation means the CAS, facts index, and graph cache can never
 // disagree about which worktrees share what.
 func repoKey(root string) (key string, shared bool) {
-	return graph.RepoKey(root)
+	return graph.RepoKey(context.Background(), root)
 }
 
 // RelativeIndexPaths reports whether root's facts index (CAS blobs and the

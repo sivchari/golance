@@ -314,7 +314,7 @@ func TestCache_RoundTrip(t *testing.T) {
 		t.Fatalf("SaveCache: %v", err)
 	}
 
-	loaded, ok := LoadCacheFor(Options{Dir: root}, patterns)
+	loaded, ok := LoadCacheFor(t.Context(), Options{Dir: root}, patterns)
 	if !ok {
 		t.Fatal("LoadCacheFor: ok=false after SaveCache")
 	}
@@ -328,7 +328,7 @@ func TestCache_RoundTrip(t *testing.T) {
 		t.Errorf("LoadCacheFor fingerprint = %q, want the saved %q", got, snap.BuildFlagsFingerprint())
 	}
 
-	if _, ok := LoadCacheFor(Options{Dir: root}, []string{"./other"}); ok {
+	if _, ok := LoadCacheFor(t.Context(), Options{Dir: root}, []string{"./other"}); ok {
 		t.Error("LoadCacheFor should miss for a different patterns key")
 	}
 

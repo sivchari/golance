@@ -295,11 +295,11 @@ func recordGraphLoads(t *testing.T) func() [][]string {
 	var loads [][]string
 	orig := graphLoad
 	t.Cleanup(func() { graphLoad = orig })
-	graphLoad = func(opts graph.Options, patterns ...string) (*graph.Snapshot, error) {
+	graphLoad = func(ctx context.Context, opts graph.Options, patterns ...string) (*graph.Snapshot, error) {
 		mu.Lock()
 		loads = append(loads, opts.BuildFlags)
 		mu.Unlock()
-		return orig(opts, patterns...)
+		return orig(ctx, opts, patterns...)
 	}
 	return func() [][]string {
 		mu.Lock()

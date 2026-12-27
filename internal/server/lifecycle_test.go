@@ -59,10 +59,10 @@ func TestHandleInitialize_ReturnsBeforeGraphLoadCompletes(t *testing.T) {
 		var once sync.Once
 		orig := graphLoad
 		t.Cleanup(func() { graphLoad = orig })
-		graphLoad = func(opts graph.Options, patterns ...string) (*graph.Snapshot, error) {
+		graphLoad = func(ctx context.Context, opts graph.Options, patterns ...string) (*graph.Snapshot, error) {
 			once.Do(func() { close(started) })
 			<-unblock
-			return orig(opts, patterns...)
+			return orig(ctx, opts, patterns...)
 		}
 
 		s := New(rpc.NewServer(rpc.WithLogger(newTestLogger(t))), Options{Logger: newTestLogger(t)})

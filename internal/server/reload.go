@@ -10,6 +10,7 @@ package server
 import (
 	"context"
 	"path/filepath"
+	"sync"
 
 	"go.lsp.dev/protocol"
 
@@ -18,11 +19,59 @@ import (
 
 // workspacePatterns expands the default load pattern into the ones opts'
 // workspace needs (see graph.WorkspacePatterns); any other patterns are kept.
-func workspacePatterns(opts graph.Options, patterns []string) []string {
+func workspacePatterns(ctx context.Context, opts graph.Options, patterns []string) []string {
 	if len(patterns) == 1 && patterns[0] == allPackagesPattern {
-		return graph.WorkspacePatterns(opts)
+		return graph.WorkspacePatterns(ctx, opts)
 	}
 	return patterns
+}
+
+// graphLoads lets the go and git commands a session runs to learn its import
+// graph be killed together.
+type graphLoads struct {
+	mu sync.Mutex
+	// ctx is what the commands begun since the last stop run under, nil
+	// before the first.
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// under returns what a command beginning now runs under, which ends with
+// session or at the next stop.
+func (l *graphLoads) under(session context.Context) context.Context {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.ctx == nil || l.ctx.Err() != nil {
+		l.ctx, l.cancel = context.WithCancel(session)
+	}
+	return l.ctx
+}
+
+// stop kills the commands under way, whose work then begins again. It is for
+// when the settings or the module files they read have changed, which is also
+// what ends a command that never would: nothing else does, so that a load that
+// is getting somewhere is not thrown away.
+func (l *graphLoads) stop() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.cancel != nil {
+		l.cancel()
+	}
+}
+
+// runLoad runs load until it ends without having been stopped, reporting false
+// if s's session ends instead. load reads what it loads from each time.
+func (s *Server) runLoad(load func(ctx context.Context)) bool {
+	for {
+		ctx := s.loads.under(s.context())
+		load(ctx)
+		switch {
+		case s.context().Err() != nil:
+			return false
+		case ctx.Err() == nil:
+			return true
+		}
+	}
 }
 
 // reloadForConfig reloads the workspace after the load configuration changed.

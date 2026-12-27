@@ -52,7 +52,7 @@ func workspaceRoot(folders []string) string {
 		if work == "" {
 			continue
 		}
-		moduleDirs := graph.WorkModuleDirs(work)
+		moduleDirs := graph.WorkModuleDirs(context.Background(), work)
 		coversAll := !slices.ContainsFunc(folders, func(f string) bool { return !usedByWork(work, moduleDirs, f) })
 		if coversAll {
 			return filepath.Dir(work)
@@ -76,7 +76,7 @@ func usedByWork(work string, moduleDirs []string, folder string) bool {
 // include.
 func uncoveredFolders(root string, folders []string) []string {
 	work := graph.FindWorkFile(root, os.Getenv("GOWORK"))
-	moduleDirs := graph.WorkModuleDirs(work)
+	moduleDirs := graph.WorkModuleDirs(context.Background(), work)
 	return slices.DeleteFunc(slices.Clone(folders), func(folder string) bool {
 		if len(moduleDirs) > 0 {
 			return usedByWork(work, moduleDirs, folder)

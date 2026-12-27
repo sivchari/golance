@@ -61,7 +61,7 @@ func (f *Finder) LookupDirs(ctx context.Context, opts Options, dirs []string, ov
 
 // load runs the go command for patterns under opts and what cfg already says.
 func (f *Finder) load(ctx context.Context, opts *Options, cfg *packages.Config, patterns []string) ([]*packages.Package, error) {
-	goflags, err := f.goFlags(opts)
+	goflags, err := f.goFlags(ctx, opts)
 	if err != nil {
 		return nil, fmt.Errorf("graph: look up %s: %w", strings.Join(patterns, " "), err)
 	}
@@ -88,13 +88,13 @@ func visited(roots []*packages.Package) []*packages.Package {
 }
 
 // Prime reads what Lookup needs to know under opts, ahead of the first one.
-func (f *Finder) Prime(opts Options) error {
-	_, err := f.goFlags(&opts)
+func (f *Finder) Prime(ctx context.Context, opts Options) error {
+	_, err := f.goFlags(ctx, &opts)
 	return err
 }
 
 // goFlags returns the GOFLAGS the go command uses under opts.
-func (f *Finder) goFlags(opts *Options) ([]string, error) {
+func (f *Finder) goFlags(ctx context.Context, opts *Options) ([]string, error) {
 	env := opts.environ()
 	key := strings.Join([]string{opts.Dir, opts.ConfigKey(), goEnvStamp(env)}, "\x00")
 	f.mu.Lock()
@@ -102,7 +102,7 @@ func (f *Finder) goFlags(opts *Options) ([]string, error) {
 	if f.known && f.key == key {
 		return f.flags, nil
 	}
-	info, err := loadGoEnv(&packages.Config{Dir: opts.Dir, Env: env})
+	info, err := loadGoEnv(&packages.Config{Context: ctx, Dir: opts.Dir, Env: env})
 	if err != nil {
 		return nil, err
 	}

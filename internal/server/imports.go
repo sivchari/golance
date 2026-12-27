@@ -325,11 +325,11 @@ func (r *importResolver) options(ws *workspace) graph.Options {
 // prime has the first lookup in ws spared the wait for go env. It runs go
 // env itself, on the goroutine that loaded ws, so that nothing is left running
 // behind the load.
-func (r *importResolver) prime(ws *workspace) {
+func (r *importResolver) prime(ctx context.Context, ws *workspace) {
 	if r == nil || ws == nil {
 		return
 	}
-	if err := r.finder.Prime(r.options(ws)); err != nil {
+	if err := r.finder.Prime(ctx, r.options(ws)); err != nil && ctx.Err() == nil {
 		r.s.logger.Printf("server: %v", err)
 	}
 }

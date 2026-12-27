@@ -32,7 +32,7 @@ func TestLoadCache_RejectsModuleFileChangedSinceTheLoad(t *testing.T) {
 	if err := SaveCache(root, patterns, nil, snap); err != nil {
 		t.Fatalf("SaveCache: %v", err)
 	}
-	if _, ok := LoadCacheFor(Options{Dir: root}, patterns); ok {
+	if _, ok := LoadCacheFor(t.Context(), Options{Dir: root}, patterns); ok {
 		t.Error("LoadCacheFor = ok for packages loaded before go.mod changed, want a miss")
 	}
 }

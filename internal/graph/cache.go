@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -156,16 +157,20 @@ type diskCache struct {
 // Git is asked once per root: starting it takes seconds on a loaded machine,
 // too long for the requests that need the answer, and an answer that changed
 // under a running server would change what its index's paths mean. A git that
-// could not be started is asked again.
-func RepoKey(root string) (key string, shared bool) {
+// could not be started is asked again, as is one killed for ctx being done,
+// whose answer is root and unshared.
+func RepoKey(ctx context.Context, root string) (key string, shared bool) {
 	if a, ok := repoKeys.Load(root); ok {
 		if a, ok := a.(repoKeyAnswer); ok {
 			return a.key, a.shared
 		}
 	}
-	cmd := exec.Command("git", "rev-parse", "--git-common-dir")
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--git-common-dir")
 	cmd.Dir = root
 	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return root, false
+	}
 	if err != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) {
@@ -235,7 +240,7 @@ func warnRepoKeyFailure(root string, err error) {
 // repository therefore keep separate entries, while the same module of two
 // worktrees shares them.
 func SharedKey(root string) string {
-	key, shared := RepoKey(root)
+	key, shared := RepoKey(context.Background(), root)
 	if !shared {
 		return key
 	}
@@ -267,7 +272,7 @@ func worktreePrefix(root string) string {
 // Shared reports whether root's graph cache (see CacheFile) is shared with
 // other worktrees of the same git repository.
 func Shared(root string) bool {
-	_, shared := RepoKey(root)
+	_, shared := RepoKey(context.Background(), root)
 	return shared
 }
 
@@ -310,8 +315,17 @@ func CacheFile(root string) string {
 // configuration, module files (see moduleContentDigest), toolchain or
 // environment. Those checks are what let a caller serve a shared cache (see
 // CacheFile) before revalidating it, without taking another worktree's snapshot.
-func LoadCacheFor(opts Options, patterns []string) (snap *Snapshot, ok bool) {
+// The git and go commands it runs are killed once ctx is done, ok being false
+// then.
+func LoadCacheFor(ctx context.Context, opts Options, patterns []string) (snap *Snapshot, ok bool) {
 	root := opts.Dir
+	// Asked here under ctx, the answers are kept for CacheFile and
+	// moduleContentDigest below.
+	RepoKey(ctx, root)
+	WorkModuleDirs(ctx, FindWorkFile(root, os.Getenv("GOWORK")))
+	if ctx.Err() != nil {
+		return nil, false
+	}
 	data, err := os.ReadFile(filepath.Clean(CacheFile(root)))
 	if err != nil {
 		return nil, false
@@ -327,7 +341,7 @@ func LoadCacheFor(opts Options, patterns []string) (snap *Snapshot, ok bool) {
 		return nil, false
 	}
 	env := opts.environ()
-	if saved.BuildFlagsFP != opts.fingerprint(env) || !saved.Toolchain.current(root, env) {
+	if saved.BuildFlagsFP != opts.fingerprint(env) || !saved.Toolchain.current(ctx, root, env) {
 		return nil, false
 	}
 	snap = newSnapshot(fromDiskPackages(saved.Packages, root), root)
@@ -565,7 +579,7 @@ func moduleFiles(root string) []string {
 		return files
 	}
 	extra := []string{work, work + ".sum"}
-	for _, dir := range WorkModuleDirs(work) {
+	for _, dir := range WorkModuleDirs(context.Background(), work) {
 		extra = append(extra, filepath.Join(dir, goModFile), filepath.Join(dir, "go.sum"))
 	}
 	for _, f := range extra {

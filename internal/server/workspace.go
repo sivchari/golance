@@ -1038,9 +1038,19 @@ func (s *Server) reloadGraph(opts graph.Options, patterns []string) (switched, o
 	s.loadMu.Lock()
 	defer s.loadMu.Unlock()
 	for {
-		loadOpts := s.configured(opts)
-		loadPatterns := workspacePatterns(loadOpts, patterns)
-		snap, err := graph.Load(loadOpts, loadPatterns...)
+		var (
+			loadOpts     graph.Options
+			loadPatterns []string
+			snap         *graph.Snapshot
+			err          error
+		)
+		if !s.runLoad(func(ctx context.Context) {
+			loadOpts = s.configured(opts)
+			loadPatterns = workspacePatterns(ctx, loadOpts, patterns)
+			snap, err = graph.LoadContext(ctx, loadOpts, loadPatterns...)
+		}) {
+			return false, false
+		}
 		if err != nil {
 			s.loadFailed(loadOpts, err)
 			return false, false
@@ -1060,7 +1070,7 @@ func (s *Server) reloadGraph(opts graph.Options, patterns []string) (switched, o
 		s.status.ask()
 		switched = s.installSnapshot(opts.Dir, snap)
 		s.imports.stale()
-		s.imports.prime(s.workspace())
+		s.imports.prime(s.loads.under(s.context()), s.workspace())
 		return switched, true
 	}
 }
@@ -1093,7 +1103,9 @@ func (s *Server) warnIfUntidyGoMod(snap *graph.Snapshot) {
 //   - go.mod, go.sum, go.work, or go.work.sum changing reloads the import
 //     graph unconditionally and immediately, in the background: any of
 //     these can change what packages.Load would compute for the whole
-//     workspace, and such a change is comparatively rare.
+//     workspace, and such a change is comparatively rare. One whose content
+//     differs from what was last reported also stops the go commands under
+//     way, whose work begins again (see graphLoads.stop).
 //   - .go files changing (created, edited, or deleted) are first checked
 //     against s.watchFP (see watchFingerprints): an event whose path's
 //     on-disk (size, mtime) exactly matches what the last real event for it
@@ -1119,8 +1131,17 @@ func (s *Server) handleDidChangeWatchedFiles(_ context.Context, params json.RawM
 // watchedFilesChanged applies the watched-file events that concern s (see
 // handleDidChangeWatchedFiles).
 func (s *Server) watchedFilesChanged(changes []protocol.FileEvent) {
+	var modules bool
 	for _, ch := range changes {
-		s.symbolsChanged(ch.URI.FsPath())
+		path := ch.URI.FsPath()
+		s.symbolsChanged(path)
+		if isModuleFile(path) {
+			modules = true
+			// A report of no change stops nothing, or a load might never end.
+			if s.watchFP.changed(path, ch.Type) {
+				s.loads.stop()
+			}
+		}
 	}
 	if slices.ContainsFunc(changes, func(ch protocol.FileEvent) bool { return s.hasTemplateExtension(ch.URI.FsPath()) }) {
 		s.forgetTemplates()
@@ -1131,19 +1152,17 @@ func (s *Server) watchedFilesChanged(changes []protocol.FileEvent) {
 		return
 	}
 	s.imports.stale()
-	for _, ch := range changes {
-		if isModuleFile(ch.URI.FsPath()) {
-			s.markChanged(changes)
-			// s.rpc.Go, not a raw goroutine: tracks this reload the same way
-			// as the server's other detached background work, so Serve's
-			// shutdown-time wg.Wait (see Stop's doc) drains it instead of
-			// letting quitting the editor right after a go.mod change race
-			// an in-flight rebuild.
-			s.spawn(func(context.Context) {
-				s.revalidateGraph(graph.Options{Dir: ws.root, Offline: s.opts.Offline}, []string{allPackagesPattern})
-			})
-			return
-		}
+	if modules {
+		s.markChanged(changes)
+		// s.rpc.Go, not a raw goroutine: tracks this reload the same way
+		// as the server's other detached background work, so Serve's
+		// shutdown-time wg.Wait (see Stop's doc) drains it instead of
+		// letting quitting the editor right after a go.mod change race
+		// an in-flight rebuild.
+		s.spawn(func(context.Context) {
+			s.revalidateGraph(graph.Options{Dir: ws.root, Offline: s.opts.Offline}, []string{allPackagesPattern})
+		})
+		return
 	}
 
 	sawGoFile := false
