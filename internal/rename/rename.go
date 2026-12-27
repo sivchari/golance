@@ -601,9 +601,11 @@ func (a *Analysis) dropBrokenExcluded(prog *program) (*program, error) {
 // bears reports whether the excluded unit u can matter to the rename. Its
 // files built here are checked as they are built, so only the excluded ones
 // can add a reference or a clash, which takes spelling a name, unless the
-// object can be relied on unnamed: then any file of u may tell of it.
+// object can be relied on unnamed: then any file of u may tell of it. A member
+// other packages see is taken to be so, whatever the workspace says, since
+// what u imports is not loaded here to be searched.
 func (a *Analysis) bears(u *unit) bool {
-	if a.sel.whole == nil {
+	if a.sel.whole == nil || a.member && (token.IsExported(a.old) || token.IsExported(a.next)) {
 		return spelledIn(u.files, a.sel.names)
 	}
 	excluded := slices.DeleteFunc(slices.Clone(u.files), func(f *sourceFile) bool {
