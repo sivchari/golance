@@ -506,7 +506,7 @@ type dirListing struct {
 // directory read again only once its modification time moved.
 func (e *Engine) diskGoFiles(dir string) ([]string, error) {
 	// Taken before reading: a change during the read moves the time past it.
-	info, err := os.Stat(dir)
+	info, err := e.stat(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		// A directory not made yet holds only what the editor does.
 		return nil, nil

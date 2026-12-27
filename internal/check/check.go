@@ -18,7 +18,9 @@ import (
 	"errors"
 	"fmt"
 	"go/types"
+	"io/fs"
 	"log"
+	"os"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -398,6 +400,9 @@ type Engine struct {
 	settled  time.Time
 	depSlots chan struct{}
 
+	// stat is os.Stat, or what SetStat replaced it with.
+	stat func(path string) (fs.FileInfo, error)
+
 	// previous is guarded by mu.
 	previous previousCheck
 
@@ -443,6 +448,7 @@ func New(snap SnapshotSource, reader overlay.FileReader, imp Importer, opts Opti
 		snap:        snap,
 		reader:      reader,
 		newImporter: imp,
+		stat:        os.Stat,
 		opts:        opts,
 		limits:      withDefaults(opts.Limits),
 		imports:     imports,

@@ -1,7 +1,6 @@
 package check
 
 import (
-	"os"
 	"path/filepath"
 	"time"
 )
@@ -65,7 +64,7 @@ func (e *Engine) lookFile(path string) unitFile {
 		data, err := e.reader.ReadFile(path)
 		return unitFile{data: data, err: err}
 	}
-	info, err := os.Stat(path)
+	info, err := e.stat(path)
 	if err != nil {
 		data, err := e.reader.ReadFile(path)
 		return unitFile{data: data, err: err}

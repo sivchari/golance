@@ -155,9 +155,11 @@ func (s *Server) handleDidChangeWorkspaceFolders(_ context.Context, params json.
 		return nil
 	}
 	for i := range p.Event.Removed {
+		s.files.RemoveRoot(p.Event.Removed[i].URI.FsPath())
 		s.set.removeFolder(p.Event.Removed[i].URI.FsPath())
 	}
 	for i := range p.Event.Added {
+		s.files.AddRoot(p.Event.Added[i].URI.FsPath())
 		s.set.addFolder(p.Event.Added[i].URI.FsPath())
 	}
 	return nil
