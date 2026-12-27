@@ -2,64 +2,133 @@ package check
 
 import (
 	"context"
+	"crypto/sha256"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"weak"
 
 	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // CompilesWith reports whether cp's unit, with content in place of the file at
-// path, has no type error in that file it does not have as it is. The function
-// bodies of the other files are not checked, and nothing is cached or
-// published. It reports false when it cannot tell, as while dependencies are
-// still being built.
-func (e *Engine) CompilesWith(ctx context.Context, cp *CheckedPackage, path string, content []byte) (bool, error) {
+// filename, has no type error in that file it does not have as it is. Only the
+// bodies of the functions content changes are checked, unless it changes a
+// declaration they are typed by, and nothing but the answer is kept. It
+// reports false when it cannot tell, as while dependencies are still being
+// built.
+func (e *Engine) CompilesWith(ctx context.Context, cp *CheckedPackage, filename string, content []byte) (bool, error) {
 	if cp.excludedFile != "" || cp.pkg == nil {
 		return false, nil
 	}
-	after, ok, err := e.errorsWith(ctx, cp, path, content)
-	if err != nil || !ok || len(after) == 0 {
-		return ok && err == nil, err
+	asked := editedUnit{unit: weak.Make(cp), filename: filename, content: sha256.Sum256(content)}
+	if compiles, ok := e.compiled.get(asked); ok {
+		return compiles, nil
 	}
-	before, ok, err := e.errorsWith(ctx, cp, path, cp.texts[path])
-	if err != nil || !ok {
+	compiles, complete, err := e.compilesWith(ctx, cp, filename, content)
+	if err != nil {
 		return false, err
+	}
+	// An answer given for want of dependencies may differ once they are there.
+	if complete {
+		e.compiled.put(asked, compiles)
+	}
+	return compiles, nil
+}
+
+// compilesWith answers CompilesWith, and reports whether all it takes to tell
+// was there.
+func (e *Engine) compilesWith(ctx context.Context, cp *CheckedPackage, filename string, content []byte) (compiles, complete bool, err error) {
+	at := slices.IndexFunc(cp.files, func(f *ast.File) bool { return cp.fset.File(f.FileStart).Name() == filename })
+	if at < 0 {
+		return false, true, nil
+	}
+	// The other files are read as the unit was checked from them, so that only
+	// the new content has to be parsed.
+	was, wasTok := cp.files[at], cp.fset.File(cp.files[at].FileStart)
+	others := make([]*token.File, 0, len(cp.files)-1)
+	for i, f := range cp.files {
+		if i != at {
+			others = append(others, cp.fset.File(f.FileStart))
+		}
+	}
+	fset := token.NewFileSet()
+	fset.AddExistingFiles(others...)
+	edited, err := parser.ParseFile(fset, filename, content, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil {
+		return false, true, nil //nolint:nilerr // content that does not parse does not compile
+	}
+
+	q := newEditCheck(cp, at,
+		declSource{was, wasTok, cp.texts[filename]},
+		declSource{edited, fset.File(edited.FileStart), content},
+	)
+	after, complete, err := e.errorsIn(ctx, q, fset, edited)
+	if err != nil || !complete || len(after) == 0 {
+		return complete && err == nil, complete, err
+	}
+	wasSet := token.NewFileSet()
+	wasSet.AddExistingFiles(append(others, wasTok)...)
+	before, complete, err := e.errorsIn(ctx, q, wasSet, was)
+	if err != nil || !complete {
+		return false, complete, err
 	}
 	for msg, n := range after {
 		if n > before[msg] {
-			return false, nil
+			return false, true, nil
 		}
 	}
-	return true, nil
+	return true, true, nil
 }
 
-// errorsWith counts, by message, the type errors in the file at path when
-// cp's unit holds content there, and reports whether they are all of them.
-func (e *Engine) errorsWith(ctx context.Context, cp *CheckedPackage, path string, content []byte) (errs map[string]int, complete bool, err error) {
-	fset := token.NewFileSet()
-	files := make([]*ast.File, 0, len(cp.files))
-	found := false
-	for _, f := range cp.files {
-		name := cp.fset.File(f.FileStart).Name()
-		text := cp.texts[name]
-		if name == path {
-			text, found = content, true
-		}
-		parsed, err := parser.ParseFile(fset, name, text, parser.ParseComments|parser.SkipObjectResolution)
-		if name == path {
-			if err != nil {
-				return nil, false, nil //nolint:nilerr // content that does not parse does not compile
+// editCheck is what the checks of a file before and after an edit share.
+type editCheck struct {
+	cp *CheckedPackage
+	// at is the index of the edited file in cp's unit.
+	at int
+	// checked names the functions whose bodies are checked.
+	checked map[string]bool
+	// used holds the imports the bodies left out refer to.
+	used map[importUse]bool
+}
+
+// newEditCheck decides what to check of file at of cp's unit as it was and as
+// it is edited.
+func newEditCheck(cp *CheckedPackage, at int, was, edited declSource) *editCheck {
+	checked, dropped := changedBodies(was, edited)
+	q := &editCheck{cp: cp, at: at, checked: checked, used: importsUsedIn(cp.info, cp.pkg, dropped)}
+	// A body left out could not tell that an import it needs is gone.
+	if takesAway(cp.pkg, was.file, edited.file, q.used) {
+		for _, d := range edited.file.Decls {
+			if decl, ok := d.(*ast.FuncDecl); ok {
+				q.checked[funcKey(decl)] = true
 			}
-		} else {
-			dropBodies(parsed)
 		}
-		if parsed != nil {
-			files = append(files, parsed)
-		}
+		q.used = nil
 	}
-	if !found {
-		return nil, false, nil
+	return q
+}
+
+// errorsIn counts, by message, the type errors in file when it stands for the
+// edited one of q's unit, and reports whether they are all of them.
+func (e *Engine) errorsIn(ctx context.Context, q *editCheck, fset *token.FileSet, file *ast.File) (errs map[string]int, complete bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	cp := q.cp
+	files := make([]*ast.File, len(cp.files))
+	for i, f := range cp.files {
+		if i == q.at {
+			files[i] = withoutBodies(file, q.checked)
+		} else {
+			files[i] = withoutBodies(f, nil)
+		}
 	}
 
 	key := unitKeyFor(cp.pkgPath, cp.dir)
@@ -75,22 +144,213 @@ func (e *Engine) errorsWith(ctx context.Context, cp *CheckedPackage, path string
 	}
 	typeErrs, _, _ = applyImportProblems(files, typeErrs, problems)
 
+	name := fset.File(file.FileStart).Name()
 	errs = map[string]int{}
 	for _, terr := range typeErrs {
-		if fset.PositionFor(terr.Pos, false).Filename == path {
+		if fset.PositionFor(terr.Pos, false).Filename == name && !unusedForWantOfBodies(cp.pkg, file, q.used, terr) {
 			errs[terr.Msg]++
 		}
 	}
 	return errs, true, nil
 }
 
-func dropBodies(file *ast.File) {
-	if file == nil {
-		return
-	}
-	for _, d := range file.Decls {
-		if decl, ok := d.(*ast.FuncDecl); ok {
-			decl.Body = nil
+// declSource is a parsed file and the text it was parsed from.
+type declSource struct {
+	file *ast.File
+	tok  *token.File
+	text []byte
+}
+
+func (s declSource) textOf(n ast.Node) string {
+	return string(s.text[s.tok.Offset(n.Pos()):s.tok.Offset(n.End())])
+}
+
+// declarations returns the file's declarations other than its functions and
+// imports.
+func (s declSource) declarations() []string {
+	var out []string
+	for _, d := range s.file.Decls {
+		if decl, ok := d.(*ast.GenDecl); ok && decl.Tok != token.IMPORT {
+			out = append(out, s.textOf(decl))
 		}
 	}
+	return out
+}
+
+// changedBodies returns the functions of edited whose bodies have to be
+// checked, and those of was that are then left out. Every body is checked when
+// another declaration changed, which may type what the functions refer to.
+func changedBodies(was, edited declSource) (checked map[string]bool, dropped []*ast.FuncDecl) {
+	had, has := map[string]bool{}, map[string]bool{}
+	for _, d := range was.file.Decls {
+		if decl, ok := d.(*ast.FuncDecl); ok {
+			had[was.textOf(decl)] = true
+		}
+	}
+	all := !slices.Equal(was.declarations(), edited.declarations())
+	checked = map[string]bool{}
+	for _, d := range edited.file.Decls {
+		if decl, ok := d.(*ast.FuncDecl); ok {
+			text := edited.textOf(decl)
+			has[text] = true
+			if all || !had[text] {
+				checked[funcKey(decl)] = true
+			}
+		}
+	}
+	for _, d := range was.file.Decls {
+		if decl, ok := d.(*ast.FuncDecl); ok && !checked[funcKey(decl)] && has[was.textOf(decl)] {
+			dropped = append(dropped, decl)
+		}
+	}
+	return checked, dropped
+}
+
+// funcKey tells the functions of a file apart, but for its inits.
+func funcKey(decl *ast.FuncDecl) string {
+	if decl.Recv == nil || len(decl.Recv.List) == 0 {
+		return decl.Name.Name
+	}
+	return types.ExprString(decl.Recv.List[0].Type) + "." + decl.Name.Name
+}
+
+// withoutBodies returns file with the functions not in keep declared only,
+// leaving file itself as it is.
+func withoutBodies(file *ast.File, keep map[string]bool) *ast.File {
+	out := *file
+	out.Decls = slices.Clone(file.Decls)
+	for i, d := range out.Decls {
+		if decl, ok := d.(*ast.FuncDecl); ok && decl.Body != nil && !keep[funcKey(decl)] {
+			declared := *decl
+			declared.Body = nil
+			out.Decls[i] = &declared
+		}
+	}
+	return &out
+}
+
+// importUse is an import referred to: its path, and the name it is referred to
+// by, which is "." for a member named without one.
+type importUse struct {
+	path, name string
+}
+
+// importsUsedIn returns the imports of pkg that decls refer to.
+func importsUsedIn(info *types.Info, pkg *types.Package, decls []*ast.FuncDecl) map[importUse]bool {
+	used := map[importUse]bool{}
+	for _, decl := range decls {
+		ast.Inspect(decl, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			switch obj := info.Uses[id].(type) {
+			case nil:
+			case *types.PkgName:
+				used[importUse{obj.Imported().Path(), obj.Name()}] = true
+			default:
+				if obj.Pkg() != nil && obj.Pkg() != pkg && obj.Parent() == obj.Pkg().Scope() {
+					used[importUse{obj.Pkg().Path(), "."}] = true
+				}
+			}
+			return true
+		})
+	}
+	return used
+}
+
+// takesAway reports whether edited no longer declares an import of was that
+// used holds.
+func takesAway(pkg *types.Package, was, edited *ast.File, used map[importUse]bool) bool {
+	declared := func(spec *ast.ImportSpec) importUse {
+		at, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			return importUse{}
+		}
+		return importUse{at, importName(pkg, spec, at)}
+	}
+	has := map[importUse]bool{}
+	for _, spec := range edited.Imports {
+		has[declared(spec)] = true
+	}
+	return slices.ContainsFunc(was.Imports, func(spec *ast.ImportSpec) bool {
+		use := declared(spec)
+		return used[use] && !has[use]
+	})
+}
+
+// unusedForWantOfBodies reports whether terr calls unused an import of file
+// that is referred to in a body left unchecked.
+func unusedForWantOfBodies(pkg *types.Package, file *ast.File, used map[importUse]bool, terr types.Error) bool {
+	if !strings.Contains(terr.Msg, "imported") || !strings.Contains(terr.Msg, "not used") {
+		return false
+	}
+	for _, spec := range file.Imports {
+		if terr.Pos < spec.Pos() || spec.End() < terr.Pos {
+			continue
+		}
+		at, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			return false
+		}
+		return used[importUse{at, importName(pkg, spec, at)}]
+	}
+	return false
+}
+
+// importName returns the name spec, which imports the package at at, declares
+// in its file.
+func importName(pkg *types.Package, spec *ast.ImportSpec, at string) string {
+	if spec.Name != nil {
+		return spec.Name.Name
+	}
+	for _, imported := range pkg.Imports() {
+		if imported.Path() == at {
+			return imported.Name()
+		}
+	}
+	return path.Base(at)
+}
+
+// editedUnit is a question CompilesWith was asked: a checked unit, which a
+// change to the package replaces, and the new content of one of its files.
+type editedUnit struct {
+	unit     weak.Pointer[CheckedPackage]
+	filename string
+	content  [sha256.Size]byte
+}
+
+// compiledCap is how many answers CompilesWith keeps: an editor asks for the
+// actions of the same few places over and over.
+const compiledCap = 64
+
+// compiledMemo holds CompilesWith's latest answers. The zero value is empty.
+type compiledMemo struct {
+	mu      sync.Mutex
+	answers map[editedUnit]bool
+	order   []editedUnit
+}
+
+func (m *compiledMemo) get(asked editedUnit) (compiles, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	compiles, ok = m.answers[asked]
+	return compiles, ok
+}
+
+func (m *compiledMemo) put(asked editedUnit, compiles bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.answers[asked]; ok {
+		return
+	}
+	if m.answers == nil {
+		m.answers = map[editedUnit]bool{}
+	}
+	if len(m.order) == compiledCap {
+		delete(m.answers, m.order[0])
+		m.order = m.order[1:]
+	}
+	m.answers[asked] = compiles
+	m.order = append(m.order, asked)
 }
