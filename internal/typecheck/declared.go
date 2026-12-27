@@ -128,40 +128,58 @@ func (e *PathEncoder) loaded(pkg *types.Package, path string) *types.Package {
 func (e *PathEncoder) memberAt(pkg *types.Package, fset *token.FileSet, obj types.Object, at token.Position) types.Object {
 	defer e.hold(pkg)()
 	_, method := obj.(*types.Func)
-	scope := pkg.Scope()
-	for _, name := range scope.Names() {
-		t, ok := scope.Lookup(name).(*types.TypeName)
-		if !ok || t.IsAlias() {
-			continue
-		}
-		for member := range members(t.Type().Underlying(), method) {
-			if member.Name() == obj.Name() && samePlace(fset.Position(member.Pos()), at) {
-				return member
-			}
+	for _, member := range e.members(pkg)[memberName{obj.Name(), method}] {
+		if samePlace(fset.Position(member.Pos()), at) {
+			return member
 		}
 	}
 	return nil
 }
 
-// members yields the explicit methods of an interface t if method, the fields
-// of a struct t otherwise.
-func members(t types.Type, method bool) func(yield func(types.Object) bool) {
-	return func(yield func(types.Object) bool) {
-		switch u := t.(type) {
+// memberName is what the members of a package are looked up by.
+type memberName struct {
+	name   string
+	method bool // an interface method, a struct field otherwise
+}
+
+// members returns the struct fields and explicit interface methods of the
+// package-level types of pkg, those of one name in the order of the types in
+// scope. The caller holds pkg.
+func (e *PathEncoder) members(pkg *types.Package) map[memberName][]types.Object {
+	if found, ok := e.declaredMembers[pkg]; ok {
+		return found
+	}
+	found := make(map[memberName][]types.Object)
+	add := func(member types.Object, method bool) {
+		key := memberName{member.Name(), method}
+		found[key] = append(found[key], member)
+	}
+	scope := pkg.Scope()
+	// Names sorts them anew on every call, which is why the answer is kept.
+	for _, name := range scope.Names() {
+		t, ok := scope.Lookup(name).(*types.TypeName)
+		if !ok || t.IsAlias() {
+			continue
+		}
+		switch u := t.Type().Underlying().(type) {
 		case *types.Interface:
-			for i := 0; method && i < u.NumExplicitMethods(); i++ {
-				if !yield(u.ExplicitMethod(i)) {
-					return
-				}
+			for i := range u.NumExplicitMethods() {
+				add(u.ExplicitMethod(i), true)
 			}
 		case *types.Struct:
-			for i := 0; !method && i < u.NumFields(); i++ {
-				if !yield(u.Field(i)) {
-					return
-				}
+			for i := range u.NumFields() {
+				add(u.Field(i), false)
 			}
 		}
 	}
+	// A package still being filled gets members after this.
+	if e.complete[pkg] {
+		if e.declaredMembers == nil {
+			e.declaredMembers = make(map[*types.Package]map[memberName][]types.Object)
+		}
+		e.declaredMembers[pkg] = found
+	}
+	return found
 }
 
 // samePlace reports whether a and b place one declaration. A position decoded
