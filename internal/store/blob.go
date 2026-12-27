@@ -1,10 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 )
 
 // SymbolInput describes one symbol definition to add to a facts blob via
@@ -70,11 +71,8 @@ func (b *Builder) SetFiles(files []string) {
 // It returns an error if any table would exceed the blob format's uint32
 // offset/length limits.
 func (b *Builder) Build() ([]byte, error) {
-	refs := make([]RefInput, len(b.refs))
-	copy(refs, b.refs)
-	sort.SliceStable(refs, func(i, j int) bool {
-		return refLess(refs[i], refs[j])
-	})
+	refs := slices.Clone(b.refs)
+	slices.SortStableFunc(refs, compareRefs)
 
 	nSymbols := len(b.symbols)
 	if nSymbols > math.MaxUint32 {
@@ -234,13 +232,7 @@ func buildRefsTable(refs []RefInput) []byte {
 	return refsTable
 }
 
-// refLess reports whether a sorts before b by (FileIdx, Line, Col).
-func refLess(a, b RefInput) bool {
-	if a.FileIdx != b.FileIdx {
-		return a.FileIdx < b.FileIdx
-	}
-	if a.Line != b.Line {
-		return a.Line < b.Line
-	}
-	return a.Col < b.Col
+// compareRefs orders refs by (FileIdx, Line, Col).
+func compareRefs(a, b RefInput) int {
+	return cmp.Or(cmp.Compare(a.FileIdx, b.FileIdx), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Col, b.Col))
 }
