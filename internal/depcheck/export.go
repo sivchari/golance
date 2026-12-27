@@ -262,15 +262,15 @@ func (r *exportResolver) resolve(ctx context.Context, path string) (pkg *types.P
 
 // SetExportSource installs src as p's persistent export-data source for
 // TRANSITIVE import resolution (see ExportSource's and exportResolver's own
-// docs): once set, an import ctxImporter reaches only through someone
-// else's check — never a pkgPath a caller of Package/PackageWithBodies
-// itself asked for — first tries decoding src's persisted bytes instead of
-// a full recursive source-check, falling back to one only when src has
-// nothing persisted for that path yet (src's own ExportDataComplete
-// contract already performs that fallback check and persists its result —
-// see depexport.Cache.ExportDataComplete's doc — so p's own check for a
-// given pkgPath still runs at most once machine-wide, not once per importer
-// that reaches it in a large closure).
+// docs): once set, every import of a check is decoded from src's bytes
+// instead of being source-checked, whether or not p holds it source-checked
+// already (see ctxImporter.ImportFrom for why), falling back to a source
+// check only when src has nothing for that path (src's own
+// ExportDataComplete contract already performs that check and persists its
+// result — see depexport.Cache.ExportDataComplete's doc — so a given pkgPath
+// is checked for its export data at most once machine-wide, not once per
+// importer that reaches it in a large closure). A package a caller of
+// Package or PackageWithBodies asks for is always source-checked.
 //
 // Callers wire this after constructing both p and src, since src (typically
 // a *depexport.Cache) itself needs p at its own construction — see
