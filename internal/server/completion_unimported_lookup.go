@@ -27,14 +27,14 @@ const (
 // packageChoice is a package that can be imported into the file at the
 // cursor.
 type packageChoice struct {
-	name, path string
-	tier       int
-	inGraph    bool // its types can be loaded
+	namedPackage
+	name string
+	tier int
 }
 
 // unimportedLookup gathers, for one request, the packages of the workspace's
-// import graph and of the standard library that the file at the cursor could
-// import.
+// import graph, of the standard library and of the required modules that the
+// file at the cursor could import.
 type unimportedLookup struct {
 	s        *Server
 	ctx      context.Context
@@ -43,7 +43,8 @@ type unimportedLookup struct {
 	cf       checkedFileResult
 	deadline time.Time
 
-	std      *stdIndex // nil while it is being made
+	trees    []*sourceTree // those listed
+	unlisted bool          // some are not yet
 	sibling  map[string]bool
 	used     map[string]bool
 	imported map[string]bool // by the file itself
@@ -78,13 +79,12 @@ func graphLookup(ws *workspace, cp *check.CheckedPackage) *unimportedLookup {
 }
 
 // newUnimportedLookup returns the lookup of one completion request, over
-// the standard library too once that has been listed.
+// the source trees too as far as they have been listed.
 func (s *Server) newUnimportedLookup(ctx context.Context, ws *workspace, cf checkedFileResult) *unimportedLookup {
 	l := graphLookup(ws, cf.cp)
 	l.s, l.ctx, l.cf = s, ctx, cf
-	if index, ok := s.stdIndexOf(ctx, ws, s.stdDeadline(stdIndexWait)); ok {
-		l.std = index
-	}
+	trees, all := s.completionTrees(ctx, ws)
+	l.trees, l.unlisted = trees, !all
 	l.deadline = s.stdDeadline(stdReadWait)
 	// Only the file's own imports need no offering: one of another file's is
 	// the likeliest to be wanted here. A file too broken to parse them keeps
@@ -100,44 +100,24 @@ func (s *Server) newUnimportedLookup(ctx context.Context, ws *workspace, cf chec
 	return l
 }
 
-// choice describes the package name at path, and reports whether the file
-// can import it.
-func (l *unimportedLookup) choice(name, path string, inGraph bool) (packageChoice, bool) {
-	own := l.cp.PkgPath()
-	if path == own || l.imported[path] || !importableFrom(own, path) {
-		return packageChoice{}, false
-	}
-	c := packageChoice{name: name, path: path, inGraph: inGraph, tier: tierDependency}
-	switch {
-	case l.sibling[path]:
-		c.tier = tierSamePackage
-	case l.used[path]:
-		c.tier = tierWorkspace
-	case l.std != nil && l.std.has[path]:
-		c.tier = tierStandard
-	}
-	return c, true
-}
-
 // named returns the importable packages called name, best first.
 func (l *unimportedLookup) named(name string) []packageChoice {
+	own := l.cp.PkgPath()
 	var out []packageChoice
-	inGraph := map[string]bool{}
-	for _, path := range l.ws.pkgNameIndex[name] {
-		inGraph[path] = true
-		if c, ok := l.choice(name, path, true); ok {
-			out = append(out, c)
+	for _, p := range packagesNamed(l.ws, name, l.trees) {
+		if p.path == own || l.imported[p.path] || !importableFrom(own, p.path) {
+			continue
 		}
-	}
-	if l.std != nil {
-		for _, path := range l.std.byName[name] {
-			if inGraph[path] {
-				continue
-			}
-			if c, ok := l.choice(name, path, false); ok {
-				out = append(out, c)
-			}
+		c := packageChoice{namedPackage: p, name: name, tier: tierDependency}
+		switch {
+		case l.sibling[p.path]:
+			c.tier = tierSamePackage
+		case l.used[p.path]:
+			c.tier = tierWorkspace
+		case p.tree != nil && p.tree.key.module == "":
+			c.tier = tierStandard
 		}
+		out = append(out, c)
 	}
 	sortChoices(out)
 	return out
@@ -166,8 +146,8 @@ func (l *unimportedLookup) startingWith(prefix string) []packageChoice {
 	for name := range l.ws.pkgNameIndex {
 		names[name] = strings.HasPrefix(name, prefix)
 	}
-	if l.std != nil {
-		for name := range l.std.byName {
+	for _, tree := range l.trees {
+		for name := range tree.byName {
 			names[name] = strings.HasPrefix(name, prefix)
 		}
 	}
@@ -202,15 +182,15 @@ func importableFrom(from, path string) bool {
 	return parent != "" && strings.HasPrefix(from+"/", parent+"/")
 }
 
-// unimportedStdDoc returns the documentation of label in a standard package
-// called name whose source completion has read.
-func (s *Server) unimportedStdDoc(ctx context.Context, ws *workspace, name, label string) string {
-	index, ok := s.stdIndexOf(ctx, ws, s.stdDeadline(stdIndexWait))
-	if !ok {
-		return ""
-	}
-	for _, path := range index.byName[name] {
-		if doc := s.stdDoc(path, label); doc != "" {
+// unimportedSourceDoc returns the documentation of label in a package called
+// name whose source completion has read.
+func (s *Server) unimportedSourceDoc(ctx context.Context, ws *workspace, name, label string) string {
+	trees, _ := s.completionTrees(ctx, ws)
+	for _, p := range packagesNamed(ws, name, trees) {
+		if p.tree == nil {
+			continue
+		}
+		if doc := sourceDoc(p.tree, p.path, label); doc != "" {
 			return doc
 		}
 	}

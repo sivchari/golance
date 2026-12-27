@@ -23,52 +23,60 @@ import (
 	"github.com/sivchari/golance/internal/langfeat"
 )
 
-// How long one completion request waits for work on the standard library not
-// done yet, which goes on afterwards for the next request. Listing its
-// packages happens once, normally long before any request, and everything a
+// How long one completion request waits for work on a source tree not done
+// yet, which goes on afterwards for the next request. Listing the standard
+// library happens once, normally long before any request, and everything a
 // list offers depends on it; reading one package is repeated for many.
 const (
 	stdIndexWait = time.Second
 	stdReadWait  = 20 * time.Millisecond
 )
 
-// stdLibrary reads the standard library from source, as completion asks for
-// it: which packages there are, and what each exports. Nothing is
+// sourceLibrary reads from source the packages the import graph may lack,
+// those of the standard library and of the required modules, as they are
+// asked for: which packages there are, and what each exports. Nothing is
 // type-checked, so that offering a package the workspace does not import
 // costs no more memory than the names.
-type stdLibrary struct {
+type sourceLibrary struct {
 	mu    sync.Mutex
-	index *stdIndex // the reading this session completes from
+	index *sourceTree // the standard library this session completes from
+	// modules are the trees of the modules required when the graph was
+	// modulesOf.
+	modules   []*sourceTree
+	modulesOf weak.Pointer[graph.Snapshot]
 }
 
-// stdIndexes holds the readings of the standard library that the sessions of
-// one Go environment share. A reading no session refers to any more is
-// garbage collected.
-type stdIndexes struct {
+// sharedTrees holds the source trees that the sessions of one Go environment
+// share. A tree no session refers to any more is garbage collected.
+type sharedTrees struct {
 	mu    sync.Mutex
-	byKey map[stdKey]weak.Pointer[stdIndex]
+	byKey map[treeKey]weak.Pointer[sourceTree]
 }
 
-// of returns the reading for key, making it with create if no session holds
+// of returns the tree for key, making it with create if no session holds
 // one. created reports that it did.
-func (x *stdIndexes) of(key *stdKey, create func() *stdIndex) (index *stdIndex, created bool) {
+func (x *sharedTrees) of(key *treeKey, create func() *sourceTree) (tree *sourceTree, created bool) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if held := x.byKey[*key].Value(); held != nil {
 		return held, false
 	}
 	if x.byKey == nil {
-		x.byKey = map[stdKey]weak.Pointer[stdIndex]{}
+		x.byKey = map[treeKey]weak.Pointer[sourceTree]{}
 	}
-	maps.DeleteFunc(x.byKey, func(_ stdKey, p weak.Pointer[stdIndex]) bool { return p.Value() == nil })
-	index = create()
-	x.byKey[*key] = weak.Make(index)
-	return index, true
+	maps.DeleteFunc(x.byKey, func(_ treeKey, p weak.Pointer[sourceTree]) bool { return p.Value() == nil })
+	tree = create()
+	x.byKey[*key] = weak.Make(tree)
+	return tree, true
 }
 
-// stdKey is what a reading of the standard library depends on: the GOROOT,
+// treeKey is what the listing of a source tree depends on: the directory,
 // and the build context that selects files under it.
-type stdKey struct {
+type treeKey struct {
+	// module and dir are the path and directory of a required module, empty
+	// for the standard library, whose GOROOT the next three tell.
+	module, dir string
+
 	// runtimeDir is the directory of "runtime" in the import graph, which
 	// tells GOROOT. For a graph without it, the go command is asked instead,
 	// in root and under env.
@@ -81,24 +89,24 @@ type stdKey struct {
 	cgo                bool
 }
 
-// stdIndex lists the importable packages of one GOROOT under one build
-// context.
-type stdIndex struct {
-	key   stdKey
+// sourceTree lists the importable packages below one directory, the standard
+// library's or a required module's, under one build context.
+type sourceTree struct {
+	key   treeKey
 	build build.Context
+	dir   string        // empty while GOROOT has to be asked for
+	env   []string      // what the go command is asked under
 	done  chan struct{} // closed once the fields below are set
 
-	src    string
-	paths  []string
-	byName map[string][]string
-	has    map[string]bool
+	dirs   map[string]string   // directory by import path
+	byName map[string][]string // import paths by package name
 
 	mu       sync.Mutex
-	packages map[string]*stdPackage // by import path, as they are asked for
+	packages map[string]*sourcePackage // by import path, as they are asked for
 }
 
-// stdPackage is what one package of the standard library exports.
-type stdPackage struct {
+// sourcePackage is what one package of a source tree exports.
+type sourcePackage struct {
 	done chan struct{} // closed once the fields below are set
 
 	symbols []langfeat.UnimportedSymbol
@@ -140,7 +148,7 @@ func awaitStd(ctx context.Context, done <-chan struct{}, started bool, deadline 
 
 // stdIndexOf returns the index of ws's standard library, beginning to make
 // it if needed. ok is false if it is not ready by deadline.
-func (s *Server) stdIndexOf(ctx context.Context, ws *workspace, deadline time.Time) (*stdIndex, bool) {
+func (s *Server) stdIndexOf(ctx context.Context, ws *workspace, deadline time.Time) (*sourceTree, bool) {
 	index, started := s.stdReading(ws)
 	return index, awaitStd(ctx, index.done, started, deadline)
 }
@@ -148,7 +156,7 @@ func (s *Server) stdIndexOf(ctx context.Context, ws *workspace, deadline time.Ti
 // stdReading returns the reading of ws's standard library that s completes
 // from, shared with every session of the same Go environment. started
 // reports that this call began it.
-func (s *Server) stdReading(ws *workspace) (index *stdIndex, started bool) {
+func (s *Server) stdReading(ws *workspace) (index *sourceTree, started bool) {
 	key, buildContext, env := stdSettings(ws)
 
 	lib := &s.completions.std
@@ -157,40 +165,64 @@ func (s *Server) stdReading(ws *workspace) (index *stdIndex, started bool) {
 	if lib.index != nil && lib.index.key == key {
 		return lib.index, false
 	}
-	// The primary outlives every other session, so that a reading others
-	// share does not end with the one that began it.
-	primary := s.primary()
-	index, started = primary.completions.shared.of(&key, func() *stdIndex {
-		return &stdIndex{key: key, build: buildContext, done: make(chan struct{}), packages: map[string]*stdPackage{}}
+	index, started = s.primary().completions.shared.of(&key, func() *sourceTree {
+		t := newSourceTree(&key, &buildContext)
+		t.env = env
+		if key.runtimeDir != "" {
+			t.dir = filepath.Dir(key.runtimeDir)
+		}
+		return t
 	})
 	lib.index = index
 	if started {
-		filling := primary.spawn(func(ctx context.Context) {
-			defer close(index.done)
-			src := filepath.Dir(key.runtimeDir)
-			if key.runtimeDir == "" {
-				var err error
-				if src, err = gorootSrc(ctx, key.root, env); err != nil {
-					primary.logger.Printf("server: locating the standard library: %v", err)
-					return
-				}
-			}
-			index.fill(src)
-		})
-		if !filling {
-			// Left empty, as when GOROOT cannot be found.
-			close(index.done)
-		}
+		s.listTrees([]*sourceTree{index})
 	}
 	return index, started
+}
+
+func newSourceTree(key *treeKey, buildContext *build.Context) *sourceTree {
+	return &sourceTree{key: *key, build: *buildContext, dir: key.dir, done: make(chan struct{}), packages: map[string]*sourcePackage{}}
+}
+
+// listTrees lists each of trees in the background, as many at a time as there
+// are index jobs, and closes its done.
+func (s *Server) listTrees(trees []*sourceTree) {
+	// The primary outlives every other session, so that a listing others
+	// share does not end with the one that began it.
+	primary := s.primary()
+	listing := primary.spawn(func(ctx context.Context) {
+		queue := make(chan *sourceTree)
+		var wg sync.WaitGroup
+		for range min(len(trees), primary.resolvedIndexJobs()) {
+			wg.Go(func() {
+				for t := range queue {
+					if err := t.list(ctx); err != nil {
+						primary.logger.Printf("server: listing packages: %v", err)
+					}
+					close(t.done)
+				}
+			})
+		}
+		for _, t := range trees {
+			queue <- t
+		}
+		close(queue)
+		wg.Wait()
+	})
+	if !listing {
+		// Left empty, as when GOROOT cannot be found.
+		for _, t := range trees {
+			close(t.done)
+		}
+	}
 }
 
 // stdSettings returns what the standard library of ws is read by: the key
 // telling readings apart, the build context selecting files, and the
 // environment the go command runs with.
-func stdSettings(ws *workspace) (key stdKey, buildContext build.Context, env []string) {
+func stdSettings(ws *workspace) (key treeKey, buildContext build.Context, env []string) {
 	buildContext = ws.snap.BuildContext()
-	key = stdKey{
+	key = treeKey{
 		goos: buildContext.GOOS, goarch: buildContext.GOARCH, cgo: buildContext.CgoEnabled,
 		tags:      strings.Join(buildContext.BuildTags, ","),
 		toolchain: ws.snap.Toolchain().ID(),
@@ -230,50 +262,57 @@ func gorootSrc(ctx context.Context, dir string, env []string) (string, error) {
 	return filepath.Join(strings.TrimSpace(string(out)), "src"), nil
 }
 
-func (x *stdIndex) fill(src string) {
-	x.src = src
-	x.paths = packagesUnder(&x.build, src)
-	x.byName = map[string][]string{}
-	x.has = make(map[string]bool, len(x.paths))
-	for _, p := range x.paths {
-		x.has[p] = true
-		name := stdPackageName(p)
-		x.byName[name] = append(x.byName[name], p)
+// list finds the importable packages below t's directory, until ctx ends. A
+// directory that does not exist or cannot be read only leaves its packages
+// out.
+func (t *sourceTree) list(ctx context.Context) error {
+	root := t.dir
+	if root == "" {
+		var err error
+		if root, err = gorootSrc(ctx, t.key.root, t.env); err != nil {
+			return err
+		}
 	}
-}
-
-// stdPackageName returns the name of the standard package at importPath:
-// its last element, not counting a major version.
-func stdPackageName(importPath string) string {
-	name := path.Base(importPath)
-	if len(name) > 1 && name[0] == 'v' && strings.Trim(name[1:], "0123456789") == "" {
-		return path.Base(path.Dir(importPath))
-	}
-	return name
-}
-
-// packagesUnder returns the importable package paths of the source tree at
-// root, a GOROOT's "src", as buildContext builds it. An unreadable directory
-// only leaves its packages out.
-func packagesUnder(buildContext *build.Context, root string) []string {
-	found := map[string]bool{}
-	_ = filepath.WalkDir(root, func(file string, d fs.DirEntry, err error) error {
+	t.dirs, t.byName = map[string]string{}, map[string][]string{}
+	err := filepath.WalkDir(root, func(file string, d fs.DirEntry, err error) error {
 		switch {
+		case ctx.Err() != nil:
+			return filepath.SkipAll
 		case err != nil:
 			return nil //nolint:nilerr // keep walking past what cannot be read
 		case d.IsDir():
-			if file != root && unimportableDir(d.Name()) {
+			if file != root && t.skips(file, d.Name()) {
 				return filepath.SkipDir
 			}
 		default:
-			rel, err := filepath.Rel(root, filepath.Dir(file))
-			if err == nil && rel != "." && rel != "builtin" && !found[filepath.ToSlash(rel)] && buildsHere(buildContext, filepath.Dir(file), d.Name()) {
-				found[filepath.ToSlash(rel)] = true
-			}
+			t.add(root, file)
 		}
 		return nil
 	})
-	return slices.Sorted(maps.Keys(found))
+	for _, paths := range t.byName {
+		slices.Sort(paths)
+	}
+	return err
+}
+
+// add records the package of file's directory, below root, if file is what
+// tells it.
+func (t *sourceTree) add(root, file string) {
+	dir := filepath.Dir(file)
+	rel, err := filepath.Rel(root, dir)
+	if err != nil {
+		return
+	}
+	importPath := path.Join(t.key.module, filepath.ToSlash(rel))
+	if _, ok := t.dirs[importPath]; ok || importPath == "." || importPath == "builtin" || !buildsHere(&t.build, dir, filepath.Base(file)) {
+		return
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.PackageClauseOnly)
+	if err != nil || f.Name.Name == mainPackage || f.Name.Name == "documentation" {
+		return
+	}
+	t.dirs[importPath] = dir
+	t.byName[f.Name.Name] = append(t.byName[f.Name.Name], importPath)
 }
 
 // buildsHere reports whether dir's file of this name is part of its package
@@ -286,51 +325,48 @@ func buildsHere(buildContext *build.Context, dir, name string) bool {
 	return err == nil && match
 }
 
-// unimportableDir reports whether a GOROOT directory of this name holds
-// nothing a program outside GOROOT can import.
-func unimportableDir(name string) bool {
-	switch name {
-	case "testdata", "vendor", "internal", "cmd":
+// skips reports whether the directory dir of t, called name, holds nothing to
+// import from outside the tree.
+func (t *sourceTree) skips(dir, name string) bool {
+	switch {
+	case name == "testdata" || name == "vendor" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_"):
 		return true
+	case t.key.module == "":
+		return name == "internal" || name == "cmd"
 	}
-	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")
+	// A nested module is listed on its own, if it is required.
+	_, err := os.Stat(filepath.Join(dir, goModFile))
+	return err == nil
 }
 
-// stdPackageOf returns what the package at importPath of index exports,
-// beginning to read it if needed. ok is false if it is not read by
+// sourcePackageOf returns what the package at importPath of the listed tree
+// exports, beginning to read it if needed. ok is false if it is not read by
 // deadline.
-func (s *Server) stdPackageOf(ctx context.Context, index *stdIndex, importPath string, deadline time.Time) (*stdPackage, bool) {
-	index.mu.Lock()
-	pkg, known := index.packages[importPath]
+func (s *Server) sourcePackageOf(ctx context.Context, tree *sourceTree, importPath string, deadline time.Time) (*sourcePackage, bool) {
+	tree.mu.Lock()
+	pkg, known := tree.packages[importPath]
 	if !known {
-		pkg = &stdPackage{done: make(chan struct{})}
-		index.packages[importPath] = pkg
-		dir := filepath.Join(index.src, filepath.FromSlash(importPath))
+		pkg = &sourcePackage{done: make(chan struct{})}
+		tree.packages[importPath] = pkg
+		dir := tree.dirs[importPath]
 		reading := s.primary().spawn(func(context.Context) {
 			defer close(pkg.done)
-			pkg.read(&index.build, dir)
+			pkg.read(&tree.build, dir)
 		})
 		if !reading {
 			close(pkg.done)
 		}
 	}
-	index.mu.Unlock()
+	tree.mu.Unlock()
 	return pkg, awaitStd(ctx, pkg.done, !known, deadline)
 }
 
-// stdDoc returns the documentation of label in the standard package at
-// importPath, if that package has been read.
-func (s *Server) stdDoc(importPath, label string) string {
-	lib := &s.completions.std
-	lib.mu.Lock()
-	index := lib.index
-	lib.mu.Unlock()
-	if index == nil {
-		return ""
-	}
-	index.mu.Lock()
-	pkg, ok := index.packages[importPath]
-	index.mu.Unlock()
+// sourceDoc returns the documentation of label in the package at importPath
+// of tree, if that package has been read.
+func sourceDoc(tree *sourceTree, importPath, label string) string {
+	tree.mu.Lock()
+	pkg, ok := tree.packages[importPath]
+	tree.mu.Unlock()
 	if !ok {
 		return ""
 	}
@@ -345,7 +381,7 @@ func (s *Server) stdDoc(importPath, label string) string {
 // read collects the exported package-level declarations of the package in
 // dir that buildContext builds. A file that cannot be read or parsed
 // contributes what it can.
-func (p *stdPackage) read(buildContext *build.Context, dir string) {
+func (p *sourcePackage) read(buildContext *build.Context, dir string) {
 	p.docs = map[string]string{}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -375,7 +411,7 @@ func (p *stdPackage) read(buildContext *build.Context, dir string) {
 	}
 }
 
-func (p *stdPackage) add(symbol *langfeat.UnimportedSymbol, doc *ast.CommentGroup, deprecated map[string]bool) {
+func (p *sourcePackage) add(symbol *langfeat.UnimportedSymbol, doc *ast.CommentGroup, deprecated map[string]bool) {
 	if !ast.IsExported(symbol.Name) {
 		return
 	}
@@ -387,7 +423,7 @@ func (p *stdPackage) add(symbol *langfeat.UnimportedSymbol, doc *ast.CommentGrou
 }
 
 // addSpecs adds the types, constants and variables d declares.
-func (p *stdPackage) addSpecs(d *ast.GenDecl, deprecated map[string]bool) {
+func (p *sourcePackage) addSpecs(d *ast.GenDecl, deprecated map[string]bool) {
 	for _, spec := range d.Specs {
 		switch s := spec.(type) {
 		case *ast.TypeSpec:
