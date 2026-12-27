@@ -69,9 +69,7 @@ func TestSetWorkspace_DepProviderCacheSurvivesReload(t *testing.T) {
 		t.Fatalf("graph.Load (first): %v", err)
 	}
 
-	s := &Server{logger: newTestLogger(t)}
-	s.setWorkspace(root, snap1)
-	stopWorkspaceEngineOnCleanup(t, s)
+	s := newWorkspaceOnlyServerAt(t, root, snap1)
 
 	ctx := context.Background()
 	if _, err := s.workspace().depProvider.Package(ctx, "strings"); err != nil {

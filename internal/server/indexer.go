@@ -794,7 +794,7 @@ func (s *Server) compareIndex(ctx context.Context) (pkgs []string, wholeDBStale 
 	// Taken before the files are read: a later event is of a state they may
 	// not show.
 	upTo := s.pending.latest()
-	pkgs, wholeDBStale, refresh, err := index.CompareStale(ctx, ws.snap, idx.db, index.DefaultToolchainFingerprint(), "", RelativeIndexPaths(ws.root))
+	pkgs, wholeDBStale, refresh, err := index.CompareStale(ctx, ws.snap.Saved(), idx.db, index.DefaultToolchainFingerprint(), "", RelativeIndexPaths(ws.root))
 	if err != nil {
 		s.logger.Printf("golance: revalidate index: %v", err)
 		return nil, false, nil

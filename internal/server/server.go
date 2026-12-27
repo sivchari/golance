@@ -314,6 +314,9 @@ type Server struct {
 	// imports explains failed imports and looks up new ones.
 	imports *importResolver
 
+	// editor adds to the loaded graph what only the editor holds.
+	editor *editorGraph
+
 	diagMu sync.Mutex
 	// diagFiles is keyed by check.Result.PkgPath, not directory: a directory
 	// can hold two independent units (its base package and, separately, its
@@ -493,6 +496,7 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 	s.analyzers = newAnalyzerScheduler(s)
 	s.newerGo = newGoVersionNotice()
 	s.imports = newImportResolver(s)
+	s.editor = newEditorGraph(s.overlay, s.imports.finder.LookupDirs)
 	return s
 }
 
