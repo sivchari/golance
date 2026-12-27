@@ -43,25 +43,10 @@ var graphLoad = graph.Load
 // revalidate decision) run entirely in the background, via
 // loadWorkspaceAsync.
 //
-// Through v0.5.0 this handler ran that whole sequence synchronously before
-// responding. On a brand-new git worktree of a large monorepo that made
-// "initialize" itself take as long as the import graph load — routinely
-// minutes, since GOCACHE is keyed by absolute path and so starts out 100%
-// cold for the new worktree's own workspace packages (see loadMode's own
-// doc in internal/graph for the -export compilation cost this also
-// removes) — comfortably past many editors' own initialize timeout, which
-// tears the connection down with no server at all rather than a slow one.
-// Every handler that needs the workspace already degrades gracefully while
-// s.workspace() is nil (an empty/no-op result, e.g. handlers_langfeat.go's
-// handleDocumentSymbol, or resolverFor's own "index still building"
-// signal for cross-reference queries); checkedFile — hover, completion,
-// signature help, textDocument/definition's index-unavailable fallback,
-// and every other per-position feature — additionally blocks briefly on
-// waitWorkspace, bounded by the request's own ctx, so a query arriving
-// during this now-longer window still gets a real answer once the load
-// finishes rather than silence for its whole duration. handleDidOpen
-// arriving before the workspace is ready is queued (see
-// markPendingOpen/drainPendingOpens) rather than dropped.
+// The load takes minutes on a new worktree of a large monorepo, longer than
+// editors wait for "initialize" before giving the server up. A request that
+// needs the workspace therefore waits for it (see view), and a didOpen is
+// queued (see markPendingOpen/drainPendingOpens).
 func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (any, error) {
 	var p protocol.InitializeParams
 	if err := protocol.Unmarshal(params, &p); err != nil {

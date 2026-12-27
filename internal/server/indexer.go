@@ -322,34 +322,6 @@ func (s *Server) switchToPrivateIndex() {
 	s.logMessage("golance: " + msg)
 }
 
-// tryWarmOpen opens root's existing per-root index database and CAS
-// directly, if the database exists, without waiting for any revalidation.
-// This lets cross-reference queries answer immediately on a second-or-later
-// session instead of waiting for a rebuild pass that — CAS-hit fast paths
-// aside — still has to enumerate every workspace package before confirming
-// nothing changed. It reports ok=false if no database exists yet, in which
-// case the caller should fall back to buildIndex.
-//
-// Only the open of a database nobody else holds keeps queries waiting: where
-// one has to be copied, built or waited for, they go on without an index.
-//
-// If the shared database exists but is currently held by another live session,
-// this does not wait for it: it clones it into the session's own private
-// index and opens that instead (cloneLockedSharedIndex) — reusing bytes
-// already on disk rather than paying a full indexer-subprocess rebuild for
-// them. Only if that clone-and-open itself fails does this report ok=false
-// exactly as the "no database yet" case does: buildIndex's subsequent
-// dbPath call then resolves to the (already switched-to) private path, so
-// it builds and opens that instead of repeating the same failed
-// shared-path attempt.
-//
-// The database opened here may be stale — built under a different
-// toolchain, or missing changes made outside this session since it was
-// last built — since this does not check the build fingerprint or
-// otherwise revalidate anything. handleInitialize pairs a successful
-// warm-open with revalidateIndex, which checks in the background and
-// triggers a rebuild if it finds anything stale; until that finishes,
-// queries simply answer from whatever this opened.
 // newResolver builds an xref.Resolver over db/cas/snap, wired with s's own
 // logger (xref.Resolver.SetLogger) so an implementation query that comes
 // back empty leaves a server-side diagnostic trail explaining why (see
@@ -365,6 +337,15 @@ func (s *Server) newResolver(db *store.DB, cas *store.CAS, snap *graph.Snapshot,
 	return r
 }
 
+// tryWarmOpen opens root's index on disk, or a copy of a sibling checkout's,
+// reporting ok=false if there is none to open and one has to be built.
+//
+// Queries that can do without an index (needOpened) are held only while a
+// database nobody else holds is opened: the phase is indexBuilding while one is
+// copied or waited for. One another session holds is copied (see
+// cloneLockedSharedIndex); should that fail, ok is false and dbPath names
+// this session's own database, which the build fills. What is opened may be
+// behind the files, so queries that need the index wait for revalidateIndex.
 func (s *Server) tryWarmOpen(root string) (*indexState, bool) {
 	dbPath := s.dbPath(root)
 	if _, err := os.Stat(dbPath); err != nil {
