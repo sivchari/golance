@@ -1,43 +1,81 @@
 package server
 
 import (
+	"context"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
 )
 
-// importChooser chooses among the packages of the import graph for file's
-// missing imports, as gopls does: of those declaring every name the file
-// uses, the one whose directory is nearest to it. It is nil until the
-// workspace is loaded.
-func (s *Server) importChooser(file string) langfeat.PackageChooser {
+// standardImportWait bounds how long organizing imports waits to read the
+// standard library.
+const standardImportWait = 5 * time.Second
+
+// importChooser answers for file's missing imports from the import graph and
+// the standard library. It chooses as gopls does: of the graph's packages
+// declaring every name the file uses, the one whose directory is nearest to
+// it. It knows nothing until the workspace is loaded.
+func (s *Server) importChooser(ctx context.Context, file string) langfeat.PackageChooser {
 	ws := s.workspace()
 	if ws == nil || ws.snap == nil {
-		return nil
+		return langfeat.PackageChooser{}
 	}
 	own, _ := s.pkgPathForFile(file)
 	testFile := strings.HasSuffix(file, "_test.go")
-	return func(name string, symbols []string) (string, string, bool) {
-		if !testFile && strings.HasSuffix(name, "_test") {
-			return "", "", false
-		}
-		best, nearest := "", -1
-		for _, path := range ws.pkgNameIndex[name] {
-			pkg := ws.snap.Packages[path]
-			if pkg == nil || len(pkg.GoFiles) == 0 || path == own || !importableFrom(own, path) {
-				continue
+	return langfeat.PackageChooser{
+		Name: func(importPath string) string {
+			if pkg := ws.snap.Packages[importPath]; pkg != nil {
+				return pkg.Name
 			}
-			if n := commonPrefixLen(file, pkg.GoFiles[0]); n > nearest && s.declaresAll(s.editorFiles(ws, pkg), name, symbols) {
-				best, nearest = path, n
+			return ""
+		},
+		Declares: func(importPath string, symbols []string) bool {
+			pkg := ws.snap.Packages[importPath]
+			return pkg != nil && s.declaresAll(s.editorFiles(ws, pkg), pkg.Name, symbols)
+		},
+		StandardDeclares: func(name string, symbols []string) bool {
+			return s.standardDeclares(ctx, ws, name, symbols)
+		},
+		Choose: func(name string, symbols []string) (string, string, bool) {
+			if !testFile && strings.HasSuffix(name, "_test") {
+				return "", "", false
 			}
-		}
-		return best, name, best != ""
+			best, nearest := "", -1
+			for _, path := range ws.pkgNameIndex[name] {
+				pkg := ws.snap.Packages[path]
+				if pkg == nil || len(pkg.GoFiles) == 0 || path == own || !importableFrom(own, path) {
+					continue
+				}
+				if n := commonPrefixLen(file, pkg.GoFiles[0]); n > nearest && s.declaresAll(s.editorFiles(ws, pkg), name, symbols) {
+					best, nearest = path, n
+				}
+			}
+			return best, name, best != ""
+		},
 	}
+}
+
+// standardDeclares reports whether a package of ws's standard library called
+// name declares each of symbols. It reports true if that cannot be told,
+// which leaves name to x/tools, as the standard library comes first.
+func (s *Server) standardDeclares(ctx context.Context, ws *workspace, name string, symbols []string) bool {
+	deadline := s.stdDeadline(standardImportWait)
+	index, ok := s.stdIndexOf(ctx, ws, deadline)
+	if !ok || index.src == "" {
+		return true
+	}
+	return slices.ContainsFunc(index.byName[name], func(importPath string) bool {
+		pkg, ok := s.stdPackageOf(ctx, index, importPath, deadline)
+		return !ok || !slices.ContainsFunc(symbols, func(symbol string) bool {
+			return !slices.ContainsFunc(pkg.symbols, func(declared langfeat.UnimportedSymbol) bool { return declared.Name == symbol })
+		})
+	})
 }
 
 // editorFiles returns the Go files of pkg as the editor has them, which adds

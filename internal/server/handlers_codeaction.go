@@ -65,7 +65,7 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 	// only worth computing when the imports could change; one asking for it,
 	// as on save, gets it computed regardless.
 	if kindRequested(only, protocol.CodeActionKindSourceOrganizeImports) && (len(only) > 0 || s.importsNeedOrganizing(ctx, sites)) {
-		a, ok, err := langfeat.OrganizeImportsActionChoosing(path, text, s.importChooser(path))
+		a, ok, err := langfeat.OrganizeImportsActionChoosing(path, text, s.importChooser(ctx, path))
 		if err != nil {
 			s.logger.Printf("server: organize imports code action for %s: %v", path, err)
 		} else if ok {
