@@ -1,13 +1,86 @@
 package server
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"go.lsp.dev/protocol"
+	"go.lsp.dev/uri"
 )
+
+// As in gopls, the packages organizing imports chooses among declare what the
+// editor has of them, saved or not.
+func TestHandleCodeAction_OrganizeImportsSeesUnsavedDeclarations(t *testing.T) {
+	const (
+		empty    = "package util\n"
+		declares = "package util\n\nfunc NewThing() {}\n"
+	)
+	tests := []struct {
+		name          string
+		saved, edited map[string]string
+		want          string
+	}{
+		{
+			name:   "declared",
+			saved:  map[string]string{"a/util/u.go": empty},
+			edited: map[string]string{"a/util/u.go": declares},
+			want:   `import "example.com/a/a/util"`,
+		},
+		{
+			name:   "removed",
+			saved:  map[string]string{"a/util/u.go": declares, "z/util/u.go": declares},
+			edited: map[string]string{"a/util/u.go": empty},
+			want:   `import "example.com/a/z/util"`,
+		},
+		{
+			name:   "declared in a file with a syntax error",
+			saved:  map[string]string{"a/util/u.go": empty},
+			edited: map[string]string{"a/util/u.go": declares + "\nfunc (\n"},
+			want:   `import "example.com/a/a/util"`,
+		},
+		{
+			name:   "declared in a file not yet saved",
+			saved:  map[string]string{"a/util/u.go": empty},
+			edited: map[string]string{"a/util/more.go": declares},
+			want:   `import "example.com/a/a/util"`,
+		},
+		{
+			name:  "a file not yet saved that the build excludes",
+			saved: map[string]string{"a/util/u.go": empty, "z/util/u.go": declares},
+			edited: map[string]string{
+				"a/util/more.go": "//go:build ignore\n\n" + declares,
+				"a/util/x.go":    "package other\n\nfunc NewThing() {}\n",
+			},
+			want: `import "example.com/a/z/util"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := map[string]string{"cmd/run.go": "package cmd\n\nfunc Run() { util.NewThing() }\n"}
+			maps.Copy(files, tt.saved)
+			s, root := newActionServer(t, files, codeActionClient{})
+			for name, content := range tt.edited {
+				openDoc(t, s, filepath.Join(root, filepath.FromSlash(name)), content)
+			}
+			path := filepath.Join(root, "cmd", "run.go")
+			actions := codeActionsAt(t, s, path, protocol.Range{}, protocol.CodeActionContext{
+				Only: []protocol.CodeActionKind{protocol.CodeActionKindSourceOrganizeImports},
+			})
+			// The files on disk do not build: what the editor has is unsaved.
+			applyFileEdits(t, path, actionTitled(t, actions, "Organize imports").Edit.Changes[uri.File(path)])
+			text, err := os.ReadFile(filepath.Clean(path))
+			if err != nil {
+				t.Fatalf("read %s: %v", path, err)
+			}
+			if !strings.Contains(string(text), tt.want) {
+				t.Errorf("organized file = %q, want it to hold %q", text, tt.want)
+			}
+		})
+	}
+}
 
 // Which package organizing imports adds for a name several packages have, as
 // gopls chooses it: the file's siblings' import, then the standard library's,
