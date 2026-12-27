@@ -47,11 +47,9 @@ func newIndex(t *testing.T, snap *graph.Snapshot, root string) (idx *indexState,
 }
 
 // installIndex gives s the workspace at root with idx as its index, as a
-// finished cold build leaves it. The index's blob store is also s's dependency
-// export cache, which every server of the test process would otherwise share.
+// finished cold build leaves it.
 func installIndex(t *testing.T, s *Server, snap *graph.Snapshot, root string, idx *indexState) {
 	t.Helper()
-	s.depExportCAS = idx.cas // before setWorkspace, which reads it
 	s.setWorkspace(root, snap)
 	stopWorkspaceEngineOnCleanup(t, s)
 	s.idx.Store(idx)
