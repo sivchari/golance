@@ -415,7 +415,7 @@ func TestIndexDiagnostics_ImportWithoutPackageClause(t *testing.T) {
 // A file's type error and an analyzer's finding in it are published by
 // different runs, and for a closed file by the index or the package's check:
 // none of them takes the type error away, and the finding is there while the
-// file is open.
+// package has an open file.
 func TestIndexDiagnostics_FindingAndTypeErrorAcrossCloseAndOpen(t *testing.T) {
 	const (
 		typed, found = "cannot use", "unreachable code"
@@ -450,11 +450,15 @@ func TestIndexDiagnostics_FindingAndTypeErrorAcrossCloseAndOpen(t *testing.T) {
 	shows("open", true)
 
 	w.close(t, "p/a.go")
-	shows("closed", false)
+	shows("closed", true)
 
 	// The open package's check speaks for the closed file again.
 	w.edit(t, "p/b.go", 2, b+"\nfunc C() {}\n")
-	shows("closed, its package checked again", false)
+	shows("closed, its package checked again", true)
+
+	// With no file of the package open, the index speaks for it.
+	w.close(t, "p/b.go")
+	shows("its package closed", false)
 
 	openFromDisk(t, w.s, w.paths["p/a.go"])
 	w.waitShown(t, "p/a.go", found)

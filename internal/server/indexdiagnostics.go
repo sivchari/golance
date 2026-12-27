@@ -91,34 +91,36 @@ func (s *Server) markPublishedElsewhereLocked(files []string) {
 	}
 }
 
-// releaseDiagnostics hands the diagnostics of the closed file at path back to
-// the index, along with those of the rest of its package if no file of it
-// stays open. With no index to take them, the file is cleared.
-func (s *Server) releaseDiagnostics(path string) {
+// releaseDiagnostics hands the diagnostics of released, files of one
+// directory that no open package speaks for any more, back to the index, along
+// with those of the rest of the directory if no file of it stays open. With no
+// index to take them, the files are cleared.
+func (s *Server) releaseDiagnostics(released []string) {
 	d := &s.indexDiags
-	if s.idx.Load() == nil || !d.verified.Load() {
-		d.mu.Lock()
-		delete(d.checked, path)
-		d.mu.Unlock()
-		s.clearDiagnosticsForClosedFile(path)
-		return
-	}
-
 	d.mu.Lock()
-	dir := filepath.Dir(path)
-	released := []string{path}
+	dir := filepath.Dir(released[0])
 	if !s.hasOpenGoFile(dir) {
 		for f, checkedDir := range d.checked {
-			if checkedDir == dir && f != path {
+			if checkedDir == dir && !slices.Contains(released, f) {
 				released = append(released, f)
 			}
 		}
 	}
+	for _, f := range released {
+		delete(d.checked, f)
+	}
+	if s.idx.Load() == nil || !d.verified.Load() {
+		d.mu.Unlock()
+		for _, f := range released {
+			s.clearDiagnosticsForClosedFile(f)
+		}
+		return
+	}
+
 	if d.published == nil {
 		d.published = make(map[string][]check.Diag)
 	}
 	for _, f := range released {
-		delete(d.checked, f)
 		if s.forgetPublished(f) {
 			d.published[f] = nil
 		} else {

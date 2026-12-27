@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -390,6 +391,50 @@ func TestAnalysis_CloseReleasesFindings(t *testing.T) {
 		t.Errorf("%d packages still hold analysis results after the last close", n)
 	}
 	log.await(t, file, "cleared", func(p protocol.PublishDiagnosticsParams) bool { return len(p.Diagnostics) == 0 })
+}
+
+// Every file of a package with an open one shows its findings, hints only
+// while it is open, and they are withdrawn with the package's last open file.
+func TestAnalysis_ClosedFilesOfAnOpenPackage(t *testing.T) {
+	const (
+		other = "package m\n\nimport \"fmt\"\n\nfunc G() {\n\tfor i := 0; i < 3; i++ {\n\t\tfmt.Printf(\"%d %d\", i)\n\t}\n}\n"
+		xtest = "package m_test\n\nimport \"fmt\"\n\nfunc %s() { fmt.Printf(\"%%d\", \"x\") }\n\nvar _ = %[1]s\n"
+	)
+	files := map[string]string{
+		"a.go": printfSource, "b.go": other,
+		"c_test.go": fmt.Sprintf(xtest, "c"), "d_test.go": fmt.Sprintf(xtest, "d"),
+	}
+	s, log, root := newAnalysisServer(t, files)
+	path := func(name string) string { return filepath.Join(root, name) }
+	closeFile := func(name string) {
+		err := s.handleDidClose(context.Background(), mustMarshal(t, &protocol.DidCloseTextDocumentParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(path(name))},
+		}))
+		if err != nil {
+			t.Fatalf("didClose: %v", err)
+		}
+	}
+	clean := func(p protocol.PublishDiagnosticsParams) bool { return len(p.Diagnostics) == 0 }
+
+	didOpenFile(t, s, path("a.go"), printfSource)
+	log.await(t, path("b.go"), "closed, without its hint", hasSources("printf"))
+
+	didOpenFile(t, s, path("b.go"), other)
+	log.await(t, path("b.go"), "open, with its hint", hasSources("printf", "rangeint"))
+	closeFile("b.go")
+	log.await(t, path("b.go"), "closed again, its package open", hasSources("printf"))
+
+	// The external test package is another one, open or not on its own.
+	didOpenFile(t, s, path("c_test.go"), files["c_test.go"])
+	log.await(t, path("d_test.go"), "of the external test package", hasSources("printf"))
+	closeFile("c_test.go")
+	log.await(t, path("d_test.go"), "with its package closed", clean)
+	waitAnalyzed(t, s)
+	log.await(t, path("b.go"), "with its own package still open", hasSources("printf"))
+
+	closeFile("a.go")
+	log.await(t, path("a.go"), "after the last close", clean)
+	log.await(t, path("b.go"), "after the last close", clean)
 }
 
 // TestAnalysis_DependencyChangeRunsAgain covers a finding that depends on a

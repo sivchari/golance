@@ -253,7 +253,7 @@ func (a *analyzerScheduler) scheduleLocked(pkgPath string, u *analyzedUnit) {
 	}
 }
 
-// reusableLocked returns the findings for u's open files if they were
+// reusableLocked returns the findings to show for u's files if they were
 // computed from the content just checked, and notes that they are shown.
 func (a *analyzerScheduler) reusableLocked(u *analyzedUnit) map[string][]analysis.Diagnostic {
 	u.shown = make(map[string]bool)
@@ -262,11 +262,20 @@ func (a *analyzerScheduler) reusableLocked(u *analyzedUnit) map[string][]analysi
 	}
 	out := make(map[string][]analysis.Diagnostic)
 	for file, found := range u.findings {
-		if a.s.overlay.IsOpen(file) {
-			out[file], u.shown[file] = found, true
+		if visible := a.visible(file, found); len(visible) > 0 {
+			out[file], u.shown[file] = visible, true
 		}
 	}
 	return out
+}
+
+// visible returns those of a file's findings to show: all of them for an open
+// one, and as in gopls none of the hints for a closed one.
+func (a *analyzerScheduler) visible(file string, found []analysis.Diagnostic) []analysis.Diagnostic {
+	if a.s.overlay.IsOpen(file) {
+		return found
+	}
+	return slices.DeleteFunc(slices.Clone(found), func(d analysis.Diagnostic) bool { return d.Severity == analysis.SeverityHint })
 }
 
 // cancelLocked abandons u's scheduled or running analysis.
@@ -438,11 +447,12 @@ func (a *analyzerScheduler) record(job analysisJob, findings map[string][]analys
 	changed := make(map[string][]protocol.Diagnostic)
 	shown := make(map[string]bool)
 	for _, file := range u.files {
-		if !a.s.overlay.IsOpen(file) || (len(findings[file]) == 0 && !u.shown[file]) {
+		visible := a.visible(file, findings[file])
+		if len(visible) == 0 && !u.shown[file] {
 			continue
 		}
-		changed[file] = mergeFindings(u.typed[file], findings[file])
-		shown[file] = len(findings[file]) > 0
+		changed[file] = mergeFindings(u.typed[file], visible)
+		shown[file] = len(visible) > 0
 	}
 	u.shown = shown
 	a.mu.Unlock()
@@ -573,19 +583,28 @@ func (a *analyzerScheduler) dependenciesChanged(dirs []string) {
 	}
 }
 
-// closed releases the findings of packages left without an open file.
-func (a *analyzerScheduler) closed(path string) {
+// closed releases the findings of the packages left without an open file, and
+// returns the files that no open package speaks for any more: those of the
+// released packages, or path alone if no package analyzed has it. It returns
+// none while path's package stays open.
+func (a *analyzerScheduler) closed(path string) (released []string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	known := false
 	for pkgPath, u := range a.units {
 		if !slices.Contains(u.files, path) {
 			continue
 		}
-		delete(u.shown, path)
+		known = true
 		if !a.anyOpen(u.files) {
+			released = append(released, u.files...)
 			a.dropLocked(pkgPath)
 		}
 	}
+	if !known {
+		return []string{path}
+	}
+	return released
 }
 
 // reset forgets every package, for a workspace that starts over.
