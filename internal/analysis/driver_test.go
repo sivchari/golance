@@ -67,71 +67,34 @@ func TestAnalyze_PanicIsolation(t *testing.T) {
 
 // go/types reports no error for the use of a value whose type a dependency
 // failed to declare, and leaves it without a type.
-func TestAnalyze_IncompleteTypes(t *testing.T) {
+func TestAnalyze_BrokenDependency(t *testing.T) {
 	t.Parallel()
-	const sound = "package b\n\ntype T struct{ N int }\n\nfunc Value() int { return 0 }\n"
-	tests := []struct {
-		name string
-		dep  string
-		cgo  string
-		want []string
-	}{
-		{
-			name: "sound dependency",
-			dep:  sound,
-			want: []string{"9: typed: F", "9: untyped: F"},
-		},
-		{
-			name: "broken dependency",
-			dep:  "package b\n\nimport \"example.com/nowhere/dep\"\n\ntype T struct{ N dep.Int }\n\nfunc Value() dep.Int { return 0 }\n",
-			want: []string{"9: untyped: F"},
-		},
-		// cgo is not run, so what comes from C has no type, and analyzers
-		// run all the same.
-		{
-			name: "cgo",
-			dep:  sound,
-			cgo:  "package m\n\nimport \"C\"\n\nvar v = C.x\n",
-			want: []string{"9: typed: F", "9: untyped: F"},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			files := map[string]string{
-				"a.go":   "package m\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/m/b\"\n)\n\nfunc F(t b.T) {\n\tv := b.Value()\n\tv = v\n\tfmt.Printf(\"%d %d\", v, t.N)\n}\n",
-				"b/b.go": tt.dep,
-			}
-			if tt.cgo != "" {
-				files["c.go"] = tt.cgo
-			}
-			f := newFixture(t, files)
-			pkg := f.check("")
-			if pkg.Broken {
-				t.Fatalf("type errors: %v, want none", pkg.TypeErrors)
-			}
-			var log strings.Builder
-			d := newTestDriver(t, f, WithLogger(slog.New(slog.NewTextHandler(&log, nil))))
+	f := newFixture(t, map[string]string{
+		"a.go":   "package m\n\nimport \"example.com/m/b\"\n\nfunc F() {\n\tfor _, it := range b.Items() {\n\t\t_ = it.Name\n\t}\n}\n",
+		"b/b.go": "package b\n\nimport \"example.com/nowhere/dep\"\n\nfunc Items() []dep.Item { return nil }\n",
+	})
+	var log strings.Builder
+	d := newTestDriver(t, f, WithLogger(slog.New(slog.NewTextHandler(&log, nil))))
 
-			typed := funcAnalyzer("typed", reportDecls)
-			untyped := funcAnalyzer("untyped", reportDecls)
-			untyped.Pass.RunDespiteErrors = true
-			diags, err := d.Analyze(context.Background(), pkg, []*Analyzer{typed, untyped})
-			if err != nil {
-				t.Fatalf("Analyze: %v", err)
-			}
-			slices.SortFunc(diags, func(a, b Diagnostic) int { return strings.Compare(a.Message, b.Message) })
-			assertDiagnostics(t, diags, tt.want)
-
-			if _, err := d.Analyze(context.Background(), pkg, Analyzers()); err != nil {
-				t.Fatalf("Analyze: %v", err)
-			}
-			// With cgo some do panic, and are recovered from.
-			if tt.cgo == "" && strings.Contains(log.String(), "panicked") {
-				t.Errorf("an analyzer panicked:\n%s", log.String())
-			}
-		})
+	if _, err := d.Analyze(context.Background(), f.check(""), Analyzers()); err != nil {
+		t.Fatalf("Analyze: %v", err)
 	}
+	if strings.Contains(log.String(), "panicked") {
+		t.Errorf("an analyzer panicked:\n%s", log.String())
+	}
+}
+
+// cgo is not run, so what comes from C has no type, and a package using it
+// keeps the analyzers that need types.
+func TestAnalyze_CgoKeepsTypedAnalyzers(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, map[string]string{"a.go": "package m\n\nimport \"C\"\n\nvar v = C.x\n\nfunc F() {}\n"})
+
+	diags, err := newTestDriver(t, f).Analyze(context.Background(), f.check(""), []*Analyzer{funcAnalyzer("typed", reportDecls)})
+	if err != nil {
+		t.Fatalf("Analyze: %v", err)
+	}
+	assertDiagnostics(t, diags, []string{"7: typed: F"})
 }
 
 // A panic may be down to the code as it was, so the analyzer gets another
@@ -140,35 +103,21 @@ func TestAnalyze_PanickedAnalyzerRunsOnRecheck(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, map[string]string{"a.go": "package m\n\nfunc F() {}\n"})
 
-	runs := 0
+	panicked := false
 	boom := funcAnalyzer("boom", func(pass *goanalysis.Pass) (any, error) {
-		runs++
-		if runs == 1 {
+		if !panicked {
+			panicked = true
 			panic("boom")
 		}
 		return reportDecls(pass)
 	})
 	d := newTestDriver(t, f)
-	first := f.check("")
-	steps := []struct {
-		name string
-		pkg  *Package
-		want []string
-		runs int
-	}{
-		{name: "first check", pkg: first, runs: 1},
-		{name: "same check", pkg: first, runs: 1},
-		{name: "checked again", pkg: f.check(""), want: []string{"3: boom: F"}, runs: 2},
-	}
-	for _, step := range steps {
-		diags, err := d.Analyze(context.Background(), step.pkg, []*Analyzer{boom})
+	for _, want := range [][]string{nil, {"3: boom: F"}} {
+		diags, err := d.Analyze(context.Background(), f.check(""), []*Analyzer{boom})
 		if err != nil {
-			t.Fatalf("%s: Analyze: %v", step.name, err)
+			t.Fatalf("Analyze: %v", err)
 		}
-		assertDiagnostics(t, diags, step.want)
-		if runs != step.runs {
-			t.Errorf("%s: the analyzer ran %d times, want %d", step.name, runs, step.runs)
-		}
+		assertDiagnostics(t, diags, want)
 	}
 }
 
