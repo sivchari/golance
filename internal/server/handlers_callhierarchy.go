@@ -26,10 +26,10 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
-	"golang.org/x/sync/errgroup"
 	"golang.org/x/tools/go/ast/astutil"
 
 	"github.com/sivchari/golance/internal/check"
@@ -407,15 +407,16 @@ func (s *Server) foldIncomingCalls(ctx context.Context, locs []xref.Location) []
 	}
 	partials := make([]incomingCallsPartial, len(files))
 
-	var g errgroup.Group
-	g.SetLimit(xrefConcurrencyLimit())
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, xrefConcurrencyLimit())
 	for i, file := range files {
-		g.Go(func() error {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
 			partials[i] = s.foldIncomingCallsForFile(ctx, file, byFile[file], locs)
-			return nil
 		})
 	}
-	_ = g.Wait() // foldIncomingCallsForFile never returns an error; ctx cancellation is checked per file instead (see its own doc).
+	wg.Wait()
 
 	calls := make(map[protocol.Location]*protocol.CallHierarchyIncomingCall)
 	var order []protocol.Location

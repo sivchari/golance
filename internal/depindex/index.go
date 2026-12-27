@@ -6,8 +6,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-
-	"golang.org/x/sync/errgroup"
+	"sync"
 
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/sigmatch"
@@ -114,20 +113,20 @@ func Build(ctx context.Context, snap *graph.Snapshot, read func(string) ([]byte,
 	slices.Sort(paths)
 
 	raws := make([]*rawPackage, len(paths))
-	g, ctx := errgroup.WithContext(ctx)
-	g.SetLimit(runtime.GOMAXPROCS(0))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
 	for i, path := range paths {
-		g.Go(func() error {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
+		slots <- struct{}{}
+		if err := ctx.Err(); err != nil {
+			wg.Wait()
+			return nil, err
+		}
+		wg.Go(func() {
+			defer func() { <-slots }()
 			raws[i] = parsePackage(snap, snap.Packages[path], read)
-			return nil
 		})
 	}
-	if err := g.Wait(); err != nil {
-		return nil, err
-	}
+	wg.Wait()
 	if builtin := builtinPackage(snap, read); builtin != nil {
 		raws = slices.Concat(raws, []*rawPackage{builtin})
 	}

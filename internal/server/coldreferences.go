@@ -17,10 +17,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/langfeat"
@@ -53,25 +53,26 @@ func (s *Server) coldReferences(ctx context.Context, u uri.URI, pos protocol.Pos
 		return nil, false
 	}
 	var mu sync.Mutex
-	var g errgroup.Group
-	g.SetLimit(runtime.GOMAXPROCS(0))
+	var wg sync.WaitGroup
+	var incomplete atomic.Bool
+	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
 	for _, file := range files {
-		g.Go(func() error {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
 			cp, err := ws.rootFallback.Get(ctx, file)
-			if err != nil {
-				return err
-			}
-			if cp.Partial() {
-				return errColdGate
+			if err != nil || cp.Partial() {
+				incomplete.Store(true)
+				return
 			}
 			found := usesOf(cp, pkgPath, name, includeDecl)
 			mu.Lock()
 			defer mu.Unlock()
 			locs = append(locs, found...)
-			return nil
 		})
 	}
-	if g.Wait() != nil || len(locs) == 0 {
+	wg.Wait()
+	if incomplete.Load() || len(locs) == 0 {
 		return nil, false
 	}
 	return sortedLocations(locs), true

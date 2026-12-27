@@ -93,8 +93,8 @@ func (r *buildResults) queueOutcomeLocked(outcome *unitOutcome) {
 	}
 }
 
-// recordFatal records a systemic failure — e.g. sem.Acquire returning
-// because ctx was canceled — that aborts the run rather than describing
+// recordFatal records a systemic failure — e.g. acquire returning because
+// ctx was canceled — that aborts the run rather than describing
 // one package. Unlike record, this sets the error Build returns: the
 // resulting Stats can no longer be trusted as a complete accounting of
 // every package.
