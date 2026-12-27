@@ -725,7 +725,7 @@ func (c *completer) collectLabels(stmt *ast.BranchStmt) {
 	for _, label := range labels {
 		name := label.Label.Name
 		if match := c.match(name); match > 0 {
-			c.candidates = append(c.candidates, candidate{label: name, kind: KindConst, score: score * match, detail: "label"})
+			c.candidates = append(c.candidates, candidate{label: name, kind: KindConst, score: score * match, detail: labelDetail})
 			score *= depthFactor
 		}
 	}

@@ -11,6 +11,13 @@ import (
 // ellipsis spreads a slice into variadic parameters.
 const ellipsis = "..."
 
+// labelDetail describes a statement label, and elidedStruct a struct whose
+// fields are left out.
+const (
+	labelDetail  = "label"
+	elidedStruct = "struct{...}"
+)
+
 // list ranks the collected candidates and formats those that are returned.
 // Formatting happens only here: rendering types is too costly to do for
 // every candidate of a large package.
@@ -93,11 +100,11 @@ func (c *completer) detail(cand *candidate) string {
 	case *types.PkgName:
 		return strconv.Quote(o.Imported().Path())
 	case *types.Label:
-		return "label"
+		return labelDetail
 	case *types.TypeName:
 		switch u := o.Type().Underlying().(type) {
 		case *types.Struct:
-			return "struct{...}"
+			return elidedStruct
 		case *types.Interface:
 			return "interface{...}"
 		default:
@@ -105,7 +112,7 @@ func (c *completer) detail(cand *candidate) string {
 		}
 	case *types.Var:
 		if _, ok := o.Type().(*types.Struct); ok {
-			return "struct{...}"
+			return elidedStruct
 		}
 	}
 	t := obj.Type()

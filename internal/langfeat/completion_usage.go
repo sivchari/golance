@@ -64,82 +64,91 @@ func (n *nameCounts) add(m *nameCounts) {
 // countNames returns what f refers to.
 func countNames(f *ast.File) *nameCounts {
 	n := newNameCounts()
-	var visit func(ast.Node) bool
-	walk := func(node ast.Node) { ast.Inspect(node, visit) }
-	walkType := func(t ast.Expr) {
-		if t == nil {
-			return
-		}
-		ast.Inspect(t, func(node ast.Node) bool {
-			if sel, ok := node.(*ast.SelectorExpr); ok {
-				if id, ok := sel.X.(*ast.Ident); ok {
-					n.typeBases[id.Name]++
-				}
-			}
-			return true
-		})
-		walk(t)
+	n.walk(f)
+	return n
+}
+
+func (n *nameCounts) walk(node ast.Node) { ast.Inspect(node, n.visit) }
+
+func (n *nameCounts) walkAll(exprs []ast.Expr) {
+	for _, e := range exprs {
+		n.walk(e)
 	}
-	visit = func(node ast.Node) bool {
-		switch x := node.(type) {
-		case *ast.ImportSpec:
-			return false
-		case *ast.FuncDecl:
-			if x.Recv != nil {
-				walk(x.Recv)
-			}
-			walk(x.Type)
-			if x.Body != nil {
-				walk(x.Body)
-			}
-			return false
-		case *ast.Field:
-			walkType(x.Type)
-			return false
-		case *ast.ValueSpec:
-			walkType(x.Type)
-			for _, v := range x.Values {
-				walk(v)
-			}
-			return false
-		case *ast.TypeSpec:
-			walkType(x.Type)
-			return false
-		case *ast.CompositeLit:
-			walkType(x.Type)
-			for _, v := range x.Elts {
-				walk(v)
-			}
-			return false
-		case *ast.TypeAssertExpr:
-			walk(x.X)
-			walkType(x.Type)
-			return false
-		case *ast.AssignStmt:
-			if x.Tok == token.DEFINE {
-				for _, v := range x.Rhs {
-					walk(v)
-				}
-				return false
-			}
-		case *ast.SelectorExpr:
-			n.selected[x.Sel.Name]++
-			if id, ok := x.X.(*ast.Ident); ok {
-				n.qualified[[2]string{id.Name, x.Sel.Name}]++
-			}
-			walk(x.X)
-			return false
-		case *ast.KeyValueExpr:
-			if id, ok := x.Key.(*ast.Ident); ok {
-				n.selected[id.Name]++
-			}
-		case *ast.Ident:
-			n.plain[x.Name]++
+}
+
+// visit counts what node refers to, leaving out the names it declares. It
+// reports whether what node holds is still to be visited.
+func (n *nameCounts) visit(node ast.Node) bool {
+	switch x := node.(type) {
+	case *ast.ImportSpec:
+	case *ast.FuncDecl:
+		n.funcDecl(x)
+	case *ast.Field:
+		n.typeExpr(x.Type)
+	case *ast.ValueSpec:
+		n.typeExpr(x.Type)
+		n.walkAll(x.Values)
+	case *ast.TypeSpec:
+		n.typeExpr(x.Type)
+	case *ast.CompositeLit:
+		n.typeExpr(x.Type)
+		n.walkAll(x.Elts)
+	case *ast.TypeAssertExpr:
+		n.walk(x.X)
+		n.typeExpr(x.Type)
+	case *ast.AssignStmt:
+		if x.Tok != token.DEFINE {
+			return true
+		}
+		n.walkAll(x.Rhs)
+	case *ast.SelectorExpr:
+		n.selector(x)
+	case *ast.KeyValueExpr:
+		if id, ok := x.Key.(*ast.Ident); ok {
+			n.selected[id.Name]++
 		}
 		return true
+	case *ast.Ident:
+		n.plain[x.Name]++
+		return true
+	default:
+		return true
 	}
-	walk(f)
-	return n
+	return false
+}
+
+func (n *nameCounts) funcDecl(d *ast.FuncDecl) {
+	if d.Recv != nil {
+		n.walk(d.Recv)
+	}
+	n.walk(d.Type)
+	if d.Body != nil {
+		n.walk(d.Body)
+	}
+}
+
+// typeExpr counts what the type t refers to; t is nil where none is written.
+func (n *nameCounts) typeExpr(t ast.Expr) {
+	if t == nil {
+		return
+	}
+	ast.Inspect(t, func(node ast.Node) bool {
+		if sel, ok := node.(*ast.SelectorExpr); ok {
+			if id, ok := sel.X.(*ast.Ident); ok {
+				n.typeBases[id.Name]++
+			}
+		}
+		return true
+	})
+	n.walk(t)
+}
+
+func (n *nameCounts) selector(sel *ast.SelectorExpr) {
+	n.selected[sel.Sel.Name]++
+	if id, ok := sel.X.(*ast.Ident); ok {
+		n.qualified[[2]string{id.Name, sel.Sel.Name}]++
+	}
+	n.walk(sel.X)
 }
 
 // UsageCache keeps what completion counted in the files of a package, so that
