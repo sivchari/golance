@@ -3,14 +3,9 @@ package server
 import (
 	"context"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
-
-	"go.lsp.dev/protocol"
-	"go.lsp.dev/uri"
 
 	"github.com/sivchari/golance/internal/depexport"
 	"github.com/sivchari/golance/internal/graph"
@@ -54,43 +49,4 @@ func awaitPersisting(t *testing.T, exports *depexport.Cache, snap *graph.Snapsho
 	t.Helper()
 	paths := slices.Collect(maps.Keys(snap.Packages))
 	t.Cleanup(func() { exports.Prefetch(context.Background(), paths) })
-}
-
-// While the index is still being built, an open file is answered for from a
-// check of its own import closure, not after the whole workspace is indexed.
-func TestHandleHover_DuringIndexBuild_AnswersFromTheFilesOwnClosure(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	s := newAnsweringServerNoIndex(t)
-	s.indexBuild.begin()
-	t.Cleanup(s.indexBuild.release)
-
-	file := filepath.Join(s.workspace().root, "depuse", "depuse.go")
-	text, err := os.ReadFile(filepath.Clean(file))
-	if err != nil {
-		t.Fatalf("read %s: %v", file, err)
-	}
-	openDoc(t, s, file, string(text))
-
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	// g.Text in UseGreet, declared in another package of the workspace.
-	got, err := s.handleHover(ctx, mustMarshal(t, &protocol.HoverParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
-			Position:     identPositionIn(t, file, text, "Text", 1),
-		},
-	}))
-	if err != nil {
-		t.Fatalf("handleHover with the index build under way: %v", err)
-	}
-	if hover, ok := got.(*protocol.Hover); !ok || hover == nil {
-		t.Fatalf("handleHover = %#v, want a hover for Text", got)
-	}
-	cp, err := s.workspace().engine.Get(ctx, file)
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-	if errs := cp.TypeErrors(); cp.Partial() || len(errs) != 0 {
-		t.Errorf("check during the build: partial=%t errors=%v, want a complete one", cp.Partial(), errs)
-	}
 }

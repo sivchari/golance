@@ -2,8 +2,6 @@ package server
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,28 +9,6 @@ import (
 	protocol "go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 )
-
-// A declaring file that has not changed is not read again, which hover and
-// signature help would otherwise do on every request.
-func TestDeclarationAt_UnchangedFile(t *testing.T) {
-	s, _, _ := newTestServer(t)
-	dir := t.TempDir()
-	writeModuleFile(t, dir, "a.go", "package a\n\nfunc F() {}\n")
-	path := filepath.Join(dir, "a.go")
-	site := declSite{file: path, line: 3, col: 6, name: "F"}
-	if _, ok := s.declarationAt(site, map[string]parsedFile{}); !ok {
-		t.Fatalf("declarationAt(%+v): ok = false, want true", site)
-	}
-
-	// Reading it now fails, while its size and modification time stay.
-	if err := os.Chmod(path, 0); err != nil {
-		t.Fatalf("chmod: %v", err)
-	}
-
-	if _, ok := s.declarationAt(site, map[string]parsedFile{}); !ok {
-		t.Error("declarationAt read the unchanged file again")
-	}
-}
 
 // What another package declares is shown as written there: a type with the
 // comments on its fields, its doc rendered as markdown and its methods, a

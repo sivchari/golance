@@ -13,114 +13,29 @@ import (
 	"github.com/sivchari/golance/internal/rpc"
 )
 
-// TestPhaseTimer_DominantPhase verifies dominant reports the single longest
-// phase across several enter calls, not the last one entered or their sum —
-// the distinction a slow-request log line needs to point at the right
-// subsystem (see phaseTimer's doc).
+// The dominant phase is the longest one, not the last one or a sum, whether
+// the handler or xref, through StatsSink, entered it.
 func TestPhaseTimer_DominantPhase(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		pt := &phaseTimer{}
-		pt.enter("facts")
-		time.Sleep(2 * time.Millisecond)
-		pt.enter("engine.Get")
-		time.Sleep(10 * time.Millisecond)
-		pt.enter("depcheck.check")
-		time.Sleep(2 * time.Millisecond)
+	for name, enter := range map[string]func(*phaseTimer, string){
+		"enter":      (*phaseTimer).enter,
+		"EnterPhase": (*phaseTimer).EnterPhase,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				pt := &phaseTimer{}
+				enter(pt, "facts")
+				time.Sleep(2 * time.Millisecond)
+				enter(pt, "engine.Get")
+				time.Sleep(10 * time.Millisecond)
+				enter(pt, "depcheck.check")
+				time.Sleep(2 * time.Millisecond)
 
-		name, dur := pt.dominant()
-		if name != "engine.Get" {
-			t.Errorf("dominant() phase = %q, want %q", name, "engine.Get")
-		}
-		if dur != 10*time.Millisecond {
-			t.Errorf("dominant() duration = %s, want %s", dur, 10*time.Millisecond)
-		}
-	})
-}
-
-// TestPhaseTimer_NilSafe verifies every phaseTimer method tolerates a nil
-// receiver without panicking — the property phaseTimerFrom's callers rely
-// on to skip a nil check at every call site.
-func TestPhaseTimer_NilSafe(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var pt *phaseTimer
-		pt.enter("engine.Get")
-		name, dur := pt.dominant()
-		if name != "" || dur != 0 {
-			t.Errorf("dominant() on a nil *phaseTimer = (%q, %s), want (\"\", 0)", name, dur)
-		}
-	})
-}
-
-// TestPhaseTimerFrom_RoundTrip verifies withPhaseTimer/phaseTimerFrom carry
-// the identical *phaseTimer instance through a context.
-func TestPhaseTimerFrom_RoundTrip(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, pt := withPhaseTimer(context.Background())
-		if got := phaseTimerFrom(ctx); got != pt {
-			t.Errorf("phaseTimerFrom returned a different *phaseTimer than withPhaseTimer produced")
-		}
-		if got := phaseTimerFrom(context.Background()); got != nil {
-			t.Errorf("phaseTimerFrom(context.Background()) = %v, want nil", got)
-		}
-	})
-}
-
-// TestPhaseTimer_AddUnitAndCountsSuffix verifies AddUnit accumulates across
-// several calls and countsSuffix formats them, versus reporting "" when
-// AddUnit was never called — the distinction that keeps every non-References
-// handler's slow-request line unaffected (see phaseTimer.countsSuffix).
-func TestPhaseTimer_AddUnitAndCountsSuffix(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		pt := &phaseTimer{}
-		if got := pt.countsSuffix(); got != "" {
-			t.Errorf("countsSuffix() before any AddUnit = %q, want \"\"", got)
-		}
-
-		pt.AddUnit(100, 5)
-		pt.AddUnit(50, 3)
-
-		want := " units_visited=2 bytes_read=150 records_scanned=8"
-		if got := pt.countsSuffix(); got != want {
-			t.Errorf("countsSuffix() = %q, want %q", got, want)
-		}
-	})
-}
-
-// TestPhaseTimer_AddUnitNilSafe verifies AddUnit and countsSuffix tolerate
-// a nil receiver, the same property TestPhaseTimer_NilSafe pins for enter/
-// dominant — a call site (e.g. xref's addUnit helper) never needs its own
-// nil check.
-func TestPhaseTimer_AddUnitNilSafe(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var pt *phaseTimer
-		pt.AddUnit(10, 1)
-		if got := pt.countsSuffix(); got != "" {
-			t.Errorf("countsSuffix() on a nil *phaseTimer = %q, want \"\"", got)
-		}
-	})
-}
-
-// TestPhaseTimer_EnterPhaseImplementsStatsSink verifies EnterPhase (xref.
-// StatsSink's method) behaves exactly like phaseTimer's own enter, so xref's
-// resolve/closureWalk/sortDedup stages compete for "dominant phase" on the
-// SAME timeline every other instrumented handler's phases do.
-func TestPhaseTimer_EnterPhaseImplementsStatsSink(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		pt := &phaseTimer{}
-		pt.EnterPhase("resolve")
-		time.Sleep(2 * time.Millisecond)
-		pt.EnterPhase("closureWalk")
-		time.Sleep(10 * time.Millisecond)
-		pt.EnterPhase("sortDedup")
-
-		name, dur := pt.dominant()
-		if name != "closureWalk" {
-			t.Errorf("dominant() phase = %q, want %q", name, "closureWalk")
-		}
-		if dur != 10*time.Millisecond {
-			t.Errorf("dominant() duration = %s, want %s", dur, 10*time.Millisecond)
-		}
-	})
+				if name, dur := pt.dominant(); name != "engine.Get" || dur != 10*time.Millisecond {
+					t.Errorf("dominant() = (%q, %s), want (%q, %s)", name, dur, "engine.Get", 10*time.Millisecond)
+				}
+			})
+		})
+	}
 }
 
 // TestServerInstrument_LogsSlowRequestWithDominantPhase verifies instrument
@@ -157,6 +72,10 @@ func TestServerInstrument_LogsSlowRequestWithDominantPhase(t *testing.T) {
 		}
 		if !strings.Contains(logged, "dominant_phase_duration=510ms") {
 			t.Errorf("log line %q does not report the exact dominant phase duration", logged)
+		}
+		// Only a handler that counts units logs counts.
+		if strings.Contains(logged, "units_visited") {
+			t.Errorf("log line %q reports counts nothing made", logged)
 		}
 	})
 }

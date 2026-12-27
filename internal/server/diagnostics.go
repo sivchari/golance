@@ -229,10 +229,10 @@ func (s *Server) pushPullBasedRefreshes() {
 	}
 	// A code lens computed off a since-fixed cold-gate import (e.g. a
 	// _test.go file's matchTestFunc signature check, see
-	// TestOpenIndexAfterBuild_RechecksCodeLensOnTestFile) needs the same
-	// unprompted nudge: codeLens is pull-based too, and a client is not
-	// expected to re-request it on its own just because an unrelated
-	// recheck happened.
+	// TestOpenIndexAfterBuild_PushesCodeLensAndInlayHintRefreshOnSelfHeal)
+	// needs the same unprompted nudge: codeLens is pull-based too, and a
+	// client is not expected to re-request it on its own just because an
+	// unrelated recheck happened.
 	if s.primary().codeLensRefreshSupport.Load() {
 		s.spawn(s.refreshCodeLens)
 	}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -362,80 +363,11 @@ func TestTryWarmOpen_RechecksOpenFiles(t *testing.T) {
 	})
 }
 
-// TestOpenIndexAfterBuild_RechecksCodeLensOnTestFile is
-// TestOpenIndexAfterBuild_RechecksOpenFilesWithoutEditOrSave's own scenario
-// for a _test.go file's own code lens rather than a hover on a
-// cross-package identifier: codelens_test.go's TestAdd resolves its sole
-// parameter's type through "testing", a dependency import that (like a ROOT
-// import, see depCacheHolder.importer's own doc) stays unresolved for the
-// whole span of a cold index build (coldGateSource) -- degrading
-// matchTestFunc's *testing.T signature check (internal/langfeat/
-// codelens.go) to false and so silently dropping the "run test" lens,
-// exactly as an interactive textDocument/codeLens request racing the
-// workspace's still-building facts index would. This pins that
-// recheckOpenFilesAfterIndexReady's self-heal (already proven for hover
-// above) covers code lens too.
-func TestOpenIndexAfterBuild_RechecksCodeLensOnTestFile(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
-		s, snap := newTestServerNoIndex(t)
-		s.setCodeLensesEnabled(map[codeLensSource]bool{codeLensTest: true})
-		root := s.workspace().root
-
-		testFile := filepath.Join(root, "codelens", "codelens_test.go")
-		text, err := os.ReadFile(filepath.Clean(testFile))
-		if err != nil {
-			t.Fatalf("read %s: %v", testFile, err)
-		}
-		openDoc(t, s, testFile, string(text))
-		synctest.Wait() // let the initial (cold) recheck complete
-
-		before := requestCodeLens(t, s, testFile)
-		t.Logf("codeLens before index ready: %+v", before)
-
-		dbPath := indexDBFile(root)
-		if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
-			t.Fatalf("mkdir index dir: %v", err)
-		}
-		cas, err := store.OpenCAS(casDir(root))
-		if err != nil {
-			t.Fatalf("store.OpenCAS: %v", err)
-		}
-		buildTestIndexDB(t, snap, dbPath, cas)
-
-		if s.openIndexAfterBuild(context.Background(), dbPath, nil, "", 0) {
-			t.Fatal("openIndexAfterBuild locked = true, want false")
-		}
-		idx := s.idx.Load()
-		if idx == nil {
-			t.Fatal("s.idx is nil after openIndexAfterBuild")
-		}
-		t.Cleanup(func() { _ = idx.db.Close() })
-
-		synctest.Wait() // let recheckOpenFilesAfterIndexReady's own recheck complete
-
-		after := requestCodeLens(t, s, testFile)
-		found := false
-		for i := range after {
-			if after[i].Command.Title == "run test" {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatalf("codeLens after index ready and recheckOpenFilesAfterIndexReady = %+v, want a %q entry", after, "run test")
-		}
-	})
-}
-
-// TestOpenIndexAfterBuild_PushesCodeLensAndInlayHintRefreshOnSelfHeal proves
-// the other half of TestOpenIndexAfterBuild_RechecksCodeLensOnTestFile's own
-// fix: a client that declared workspace.codeLens.refreshSupport (or
-// workspace.inlayHint.refreshSupport) must not be left to poll for the
-// self-healed "run test" lens -- publishDiagnostics (see diagnostics.go)
-// must push workspace/codeLens/refresh (and workspace/inlayHint/refresh)
-// once recheckOpenFilesAfterIndexReady's own background recheck completes,
-// entirely on its own, with no client interaction forcing a fresh check in
-// between (see check.Engine.InvalidateDependency's own doc).
+// TestOpenIndexAfterBuild_PushesCodeLensAndInlayHintRefreshOnSelfHeal asserts
+// that a client that declared refresh support is told to fetch code lenses and
+// inlay hints again once the recheck that follows the index completes: a
+// test file checked during a cold build cannot resolve "testing", so it has no
+// "run test" lens, and a client does not ask again on its own.
 //
 // Deliberately not synctest-based, unlike this file's other tests: the
 // pushes are observed over a live rpc session, against real time, so this
@@ -491,4 +423,10 @@ func TestOpenIndexAfterBuild_PushesCodeLensAndInlayHintRefreshOnSelfHeal(t *test
 
 	obs.wait(t, protocol.MethodWorkspaceCodeLensRefresh, waitTimeout)
 	obs.wait(t, protocol.MethodWorkspaceInlayHintRefresh, waitTimeout)
+
+	// What the client fetches on the refresh has the lens a check without the
+	// index could not tell: its "testing" parameter was unresolved.
+	if lenses := requestCodeLens(t, s, testFile); !slices.ContainsFunc(lenses, func(l protocol.CodeLens) bool { return l.Command.Title == "run test" }) {
+		t.Errorf("codeLens after the refresh = %+v, want a %q entry", lenses, "run test")
+	}
 }
