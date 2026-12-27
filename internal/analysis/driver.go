@@ -224,7 +224,7 @@ func (d *Driver) AnalyzeStaged(ctx context.Context, pkg *Package, analyzers []*A
 		roots[a.Pass] = a
 		passes = append(passes, a.Pass)
 	}
-	order := runnable(requireOrder(passes), pkg.Broken)
+	order := runnable(requireOrder(passes), pkg.Broken || lacksTypes(pkg))
 
 	var factPasses []*goanalysis.Analyzer
 	for _, a := range order {
