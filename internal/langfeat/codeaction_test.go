@@ -188,6 +188,113 @@ func TestUnusedVarFix(t *testing.T) {
 	}
 }
 
+// Applying an add-import action gives the file as gofmt would leave it with the
+// import added and the name qualified.
+func TestAddImportFix_Result(t *testing.T) {
+	tests := []struct {
+		name      string
+		src, want string
+	}{
+		{
+			name: "no import",
+			src:  "package p\n\nfunc F() {\n\tNew()\n}\n",
+			want: "package p\n\nimport \"example.com/dep\"\n\nfunc F() {\n\tdep.New()\n}\n",
+		},
+		{
+			name: "a standard library import on one line",
+			src:  "package p\n\nimport \"fmt\"\n\nfunc F() {\n\tfmt.Println()\n\tNew()\n}\n",
+			want: "package p\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/dep\"\n)\n\nfunc F() {\n\tfmt.Println()\n\tdep.New()\n}\n",
+		},
+		{
+			name: "several groups",
+			src: "package p\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\n\t\"example.com/a\"\n\n\t\"example.com/z\"\n)\n\n" +
+				"func F() {\n\tfmt.Println(os.Args, a.A, z.Z)\n\tNew()\n}\n",
+			want: "package p\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\n\t\"example.com/a\"\n\t\"example.com/dep\"\n\n\t\"example.com/z\"\n)\n\n" +
+				"func F() {\n\tfmt.Println(os.Args, a.A, z.Z)\n\tdep.New()\n}\n",
+		},
+		{
+			name: "comments",
+			src: "// Package p does p.\npackage p\n\n// The imports.\nimport (\n\t// fmt prints.\n\t\"fmt\" // out\n\n\t\"example.com/z\" // z\n) // end\n\n" +
+				"// F prints.\nfunc F() {\n\tfmt.Println(z.Z)\n\tNew() // new\n}\n",
+			want: "// Package p does p.\npackage p\n\n// The imports.\nimport (\n\t// fmt prints.\n\t\"fmt\" // out\n\n\t\"example.com/dep\"\n\t\"example.com/z\" // z\n) // end\n\n" +
+				"// F prints.\nfunc F() {\n\tfmt.Println(z.Z)\n\tdep.New() // new\n}\n",
+		},
+		{
+			name: "cgo alone",
+			src:  "package p\n\n/*\n#include <stdlib.h>\n*/\nimport \"C\"\n\nfunc F() {\n\tC.free(nil)\n\tNew()\n}\n",
+			want: "package p\n\n/*\n#include <stdlib.h>\n*/\nimport \"C\"\nimport \"example.com/dep\"\n\nfunc F() {\n\tC.free(nil)\n\tdep.New()\n}\n",
+		},
+		{
+			name: "cgo beside another import",
+			src:  "package p\n\n// #include <stdlib.h>\nimport \"C\"\n\nimport \"fmt\"\n\nfunc F() {\n\tfmt.Println(C.int(0))\n\tNew()\n}\n",
+			want: "package p\n\n// #include <stdlib.h>\nimport \"C\"\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/dep\"\n)\n\nfunc F() {\n\tfmt.Println(C.int(0))\n\tdep.New()\n}\n",
+		},
+	}
+	candidate := []langfeat.ImportCandidate{{PackageName: "dep", ImportPath: "example.com/dep"}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			actions, err := langfeat.AddImportFix(t.TempDir()+"/p.go", []byte(tt.src), strings.Index(tt.src, "New()"), "New", candidate)
+			if err != nil {
+				t.Fatalf("AddImportFix: %v", err)
+			}
+			if got := applyEdits(tt.src, actions[0].Edits); got != tt.want {
+				t.Errorf("result = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// Completion, the add-import fix and organize imports write the same import of
+// a package, naming it only where its path does not tell its name, as gopls
+// does.
+func TestAddImportFix_ImportAsCompletionAndOrganizeImports(t *testing.T) {
+	tests := []struct {
+		path, pkg, want string
+	}{
+		{"example.com/go-yaml", "yaml", `"example.com/go-yaml"`},
+		{"example.com/conf.v2", "conf", `"example.com/conf.v2"`},
+		{"example.com/lib/v2", "lib", `"example.com/lib/v2"`},
+		{"example.com/server", "srv", `srv "example.com/server"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			file := t.TempDir() + "/p.go"
+			body := func(line string) string { return "package p\n\nfunc F() {\n\t" + line + "\n}\n" }
+
+			completed := langfeat.UnimportedPackageItems(file, []byte(body(tt.pkg)), tt.pkg,
+				[]langfeat.UnimportedPackageCandidate{{Name: tt.pkg, ImportPath: tt.path}})
+			if len(completed) != 1 {
+				t.Fatalf("completion items = %v, want one", completed)
+			}
+			fixed, err := langfeat.AddImportFix(file, []byte(body("New()")), strings.Index(body("New()"), "New"), "New",
+				[]langfeat.ImportCandidate{{PackageName: tt.pkg, ImportPath: tt.path}})
+			if err != nil {
+				t.Fatalf("AddImportFix: %v", err)
+			}
+			used := body(tt.pkg + ".New()")
+			organized, err := langfeat.OrganizeImportsChoosing(file, []byte(used), langfeat.PackageChooser{
+				Name:             func(string) string { return "" },
+				Declares:         func(string, []string) bool { return false },
+				StandardDeclares: func(string, []string) bool { return false },
+				Choose:           func(string, []string) (string, string, bool) { return tt.path, tt.pkg, true },
+			})
+			if err != nil {
+				t.Fatalf("OrganizeImportsChoosing: %v", err)
+			}
+
+			for way, got := range map[string]string{
+				"completion":       applyEdits(body(tt.pkg), completed[0].AdditionalTextEdits),
+				"add-import fix":   applyEdits(body("New()"), fixed[0].Edits),
+				"organize imports": string(organized),
+			} {
+				if !strings.Contains(got, "\nimport "+tt.want+"\n") {
+					t.Errorf("%s gives %q, want import %s", way, got, tt.want)
+				}
+			}
+		})
+	}
+}
+
 // Each candidate is its own action, which imports it and qualifies the name.
 func TestAddImportFix_MultipleCandidates(t *testing.T) {
 	file := t.TempDir() + "/foo.go"

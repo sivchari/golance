@@ -189,7 +189,7 @@ func (s *testImports) local(path, pkgName string) string {
 	}
 	local := freshName(s.taken, preferred)
 	spec := importSpecText{path: path, local: local}
-	if local != assumedPackageName(path) {
+	if local != goimportsName(path) {
 		spec.name = local
 	}
 	s.added = append(s.added, spec)

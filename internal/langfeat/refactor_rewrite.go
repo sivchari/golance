@@ -334,7 +334,7 @@ func (c *actionContext) eliminateDotImport() {
 	}
 	c.add(KindEliminateDotImport, "Eliminate dot import", func(context.Context) ([]FileChange, error) {
 		edits := []Edit{c.edit(spec.Name.Pos(), spec.Path.Pos(), "")}
-		if name != assumedPackageName(imported.Path()) {
+		if name != goimportsName(imported.Path()) {
 			edits[0].NewText = name + " "
 		}
 		for _, id := range uses {

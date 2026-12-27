@@ -450,7 +450,7 @@ func (s *importSet) local(path, pkgName string) string {
 		local = fmt.Sprintf("%s%d", pkgName, i)
 	}
 	spec := importSpecText{path: path, local: local}
-	if local != assumedPackageName(path) {
+	if local != goimportsName(path) {
 		spec.name = local
 	}
 	s.added = append(s.added, spec)
