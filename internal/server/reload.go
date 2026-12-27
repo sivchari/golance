@@ -150,7 +150,7 @@ func (s *Server) recheckOpenFiles(ws *workspace) {
 func (s *Server) recheckNewlyCovered(old, ws *workspace) {
 	for _, path := range s.openFiles() {
 		dir := filepath.Dir(path)
-		if old.dirToPkg[dir] == "" && ws.dirToPkg[dir] != "" {
+		if old.snap.PackageOfDir(dir) == "" && ws.snap.PackageOfDir(dir) != "" {
 			s.focusAndCheck(ws, path)
 		}
 	}

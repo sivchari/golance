@@ -8,7 +8,7 @@ import (
 // TestReferences_DependencySymbol verifies References answers
 // workspace-wide for a symbol DECLARED IN A DEPENDENCY (here,
 // strings.TrimSpace, a stdlib symbol never itself indexed as a root
-// package — see New's fileToPkg doc): clicking a use of it in one root
+// package — see pkgPathForFile): clicking a use of it in one root
 // package must still find every other root package's own use, exactly like
 // a workspace-declared symbol, since addRef (internal/index/facts.go)
 // already records every outgoing reference — including one to a

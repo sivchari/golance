@@ -429,11 +429,7 @@ func (s *Server) resolveWorkspaceDir(ctx context.Context, u uri.URI, isDir bool)
 // isWorkspacePackageDir reports whether dir is a workspace package's own
 // directory.
 func isWorkspacePackageDir(ws *workspace, dir string) bool {
-	pkgPath, ok := ws.dirToPkg[dir]
-	if !ok {
-		return false
-	}
-	pkg, ok := ws.snap.Package(pkgPath)
+	pkg, ok := ws.snap.Package(ws.snap.PackageOfDir(dir))
 	return ok && pkg.Root
 }
 

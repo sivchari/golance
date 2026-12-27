@@ -10,7 +10,7 @@ import (
 // subjectOf returns the package pkg tests and that package's in-package test
 // files, if pkg is an external test package of a workspace package.
 func subjectOf(snap *graph.Snapshot, pkg *graph.Package, reader FileReader) (*graph.Package, []string) {
-	if !isExternalTestOfRoot(snap, pkg) {
+	if !snap.IsExternalTestOfRoot(pkg) {
 		return nil, nil
 	}
 	base := snap.Packages[pkg.ForTest]

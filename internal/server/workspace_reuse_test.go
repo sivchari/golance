@@ -56,8 +56,8 @@ func TestSetWorkspace_ReusesEngineWhenDepsUnchanged(t *testing.T) {
 	// The reused graphSrc must resolve against snap2, not the discarded
 	// snap1: greet_extra.go did not exist when snap1/ws1 were built, so
 	// only a Retarget (not a stale index) lets Get resolve it.
-	if _, ok := ws2.fileToPkg[newFile]; !ok {
-		t.Fatal("ws2.fileToPkg does not know about greet_extra.go; setWorkspace's own index was not rebuilt over snap2")
+	if ws2.snap.PackageOfFile(newFile) == "" {
+		t.Fatal("ws2.snap does not know about greet_extra.go; setWorkspace did not install snap2")
 	}
 	if _, err := ws2.engine.Get(context.Background(), newFile); err != nil {
 		t.Errorf("engine.Get(%s) after reuse = %v, want nil (graphSrc.Retarget should have picked up the new file)", newFile, err)
@@ -210,7 +210,7 @@ func TestSetWorkspace_InFlightGetSurvivesReload(t *testing.T) {
 //
 // The invariant checked is that the installed workspace's own snap and its
 // graphSrc agree on greet's GoFiles, since PackageForFile returns
-// pkg.GoFiles straight from whichever *graphIndex Retarget last swapped in
+// pkg.GoFiles straight from whichever snapshot Retarget last swapped in
 // (see GraphSource.Retarget and PackageForFile). This deliberately does not
 // use the added file itself as the probe: PackageForFile's directory
 // fallback would resolve it to greet's package under EITHER snapshot (a new

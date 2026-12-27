@@ -266,7 +266,7 @@ func (set *sessionSet) setRoot(root string, key sessionKey) {
 // the workspace.
 func (set *sessionSet) knowing(dir string) *Server {
 	for _, s := range set.all() {
-		if ws := s.workspace(); ws != nil && ws.dirToPkg[dir] != "" {
+		if ws := s.workspace(); ws != nil && ws.snap.PackageOfDir(dir) != "" {
 			return s
 		}
 	}
@@ -528,11 +528,7 @@ func (s *Server) changedDependency(ch protocol.FileEvent) (reload bool) {
 	}
 	dir := filepath.Dir(path)
 	s.dependencyChanged(dir)
-	pkgPath, ok := ws.dirToPkg[dir]
-	if !ok {
-		return false
-	}
-	pkg, ok := ws.snap.Package(pkgPath)
+	pkg, ok := ws.snap.Package(ws.snap.PackageOfDir(dir))
 	return ok && !pkg.Root && needsGraphReload(ws, map[string]bool{dir: true}, ch)
 }
 

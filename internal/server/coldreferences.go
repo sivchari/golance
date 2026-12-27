@@ -103,7 +103,7 @@ func (s *Server) coldReferenceTarget(ctx context.Context, u uri.URI, pos protoco
 		return nil, nil, nil, false
 	}
 	// The index holds only the workspace's own files.
-	in, found := ws.snap.Package(ws.dirToPkg[filepath.Dir(cf.path)])
+	in, found := ws.snap.Package(ws.snap.PackageOfDir(filepath.Dir(cf.path)))
 	return ws, cf.cp, obj, found && in.Root
 }
 
@@ -119,7 +119,7 @@ func (s *Server) filesNaming(ws *workspace, pkgPath, name string) (files []strin
 	dirs := make(map[string]bool)
 	for _, path := range append([]string{pkgPath}, ws.snap.Importers(pkgPath)...) {
 		// An external test package is no Root, though the workspace's.
-		if pkg, found := ws.snap.Package(path); found && (pkg.Root || isExternalTestOfRoot(ws.snap, pkg)) {
+		if pkg, found := ws.snap.Package(path); found && (pkg.Root || ws.snap.IsExternalTestOfRoot(pkg)) {
 			dirs[pkg.Dir] = true
 		}
 	}

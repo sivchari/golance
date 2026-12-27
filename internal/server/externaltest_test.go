@@ -5,7 +5,7 @@ package server
 // external "_test" package answer empty/incomplete) and its rename
 // sub-finding 2B (a rename covering a use from such a file leaves it
 // stale, so the renamed package no longer compiles). See
-// internal/index/testfiles.go's isExternalTestOfRoot doc for the fix these
+// graph.Snapshot.IsExternalTestOfRoot's doc for the fix these
 // tests pin down: a directory's external "_test" package now gets its own
 // facts-index unit, scheduled, indexed, and reindexed exactly like an
 // ordinary root package (internal/index/scheduler.go's schedulableRoot).

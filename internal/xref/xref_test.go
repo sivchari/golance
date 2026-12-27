@@ -78,8 +78,8 @@ func newResolverAndStoreForDir(t *testing.T, root string) (*Resolver, *graph.Sna
 }
 
 // goFile returns the absolute path of the file named base in pkgPath's
-// GoFiles, as reported by go/packages (matching what Resolver's fileToPkg
-// index was built from).
+// GoFiles, as reported by go/packages (matching what graph.Snapshot's
+// PackageOfFile knows).
 func goFile(t *testing.T, snap *graph.Snapshot, pkgPath, base string) string {
 	t.Helper()
 	pkg, ok := snap.Package(pkgPath)
@@ -448,8 +448,8 @@ const pkgInpkgtestExtTest = "example.com/xrefmod/inpkgtest_test"
 
 // TestResolveAt_ExternalTestPackageFile verifies resolveAt resolves a
 // position inside inpkgtest's external "_test"-suffixed test package file
-// to that package's OWN facts unit (isExternalTestOfRoot), not inpkgtest's:
-// the two are distinct Go packages with distinct facts, so
+// to that package's OWN facts unit (graph.Snapshot.IsExternalTestOfRoot), not
+// inpkgtest's: the two are distinct Go packages with distinct facts, so
 // inpkgtest_ext_test.go's own declaration must resolve under
 // pkgInpkgtestExtTest's PkgHash, never inpkgtest's.
 func TestResolveAt_ExternalTestPackageFile(t *testing.T) {

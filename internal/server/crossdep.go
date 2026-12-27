@@ -48,10 +48,7 @@ func (s *Server) dependencyChanged(dir string) {
 	if ws == nil {
 		return
 	}
-	pkgPath, ok := ws.dirToPkg[dir]
-	if !ok {
-		return
-	}
+	pkgPath := ws.snap.PackageOfDir(dir)
 	if pkg, ok := ws.snap.Package(pkgPath); !ok || pkg.Root {
 		return
 	}

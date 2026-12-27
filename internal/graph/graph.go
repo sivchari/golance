@@ -33,6 +33,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/tools/go/packages"
@@ -178,6 +179,10 @@ type Snapshot struct {
 	// had the content extraDigest.
 	extra       map[string]*Package
 	extraDigest string
+
+	// files and dirs are built from Packages on first use.
+	tables      sync.Once
+	files, dirs map[string]string
 }
 
 // Options configures a Load call.
@@ -749,6 +754,50 @@ func (s *Snapshot) ConfigKey() string { return s.loadOpts.ConfigKey() }
 func (s *Snapshot) Package(path string) (*Package, bool) {
 	p, ok := s.Packages[path]
 	return p, ok
+}
+
+// PackageOfFile returns the import path of the package listing path among its
+// GoFiles, or "". The only test variants it knows are the external test
+// packages of root packages (see IsExternalTestOfRoot).
+func (s *Snapshot) PackageOfFile(path string) string {
+	s.tables.Do(s.buildTables)
+	return s.files[path]
+}
+
+// PackageOfDir returns the import path of the package of the directory dir, or
+// "". It is never a test variant, which can share the directory with the
+// package it tests under a path nothing can import. A root package comes
+// before any other.
+func (s *Snapshot) PackageOfDir(dir string) string {
+	s.tables.Do(s.buildTables)
+	return s.dirs[dir]
+}
+
+func (s *Snapshot) buildTables() {
+	s.files, s.dirs = make(map[string]string), make(map[string]string, len(s.Packages))
+	for path, pkg := range s.Packages {
+		if pkg.ForTest == "" {
+			if other, ok := s.Packages[s.dirs[pkg.Dir]]; !ok || !other.Root {
+				s.dirs[pkg.Dir] = path
+			}
+		} else if !s.IsExternalTestOfRoot(pkg) {
+			continue
+		}
+		for _, f := range pkg.GoFiles {
+			s.files[f] = path
+		}
+	}
+}
+
+// IsExternalTestOfRoot reports whether pkg is the external "_test" package of
+// a root package: pkg.ForTest names a root package of pkg's own directory. A
+// test variant whose files are elsewhere (see Package.ForTest) is not.
+func (s *Snapshot) IsExternalTestOfRoot(pkg *Package) bool {
+	if pkg.ForTest == "" {
+		return false
+	}
+	base, ok := s.Packages[pkg.ForTest]
+	return ok && base.Root && base.Dir == pkg.Dir
 }
 
 // loadedAt returns when the go command that produced s started, the zero

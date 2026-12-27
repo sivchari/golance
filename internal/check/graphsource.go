@@ -54,22 +54,10 @@ func ImportPath(pkgPath string) string {
 	return pkgPath
 }
 
-// graphIndex is the snapshot-derived state a GraphSource resolves
-// PackageForFile against: the snapshot itself plus the fileToPkg/dirToPkg
-// indexes built from it. It is immutable once built, so a *graphIndex can be
-// published via atomic.Pointer and read without locking — see GraphSource.idx
-// and Retarget.
-type graphIndex struct {
-	snap      *graph.Snapshot
-	fileToPkg map[string]string
-	dirToPkg  map[string]string
-}
-
-// GraphSource adapts a *graph.Snapshot into a SnapshotSource by indexing its
-// packages' GoFiles once at construction time (and again on every Retarget).
+// GraphSource adapts a *graph.Snapshot into a SnapshotSource.
 type GraphSource struct {
 	reader overlay.FileReader
-	idx    atomic.Pointer[graphIndex]
+	snap   atomic.Pointer[graph.Snapshot]
 }
 
 // NewGraphSource returns a SnapshotSource backed by snap. reader is used
@@ -78,53 +66,20 @@ type GraphSource struct {
 // resolve.
 func NewGraphSource(snap *graph.Snapshot, reader overlay.FileReader) *GraphSource {
 	g := &GraphSource{reader: reader}
-	g.idx.Store(buildGraphIndex(snap))
+	g.snap.Store(snap)
 	return g
 }
 
-// Retarget rebuilds the index against snap and atomically swaps it in, so
-// PackageForFile resolves against snap from then on. Because the swap is a
-// single atomic pointer store, a PackageForFile call already in flight sees
-// either the old index or the new one in full — never a mix of the two —
-// regardless of how it interleaves with Retarget.
+// Retarget makes PackageForFile and the other lookups resolve against snap
+// from now on. A call already in flight sees one snapshot throughout.
 func (g *GraphSource) Retarget(snap *graph.Snapshot) {
-	g.idx.Store(buildGraphIndex(snap))
+	g.snap.Store(snap)
 }
 
 // DeclaringPath is graph.Snapshot.DeclaringPath of the snapshot g resolves
 // against now.
 func (g *GraphSource) DeclaringPath(from, filename string) string {
-	return g.idx.Load().snap.DeclaringPath(from, filename)
-}
-
-// buildGraphIndex indexes snap's packages' GoFiles into a *graphIndex.
-func buildGraphIndex(snap *graph.Snapshot) *graphIndex {
-	fileToPkg := make(map[string]string)
-	dirToPkg := make(map[string]string, len(snap.Packages))
-	for pkgPath, pkg := range snap.Packages {
-		// A ForTest-tagged entry (graph.Package.ForTest != "") is a
-		// synthesized test-only node — most commonly an external "_test"
-		// package sharing pkg.Dir with the base package it tests under a
-		// DIFFERENT PkgPath — not an ordinary directory occupant.
-		// externalTestPkgPathFor below is this GraphSource's own,
-		// pre-existing mechanism for recognizing that exact case (by
-		// reading the file's own package clause, not by trusting the
-		// graph), and it depends on the base package's real PkgPath
-		// winning fileToPkg/dirToPkg for that directory: indexing the
-		// ForTest entry too would let it win map-iteration-order roulette
-		// over the base package, sending a brand-new, still-unsaved
-		// production file in the same directory down the wrong path
-		// (misrouted to the unimportable test-only PkgPath and its own,
-		// unrelated GoFiles).
-		if pkg.ForTest != "" {
-			continue
-		}
-		for _, f := range pkg.GoFiles {
-			fileToPkg[f] = pkgPath
-		}
-		dirToPkg[pkg.Dir] = pkgPath
-	}
-	return &graphIndex{snap: snap, fileToPkg: fileToPkg, dirToPkg: dirToPkg}
+	return g.snap.Load().DeclaringPath(from, filename)
 }
 
 // PackageForFile implements SnapshotSource. If path is not itself a known
@@ -149,24 +104,20 @@ func buildGraphIndex(snap *graph.Snapshot) *graphIndex {
 // ok=false if path is neither a readable Go file nor has a parseable package
 // clause, so a non-Go file continues to get no language features.
 func (g *GraphSource) PackageForFile(path string) (pkgPath, dir string, goFiles []string, ok bool) {
-	idx := g.idx.Load()
-	if pp, pkg, ok := g.excludedPackageForFile(idx, path); ok {
+	snap := g.snap.Load()
+	if pp, pkg, ok := g.excludedPackageForFile(snap, path); ok {
 		return ExcludedPkgPath(pp, path), pkg.Dir, pkg.GoFiles, true
 	}
-	if pp, hit := idx.fileToPkg[path]; hit {
-		pkg, pkgOK := idx.snap.Package(pp)
-		if !pkgOK {
-			return "", "", nil, false
-		}
+	// A file of an external test package goes by its package clause, below,
+	// as one not saved yet does.
+	pp := snap.PackageOfFile(path)
+	if pkg, ok := snap.Package(pp); ok && pkg.ForTest == "" {
 		return pp, pkg.Dir, pkg.GoFiles, true
 	}
-	pp, hit := idx.dirToPkg[filepath.Dir(path)]
-	if !hit {
+	pp = snap.PackageOfDir(filepath.Dir(path))
+	pkg, ok := snap.Package(pp)
+	if !ok {
 		return g.adhocPackageForFile(path)
-	}
-	pkg, pkgOK := idx.snap.Package(pp)
-	if !pkgOK {
-		return "", "", nil, false
 	}
 	if extPkgPath, extOK := g.externalTestPkgPathFor(path, pkg); extOK {
 		return extPkgPath, pkg.Dir, nil, true
@@ -176,15 +127,12 @@ func (g *GraphSource) PackageForFile(path string) (pkgPath, dir string, goFiles 
 
 // excludedPackageForFile returns the package of path's directory if path is a
 // Go file build constraints exclude from it.
-func (g *GraphSource) excludedPackageForFile(idx *graphIndex, path string) (string, *graph.Package, bool) {
+func (g *GraphSource) excludedPackageForFile(snap *graph.Snapshot, path string) (string, *graph.Package, bool) {
 	if !strings.HasSuffix(path, ".go") || g.reader == nil {
 		return "", nil, false
 	}
-	pp, hit := idx.dirToPkg[filepath.Dir(path)]
-	if !hit {
-		return "", nil, false
-	}
-	pkg, ok := idx.snap.Package(pp)
+	pp := snap.PackageOfDir(filepath.Dir(path))
+	pkg, ok := snap.Package(pp)
 	if !ok || !pkg.Excluded(path, g.reader.ReadFile, g.isOpen(path)) {
 		return "", nil, false
 	}
@@ -227,12 +175,8 @@ func (g *GraphSource) BuiltWith(path string, read func(string) ([]byte, error)) 
 
 // packageOfDir returns the package whose directory is dir.
 func (g *GraphSource) packageOfDir(dir string) (*graph.Package, bool) {
-	idx := g.idx.Load()
-	pp, hit := idx.dirToPkg[dir]
-	if !hit {
-		return nil, false
-	}
-	return idx.snap.Package(pp)
+	snap := g.snap.Load()
+	return snap.Package(snap.PackageOfDir(dir))
 }
 
 // externalTestPkgPathFor reports whether path — already known, via the
@@ -313,8 +257,7 @@ func (g *GraphSource) readableGoFile(path string) bool {
 // resolve a package another root package imports (see Engine.GetPackage)
 // without needing any of its files' paths first.
 func (g *GraphSource) PackageDir(pkgPath string) (dir string, goFiles []string, ok bool) {
-	idx := g.idx.Load()
-	pkg, ok := idx.snap.Package(pkgPath)
+	pkg, ok := g.snap.Load().Package(pkgPath)
 	if !ok {
 		return "", nil, false
 	}
@@ -324,8 +267,7 @@ func (g *GraphSource) PackageDir(pkgPath string) (dir string, goFiles []string, 
 // IsRoot implements SnapshotSource, reporting whether pkgPath is one of the
 // snapshot's Root (workspace) packages.
 func (g *GraphSource) IsRoot(pkgPath string) bool {
-	idx := g.idx.Load()
-	pkg, ok := idx.snap.Package(pkgPath)
+	pkg, ok := g.snap.Load().Package(pkgPath)
 	return ok && pkg.Root
 }
 
@@ -336,7 +278,7 @@ func (g *GraphSource) IsRoot(pkgPath string) bool {
 // against it) without duplicating GraphSource's own retargetable snapshot
 // pointer.
 func (g *GraphSource) Snapshot() *graph.Snapshot {
-	return g.idx.Load().snap
+	return g.snap.Load()
 }
 
 // adhocPackageForFile is PackageForFile's final fallback; see its doc.

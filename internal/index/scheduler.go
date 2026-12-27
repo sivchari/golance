@@ -28,13 +28,13 @@ type scheduler struct {
 // schedulableRoot reports whether pkg is one of the (up to two per
 // directory) units Build processes as an independent job: an ordinary Root
 // (workspace) package, or its external "_test"-suffixed test package (see
-// isExternalTestOfRoot) — a second, distinct pkgPath sharing the same
+// graph.Snapshot.IsExternalTestOfRoot) — a second, distinct pkgPath sharing the same
 // directory. graph.go's fromPackages already gives that package its own
 // real pkgPath, so no (dir, variant) key is needed the way
 // internal/check.Engine's unitKey uses one; this predicate plays the same
 // role schedulableRoot(pkg) == pkg.Root alone used to.
 func schedulableRoot(snap *graph.Snapshot, pkg *graph.Package) bool {
-	return pkg.Root || isExternalTestOfRoot(snap, pkg)
+	return pkg.Root || snap.IsExternalTestOfRoot(pkg)
 }
 
 // newScheduler prepares a scheduler over snap's schedulable packages (see

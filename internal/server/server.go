@@ -6,6 +6,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -107,14 +108,6 @@ type workspace struct {
 	// dependencies holds the dependency packages code actions read latest,
 	// shared with the copies of this workspace that only add packages.
 	dependencies *dependencyCache
-	fileToPkg    map[string]string
-	// dirToPkg maps a package's directory to its import path, the fallback
-	// pkgPathForFile uses for a file fileToPkg does not itself know about —
-	// in particular an in-package _test.go file, which graph.Package.GoFiles
-	// never includes (see internal/graph's loadMode). Mirrors
-	// internal/check.GraphSource.PackageForFile's identical fallback, built
-	// from the same snap.Packages.
-	dirToPkg map[string]string
 	// pkgNameIndex maps a graph-known package's declared name (e.g.
 	// "strings") to the sorted import paths of every package sharing that
 	// name — the candidate source for unimported-package completion (see
@@ -730,46 +723,36 @@ func (s *Server) drainPendingOpens(ws *workspace) {
 // graph-known, non-workspace package (GOROOT or a module-cache dependency —
 // see internal/depcheck's package doc) containing path, if any. A workspace
 // package — one that matched a Load pattern directly (graph.Package.Root) —
-// or a workspace directory's own external "_test" package (isExternalTestOfRoot)
-// always returns ok=false here, even though fileToPkg/dirToPkg know it too:
-// a workspace file (of either kind) keeps using ws.engine's own compilation
-// pipeline (internal/typecheck's export-data importer for ITS dependencies
-// remains the right tool for compilation input, per internal/depcheck's
-// package doc); only a genuine dependency file routes to ws.depProvider
-// (see resolveCheckedPackage). Mirrors internal/check.GraphSource.PackageForFile's
-// file-then-directory fallback, over the same fileToPkg/dirToPkg maps.
+// or its external "_test" package always returns ok=false here: a workspace
+// file keeps using ws.engine's own compilation pipeline
+// (internal/typecheck's export-data importer for ITS dependencies remains
+// the right tool for compilation input, per internal/depcheck's package
+// doc); only a genuine dependency file routes to ws.depProvider (see
+// resolveCheckedPackage).
 func (ws *workspace) nonWorkspacePackageForFile(path string) (pkgPath string, ok bool) {
-	pp, hit := ws.fileToPkg[path]
-	if !hit {
-		pp, hit = ws.dirToPkg[filepath.Dir(path)]
-	}
-	if !hit {
+	pkgPath = ws.packageOf(path)
+	pkg, ok := ws.snap.Package(pkgPath)
+	if !ok || pkg.Root || ws.snap.IsExternalTestOfRoot(pkg) {
 		return "", false
 	}
-	pkg, ok := ws.snap.Package(pp)
-	if !ok || pkg.Root || isExternalTestOfRoot(ws.snap, pkg) {
-		return "", false
-	}
-	return pp, true
+	return pkgPath, true
+}
+
+// packageOf returns the import path of the package containing path, or "".
+// A file the graph does not list — an in-package _test.go file among them,
+// which graph.Package.GoFiles never includes (see internal/graph's loadMode)
+// — goes by its directory.
+func (ws *workspace) packageOf(path string) string {
+	return cmp.Or(ws.snap.PackageOfFile(path), ws.snap.PackageOfDir(filepath.Dir(path)))
 }
 
 // pkgPathForFile returns the import path of the package containing path, if
-// path is part of the loaded workspace. An external "_test" package's own
-// file (isExternalTestOfRoot) resolves directly via ws.fileToPkg, to its own
-// distinct pkgPath rather than the base package's. If path is not itself a
-// known Go file at all (e.g. an in-package _test.go file, which
-// ws.fileToPkg never includes — see internal/graph's loadMode), it falls
-// back to matching path's directory against a known package's directory,
-// exactly as internal/check.GraphSource.PackageForFile does for the same
-// case.
+// path is part of the loaded workspace.
 func (s *Server) pkgPathForFile(path string) (string, bool) {
 	ws := s.workspace()
 	if ws == nil {
 		return "", false
 	}
-	if p, ok := ws.fileToPkg[path]; ok {
-		return p, true
-	}
-	p, ok := ws.dirToPkg[filepath.Dir(path)]
-	return p, ok
+	p := ws.packageOf(path)
+	return p, p != ""
 }

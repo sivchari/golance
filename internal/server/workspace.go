@@ -561,28 +561,6 @@ func nonRootPackageCount(snap *graph.Snapshot) int {
 	return n
 }
 
-// isExternalTestOfRoot reports whether pkg is a workspace directory's
-// external "_test"-suffixed test package: pkg.ForTest names a Root package
-// sharing pkg's own directory. Mirrors internal/index's identical
-// predicate of the same name (kept as a separate copy per package, the same
-// way this package's own ForTest exclusion already mirrors
-// internal/check.GraphSource's) and internal/xref.Resolver's own copy —
-// setWorkspace's fileToPkg build and nonWorkspacePackageForFile both use
-// this to recognize such a file as still belonging to the workspace, not a
-// GOROOT/module-cache dependency.
-//
-// The directory check excludes the rare intermediate-test-variant case
-// documented on graph.Package.ForTest: a ForTest-tagged entry whose real
-// files live in a completely different directory is not this directory's
-// own test package at all.
-func isExternalTestOfRoot(snap *graph.Snapshot, pkg *graph.Package) bool {
-	if pkg.ForTest == "" {
-		return false
-	}
-	base, ok := snap.Packages[pkg.ForTest]
-	return ok && base.Root && base.Dir == pkg.Dir
-}
-
 // changedExportSet returns every package path in snap whose cached
 // dependency export data (ws.depCache, keyed by import path) setWorkspace's
 // reuse path can no longer trust, for depCache.invalidate to drop before
@@ -605,8 +583,8 @@ func isExternalTestOfRoot(snap *graph.Snapshot, pkg *graph.Package) bool {
 // changed package.
 //
 // A ForTest-tagged entry (graph.Package.ForTest != "") is skipped in both
-// snapshots, the same exclusion setWorkspace's own fileToPkg/dirToPkg build
-// and check.GraphSource.buildGraphIndex apply: it is a synthesized
+// snapshots, the same exclusion graph.Snapshot.PackageOfDir applies: it is a
+// synthesized
 // test-only node — most commonly an external "_test" package — that no
 // real import path ever imports (see externalTestPkgPathMarker), so its
 // own GoFiles changing implies nothing about any dependency importer's
@@ -865,11 +843,10 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	}
 	replaced := old != nil && !reuse
 
-	fileToPkg, dirToPkg := indexFiles(snap)
 	pkgNameIndex := buildPkgNameIndex(snap)
 
 	newWS := &workspace{
-		root: root, snap: snap, graphSrc: graphSrc, engine: engine, rootFallback: rootFallback, fileToPkg: fileToPkg, dirToPkg: dirToPkg,
+		root: root, snap: snap, graphSrc: graphSrc, engine: engine, rootFallback: rootFallback,
 		depCache: depCache, depProvider: depProvider, pkgNameIndex: pkgNameIndex,
 		imports: imports, dependencies: &dependencyCache{},
 	}
@@ -940,42 +917,6 @@ func (s *Server) refreshIndexResolver(root string, snap *graph.Snapshot, cur *in
 	}
 	fresh := &indexState{db: cur.db, cas: cur.cas, resolver: s.newResolver(cur.db, cur.cas, snap, RelativeIndexPaths(root))}
 	s.idx.CompareAndSwap(cur, fresh)
-}
-
-// indexFiles maps snap's files and package directories to import paths.
-func indexFiles(snap *graph.Snapshot) (fileToPkg, dirToPkg map[string]string) {
-	fileToPkg = make(map[string]string)
-	dirToPkg = make(map[string]string, len(snap.Packages))
-	for pkgPath, pkg := range snap.Packages {
-		if pkg.ForTest == "" {
-			for _, f := range pkg.GoFiles {
-				fileToPkg[f] = pkgPath
-			}
-			dirToPkg[pkg.Dir] = pkgPath
-			continue
-		}
-		// A ForTest-tagged entry (most commonly a directory's external
-		// "_test" package) never gets a dirToPkg entry: it can share pkg.Dir
-		// with the ordinary package it tests under a different PkgPath — see
-		// internal/check.GraphSource's identical exclusion — so indexing it
-		// here too would risk misrouting a brand-new unsaved file in that
-		// directory to an unimportable PkgPath. It DOES get fileToPkg
-		// entries for its own already-known files when it is genuinely a
-		// workspace directory's own external test package (isExternalTestOfRoot,
-		// mirroring internal/index's identical predicate): those exact file
-		// paths can never collide with the base package's own GoFiles, so
-		// there is nothing to misroute, and without this a didOpen/didSave
-		// on such a file would resolve to the base package's pkgPath
-		// instead of its own — see nonWorkspacePackageForFile, which this
-		// pairs with to keep such a file routed through ws.engine rather
-		// than ws.depProvider.
-		if isExternalTestOfRoot(snap, pkg) {
-			for _, f := range pkg.GoFiles {
-				fileToPkg[f] = pkgPath
-			}
-		}
-	}
-	return fileToPkg, dirToPkg
 }
 
 // buildPkgNameIndex indexes every package in snap by its declared name, for
@@ -1303,7 +1244,7 @@ func isModuleFile(path string) bool {
 // resolved correctly by reloading the import graph (`go list`) rather than
 // the cheaper path (revalidateIndex against the graph already loaded):
 //
-//   - a file already known to the graph (ws.fileToPkg) being deleted
+//   - a file already known to the graph (PackageOfFile) being deleted
 //     changes that package's GoFiles, which only a reload can discover —
 //     an edit to a known file does not, since revalidateIndex's own
 //     per-package content hash already covers that case;
@@ -1316,14 +1257,14 @@ func isModuleFile(path string) bool {
 // A file landing in a directory the graph has never seen at all is a
 // brand-new package. Discovering that would need its own `go list` on
 // every single such event to even find out (unlike the two cases above,
-// where knownDirs/ws.fileToPkg already answer it for free), so this v0.1
+// where knownDirs and PackageOfFile already answer it for free), so this v0.1
 // scope deliberately does not: a brand-new package is picked up on the
 // next restart instead, rather than paying a `go list` per stray Created
 // event (e.g. a scratch file dropped in the workspace outside any package,
 // or transient files an external tool creates and removes in one burst).
 func needsGraphReload(ws *workspace, knownDirs map[string]bool, ch protocol.FileEvent) bool {
 	path := ch.URI.FsPath()
-	if _, known := ws.fileToPkg[path]; known {
+	if ws.snap.PackageOfFile(path) != "" {
 		return ch.Type == protocol.FileChangeTypeDeleted || packageRenamed(ws, path)
 	}
 	return knownDirs[filepath.Dir(path)]
@@ -1333,7 +1274,7 @@ func needsGraphReload(ws *workspace, knownDirs map[string]bool, ch protocol.File
 // names another package on disk than the graph has it in. The import rules and
 // the go command's complaints about the directory follow from the graph.
 func packageRenamed(ws *workspace, path string) bool {
-	pkg, ok := ws.snap.Package(ws.fileToPkg[path])
+	pkg, ok := ws.snap.Package(ws.snap.PackageOfFile(path))
 	if !ok || pkg.Name == "" {
 		return false
 	}

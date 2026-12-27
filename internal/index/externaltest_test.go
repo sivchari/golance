@@ -15,13 +15,13 @@ import (
 // finding 1 (an external "_test"-suffixed test package's files are never
 // indexed at all) at the facts-index level: it verifies Build now schedules
 // and type-checks such a package as its own unit (schedulableRoot,
-// isExternalTestOfRoot), with its own outbound references recorded in the
+// IsExternalTestOfRoot), with its own outbound references recorded in the
 // reverse posting index, without disturbing the base package's own unit.
 
 // writeExternalTestModule writes a module with one directory ("foo")
 // declaring a base package, an in-package _test.go file, and an external
 // "_test"-suffixed test package file that imports the base package by its
-// real import path — the shape isExternalTestOfRoot recognizes.
+// real import path — the shape IsExternalTestOfRoot recognizes.
 func writeExternalTestModule(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -33,13 +33,13 @@ func writeExternalTestModule(t *testing.T) string {
 }
 
 // findExternalTestPkgPath returns the pkgPath of basePkgPath's external
-// "_test"-suffixed test package in snap (isExternalTestOfRoot), failing t
+// "_test"-suffixed test package in snap (IsExternalTestOfRoot), failing t
 // if none is found — used instead of hardcoding go/packages' own PkgPath
 // naming convention for it, so this test does not depend on that detail.
 func findExternalTestPkgPath(t *testing.T, snap *graph.Snapshot, basePkgPath string) string {
 	t.Helper()
 	for path, pkg := range snap.Packages {
-		if isExternalTestOfRoot(snap, pkg) && pkg.ForTest == basePkgPath {
+		if snap.IsExternalTestOfRoot(pkg) && pkg.ForTest == basePkgPath {
 			return path
 		}
 	}

@@ -380,7 +380,7 @@ type actionWorkspace struct {
 // Contains implements langfeat.Workspace.
 func (w *actionWorkspace) Contains(pkgPath string) bool {
 	pkg, ok := w.ws.snap.Package(pkgPath)
-	return ok && (pkg.Root || isExternalTestOfRoot(w.ws.snap, pkg))
+	return ok && (pkg.Root || w.ws.snap.IsExternalTestOfRoot(pkg))
 }
 
 // Package implements langfeat.Workspace. A package not checked within w.wait

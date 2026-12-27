@@ -8,7 +8,6 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -100,7 +99,7 @@ func (r *Resolver) dependencyPath(pkgHash uint64) (string, bool) {
 		return "", false
 	}
 	pkg, ok := r.snap.Packages[path]
-	return path, ok && !pkg.Root && !isExternalTestOfRoot(r.snap, pkg)
+	return path, ok && !pkg.Root && !r.snap.IsExternalTestOfRoot(pkg)
 }
 
 // resolveObject identifies obj, found by type-checking a dependency, which
@@ -192,13 +191,9 @@ func (r *Resolver) dependencyObjectAt(ctx context.Context, file string, line, co
 
 // dependencyOfFile returns the dependency whose files include file.
 func (r *Resolver) dependencyOfFile(file string) (string, bool) {
-	dir := filepath.Dir(file)
-	for path, pkg := range r.snap.Packages {
-		if !pkg.Root && pkg.ForTest == "" && pkg.Dir == dir && slices.Contains(pkg.GoFiles, file) {
-			return path, true
-		}
-	}
-	return "", false
+	path := r.snap.PackageOfFile(file)
+	pkg, ok := r.snap.Package(path)
+	return path, ok && !pkg.Root && pkg.ForTest == ""
 }
 
 func identContaining(fset *token.FileSet, files []*ast.File, file string, line, col uint32) *ast.Ident {

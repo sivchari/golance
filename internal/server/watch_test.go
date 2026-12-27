@@ -202,7 +202,7 @@ func TestNeedsGraphReload(t *testing.T) {
 	snap := &graph.Snapshot{Packages: map[string]*graph.Package{
 		"example.com/mod/pkg": {ImportPath: "example.com/mod/pkg", Dir: "/root/pkg", GoFiles: []string{"/root/pkg/a.go"}},
 	}}
-	ws := &workspace{snap: snap, fileToPkg: map[string]string{"/root/pkg/a.go": "example.com/mod/pkg"}}
+	ws := &workspace{snap: snap}
 	dirs := packageDirs(snap)
 
 	tests := []struct {
@@ -552,7 +552,7 @@ func TestNeedsGraphReload_PackageRenamed(t *testing.T) {
 			snap := &graph.Snapshot{Packages: map[string]*graph.Package{
 				"example.com/mod/pkg": {ImportPath: "example.com/mod/pkg", Name: "pkg", Dir: filepath.Dir(path), GoFiles: []string{path}},
 			}}
-			ws := &workspace{snap: snap, fileToPkg: map[string]string{path: "example.com/mod/pkg"}}
+			ws := &workspace{snap: snap}
 
 			ch := protocol.FileEvent{URI: uri.File(path), Type: protocol.FileChangeTypeChanged}
 			if got := needsGraphReload(ws, packageDirs(snap), ch); got != tt.want {

@@ -60,7 +60,7 @@ func (s *Server) disagreement(path string) []protocol.Diagnostic {
 	dir := filepath.Dir(path)
 	// Only a directory the workspace was loaded with: a testdata directory
 	// may well hold files of many packages.
-	node, ok := ws.snap.Package(ws.dirToPkg[dir])
+	node, ok := ws.snap.Package(ws.snap.PackageOfDir(dir))
 	if !ok || !s.mayDisagree(dir, node.Name, node.Errors) {
 		return nil
 	}
@@ -184,7 +184,7 @@ func (s *Server) packageClause(path string) (packageClause, bool) {
 // last diagnostics an edit may have moved.
 func (s *Server) republishPackageClauses(ws *workspace, path string) {
 	dir := filepath.Dir(path)
-	node, ok := ws.snap.Package(ws.dirToPkg[dir])
+	node, ok := ws.snap.Package(ws.snap.PackageOfDir(dir))
 	if !ok {
 		return
 	}
@@ -221,7 +221,7 @@ func (s *Server) saidOfClauses(files []string) map[string]string {
 
 // disagreeing returns the clauses of the files of dir, if they can disagree.
 func (s *Server) disagreeing(ws *workspace, dir string) []packageClause {
-	node, ok := ws.snap.Package(ws.dirToPkg[dir])
+	node, ok := ws.snap.Package(ws.snap.PackageOfDir(dir))
 	if !ok || !inWorkspace(ws.snap, node) || !s.mayDisagree(dir, node.Name, node.Errors) {
 		return nil
 	}
@@ -232,7 +232,11 @@ func (s *Server) disagreeing(ws *workspace, dir string) []packageClause {
 // about package clauses: the same as for an open file. They are not recorded in
 // the index, whose units do not hold the files of another package.
 func (s *Server) addClauseFindings(ws *workspace, want map[string][]check.Diag) {
-	for dir := range ws.dirToPkg {
+	for path, pkg := range ws.snap.Packages {
+		dir := pkg.Dir
+		if ws.snap.PackageOfDir(dir) != path {
+			continue // another package stands for the directory
+		}
 		clauses := s.disagreeing(ws, dir)
 		for _, c := range clauses {
 			path := filepath.Join(dir, c.file)
