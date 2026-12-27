@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.lsp.dev/protocol"
@@ -20,16 +21,25 @@ func TestHandleCodeAction_TheListWaitsForTheCallee(t *testing.T) {
 		codeActionClient{resolve: true, documentChanges: true})
 	path := filepath.Join(root, "p", "p.go")
 	openDoc(t, s, path, src)
-	load := s.loadPackage
-	s.loadPackage = func(ctx context.Context, ws *workspace, pkgPath string) (*check.CheckedPackage, error) {
-		// Slow enough that a list made without the package would be out first.
-		<-time.After(200 * time.Millisecond)
-		return load(ctx, ws, pkgPath)
-	}
+	at := spanOf(t, path, `q.Join("a", "b")`)
+	// Both packages are checked before the bubble, which then starts no check
+	// that goroutines outside it would share.
+	codeActionsAt(t, s, path, at, protocol.CodeActionContext{})
 
-	actions := codeActionsAt(t, s, path, spanOf(t, path, `q.Join("a", "b")`), protocol.CodeActionContext{})
+	synctest.Test(t, func(t *testing.T) {
+		load := s.loadPackage
+		s.loadPackage = func(ctx context.Context, ws *workspace, pkgPath string) (*check.CheckedPackage, error) {
+			// Any limit on the wait passes first, on the bubble's clock.
+			time.Sleep(time.Hour)
+			return load(ctx, ws, pkgPath)
+		}
 
-	if !slices.ContainsFunc(actions, func(a protocol.CodeAction) bool { return a.Title == "Inline call to Join" }) {
-		t.Errorf("actions = %+v, want inlining the callee among them", actions)
-	}
+		actions := codeActionsAt(t, s, path, at, protocol.CodeActionContext{})
+
+		if !slices.ContainsFunc(actions, func(a protocol.CodeAction) bool { return a.Title == "Inline call to Join" }) {
+			t.Errorf("actions = %+v, want inlining the callee among them", actions)
+		}
+		// Lets a load the list gave up on end: the bubble may not end before it.
+		time.Sleep(2 * time.Hour)
+	})
 }

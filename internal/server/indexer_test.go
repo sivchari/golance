@@ -10,8 +10,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/index"
@@ -588,47 +588,43 @@ func TestRevalidateIndex_UnchangedKeepsWarmOpenHandle(t *testing.T) {
 	}
 }
 
-// TestRevalidateIndex_SerializedAgainstConcurrentCaller is a race test (run
-// with -race) for Finding 2: the post-initialize background check
-// (lifecycle.go) and a watched-files-triggered revalidateWorkspace pass
-// (workspace.go) both call revalidateIndex, with no synchronization between
-// their two goroutines other than s.idxMu. This drives that directly: while
-// one caller holds idxMu (simulating an in-flight rebuild), a concurrent
-// second call must block instead of running its own body concurrently —
-// the property that rules out both a nil-pointer panic racing s.idx.Store
-// against idx.db.Close and a second, redundant indexer subprocess. Once
-// the lock is released, the second call proceeds and completes, so
-// whichever call runs last necessarily re-evaluates and installs against
-// the then-current state — "newest build wins" by construction of running
-// strictly one at a time, rather than by racing two builds to completion.
+// The check after initialize and the one a watched change starts both call
+// revalidateIndex; s.idxMu lets only one of them close, build and install the
+// index at a time.
 func TestRevalidateIndex_SerializedAgainstConcurrentCaller(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	s := newWorkspaceOnlyServer(t)
 	root := s.workspace().root
+	dbPath := s.dbPath(root)
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
+		t.Fatalf("mkdir index dir: %v", err)
+	}
+	// An empty database is stale as a whole, so every caller has to rebuild.
+	s.openIndexAfterBuild(context.Background(), dbPath, nil, "", 0)
+	t.Cleanup(s.dropIndexLocked)
 
-	s.idxMu.Lock()
-	started := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		close(started)
-		// s.idx is nil, so indexNeedsRebuild is false and this returns
-		// immediately once it acquires idxMu — exactly what proves it
-		// really was blocked on the lock rather than doing real work.
-		s.revalidateIndex(context.Background(), root)
-		close(done)
-	}()
-
-	<-started
-	select {
-	case <-done:
-		t.Fatal("revalidateIndex returned while s.idxMu was still held by a concurrent caller")
-	case <-time.After(100 * time.Millisecond):
+	// A build marks itself as running, and notes one already marked.
+	dir := t.TempDir()
+	builds := filepath.Join(dir, "builds")
+	original := indexerCommand
+	t.Cleanup(func() { indexerCommand = original })
+	indexerCommand = func(ctx context.Context, _ string) *exec.Cmd {
+		const script = `if mkdir "$0"; then echo alone >>"$1"; rmdir "$0"; else echo overlapping >>"$1"; fi`
+		return exec.CommandContext(ctx, "sh", "-c", script, filepath.Join(dir, "running"), builds) //nolint:gosec // a fixed script; the arguments are test temp paths
 	}
 
-	s.idxMu.Unlock()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("revalidateIndex never completed after s.idxMu was released")
+	var callers sync.WaitGroup
+	for range 2 {
+		callers.Go(func() { s.revalidateIndex(context.Background(), root) })
+	}
+	callers.Wait()
+
+	got, err := os.ReadFile(builds)
+	if err != nil {
+		t.Fatalf("read the builds: %v", err)
+	}
+	if string(got) != "alone\nalone\n" {
+		t.Errorf("builds = %q, want two, one after the other", got)
 	}
 }
 

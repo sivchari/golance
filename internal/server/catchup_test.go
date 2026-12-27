@@ -63,30 +63,18 @@ func TestHandleReferences_WaitsForTheRepair(t *testing.T) {
 					Position:     protocol.Position{Line: 2, Character: 5},
 				},
 			})
-			type answer struct {
-				result any
-				err    error
-			}
-			answered := make(chan answer, 1)
-			go func() {
-				result, err := s.handleReferences(context.Background(), params)
-				answered <- answer{result, err}
-			}()
-
-			select {
-			case got := <-answered:
-				t.Fatalf("answered before the repair: %#v, %v", got.result, got.err)
-			case <-time.After(200 * time.Millisecond):
-			}
+			answered := newWaitingStart(t)(t.Context(), "references before the repair", func(ctx context.Context) (any, error) {
+				return s.handleReferences(ctx, params)
+			})
 			s.revalidateIndex(context.Background(), root)
 
 			got := <-answered
 			if got.err != nil {
 				t.Fatalf("handleReferences: %v", got.err)
 			}
-			locs, ok := got.result.(protocol.LocationSlice)
+			locs, ok := got.value.(protocol.LocationSlice)
 			if !ok || len(locs) != 1 || locs[0].URI.FsPath() != use {
-				t.Fatalf("handleReferences = %#v, want one location in %s", got.result, use)
+				t.Fatalf("handleReferences = %#v, want one location in %s", got.value, use)
 			}
 		})
 	}
