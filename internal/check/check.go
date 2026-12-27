@@ -726,17 +726,10 @@ func (e *Engine) jobStateLocked(key unitKey) *dirState {
 // registers a new cancelable context derived from parent, and returns it along
 // with a finish func the caller must call when the attempt completes; finish
 // does nothing once a newer attempt has superseded this one. Only background
-// rechecks use it, not Get. The caller holds e.mu.
-//
-// Once Stop has canceled e.ctx, the returned context is canceled already and is
-// not registered, so runRecheck rejects it at its first check and nothing
-// reaches Options.OnResult after Stop returns.
+// rechecks use it, not Get. The caller holds e.mu and has seen that the engine
+// is not stopped.
 func (e *Engine) startJobLocked(parent context.Context, key unitKey) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(parent)
-	if e.ctx.Err() != nil {
-		cancel()
-		return ctx, func() {}
-	}
 	st := e.jobStateLocked(key)
 	if st.cancel != nil {
 		st.cancel()
