@@ -120,7 +120,7 @@ func (c *completer) fitDirectly(obj types.Object, t types.Type) fit {
 			return fit{weight: fitUntyped}
 		}
 		return fit{weight: fitDirect}
-	case e.variadic && c.assignable(t, types.NewSlice(e.typ)):
+	case e.spread && c.assignable(t, types.NewSlice(e.typ)):
 		return fit{weight: fitDirect, spread: true}
 	}
 	return fit{}
