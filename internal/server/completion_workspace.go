@@ -19,9 +19,8 @@ import (
 // completionCache holds what completion derives from the workspace and
 // keeps between requests.
 type completionCache struct {
-	std     stdLibrary
-	shared  stdIndexes    // of every session; used on the primary only
-	stdWait time.Duration // if not 0, overrides how long requests wait for std
+	std    stdLibrary
+	shared stdIndexes // of every session; used on the primary only
 
 	mu sync.Mutex
 	// deprecated holds, per source file, the deprecated names it declares.
@@ -64,7 +63,7 @@ func (s *Server) importablePaths(ctx context.Context, ws *workspace) (paths []st
 			add(path)
 		}
 	}
-	index, ok := s.stdIndexOf(ctx, ws, s.stdDeadline(stdIndexWait))
+	index, ok := s.stdIndexOf(ctx, ws)
 	if ok {
 		for _, path := range index.paths {
 			add(path)

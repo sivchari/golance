@@ -85,7 +85,7 @@ func TestRestartFailedLoad_AfterSessionEndIsNotLeftRetrying(t *testing.T) {
 func TestStdPackageOf_AfterSessionEndReleasesItsWaiters(t *testing.T) {
 	s := endedServer(t)
 	index := &stdIndex{src: t.TempDir(), done: make(chan struct{}), packages: map[string]*stdPackage{}}
-	pkg, _ := s.stdPackageOf(t.Context(), index, "fmt", time.Now())
+	pkg, _ := s.stdPackageOf(t.Context(), index, "fmt")
 
 	select {
 	case <-pkg.done:
@@ -97,10 +97,7 @@ func TestStdPackageOf_AfterSessionEndReleasesItsWaiters(t *testing.T) {
 func TestStdReading_AfterSessionEndReleasesItsWaiters(t *testing.T) {
 	s, _ := newTestServerNoIndex(t)
 	endConnection(t, s)
-	index, started := s.stdReading(s.workspace())
-	if !started {
-		t.Fatal("the reading was already there")
-	}
+	index := s.stdReading(s.workspace())
 
 	select {
 	case <-index.done:

@@ -238,7 +238,7 @@ func TestWaitWorkspace_ReturnsPromptlyAfterGraphLoadFailure(t *testing.T) {
 
 // TestGraphLoadFailure_RequestsFailFastWithLoadError verifies references and
 // definition answer with RequestFailed carrying the load error, immediately,
-// rather than blocking for the request timeout and returning null.
+// rather than waiting until the client gives up.
 func TestGraphLoadFailure_RequestsFailFastWithLoadError(t *testing.T) {
 	f := newLoadFailureFixture(t)
 	waitFor(t, "load failure to be recorded", func() bool { return f.s.status.loadError() != nil })
