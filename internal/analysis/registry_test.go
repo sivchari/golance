@@ -64,7 +64,7 @@ var unimplemented = []string{"fillreturns", "unusedvariable"}
 // without someone deciding so.
 func TestEnabled_ExplicitDefaultSet(t *testing.T) {
 	t.Parallel()
-	assertSameNames(t, "on by default", analyzerNames(Enabled(nil)), slices.Concat(defaultAnalyzers, defaultStaticcheck))
+	assertSameNames(t, "on by default", analyzerNames(EnabledWithStaticcheck(nil, nil)), slices.Concat(defaultAnalyzers, defaultStaticcheck))
 	assertSameNames(t, "known", analyzerNames(Analyzers()),
 		slices.Concat(defaultAnalyzers, optionalAnalyzers, defaultStaticcheck, optionalStaticcheck))
 }
@@ -108,7 +108,7 @@ func TestEnabled_GoplsParity(t *testing.T) {
 		known[a.Name] = true
 	}
 	var golance, golanceStaticcheck []string
-	for _, a := range Enabled(nil) {
+	for _, a := range EnabledWithStaticcheck(nil, nil) {
 		if !known[a.Name()] {
 			t.Logf("not compared, this gopls has no such analyzer: %s", a.Name())
 			continue

@@ -173,17 +173,12 @@ func buildRegistry() []*Analyzer {
 // Analyzers returns every known analyzer, sorted by name.
 func Analyzers() []*Analyzer { return slices.Clone(registry) }
 
-// Enabled returns the analyzers to run under settings, the "analyses" map
-// from analyzer name to on or off, with the "staticcheck" setting unset.
-// Names absent from settings keep their default, and unknown names are
-// ignored.
-func Enabled(settings map[string]bool) []*Analyzer {
-	return EnabledWithStaticcheck(settings, nil)
-}
-
-// EnabledWithStaticcheck is Enabled with the "staticcheck" setting: true
-// turns every staticcheck check on, false turns them all off and nil leaves
-// the default subset. A check named in settings follows its entry there.
+// EnabledWithStaticcheck returns the analyzers to run under settings, the
+// "analyses" map from analyzer name to on or off: names absent from it keep
+// their default, and unknown names are ignored. staticcheck is the
+// "staticcheck" setting: true turns every staticcheck check on, false turns them
+// all off and nil leaves the default subset. A check named in settings follows
+// its entry there.
 func EnabledWithStaticcheck(settings map[string]bool, staticcheck *bool) []*Analyzer {
 	out := make([]*Analyzer, 0, len(registry))
 	for _, a := range registry {

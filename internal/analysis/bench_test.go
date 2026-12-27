@@ -52,7 +52,7 @@ func liveHeap() float64 {
 // (warm). retained-B is the heap a Driver and its findings still hold after
 // one analysis.
 func BenchmarkAnalyze_NetHTTP(b *testing.B) {
-	benchmarkNetHTTP(b, Enabled(nil))
+	benchmarkNetHTTP(b, EnabledWithStaticcheck(nil, nil))
 }
 
 // BenchmarkAnalyze_NetHTTPStaticcheck is BenchmarkAnalyze_NetHTTP with the
