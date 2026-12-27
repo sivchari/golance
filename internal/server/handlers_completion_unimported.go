@@ -9,6 +9,7 @@ import (
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/langfeat"
+	"github.com/sivchari/golance/internal/stdversion"
 )
 
 // maxUnimportedPackages bounds how many shape-1 (bare package-name prefix)
@@ -88,6 +89,7 @@ func (s *Server) unimportedMembers(ctx context.Context, ws *workspace, cf checke
 	choices := l.named(uctx.Selector)
 	incomplete = l.std == nil
 
+	minor := langfeat.FileGoMinor(cf.cp, cf.path)
 	var importErrs []string
 	var found []string // the paths whose members matched
 	var groups [][]langfeat.CompletionItem
@@ -102,6 +104,11 @@ func (s *Server) unimportedMembers(ctx context.Context, ws *workspace, cf checke
 			importErrs = append(importErrs, fmt.Sprintf("%s: %v", c.path, err))
 		}
 		incomplete = incomplete || pending
+		// The standard library may have got a member after the file's Go
+		// version.
+		members = slices.DeleteFunc(members, func(item langfeat.CompletionItem) bool {
+			return minor > 0 && stdversion.Since(c.path, item.Label) > minor
+		})
 		if len(members) > 0 {
 			groups = append(groups, members)
 			found = append(found, c.path)
