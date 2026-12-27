@@ -30,7 +30,7 @@ func (m mapReader) ReadFile(path string) ([]byte, error) {
 }
 
 // diagnosticsGoplsParityFixture has one type error per line covering each
-// of the categories identEnd/typeErrorRange must extend correctly: an
+// of the categories typeDiag must give a range: an
 // identifier (undefined name), a string literal, an integer literal, a
 // composite literal, and a call expression.
 const diagnosticsGoplsParityFixture = `package p

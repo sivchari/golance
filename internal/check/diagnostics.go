@@ -1,7 +1,6 @@
 package check
 
 import (
-	"go/scanner"
 	"go/token"
 	"go/types"
 	"strings"
@@ -148,10 +147,8 @@ func typeDiag(reader overlay.FileReader, fset *token.FileSet, err types.Error) (
 		if text, readErr := reader.ReadFile(start.Filename); readErr == nil {
 			end.Offset = delimiterEnd(text, start.Offset)
 		}
-		// diagAt extends what is still empty over the token there, which a
-		// delimiter is not.
 	}
-	d, ok := diagAt(reader, start, end, importMessage(err.Msg), SeverityError)
+	d, ok := spanDiag(reader, start, end, importMessage(err.Msg), SeverityError)
 	if !ok {
 		return Diag{}, false
 	}
@@ -176,19 +173,6 @@ func (r checkedReader) ReadFile(path string) ([]byte, error) {
 		return text, nil
 	}
 	return r.fallback.ReadFile(path)
-}
-
-// diagAt is spanDiag for a span that should not be empty: when start and end
-// are equal, end is extended to the end of the token starting at start, so
-// the diagnostic is never zero-width when the underlying source has an
-// identifier, keyword or literal there.
-func diagAt(reader overlay.FileReader, start, end token.Position, msg string, sev Severity) (Diag, bool) {
-	if end.Offset <= start.Offset {
-		if text, err := reader.ReadFile(start.Filename); err == nil {
-			end.Offset = identEnd(text, start.Offset)
-		}
-	}
-	return spanDiag(reader, start, end, msg, sev)
 }
 
 // spanDiag builds a Diag spanning [start, end), which is empty if end is not
@@ -217,29 +201,4 @@ func spanDiag(reader overlay.FileReader, start, end token.Position, msg string, 
 		Message:   msg,
 		Severity:  sev,
 	}, true
-}
-
-// identEnd returns the byte offset one past the token starting at offset in
-// text — an identifier, keyword, or literal (string, rune, number) — or
-// offset itself if text[offset:] does not start with one of those.
-func identEnd(text []byte, offset int) int {
-	if offset < 0 || offset >= len(text) {
-		return offset
-	}
-	fset := token.NewFileSet()
-	f := fset.AddFile("", fset.Base(), len(text)-offset)
-	var s scanner.Scanner
-	s.Init(f, text[offset:], nil, 0)
-	pos, tok, lit := s.Scan()
-	if f.Offset(pos) != 0 {
-		return offset
-	}
-	switch {
-	case tok.IsLiteral(): // IDENT, INT, FLOAT, IMAG, CHAR, STRING
-		return offset + len(lit)
-	case tok.IsKeyword():
-		return offset + len(tok.String())
-	default:
-		return offset
-	}
 }
