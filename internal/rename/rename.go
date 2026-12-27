@@ -590,7 +590,11 @@ func (a *Analysis) dropBrokenExcluded(prog *program) (*program, error) {
 			return true
 		}
 		if a.bears(u) && broken == nil {
-			broken = refusef("cannot check %s, which build constraints exclude here: %v", u.files[0].path, firstError(u))
+			what := u.files[0].path + ", which build constraints exclude here"
+			if u.variant {
+				what = fmt.Sprintf("package %s as built for %s/%s", u.path, u.config.GOOS, u.config.GOARCH)
+			}
+			broken = refusef("cannot check %s: %v", what, firstError(u))
 		}
 		return false
 	})
@@ -604,7 +608,9 @@ func (a *Analysis) dropBrokenExcluded(prog *program) (*program, error) {
 // other packages see is taken to be so, whatever the workspace says, since
 // what u imports is not loaded here to be searched.
 func (a *Analysis) bears(u *unit) bool {
-	if a.sel.whole == nil || a.member && (token.IsExported(a.old) || token.IsExported(a.next)) {
+	// A variant has no excluded file: any of its files may hold a use that
+	// only its configuration resolves.
+	if u.variant || a.sel.whole == nil || a.member && (token.IsExported(a.old) || token.IsExported(a.next)) {
 		return spelledIn(u.files, a.sel.names)
 	}
 	excluded := slices.DeleteFunc(slices.Clone(u.files), func(f *sourceFile) bool {
@@ -619,13 +625,22 @@ func (a *Analysis) bears(u *unit) bool {
 }
 
 // firstError returns the first error of u that hides what an identifier
-// means: a parse error, or a type error other than an unused variable or
-// import, and than one that can come from C.
+// means: imports that could not be resolved, a parse error, or a type error
+// hardError returns.
 func firstError(u *unit) error {
+	if u.loadErr != nil {
+		return u.loadErr
+	}
 	if u.parseErr != nil {
 		return u.parseErr
 	}
-	for _, e := range u.errs {
+	return hardError(u.errs)
+}
+
+// hardError returns the first of errs other than an unused variable or import,
+// and than one that can come from C.
+func hardError(errs []types.Error) error {
+	for _, e := range errs {
 		if !e.Soft && !fromC(e) {
 			return e
 		}

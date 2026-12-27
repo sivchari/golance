@@ -183,6 +183,7 @@ func (s *Server) shutdown() {
 		ws.rootFallback.Stop()
 		ws.rootFallback.Wait()
 	}
+	s.platforms.drop()
 	s.closePrivateIndex()
 	s.idxMu.Lock()
 	defer s.idxMu.Unlock()

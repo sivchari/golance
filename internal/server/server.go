@@ -144,6 +144,9 @@ type Server struct {
 
 	// renames carries a prepareRename's work over to the rename following it.
 	renames rename.Cache
+	// platforms holds the dependencies of the build configurations files
+	// build constraints exclude are checked under.
+	platforms platformViews
 
 	opts    Options
 	logger  *log.Logger

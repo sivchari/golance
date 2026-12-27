@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -400,6 +401,9 @@ func (s *Server) renameSource(ctx context.Context, ws *workspace, owned map[stri
 		Importer:  ws.imports(ctx),
 		Cache:     &s.renames,
 		GoVersion: s.moduleVersions.GoVersion,
+		Platform: func(ctx context.Context, target *build.Context, paths []string) (types.ImporterFrom, error) {
+			return s.platformImporter(ctx, ws, target, paths)
+		},
 	}
 	if owned != nil {
 		src.Owned = func(path string) bool {

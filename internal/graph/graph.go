@@ -562,6 +562,10 @@ func withoutTestMains(roots []*packages.Package) []*packages.Package {
 	return out
 }
 
+// NewSnapshot returns a Snapshot of pkgs, the result of a Finder's Lookup, on
+// their own: it has no directory and no build configuration, and keeps pkgs.
+func NewSnapshot(pkgs map[string]*Package) *Snapshot { return newSnapshot(pkgs, "") }
+
 // newSnapshot builds a Snapshot from a package map, computing the topo
 // order and reverse-dependency index. dir is remembered for Dir()'s own use
 // (relative-path storage in a root-relative facts database).
