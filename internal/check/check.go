@@ -249,7 +249,7 @@ type cacheEntry struct {
 // that a recheck was requested since its current attempt began, edited that
 // it owes the result of an edit to the unit's own files, depSeq counts
 // dependency invalidations, and cancel supersedes the current attempt. epoch
-// is bumped by startJob each time a new attempt begins, so a stale attempt's
+// is bumped by startJobLocked each time a new attempt begins, so a stale attempt's
 // finish func can tell it must not clear a newer one's cancel func. None of
 // this is touched by Get. invalGen is gen as of the latest invalidation: a
 // check with a higher generation read its content after it.
@@ -722,22 +722,15 @@ func (e *Engine) jobStateLocked(key unitKey) *dirState {
 	return st
 }
 
-// startJob cancels any background attempt already running for key,
-// registers a new cancelable context derived from parent, and returns it
-// along with a finish func the caller must invoke when the attempt
-// completes. finish is a no-op if a newer attempt has since superseded this
-// one. This is used only for background rechecks; Get does not call it.
+// startJobLocked cancels any background attempt already running for key,
+// registers a new cancelable context derived from parent, and returns it along
+// with a finish func the caller must call when the attempt completes; finish
+// does nothing once a newer attempt has superseded this one. Only background
+// rechecks use it, not Get. The caller holds e.mu.
 //
-// If e.ctx is already canceled — Stop has already run — the returned context
-// is pre-canceled and never registered, so runRecheck rejects it at its very
-// first check and nothing reaches Options.OnResult once Stop has returned.
-func (e *Engine) startJob(parent context.Context, key unitKey) (context.Context, func()) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.startJobLocked(parent, key)
-}
-
-// startJobLocked is startJob for a caller holding e.mu.
+// Once Stop has canceled e.ctx, the returned context is canceled already and is
+// not registered, so runRecheck rejects it at its first check and nothing
+// reaches Options.OnResult after Stop returns.
 func (e *Engine) startJobLocked(parent context.Context, key unitKey) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(parent)
 	if e.ctx.Err() != nil {
