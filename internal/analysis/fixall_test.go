@@ -39,19 +39,12 @@ func TestSafeFixes_SkipsWhatOverlapsOrIsNotSafe(t *testing.T) {
 
 func TestFixAllAnalyzers_KeepsTheEnabledOnes(t *testing.T) {
 	t.Parallel()
-	names := func(analyzers []*Analyzer) []string {
-		out := make([]string, 0, len(analyzers))
-		for _, a := range analyzers {
-			out = append(out, a.Name())
-		}
-		return out
-	}
 	want := []string{"simplifycompositelit", "simplifyrange", "simplifyslice"}
-	if got := names(FixAllAnalyzers(Enabled(nil))); !slices.Equal(got, want) {
+	if got := analyzerNames(FixAllAnalyzers(Enabled(nil))); !slices.Equal(got, want) {
 		t.Errorf("by default = %q, want %q", got, want)
 	}
 	want = []string{"simplifycompositelit", "simplifyslice"}
-	if got := names(FixAllAnalyzers(Enabled(map[string]bool{"simplifyrange": false}))); !slices.Equal(got, want) {
+	if got := analyzerNames(FixAllAnalyzers(Enabled(map[string]bool{"simplifyrange": false}))); !slices.Equal(got, want) {
 		t.Errorf("with simplifyrange off = %q, want %q", got, want)
 	}
 }

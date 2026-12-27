@@ -98,6 +98,11 @@ func TestAnalyze_WriteString(t *testing.T) {
 			want:     []string{"9: Inefficient string concatenation"},
 			fixed:    header + "func F(sb *strings.Builder, a, b string) {\n\tswitch {\n\tcase true: sb.WriteString(a); sb.WriteString(b)\n\t}\n}\n",
 		},
+		{
+			name:     "splitting would call the receiver twice",
+			analyzer: "writestring",
+			src:      header + "func F(a, b string) {\n\tget().WriteString(a + b)\n}\n",
+		},
 	})
 }
 
@@ -125,15 +130,6 @@ func TestAnalyze_WriteStringWithoutFix(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestAnalyze_WriteStringReceiverCall(t *testing.T) {
-	t.Parallel()
-	runAnalyzerCases(t, []analyzerCase{{
-		name:     "splitting would call the receiver twice",
-		analyzer: "writestring",
-		src:      "package m\n\nimport \"strings\"\n\nfunc get() *strings.Builder { return nil }\n\nfunc F(a, b string) {\n\tget().WriteString(a + b)\n}\n",
-	}})
 }
 
 func TestAnalyze_Yield(t *testing.T) {

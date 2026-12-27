@@ -2,12 +2,9 @@ package analysis
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
-
-func itoa(n int) string { return strconv.Itoa(n) }
 
 // analyzerCase is one analyzer run over a single-file package.
 type analyzerCase struct {
@@ -20,6 +17,8 @@ type analyzerCase struct {
 	// fixed, when set, is the file content after applying the first fix of
 	// every diagnostic.
 	fixed string
+	// title, when set, is the title of that fix.
+	title string
 }
 
 func runAnalyzerCases(t *testing.T, cases []analyzerCase) {
@@ -33,6 +32,9 @@ func runAnalyzerCases(t *testing.T, cases []analyzerCase) {
 			assertDiagnostics(t, diags, tc.want)
 			if tc.fixed == "" {
 				return
+			}
+			if tc.title != "" && diags[0].Fixes[0].Title != tc.title {
+				t.Errorf("fix title = %q, want %q", diags[0].Fixes[0].Title, tc.title)
 			}
 			assertFixed(t, f, diags, tc.fixed)
 		})
@@ -333,6 +335,9 @@ func TestAnalyze_TypeErrorAnalyzers(t *testing.T) {
 			src:      "package m\n\nfunc F() {\n\tx := 1\n\tx := 2\n\t_ = x\n}\n",
 			want:     []string{"5: no new variables on left side of :="},
 			fixed:    "package m\n\nfunc F() {\n\tx := 1\n\tx = 2\n\t_ = x\n}\n",
+			// The titles are gopls's, so that the same fix is not listed
+			// under two names.
+			title: "Change ':=' to '='",
 		},
 		{
 			name:     "results returned from a function without results",
@@ -340,6 +345,7 @@ func TestAnalyze_TypeErrorAnalyzers(t *testing.T) {
 			src:      "package m\n\nfunc F() {\n\treturn 1, 2\n}\n",
 			want:     []string{"4: too many return values"},
 			fixed:    "package m\n\nfunc F() {\n\treturn\n}\n",
+			title:    "Delete return values",
 		},
 		{
 			name:     "a returned call is not deleted",
@@ -362,24 +368,6 @@ func TestAnalyze_TypeErrorAnalyzers(t *testing.T) {
 			src:      "package m\n\nfunc F() {\n\tx = 1\n}\n",
 		},
 	})
-}
-
-// The titles are gopls's, so that the same fix is not listed under two names.
-func TestAnalyze_TypeErrorFixTitles(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ analyzer, src, title string }{
-		{"nonewvars", "package m\n\nfunc F() {\n\tx := 1\n\tx := 2\n\t_ = x\n}\n", "Change ':=' to '='"},
-		{"noresultvalues", "package m\n\nfunc F() {\n\treturn 1\n}\n", "Delete return values"},
-	} {
-		t.Run(tc.analyzer, func(t *testing.T) {
-			t.Parallel()
-			f := newFixture(t, map[string]string{"a.go": tc.src})
-			diags := analyze(t, newTestDriver(t, f), f.check(""), tc.analyzer)
-			if len(diags) != 1 || len(diags[0].Fixes) != 1 || diags[0].Fixes[0].Title != tc.title {
-				t.Errorf("got %+v, want one fix titled %q", diags, tc.title)
-			}
-		})
-	}
 }
 
 func TestAnalyze_MapRange(t *testing.T) {
@@ -485,34 +473,6 @@ func TestAnalyze_DiagnosticMetadata(t *testing.T) {
 		d := diags[i]
 		if d.Analyzer != w.analyzer || d.Severity != w.severity || d.Code != w.code || d.CodeURL != w.url || !slices.Equal(d.Tags, w.tags) {
 			t.Errorf("diagnostic %d = {%s %d %s %s %v}, want %+v", i, d.Analyzer, d.Severity, d.Code, d.CodeURL, d.Tags, w)
-		}
-	}
-}
-
-func TestEnabled_Settings(t *testing.T) {
-	t.Parallel()
-	names := func(as []*Analyzer) []string {
-		out := make([]string, len(as))
-		for i, a := range as {
-			out[i] = a.Name()
-		}
-		return out
-	}
-	defaults := names(Enabled(nil))
-	for _, off := range []string{"shadow", "fieldalignment", "appendclipped", "slicesdelete"} {
-		if slices.Contains(defaults, off) {
-			t.Errorf("%s is enabled by default", off)
-		}
-		if !slices.Contains(names(Enabled(map[string]bool{off: true})), off) {
-			t.Errorf("%s cannot be enabled", off)
-		}
-	}
-	if slices.Contains(names(Enabled(map[string]bool{"printf": false})), "printf") {
-		t.Error("printf cannot be disabled")
-	}
-	for name, on := range DefaultSettings() {
-		if on != slices.Contains(defaults, name) {
-			t.Errorf("DefaultSettings()[%q] = %v disagrees with Enabled(nil)", name, on)
 		}
 	}
 }

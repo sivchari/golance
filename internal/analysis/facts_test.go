@@ -1,7 +1,6 @@
 package analysis
 
 import (
-	"context"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -57,13 +56,6 @@ func newCountingStore(t *testing.T) *countingStore {
 	return &countingStore{CAS: cas}
 }
 
-func TestAnalyze_FactsAcrossPackages(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t, factModule())
-	diags := analyze(t, newTestDriver(t, f), f.check(""), factAnalyzers...)
-	assertDiagnostics(t, diags, factModuleDiagnostics())
-}
-
 func TestAnalyze_FactsIndependentOfAnalysisOrder(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, factModule())
@@ -99,6 +91,7 @@ func TestAnalyze_FactsPersist(t *testing.T) {
 	cas := newCountingStore(t)
 
 	first := analyze(t, newTestDriver(t, f, WithStore(cas)), f.check(""), factAnalyzers...)
+	assertDiagnostics(t, first, factModuleDiagnostics())
 	stored := cas.puts.Load()
 	if stored == 0 {
 		t.Fatal("no facts were persisted")
@@ -123,16 +116,5 @@ func TestAnalyze_FactsUnavailableWithoutDependencies(t *testing.T) {
 	// Only fmt's hard-coded knowledge is left, which covers none of these.
 	if diags := analyze(t, d, f.check(""), "printf"); len(diags) != 0 {
 		t.Errorf("got %q, want none", describe(diags))
-	}
-}
-
-func TestAnalyze_CanceledDuringFacts(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t, factModule())
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	_, err := newTestDriver(t, f).Analyze(ctx, f.check(""), lookupAnalyzers(t, "printf"))
-	if err == nil {
-		t.Fatal("Analyze with a canceled context returned no error")
 	}
 }

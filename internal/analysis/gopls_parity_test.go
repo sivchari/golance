@@ -109,11 +109,11 @@ func TestAnalyze_GeneratedFileGoplsParity(t *testing.T) {
 // having, among goplsAnalyzers, has nothing to be compared with and is
 // returned apart.
 func parityDiff(got []Diagnostic, want []parityDiagnostic, goplsAnalyzers map[string]bool) (diff, uncompared []string) {
-	registered := DefaultSettings()
+	registered := analyzerNames(Analyzers())
 	var mine, theirs []string
 	for i := range got {
 		line := normalizeParity(parityOf(&got[i]))
-		if _, analyzer := registered[got[i].Analyzer]; analyzer && !goplsAnalyzers[got[i].Analyzer] {
+		if slices.Contains(registered, got[i].Analyzer) && !goplsAnalyzers[got[i].Analyzer] {
 			uncompared = append(uncompared, line)
 			continue
 		}

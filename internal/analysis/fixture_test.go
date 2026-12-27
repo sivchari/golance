@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -233,7 +234,7 @@ func describe(diags []Diagnostic) []string {
 	out := make([]string, len(diags))
 	for i := range diags {
 		d := &diags[i]
-		out[i] = filepath.Base(d.File) + ":" + itoa(int(d.Start.Line)+1) + ": " + d.Message
+		out[i] = filepath.Base(d.File) + ":" + strconv.Itoa(int(d.Start.Line)+1) + ": " + d.Message
 	}
 	return out
 }
