@@ -47,6 +47,8 @@ type PathEncoder struct {
 	Declaring func(from, filename string) string
 	// Import, when set, returns the package of an import path decoded in full.
 	Import func(path string) (*types.Package, error)
+	// Renamed holds the SymbolIDs to write in place of others.
+	Renamed map[string]string
 
 	enc objectpath.Encoder
 	// complete holds the packages seen decoded in full, which nothing writes

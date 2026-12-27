@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/depcheck"
 	"github.com/sivchari/golance/internal/sigmatch"
 	"github.com/sivchari/golance/internal/store"
@@ -209,7 +210,7 @@ func addRef(fset *token.FileSet, fileIdx map[string]uint32, storedFiles []string
 	sid := symbolID(obj, enc, fset)
 	idHash := store.Hash(sid)
 	line, col, endCol := u32pos(pos.Line), u32pos(pos.Column), u32pos(end.Column)
-	toPkgHash := store.Hash(obj.Pkg().Path())
+	toPkgHash := store.Hash(check.ImportPath(obj.Pkg().Path()))
 	b.AddRef(store.RefInput{
 		FileIdx:        fi,
 		Line:           line,
@@ -322,7 +323,7 @@ func methodEntrySelf(pkgHash, typeIDHash uint64, fn *types.Func, enc *typecheck.
 	}
 	if pkg := fn.Pkg(); pkg != nil {
 		sid = symbolID(fn, enc, fset)
-		e.MethodPkgHash = store.Hash(pkg.Path())
+		e.MethodPkgHash = store.Hash(check.ImportPath(pkg.Path()))
 		e.MethodIDHash = store.Hash(sid)
 	}
 	return e, sid
@@ -388,12 +389,19 @@ func isSkippedObject(obj types.Object) bool {
 // common case).
 func symbolID(obj types.Object, enc *typecheck.PathEncoder, fset *token.FileSet) string {
 	obj = canonicalMember(obj, enc, fset)
-	pkgPath := obj.Pkg().Path()
+	// A check of unsaved content names an external test package its own way.
+	pkgPath := check.ImportPath(obj.Pkg().Path())
+	var id string
 	if path, err := enc.For(obj); err == nil {
-		return store.BuildSymbolID(pkgPath, string(path))
+		id = store.BuildSymbolID(pkgPath, string(path))
+	} else {
+		pos := fset.Position(obj.Pos())
+		id = store.BuildSymbolID(pkgPath, fmt.Sprintf("%s:%d:%d", pos.Filename, pos.Line, pos.Column))
 	}
-	pos := fset.Position(obj.Pos())
-	return store.BuildSymbolID(pkgPath, fmt.Sprintf("%s:%d:%d", pos.Filename, pos.Line, pos.Column))
+	if renamed, ok := enc.Renamed[id]; ok {
+		return renamed
+	}
+	return id
 }
 
 // canonicalMember returns the object symbolID names for obj.
