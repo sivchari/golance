@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sync"
 )
 
 // Verify type-checks the program again with edits applied, and returns a
@@ -166,15 +167,18 @@ func resolutions(x *index, names []string) map[occurrence]resolution {
 		selections := make(map[*ast.Ident]*types.Selection)
 		if u.info != nil {
 			for sel, s := range u.info.Selections {
-				selections[sel.Sel] = s
+				if slices.Contains(names, sel.Sel.Name) {
+					selections[sel.Sel] = s
+				}
 			}
 		}
+		id := u.id()
 		x.refs(u, names, func(r ref) {
 			res := resolution{key: r.key}
 			if s := selections[r.ident]; s != nil {
 				res.path = fmt.Sprint(s.Index()[:len(s.Index())-1])
 			}
-			out[occurrence{u.id(), site{r.file, r.ord}}] = res
+			out[occurrence{id, site{r.file, r.ord}}] = res
 		})
 	}
 	return out
@@ -183,8 +187,12 @@ func resolutions(x *index, names []string) map[occurrence]resolution {
 // changedMeaning returns a *RefusalError if an identifier of either name no longer
 // denotes what it did: the new name shadows or is shadowed.
 func (a *Analysis) changedMeaning(edited *index) error {
-	after := resolutions(edited, []string{a.old, a.next})
+	// Each index is written to as it is read, but only by itself.
+	var after map[occurrence]resolution
+	var wg sync.WaitGroup
+	wg.Go(func() { after = resolutions(edited, []string{a.old, a.next}) })
 	before := resolutions(a.index, []string{a.old, a.next})
+	wg.Wait()
 	at := slices.SortedFunc(maps.Keys(before), func(x, y occurrence) int {
 		return compareKeys(objectKey{file: x.file, ord: x.ord, name: x.unit}, objectKey{file: y.file, ord: y.ord, name: y.unit})
 	})

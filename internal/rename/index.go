@@ -37,9 +37,12 @@ type ref struct {
 	declares types.Object
 }
 
-// fileIdents numbers one file's identifiers.
+// fileIdents numbers one file's identifiers, when first asked for: a rename
+// looks into few of the files it checks.
 type fileIdents struct {
-	ords map[int]int // byte offset to ordinal
+	file *ast.File
+	data []byte      // the source file parses
+	ords map[int]int // byte offset to ordinal, nil until asked for
 }
 
 // index resolves objects and identifiers of a program.
@@ -53,24 +56,46 @@ type index struct {
 
 func newIndex(p *program) *index {
 	x := &index{p: p, files: make(map[string]*fileIdents), externals: make(map[objectKey]types.Object)}
+	data := make(map[string][]byte)
 	for _, u := range p.units {
+		for _, f := range u.files {
+			data[f.path] = f.data
+		}
 		for _, file := range u.asts {
 			name := p.fset.PositionFor(file.Package, false).Filename
-			if x.files[name] != nil {
-				continue
+			if x.files[name] == nil {
+				x.files[name] = &fileIdents{file: file, data: data[name]}
 			}
-			ids := &fileIdents{ords: make(map[int]int)}
-			x.files[name] = ids
-			tf := p.fset.File(file.Package)
-			ast.Inspect(file, func(n ast.Node) bool {
-				if id, ok := n.(*ast.Ident); ok {
-					ids.ords[tf.Offset(id.Pos())] = len(ids.ords)
-				}
-				return true
-			})
 		}
 	}
 	return x
+}
+
+// ords returns the ordinal of each identifier of the file name by its byte
+// offset, nil for a file the program has not.
+func (x *index) ords(name string) map[int]int {
+	ids := x.files[name]
+	if ids == nil {
+		return nil
+	}
+	if ids.ords == nil {
+		ids.ords = make(map[int]int)
+		tf := x.p.fset.File(ids.file.Package)
+		ast.Inspect(ids.file, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				ids.ords[tf.Offset(id.Pos())] = len(ids.ords)
+			}
+			return true
+		})
+	}
+	return ids.ords
+}
+
+// lacks reports whether the source of the file name has none of names, and so
+// no identifier of one.
+func (x *index) lacks(name string, names []string) bool {
+	ids := x.files[name]
+	return ids != nil && ids.data != nil && !mentionsAny(ids.data, names)
 }
 
 // origin returns the declared object an instantiated one comes from.
@@ -104,11 +129,11 @@ func (x *index) sourceKey(obj types.Object) (objectKey, bool) {
 		return objectKey{}, false
 	}
 	pos := x.p.fset.PositionFor(obj.Pos(), false)
-	ids := x.files[pos.Filename]
-	if ids == nil {
+	ords := x.ords(pos.Filename)
+	if ords == nil {
 		return objectKey{}, false
 	}
-	if ord, ok := ids.ords[pos.Offset]; ok {
+	if ord, ok := ords[pos.Offset]; ok {
 		return objectKey{file: pos.Filename, ord: ord}, true
 	}
 	return objectKey{file: pos.Filename, ord: -pos.Line}, true
@@ -133,7 +158,10 @@ func (x *index) refs(u *unit, names []string, f func(ref)) {
 	for _, file := range u.asts {
 		tf := x.p.fset.File(file.Package)
 		name := x.p.fset.PositionFor(file.Package, false).Filename
-		ids := x.files[name]
+		if len(names) > 0 && x.lacks(name, names) {
+			continue
+		}
+		ords := x.ords(name)
 		symbolic := make(map[*ast.Ident]bool)
 		ast.Inspect(file, func(n ast.Node) bool {
 			// A switch is visited before the identifier it declares.
@@ -146,7 +174,7 @@ func (x *index) refs(u *unit, names []string, f func(ref)) {
 			if !ok || len(names) > 0 && !slices.Contains(names, id.Name) {
 				return true
 			}
-			r := ref{unit: u, file: name, ident: id, ord: ids.ords[tf.Offset(id.Pos())]}
+			r := ref{unit: u, file: name, ident: id, ord: ords[tf.Offset(id.Pos())]}
 			r.declares = u.info.Defs[id]
 			r.obj = u.info.Uses[id]
 			if r.obj == nil {
