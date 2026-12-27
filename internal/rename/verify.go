@@ -18,10 +18,6 @@ import (
 // name denotes, or changes which methods satisfy which interface. edits may
 // include those of files the analysis did not read, which are ignored.
 func (a *Analysis) Verify(ctx context.Context, edits map[string][]Edit) error {
-	// A quiet rename to a name nothing has can neither clash nor capture.
-	if a.certain {
-		return nil
-	}
 	edited := make(map[string][]byte)
 	for file, es := range edits {
 		if data, ok := a.Content[file]; ok {
