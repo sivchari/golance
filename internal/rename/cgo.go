@@ -5,9 +5,11 @@ import (
 	"go/token"
 	"go/types"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/typecheck"
@@ -500,17 +502,38 @@ func (a *Analysis) checkUntyped(found *renamed) error {
 		return nil
 	}
 	r := renaming{old: a.old, next: a.next, member: a.member, field: a.member && found.declaresField()}
-	for _, u := range units {
-		for _, file := range u.asts {
-			id, met := r.beyond(file, u.info)
-			if id != nil {
-				pos := a.prog.fset.PositionFor(id.Pos(), false)
-				return refusef("cannot rename %s: golance does not run cgo, and cannot tell what %s at %s:%d refers to", a.old, id.Name, filepath.Base(pos.Filename), pos.Line)
-			}
-			if met != nil {
-				pos := a.prog.fset.PositionFor(met.Pos(), false)
-				return refusef("cannot rename %s: golance does not run cgo, and cannot check what it would break at %s:%d, which involves C", a.old, filepath.Base(pos.Filename), pos.Line)
-			}
+	// A walk visits every node, so the units are searched side by side; the
+	// refusal is that of the first unit, whichever is done first.
+	refusals := make([]error, len(units))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for i, u := range units {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			refusals[i] = a.beyondUnit(r, u)
+		})
+	}
+	wg.Wait()
+	for _, err := range refusals {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// beyondUnit refuses r if a file of u has a place r cannot be checked at.
+func (a *Analysis) beyondUnit(r renaming, u *unit) error {
+	for _, file := range u.asts {
+		id, met := r.beyond(file, u.info)
+		if id != nil {
+			pos := a.prog.fset.PositionFor(id.Pos(), false)
+			return refusef("cannot rename %s: golance does not run cgo, and cannot tell what %s at %s:%d refers to", a.old, id.Name, filepath.Base(pos.Filename), pos.Line)
+		}
+		if met != nil {
+			pos := a.prog.fset.PositionFor(met.Pos(), false)
+			return refusef("cannot rename %s: golance does not run cgo, and cannot check what it would break at %s:%d, which involves C", a.old, filepath.Base(pos.Filename), pos.Line)
 		}
 	}
 	return nil
