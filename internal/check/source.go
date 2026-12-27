@@ -125,7 +125,7 @@ func (e *Engine) contentSum(path string, data []byte) [sha256.Size]byte {
 // the file. ok is false if the file cannot be read or has no parseable
 // package clause.
 func (e *Engine) packageClauseName(path string) (string, bool) {
-	data, err := e.readFile(path)
+	data, err := e.ReadFile(path)
 	if err != nil {
 		return "", false
 	}

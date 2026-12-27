@@ -90,7 +90,13 @@ func (s *Server) indexedDeclaration(ctx context.Context, obj types.Object, objPa
 // declarationAt returns the declaration of the identifier at site, as its file
 // is currently open.
 func (s *Server) declarationAt(site declSite, files map[string]parsedFile) (langfeat.Declaration, bool) {
-	text, err := s.overlay.ReadFile(site.file)
+	// The engine reads an unchanged file from disk only once, and every
+	// request asking for this declaration comes here.
+	read := s.overlay.ReadFile
+	if ws := s.workspace(); ws != nil {
+		read = ws.engine.ReadFile
+	}
+	text, err := read(site.file)
 	if err != nil {
 		return langfeat.Declaration{}, false
 	}
