@@ -136,11 +136,11 @@ func TestCompletion_ExpectedType(t *testing.T) {
 func TestCompletion_DeprecatedLast(t *testing.T) {
 	f := newCompletionFixture(t, scHeader+"// thingOld is old.\n//\n// Deprecated: use thingNew.\nfunc thingOld() {}\n\nfunc thingNew() {}\n\nfunc f() {\n\tthing<>\n}\n")
 	list := f.complete(t, langfeat.CompletionOptions{})
-	got := completionLabels(list)
-	if len(got) < 2 || got[0] != "thingNew" || got[len(got)-1] != "thingOld" {
-		t.Fatalf("labels = %q, want thingNew first and thingOld last", got)
+	want := []string{"thingNew", "time.Hour.String", "time.Thursday.String", "time.Hour.Abs().String", "thingOld"}
+	if got := completionLabels(list); !slices.Equal(got, want) {
+		t.Fatalf("labels = %q, want %q", got, want)
 	}
-	if !list.Items[len(got)-1].Deprecated {
+	if !list.Items[len(want)-1].Deprecated {
 		t.Errorf("thingOld not marked deprecated")
 	}
 }
@@ -221,13 +221,21 @@ func TestCompletion_Fuzzy(t *testing.T) {
 
 func TestResolveCompletionDoc_Labels(t *testing.T) {
 	cases := []struct {
-		name, src, label, want string
+		name, src, label string
+		// want is in the doc; empty if the label names no candidate.
+		want string
 	}{
 		{
 			name:  "deep candidate",
 			src:   "package sc\n\nfunc f(l *Logger) {\n\tvar p string = <>\n}\n",
 			label: "l.Prefix",
 			want:  "Prefix returns the prefix.",
+		},
+		{
+			// The imports' functions take the three deep candidates.
+			name:  "deep candidate behind imports",
+			src:   scHeader + "func f(l *Logger) {\n\tvar p string = <>\n}\n",
+			label: "l.Prefix",
 		},
 		{
 			name:  "struct literal field",
@@ -247,7 +255,12 @@ func TestResolveCompletionDoc_Labels(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ResolveCompletionDoc: %v", err)
 			}
-			if info == nil || !strings.Contains(info.Doc, tc.want) {
+			switch {
+			case tc.want == "":
+				if info != nil {
+					t.Errorf("info = %+v, want nil", info)
+				}
+			case info == nil || !strings.Contains(info.Doc, tc.want):
 				t.Errorf("info = %+v, want doc containing %q", info, tc.want)
 			}
 		})

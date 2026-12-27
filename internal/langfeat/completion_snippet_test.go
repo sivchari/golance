@@ -217,6 +217,18 @@ func TestCompletion_Deep(t *testing.T) {
 			want: []string{"l.Prefix"},
 		},
 		{
+			name:   "field of a field behind imports",
+			src:    scHeader + "func f(s *Server) {\n\tvar addr string = <>\n}\n",
+			first:  []string{"strings.Clone", "strings.Join", "strings.Map"},
+			absent: []string{"s.options.address"},
+		},
+		{
+			name:   "zero-argument method behind imports",
+			src:    scHeader + "func f(l *Logger) {\n\tvar addr string = <>\n}\n",
+			first:  []string{"l.prefix", "strings.Clone", "strings.Join"},
+			absent: []string{"l.Prefix"},
+		},
+		{
 			name: "below a selector",
 			src:  scHeader + "func f(s *Server) {\n\tvar port int = s.<>\n}\n",
 			want: []string{"options.port"},
@@ -228,10 +240,11 @@ func TestCompletion_Deep(t *testing.T) {
 			want: []string{"time.Hour", "time.Second", "time.Duration()"},
 		},
 		{
-			name:  "without an expected type",
-			src:   scHeader + "func f(s *Server) {\n\t<>\n}\n",
-			want:  []string{"s.options"},
-			first: []string{"s"},
+			name:   "without an expected type",
+			src:    scHeader + "func f(s *Server) {\n\t<>\n}\n",
+			want:   []string{"s.options"},
+			absent: []string{"s.options.port"},
+			first:  []string{"s"},
 		},
 		{
 			name:  "direct candidates rank first",
