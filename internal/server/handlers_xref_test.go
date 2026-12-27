@@ -226,24 +226,23 @@ func TestHandleRename_RenamesDirtyBuffer(t *testing.T) {
 	}
 }
 
-// Definition and type definition answer with the index, while it is still
-// missing, and once none is coming. A cold build leaves the imports of the
-// workspace's own packages unresolved, so those answer nothing until then.
+// positionAfter is where text starts after before in the file at path.
+func positionAfter(t *testing.T, path, before, text string) protocol.Position {
+	t.Helper()
+	src := string(mustReadFile(t, path))
+	i := strings.Index(src, before+text)
+	if i < 0 {
+		t.Fatalf("%s does not contain %q", path, before+text)
+	}
+	return positionIn(src, i+len(before))
+}
+
+// Definition and type definition answer with the index, and, for what needs
+// none, while it is still missing and once none is coming.
 func TestHandleDefinition_Targets(t *testing.T) {
 	indexed, snap, _ := newTestServer(t)
 	noIndex, _ := newTestServerNoIndex(t)
 	givenUp, _ := newTestServerIndexGivenUp(t)
-
-	// A position is where text starts after before.
-	position := func(t *testing.T, path, before, text string) protocol.Position {
-		t.Helper()
-		src := string(mustReadFile(t, path))
-		i := strings.Index(src, before+text)
-		if i < 0 {
-			t.Fatalf("%s does not contain %q", path, before+text)
-		}
-		return positionIn(src, i+len(before))
-	}
 
 	for _, tt := range []struct {
 		name string
@@ -251,7 +250,7 @@ func TestHandleDefinition_Targets(t *testing.T) {
 		// typeOf asks for the type definition.
 		typeOf             bool
 		pkg, before, ident string
-		// wantFile ends the path of the answer, and is empty for none.
+		// wantFile ends the path of the answer.
 		wantFile string
 		// wantText, unless empty, is where in that file the answer starts.
 		wantBefore, wantText string
@@ -288,7 +287,6 @@ func TestHandleDefinition_Targets(t *testing.T) {
 			name: "another workspace package", s: indexed, pkg: "depuse", before: "greet.", ident: "Greeting",
 			wantFile: "greet/greet.go", wantBefore: "type ", wantText: "Greeting",
 		},
-		{name: "another workspace package, no index yet", s: noIndex, pkg: "depuse", before: "greet.", ident: "Greeting"},
 		{
 			name: "predeclared", s: indexed, pkg: "builtinuse", before: "return ", ident: "len",
 			wantFile: "builtin/builtin.go", wantBefore: "func ", wantText: "len",
@@ -297,13 +295,12 @@ func TestHandleDefinition_Targets(t *testing.T) {
 			name: "predeclared type", s: indexed, typeOf: true, pkg: "builtinuse", before: "Count(", ident: "v",
 			wantFile: "builtin/builtin.go",
 		},
-		{name: "type of another workspace package, no index yet", s: noIndex, typeOf: true, pkg: "depuse", before: "greet.", ident: "Greeting"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			file := snap.Packages["example.com/servermod/"+tt.pkg].GoFiles[0]
 			at := protocol.TextDocumentPositionParams{
 				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
-				Position:     position(t, file, tt.before, tt.ident),
+				Position:     positionAfter(t, file, tt.before, tt.ident),
 			}
 			request := requestOf(t, tt.s.handleDefinition, &protocol.DefinitionParams{TextDocumentPositionParams: at})
 			if tt.typeOf {
@@ -314,12 +311,6 @@ func TestHandleDefinition_Targets(t *testing.T) {
 				t.Fatalf("error = %v", err)
 			}
 			locs, _ := result.(protocol.LocationSlice)
-			if tt.wantFile == "" {
-				if len(locs) != 0 {
-					t.Errorf("result = %+v, want no location", locs)
-				}
-				return
-			}
 			if len(locs) != 1 {
 				t.Fatalf("result = %#v, want a single location", result)
 			}
@@ -333,10 +324,31 @@ func TestHandleDefinition_Targets(t *testing.T) {
 				}
 				return
 			}
-			if got, want := locs[0].Range.Start, position(t, target, tt.wantBefore, tt.wantText); got != want {
+			if got, want := locs[0].Range.Start, positionAfter(t, target, tt.wantBefore, tt.wantText); got != want {
 				t.Errorf("start = %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+// A cold build leaves the imports of the workspace's own packages unresolved,
+// so what another of them declares is not known until the index is there.
+func TestHandleDefinition_OtherWorkspacePackageWithoutIndex(t *testing.T) {
+	s, snap := newTestServerNoIndex(t)
+	file := snap.Packages["example.com/servermod/depuse"].GoFiles[0]
+	at := protocol.TextDocumentPositionParams{
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
+		Position:     positionAfter(t, file, "greet.", "Greeting"),
+	}
+
+	for name, request := range map[string]serverRequest{
+		"definition":      requestOf(t, s.handleDefinition, &protocol.DefinitionParams{TextDocumentPositionParams: at}),
+		"type definition": requestOf(t, s.handleTypeDefinition, &protocol.TypeDefinitionParams{TextDocumentPositionParams: at}),
+	} {
+		result, err := request(t.Context())
+		if locs, _ := result.(protocol.LocationSlice); err != nil || len(locs) != 0 {
+			t.Errorf("%s = %#v, %v, want no location", name, result, err)
+		}
 	}
 }
 

@@ -89,13 +89,23 @@ func buildTestIndexDB(t *testing.T, snap *graph.Snapshot, dbPath string, cas *st
 	}
 }
 
-// What a finished build leaves: the index is opened even after a failed build,
-// as long as an earlier one left a database, and what the indexer said reaches
-// the log. A build that succeeds forgets the notices of an earlier attempt.
+// A build that fails with no earlier database leaves no index.
+func TestOpenIndexAfterBuild_NothingToOpen(t *testing.T) {
+	s, _ := newWorkspaceOnlyServerWithLogBuffer(t)
+
+	s.openIndexAfterBuild(context.Background(), filepath.Join(t.TempDir(), "index.db"), errors.New("boom"), "", 0)
+
+	if s.idx.Load() != nil {
+		t.Error("an index was opened though none was ever built")
+	}
+}
+
+// What a finished build leaves where there is a database: the index is opened,
+// even after a failed build, and what the indexer said reaches the log. A build
+// that succeeds forgets the notices of an earlier attempt.
 func TestOpenIndexAfterBuild(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
-		noDatabase  bool
 		waitErr     error
 		stderr      string
 		statsErrors int
@@ -103,7 +113,6 @@ func TestOpenIndexAfterBuild(t *testing.T) {
 		wantNotLog  []string
 	}{
 		{name: "failed build keeps the earlier database", waitErr: errors.New("boom"), stderr: "indexer stderr"},
-		{name: "failed build without a database", noDatabase: true, waitErr: errors.New("boom")},
 		{name: "clean build", wantNotLog: []string{"indexer stderr", "package error(s)"}},
 		// A panic in one package does not fail the build.
 		{name: "clean exit with stderr", stderr: "panic: something went wrong\n", wantLog: "panic: something went wrong"},
@@ -112,21 +121,13 @@ func TestOpenIndexAfterBuild(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			s, logs := newWorkspaceOnlyServerWithLogBuffer(t)
 			dbPath := filepath.Join(t.TempDir(), "index.db")
-			if !tt.noDatabase {
-				buildTestIndexDB(t, s.workspace().snap, dbPath, openTestCAS(t))
-			}
+			buildTestIndexDB(t, s.workspace().snap, dbPath, openTestCAS(t))
 			s.indexBuildingWarned.Store(true)
 			s.indexFailedWarned.Store(true)
 
 			s.openIndexAfterBuild(context.Background(), dbPath, tt.waitErr, tt.stderr, tt.statsErrors)
 
 			idx := s.idx.Load()
-			if tt.noDatabase {
-				if idx != nil {
-					t.Fatal("an index was opened though none was ever built")
-				}
-				return
-			}
 			if idx == nil {
 				t.Fatal("no index was opened")
 			}
