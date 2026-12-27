@@ -249,7 +249,7 @@ type varUse struct {
 }
 
 func (c *actionContext) planExtract(sel *selection, method bool) (*extractPlan, error) {
-	if err := c.checkControlFlow(sel); err != nil {
+	if err := c.detachable(sel); err != nil {
 		return nil, err
 	}
 	plan := &extractPlan{sel: sel, method: method, declared: map[*types.Var]bool{}}
@@ -281,7 +281,7 @@ func (c *actionContext) planExtract(sel *selection, method bool) (*extractPlan, 
 	if err := c.planTypeParams(plan); err != nil {
 		return nil, err
 	}
-	if err := c.checkLocalNames(plan); err != nil {
+	if err := c.nameableOutside(plan); err != nil {
 		return nil, err
 	}
 	// Every type must be nameable, or applying would fail.
@@ -291,9 +291,9 @@ func (c *actionContext) planExtract(sel *selection, method bool) (*extractPlan, 
 	return plan, nil
 }
 
-// checkLocalNames fails if the new function would have to name a type or
+// nameableOutside fails if the new function would have to name a type or
 // constant that only the surrounding function can.
-func (c *actionContext) checkLocalNames(plan *extractPlan) error {
+func (c *actionContext) nameableOutside(plan *extractPlan) error {
 	var err error
 	for _, stmt := range plan.sel.stmts {
 		ast.Inspect(stmt, func(n ast.Node) bool {
@@ -365,7 +365,7 @@ func (c *actionContext) planVariable(plan *extractPlan, v *types.Var, u *varUse,
 		return nil
 	}
 	observed := u.out && (u.after || body.inLoop || u.capturedOut) || body.named[v]
-	if err := checkShared(v, u, observed, body); err != nil {
+	if err := byValue(v, u, observed, body); err != nil {
 		return err
 	}
 	if v == plan.recv && plan.method {
@@ -403,9 +403,9 @@ func (plan *extractPlan) declare(v *types.Var, u *varUse) {
 	}
 }
 
-// checkShared fails if v is reachable other than by name in a way a copy of
-// it would not preserve.
-func checkShared(v *types.Var, u *varUse, observed bool, body bodyFacts) error {
+// byValue fails if v is reachable other than by name in a way a copy of it
+// would not preserve.
+func byValue(v *types.Var, u *varUse, observed bool, body bodyFacts) error {
 	switch {
 	case u.aliasedIn && (u.out || body.inLoop):
 		return unsafef("the selection takes the address of %s, which a copy would not preserve", v.Name())
@@ -417,9 +417,9 @@ func checkShared(v *types.Var, u *varUse, observed bool, body bodyFacts) error {
 	return nil
 }
 
-// checkControlFlow rejects statements whose meaning depends on the function
-// they are in.
-func (c *actionContext) checkControlFlow(sel *selection) error {
+// detachable rejects statements whose meaning depends on the function they are
+// in.
+func (c *actionContext) detachable(sel *selection) error {
 	var err error
 	for _, stmt := range sel.stmts {
 		var stack []ast.Node
@@ -429,7 +429,7 @@ func (c *actionContext) checkControlFlow(sel *selection) error {
 				return true
 			}
 			stack = append(stack, n)
-			if e := c.checkControl(sel, n, stack); e != nil {
+			if e := c.detachableNode(sel, n, stack); e != nil {
 				err = e
 			}
 			return true
@@ -438,9 +438,9 @@ func (c *actionContext) checkControlFlow(sel *selection) error {
 	return err
 }
 
-// checkControl checks one node of the selection, stack leading to it from
-// the selected statement.
-func (c *actionContext) checkControl(sel *selection, n ast.Node, stack []ast.Node) error {
+// detachableNode is detachable for one node of the selection, stack leading to
+// it from the selected statement.
+func (c *actionContext) detachableNode(sel *selection, n ast.Node, stack []ast.Node) error {
 	switch n := n.(type) {
 	case *ast.DeferStmt:
 		if !slices.ContainsFunc(stack, func(n ast.Node) bool { _, lit := n.(*ast.FuncLit); return lit }) {

@@ -545,7 +545,7 @@ func (w *testWriter) function(name string) string {
 		b.WriteString(strings.Join(outs, ", ") + " := ")
 	}
 	b.WriteString(call(callee, args) + "\n")
-	w.checks(&b, tv, tt, gotErr, got, wants)
+	w.writeChecks(&b, tv, tt, gotErr, got, wants)
 	b.WriteString("})\n}\n}\n")
 	return b.String()
 }
@@ -615,9 +615,9 @@ func (w *testWriter) receiver(ctor *types.Func, recvType, tv string, construct f
 	return name, setup
 }
 
-// checks writes the statements judging what the call returned: gotErr is ""
-// for a function returning no error.
-func (w *testWriter) checks(b *strings.Builder, tv, tt, gotErr string, got []string, wants []testField) {
+// writeChecks writes the statements judging what the call returned: gotErr is
+// "" for a function returning no error.
+func (w *testWriter) writeChecks(b *strings.Builder, tv, tt, gotErr string, got []string, wants []testField) {
 	what := w.t.fn.Name()
 	if gotErr != "" {
 		fmt.Fprintf(b, "if %s != nil {\nif !%s.wantErr {\n%s.Errorf(\"%s() failed: %%v\", %s)\n}\nreturn\n}\n", gotErr, tt, tv, what, gotErr)
