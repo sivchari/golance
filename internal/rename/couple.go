@@ -184,6 +184,62 @@ type site struct {
 	ord  int
 }
 
+// exported identifies a declaration as other files of its package clause and
+// the packages importing it name it.
+type exported struct {
+	path, clause string
+	owner, name  string // owner is the type of a method or field
+}
+
+// exportedAs returns obj's identity among the declarations of the package at
+// path, or false if it is declared inside a function or a file.
+//
+// The language keeps one build from holding two declarations of an identity.
+// init functions are the exception, and no query gets this far for one.
+func exportedAs(path string, obj types.Object) (exported, bool) {
+	pkg := obj.Pkg()
+	if pkg == nil {
+		return exported{}, false
+	}
+	out := exported{path: path, clause: pkg.Name(), name: obj.Name()}
+	if obj.Parent() == pkg.Scope() {
+		return out, true
+	}
+	switch obj := obj.(type) {
+	case *types.Func:
+		if recv := obj.Signature().Recv(); recv != nil {
+			if typ := receiverType(recv); typ != nil && typ.Parent() == pkg.Scope() {
+				out.owner = typ.Name()
+			}
+		}
+	case *types.Var:
+		if obj.IsField() {
+			out.owner = fieldOwner(obj)
+		}
+	}
+	return out, out.owner != ""
+}
+
+// fieldOwner returns the name of the package-level struct type with field, or
+// "" if none has it.
+func fieldOwner(field *types.Var) string {
+	scope := field.Pkg().Scope()
+	for _, name := range scope.Names() {
+		typ, ok := scope.Lookup(name).(*types.TypeName)
+		if !ok || typ.IsAlias() {
+			continue
+		}
+		if s, ok := typ.Type().Underlying().(*types.Struct); ok {
+			for f := range s.Fields() {
+				if f == field {
+					return name
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // links returns the couplings of the declarations named name, those an
 // interface requires included if member is set.
 func (x *index) links(name string, member bool) (links, error) {
@@ -202,10 +258,14 @@ func (x *index) links(name string, member bool) (links, error) {
 }
 
 // identityLinks couples the declarations named name that are one to the
-// language, whatever requires them of each other.
+// language, whatever requires them of each other. It takes two ways: a use
+// that different builds resolve to different declarations, such as a method
+// of a type per platform, names them all, and declarations of one name that no
+// checked use reaches, such as those only importers call, are one by it.
 func (x *index) identityLinks(name string) links {
 	out := make(links)
 	seen := make(map[site]objectKey)
+	declared := make(map[exported]objectKey)
 	for _, u := range x.p.units {
 		x.refs(u, []string{name}, func(r ref) {
 			if r.key == (objectKey{}) {
@@ -218,6 +278,15 @@ func (x *index) identityLinks(name string) links {
 				out.add(first, r.key, nil)
 			} else {
 				seen[at] = r.key
+			}
+			if r.declares != nil && r.declares == r.obj {
+				if in, ok := exportedAs(u.pkg.path, r.declares); ok {
+					if first, ok := declared[in]; ok {
+						out.add(first, r.key, nil)
+					} else {
+						declared[in] = r.key
+					}
+				}
 			}
 			// An embedded field is named after its type.
 			if v, ok := r.declares.(*types.Var); ok && v.Embedded() {
