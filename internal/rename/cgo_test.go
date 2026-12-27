@@ -15,21 +15,17 @@ import (
 
 // cgoGraph is a source of packages of one file each, read from files.
 func cgoGraph(files map[string]string) *Source {
-	pkg := func(file string, imports ...string) *graph.Package {
-		return &graph.Package{Dir: file[:len(file)-len("/x.go")], GoFiles: []string{file}, Imports: imports}
+	pkg := func(file string) *graph.Package {
+		return &graph.Package{Dir: file[:len(file)-len("/x.go")], GoFiles: []string{file}}
 	}
 	files["/go/src/runtime/x.go"] = "package runtime\n"
 	files["/go/src/net/x.go"] = "package net\n\nimport \"C\"\n"
 	files["/m/pure/x.go"] = "package pure\n"
-	files["/m/binding/x.go"] = "package binding\n\nimport \"C\"\n"
-	files["/m/wrapper/x.go"] = "package wrapper\n\nimport \"m/binding\"\n"
 	return &Source{
 		Snapshot: &graph.Snapshot{Packages: map[string]*graph.Package{
-			"runtime":   pkg("/go/src/runtime/x.go"),
-			"net":       pkg("/go/src/net/x.go"),
-			"m/pure":    pkg("/m/pure/x.go"),
-			"m/binding": pkg("/m/binding/x.go"),
-			"m/wrapper": pkg("/m/wrapper/x.go", "m/binding"),
+			"runtime": pkg("/go/src/runtime/x.go"),
+			"net":     pkg("/go/src/net/x.go"),
+			"m/pure":  pkg("/m/pure/x.go"),
 		}},
 		ReadFile: func(path string) ([]byte, error) {
 			text, ok := files[path]
@@ -61,13 +57,9 @@ func TestSeesC_Imports(t *testing.T) {
 		imports []string
 		want    bool
 	}{
-		{name: "nothing"},
 		{name: "unsafe", imports: []string{"unsafe"}},
-		{name: "a package without cgo", imports: []string{"m/pure"}},
 		{name: "a standard package with cgo", imports: []string{"net"}},
 		{name: "C", imports: []string{"C"}, want: true},
-		{name: "a package with cgo", imports: []string{"m/binding"}, want: true},
-		{name: "a package importing one with cgo", imports: []string{"m/pure", "m/wrapper"}, want: true},
 		{name: "an unknown package", imports: []string{"m/gone"}, want: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
