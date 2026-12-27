@@ -12,10 +12,11 @@ import (
 	"github.com/sivchari/golance/internal/langfeat"
 )
 
-// importChooser answers for file's missing imports from the import graph and
-// the standard library. It chooses as gopls does: of the graph's packages
-// declaring every name the file uses, the one whose directory is nearest to
-// it. It knows nothing until the workspace is loaded.
+// importChooser answers for file's missing imports from the import graph, the
+// standard library and the required modules. It chooses as gopls does: of the
+// graph's packages declaring every name the file uses, the one whose
+// directory is nearest to it, and only then a module's. It knows nothing
+// until the workspace is loaded.
 func (s *Server) importChooser(ctx context.Context, file string) langfeat.PackageChooser {
 	ws := s.workspace()
 	if ws == nil || ws.snap == nil {
@@ -42,18 +43,37 @@ func (s *Server) importChooser(ctx context.Context, file string) langfeat.Packag
 				return "", "", false
 			}
 			best, nearest := "", -1
-			for _, path := range ws.pkgNameIndex[name] {
-				pkg := ws.snap.Packages[path]
-				if pkg == nil || len(pkg.GoFiles) == 0 || path == own || !importableFrom(own, path) {
+			for _, p := range packagesNamed(ws, name, nil) {
+				pkg := ws.snap.Packages[p.path]
+				if pkg == nil || len(pkg.GoFiles) == 0 || p.path == own || !importableFrom(own, p.path) {
 					continue
 				}
 				if n := commonPrefixLen(file, pkg.GoFiles[0]); n > nearest && s.declaresAll(s.editorFiles(ws, pkg), name, symbols) {
-					best, nearest = path, n
+					best, nearest = p.path, n
 				}
+			}
+			if best == "" {
+				best = s.requiredDeclaring(ctx, ws, own, name, symbols)
 			}
 			return best, name, best != ""
 		},
 	}
+}
+
+// requiredDeclaring returns the package called name of a required module
+// outside the import graph that own can import and that exports each of
+// symbols, the first by import path as gopls takes it, or "". It waits for
+// the modules to be listed, so it is for a name nothing nearer declares.
+func (s *Server) requiredDeclaring(ctx context.Context, ws *workspace, own, name string, symbols []string) string {
+	trees, _ := listed(ctx, s.moduleTrees(ws))
+	for _, p := range packagesNamed(ws, name, trees) {
+		if !p.inGraph && importableFrom(own, p.path) {
+			if declares, _ := s.sourceDeclares(ctx, p.tree, p.path, symbols); declares {
+				return p.path
+			}
+		}
+	}
+	return ""
 }
 
 // standardPackages returns the packages of ws's standard library called name
@@ -61,17 +81,15 @@ func (s *Server) importChooser(ctx context.Context, file string) langfeat.Packag
 // library is not found, or ctx ends before it is read.
 func (s *Server) standardPackages(ctx context.Context, ws *workspace, name string, symbols []string) (importPaths []string, ok bool) {
 	index, ok := s.stdIndexOf(ctx, ws)
-	if !ok || index.src == "" {
+	if !ok || len(index.dirs) == 0 {
 		return nil, false
 	}
 	for _, importPath := range index.byName[name] {
-		pkg, ok := s.stdPackageOf(ctx, index, importPath)
-		if !ok {
+		declares, known := s.sourceDeclares(ctx, index, importPath, symbols)
+		if !known {
 			return nil, false
 		}
-		if !slices.ContainsFunc(symbols, func(symbol string) bool {
-			return !slices.ContainsFunc(pkg.symbols, func(declared langfeat.UnimportedSymbol) bool { return declared.Name == symbol })
-		}) {
+		if declares {
 			importPaths = append(importPaths, importPath)
 		}
 	}
