@@ -107,10 +107,12 @@ func TestHandleImplementation_UnsavedInterface(t *testing.T) {
 			want:   []string{"typeh.go: F()", "typeh.go: func (S) F() {}", "typehdep.go: F()", "typehdep.go: F()", "typehdep.go: func (BS) F() {}"},
 		},
 	}
-	for i, tt := range tests {
+	version := int32(1)
+	for _, tt := range tests {
+		version++
 		t.Run(tt.name, func(t *testing.T) {
 			text := strings.Replace(string(saved), "type I interface {\n\tF()\n}", tt.iface, 1)
-			changeDoc(t, s, file, int32(i)+2, text)
+			changeDoc(t, s, file, version, text)
 
 			result, err := s.handleImplementation(context.Background(), mustMarshal(t, &protocol.ImplementationParams{
 				TextDocumentPositionParams: protocol.TextDocumentPositionParams{
