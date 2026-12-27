@@ -81,6 +81,7 @@ func (c *completer) addObject(obj types.Object, label string, base float64, addr
 	if !c.weigh(&cand, base, addressable) {
 		return nil
 	}
+	c.penalizeDeprecated(&cand)
 	cand.score *= match
 	c.candidates = append(c.candidates, cand)
 	return &c.candidates[len(c.candidates)-1]
@@ -147,7 +148,8 @@ func (c *completer) scoreValue(cand *candidate, addressable bool) {
 	}
 }
 
-// weighObject applies to cand what does not depend on the expected type.
+// weighObject applies to cand what does not depend on the expected type, but
+// for deprecation: see penalizeDeprecated.
 func (c *completer) weighObject(cand *candidate) {
 	obj := cand.obj
 	if cand.fit.call && cand.kind == KindMethod {
@@ -159,10 +161,11 @@ func (c *completer) weighObject(cand *candidate) {
 	if c.exp.used[obj] {
 		cand.score *= 0.1
 	}
-	c.penalizeDeprecated(cand)
 }
 
-// penalizeDeprecated marks and demotes a deprecated candidate.
+// penalizeDeprecated marks and demotes a deprecated candidate. Telling can
+// mean reading the package that declares it, so it is asked only of what can
+// still be offered.
 func (c *completer) penalizeDeprecated(cand *candidate) {
 	if c.isDeprecated(cand.obj) {
 		cand.deprecated = true

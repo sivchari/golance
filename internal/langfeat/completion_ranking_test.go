@@ -145,6 +145,33 @@ func TestCompletion_DeprecatedLast(t *testing.T) {
 	}
 }
 
+// TestCompletion_DeprecationOfDeepCandidates asserts that a deprecated deep
+// candidate still ranks lower, and that only those that could be offered are
+// asked about: telling means reading their package.
+func TestCompletion_DeprecationOfDeepCandidates(t *testing.T) {
+	complete := func(t *testing.T, typed string) (labels []string, asked map[string]bool) {
+		t.Helper()
+		f := newCompletionFixture(t, scHeader+"func f() {\n\tvar addr string = "+typed+"<>\n}\n")
+		asked = map[string]bool{}
+		list := f.complete(t, langfeat.CompletionOptions{Deprecated: func(obj types.Object) bool {
+			name := obj.Pkg().Path() + "." + obj.Name()
+			asked[name] = true
+			return name == "strings.Clone"
+		}})
+		return completionLabels(list), asked
+	}
+
+	got, _ := complete(t, "")
+	if slices.Contains(got, "strings.Clone") || !slices.Contains(got, "strings.Join") {
+		t.Errorf("labels = %q, want strings.Join offered in place of the deprecated strings.Clone", got)
+	}
+	// "pp" is in ToUpper, but does not match it.
+	got, asked := complete(t, "pp")
+	if slices.Contains(got, "strings.ToUpper") || asked["strings.ToUpper"] {
+		t.Errorf("labels = %q, asked about strings.ToUpper = %v, want neither", got, asked["strings.ToUpper"])
+	}
+}
+
 func TestCompletion_DeprecatedForeign(t *testing.T) {
 	f := newCompletionFixture(t, scHeader+"func f() {\n\tdep.<>\n}\n")
 	list := f.complete(t, langfeat.CompletionOptions{

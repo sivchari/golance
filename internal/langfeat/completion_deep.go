@@ -186,6 +186,11 @@ func (s *deepSearch) visit(node *deepNode, obj types.Object, addressable bool, b
 		return
 	}
 	cand.score *= match
+	if !s.keeps(cand.score) {
+		s.cut = true
+		return
+	}
+	c.penalizeDeprecated(&cand)
 	// Of equal scores the one found first stays ahead, as gopls keeps it.
 	at := len(s.top)
 	for at > 0 && s.top[at-1].score < cand.score {
