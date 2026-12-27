@@ -296,7 +296,7 @@ func (m *PackageMove) listMoved(src *Source, ws *workspace, p *dirPackage) error
 		return refusef("cannot rename package %s: its module is unknown", p.path)
 	}
 	packages, _ := ws.all()
-	if err := l.check(src, packages, p, modDir); err != nil {
+	if err := l.keepsReferences(src, packages, p, modDir); err != nil {
 		return err
 	}
 	// An open file not yet saved moves too.

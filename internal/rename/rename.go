@@ -833,10 +833,10 @@ func (a *Analysis) collect(keys map[objectKey]bool) error {
 	if err := a.ws.unnamedOutsideGo(a.old, a.prog.fset, a.prog.units, found); err != nil {
 		return err
 	}
-	if err := a.checkUntyped(found); err != nil {
+	if err := a.typed(found); err != nil {
 		return err
 	}
-	if err := a.checkUnexport(found); err != nil {
+	if err := a.staysVisible(found); err != nil {
 		return err
 	}
 	a.Targets = a.Targets[:0]
@@ -876,9 +876,9 @@ func (a *Analysis) addElsewhere(found *renamed) {
 	}
 }
 
-// checkUnexport refuses a new name that hides a target from a package using
+// staysVisible refuses a new name that hides a target from a package using
 // it.
-func (a *Analysis) checkUnexport(found *renamed) error {
+func (a *Analysis) staysVisible(found *renamed) error {
 	if !token.IsExported(a.old) || token.IsExported(a.next) {
 		return nil
 	}

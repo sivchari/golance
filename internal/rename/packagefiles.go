@@ -134,27 +134,28 @@ func (l *layout) checkLink(path string, mode fs.FileMode) error {
 	return nil
 }
 
-// check refuses the move of p as l lays it out if an import, an embedding, a
-// replacement or a test would lose what it names.
-func (l *layout) check(src *Source, packages map[string]*dirPackage, p *dirPackage, modDir string) error {
-	for _, check := range []func() error{
-		func() error { return l.checkImports(src, packages, p) },
-		func() error { return l.checkEmbeds(p) },
-		func() error { return l.checkParentEmbeds(src, modDir) },
-		func() error { return l.checkReplacements(src, modDir) },
-		func() error { return l.checkTestPaths(packages) },
-	} {
-		if err := check(); err != nil {
-			return err
-		}
+// keepsReferences refuses the move of p as l lays it out if an import, an
+// embedding, a replacement or a test would lose what it names.
+func (l *layout) keepsReferences(src *Source, packages map[string]*dirPackage, p *dirPackage, modDir string) error {
+	if err := l.importsKept(src, packages, p); err != nil {
+		return err
 	}
-	return nil
+	if err := l.embedsKept(p); err != nil {
+		return err
+	}
+	if err := l.parentEmbedsKept(src, modDir); err != nil {
+		return err
+	}
+	if err := l.replacementsKept(src, modDir); err != nil {
+		return err
+	}
+	return l.testPathsKept(packages)
 }
 
-// checkImports refuses the move if a package below a moving directory is
+// importsKept refuses the move if a package below a moving directory is
 // imported, or one of the files moving with such a directory imports p: no
 // such import is rewritten.
-func (l *layout) checkImports(src *Source, packages map[string]*dirPackage, p *dirPackage) error {
+func (l *layout) importsKept(src *Source, packages map[string]*dirPackage, p *dirPackage) error {
 	moving := func(path string) bool {
 		rel, below := strings.CutPrefix(path, p.path+"/")
 		first, _, _ := strings.Cut(rel, "/")
@@ -226,8 +227,8 @@ func embedded(dir string, src []byte) []string {
 	return out
 }
 
-// checkEmbeds refuses the move if p embeds what stays behind.
-func (l *layout) checkEmbeds(p *dirPackage) error {
+// embedsKept refuses the move if p embeds what stays behind.
+func (l *layout) embedsKept(p *dirPackage) error {
 	for _, f := range p.files {
 		for _, match := range embedded(l.old, f.data) {
 			if l.to(match) == match {
@@ -238,8 +239,8 @@ func (l *layout) checkEmbeds(p *dirPackage) error {
 	return nil
 }
 
-// checkParentEmbeds refuses the move if a directory above embeds what moves.
-func (l *layout) checkParentEmbeds(src *Source, modDir string) error {
+// parentEmbedsKept refuses the move if a directory above embeds what moves.
+func (l *layout) parentEmbedsKept(src *Source, modDir string) error {
 	for dir := filepath.Dir(l.old); inside(modDir, dir); dir = filepath.Dir(dir) {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -264,9 +265,9 @@ func (l *layout) checkParentEmbeds(src *Source, modDir string) error {
 	return nil
 }
 
-// checkReplacements refuses the move if go.mod replaces a module with a
+// replacementsKept refuses the move if go.mod replaces a module with a
 // directory that moves.
-func (l *layout) checkReplacements(src *Source, modDir string) error {
+func (l *layout) replacementsKept(src *Source, modDir string) error {
 	file := filepath.Join(modDir, "go.mod")
 	data, err := src.ReadFile(file)
 	if err != nil {
@@ -292,9 +293,9 @@ func (l *layout) checkReplacements(src *Source, modDir string) error {
 	return nil
 }
 
-// checkTestPaths refuses the move if a test names, relative to its own
+// testPathsKept refuses the move if a test names, relative to its own
 // directory, a file it would no longer find there.
-func (l *layout) checkTestPaths(packages map[string]*dirPackage) error {
+func (l *layout) testPathsKept(packages map[string]*dirPackage) error {
 	for _, path := range slices.Sorted(maps.Keys(packages)) {
 		for _, f := range packages[path].files {
 			if !f.isTest() {

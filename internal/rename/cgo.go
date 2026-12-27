@@ -488,9 +488,8 @@ func (r renaming) anyTermHolds(iface *types.Interface) bool {
 	return false
 }
 
-// checkUntyped refuses a rename that a place without types leaves to the
-// compiler.
-func (a *Analysis) checkUntyped(found *renamed) error {
+// typed refuses a rename that a place without types leaves to the compiler.
+func (a *Analysis) typed(found *renamed) error {
 	var units []*unit
 	for _, u := range a.prog.units {
 		if u.info != nil && u.bodies {
