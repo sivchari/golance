@@ -8,6 +8,7 @@ import (
 	"path"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -45,11 +46,19 @@ type completer struct {
 	scope   *types.Scope
 	imports map[string]string // import path to its name in this file, "" for dot imports
 	exp     expectation
+	fits    map[fitKey]fit // of exp
 
+	matcher    *fuzzyMatcher // of prefix, built on first use
 	candidates []candidate
+	// roots are the candidates whose members the deep search looks into.
+	roots      []deepRoot
 	incomplete bool
 	unimported bool
 	deprecated map[token.Pos]bool // this package's, built on first use
+
+	goMinor int // see FileGoMinor
+	// newer holds, by package, what goMinor does not have, built on first use.
+	newer map[*types.Package]map[types.Object]bool
 }
 
 func newCompleter(ctx context.Context, cp *check.CheckedPackage, text []byte, file string, offset int, opts CompletionOptions) (*completer, error) {
@@ -78,8 +87,26 @@ func newCompleter(ctx context.Context, cp *check.CheckedPackage, text []byte, fi
 		file:       astFile,
 		tf:         tf,
 		pos:        posAt(tf, identStart),
+		goMinor:    FileGoMinor(cp, file),
 	}
 	return c, nil
+}
+
+// hidden reports whether obj, though declared, would not compile at the
+// cursor.
+func (c *completer) hidden(obj types.Object) bool {
+	return c.testOnly(obj) || c.tooNew(obj)
+}
+
+// testOnly reports whether obj is declared by a test file of the package and
+// the file being completed is not one: its build does not have obj.
+func (c *completer) testOnly(obj types.Object) bool {
+	if obj.Pkg() != c.pkg || !obj.Pos().IsValid() || isTestFile(c.path) {
+		return false
+	}
+	// The file's own name, not what a line directive in it says.
+	f := c.cp.FileSet().File(obj.Pos())
+	return f != nil && isTestFile(f.Name())
 }
 
 // collect gathers the candidates that apply at the cursor.
@@ -455,7 +482,7 @@ func (c *completer) collectImportPaths() {
 			continue
 		}
 		if score := c.importScore(p); score > 0 {
-			c.candidates = append(c.candidates, candidate{label: p, kind: KindPackage, score: score, detail: "package"})
+			c.candidates = append(c.candidates, candidate{label: p, kind: KindPackage, score: score, detail: strconv.Quote(p)})
 		}
 	}
 }
@@ -504,7 +531,7 @@ func (c *completer) collectPackageName() {
 		names = append(names, c.pkg.Name()+"_test")
 	}
 	for _, name := range names {
-		if score := matchScore(c.prefix, name); score > 0 {
+		if score := c.match(name); score > 0 {
 			c.candidates = append(c.candidates, candidate{label: name, kind: KindPackage, score: score})
 		}
 	}

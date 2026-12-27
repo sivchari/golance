@@ -1,20 +1,20 @@
 package langfeat
 
 import (
+	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/sivchari/golance/internal/check"
-	"github.com/sivchari/golance/internal/typecheck"
 	"golang.org/x/tools/go/ast/astutil"
 )
 
@@ -30,10 +30,12 @@ const (
 	KindField
 	KindVar
 	KindConst
-	KindType
+	KindType // a named type that is neither a struct nor an interface
 	KindPackage
 	KindKeyword
 	KindSnippet
+	KindStruct
+	KindInterface
 )
 
 // CompletionItem is one completion candidate.
@@ -42,6 +44,9 @@ type CompletionItem struct {
 	Kind     CompletionKind
 	Detail   string
 	SortText string
+	// Score is what ranks the item among the others: MergeUnimported orders
+	// by it.
+	Score float64
 	// AdditionalTextEdits are edits applied alongside accepting this item,
 	// disjoint from the range the item's own text is inserted at: import
 	// insertions, an operator placed before a selector's base, or the
@@ -70,9 +75,8 @@ type CompletionOptions struct {
 	// Postfix offers postfix snippets such as "xs.append!"; it has no
 	// effect without Snippets.
 	Postfix bool
-	// DeepBudget bounds the search for "a.b.c" candidates. Zero selects
-	// the default and a negative value disables the search.
-	DeepBudget time.Duration
+	// NoDeep leaves out candidates of the form "a.b".
+	NoDeep bool
 	// MaxItems caps the number of items returned; zero selects the
 	// default.
 	MaxItems int
@@ -82,6 +86,9 @@ type CompletionOptions struct {
 	// Deprecated reports whether obj, declared outside the package being
 	// edited, is documented as deprecated.
 	Deprecated func(obj types.Object) bool
+	// Usage keeps what ranking counted in files between requests. nil counts
+	// them again for every request.
+	Usage *UsageCache
 }
 
 // CompletionList is CompletionWithOptions' result.
@@ -112,11 +119,6 @@ func Completion(cp *check.CheckedPackage, text []byte, file string, offset int) 
 	return list.Items, nil
 }
 
-// ErrNeedsWholePackage is returned by CompletionWithOptions for a file check
-// (see check.CheckedPackage.FileOnly) that cannot rank the candidates as the
-// check of the whole package would.
-var ErrNeedsWholePackage = errors.New("langfeat: needs the check of the whole package")
-
 // CompletionWithOptions is Completion with client-dependent behavior and
 // cancellation: it returns ctx's error if ctx ends before the candidates
 // are collected.
@@ -138,18 +140,35 @@ func CompletionWithOptions(ctx context.Context, cp *check.CheckedPackage, text [
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !c.canRank() {
-		return nil, ErrNeedsWholePackage
-	}
 	return c.list(), nil
 }
 
-// MergeUnimported concatenates candidates (typically resolved from the
-// xref symbol-name index by the server layer, for symbols not yet
-// imported) after items. It performs no deduplication or re-ranking: the
-// server layer owns how unimported candidates are sourced and ordered.
+// MergeUnimported adds to items the candidates that need an import. Scored
+// candidates are ranked among the items, and the others follow them as given.
+// The server layer owns how candidates are sourced.
 func MergeUnimported(items, candidates []CompletionItem) []CompletionItem {
-	return append(items, candidates...)
+	if !slices.ContainsFunc(candidates, func(c CompletionItem) bool { return c.Score > 0 }) {
+		return append(items, candidates...)
+	}
+	// A name already offered is not offered again from another package.
+	taken := make(map[string]bool, len(items))
+	for i := range items {
+		taken[items[i].Label] = true
+	}
+	merged := items
+	for i := range candidates {
+		if !taken[candidates[i].Label] {
+			merged = append(merged, candidates[i])
+		}
+	}
+	slices.SortStableFunc(merged, func(a, b CompletionItem) int {
+		return cmp.Or(cmp.Compare(b.Score, a.Score), strings.Compare(a.Label, b.Label))
+	})
+	for i := range merged {
+		merged[i].SortText = fmt.Sprintf("%s%05d", rankInScope, i)
+		merged[i].Preselect = merged[i].Preselect && i == 0
+	}
+	return merged
 }
 
 // UnimportedContext describes what unimported-package lookup, if any,
@@ -190,7 +209,7 @@ func Unimported(cp *check.CheckedPackage, text []byte, file string, offset int) 
 	}
 	path, _ := astutil.PathEnclosingInterval(astFile, ctxPos, ctxPos)
 
-	if sel := enclosingSelector(path); sel != nil {
+	if sel := selectorAt(path, ctxPos); sel != nil {
 		if name, ok := unresolvedSelectorBase(cp, sel); ok {
 			return UnimportedContext{Selector: name, Prefix: prefix}, true
 		}
@@ -210,18 +229,44 @@ func Unimported(cp *check.CheckedPackage, text []byte, file string, offset int) 
 type UnimportedPackageCandidate struct {
 	Name       string
 	ImportPath string
+	// Relevance is how goimports rates the package: 7 for the standard
+	// library, then lower the further it is from the workspace.
+	Relevance float64
+}
+
+// NamesInScope returns a function reporting whether a name already means
+// something at offset in file, whether or not it can be used there. A package
+// of such a name is not offered to be imported, as gopls does not.
+func NamesInScope(cp *check.CheckedPackage, file string, offset int) func(name string) bool {
+	_, pos, _, err := locate(cp, file, offset)
+	if err != nil {
+		return func(string) bool { return false }
+	}
+	scope := cp.Package().Scope().Innermost(pos)
+	if scope == nil {
+		scope = cp.Package().Scope()
+	}
+	return func(name string) bool {
+		_, obj := scope.LookupParent(name, pos)
+		return obj != nil
+	}
 }
 
 // UnimportedPackageItems returns one KindPackage CompletionItem per
 // candidate (shape 1: the user is typing a package name itself, not yet
-// imported), ranked below every in-scope candidate via SortText (see the
-// rank* constants) — each carrying the AdditionalTextEdits that import
-// candidate's path into file's current content text. A candidate whose
-// import edit cannot be computed (e.g. text fails to parse) is silently
-// skipped rather than failing the whole completion request.
+// imported) that matches prefix, scored by its relevance as gopls scores it,
+// each carrying the AdditionalTextEdits that import candidate's path into
+// file's current content text. A candidate whose import edit cannot be
+// computed (e.g. text fails to parse) is silently skipped rather than failing
+// the whole completion request.
 func UnimportedPackageItems(file string, text []byte, prefix string, candidates []UnimportedPackageCandidate) []CompletionItem {
+	matcher := newFuzzyMatcher(prefix)
 	items := make([]CompletionItem, 0, len(candidates))
 	for _, c := range candidates {
+		match := matcher.score(c.Name)
+		if match == 0 {
+			continue
+		}
 		edit, err := importInsertEdit(file, text, c.Name, c.ImportPath)
 		if err != nil {
 			continue
@@ -229,11 +274,13 @@ func UnimportedPackageItems(file string, text []byte, prefix string, candidates 
 		items = append(items, CompletionItem{
 			Label:               c.Name,
 			Kind:                KindPackage,
-			Detail:              fmt.Sprintf("package (from %q)", c.ImportPath),
+			Detail:              strconv.Quote(c.ImportPath),
+			Score:               (stdScore + 0.1*c.Relevance) / 2 * match * unexportedBonus,
+			SortText:            rankUnimported + c.Name,
 			AdditionalTextEdits: []Edit{edit},
 		})
 	}
-	return filterAndRankBase(items, prefix, rankUnimported, rankUnimportedFuzzy)
+	return items
 }
 
 // UnimportedMemberItems returns candidate's exported member
@@ -289,6 +336,15 @@ func enclosingSelector(path []ast.Node) *ast.SelectorExpr {
 	return nil
 }
 
+// selectorAt returns the selector whose member is being named at pos, or nil
+// if pos is in no selector's member: a name before the dot is an ordinary one.
+func selectorAt(path []ast.Node, pos token.Pos) *ast.SelectorExpr {
+	if sel := enclosingSelector(path); sel != nil && pos > sel.X.End() {
+		return sel
+	}
+	return nil
+}
+
 // unresolvedSelectorBase reports whether sel.X is a plain identifier that
 // resolves to neither an imported package nor a typed value — the shape
 // Unimported's shape-2 lookup (and ResolveCompletionDoc's identical
@@ -331,13 +387,33 @@ func packageMemberItems(pkg *types.Package) []CompletionItem {
 		if !obj.Exported() {
 			continue
 		}
+		kind := kindForObject(obj)
+		if kind == KindStruct {
+			// A package read from its symbols does not tell a struct apart.
+			kind = KindType
+		}
 		items = append(items, CompletionItem{
 			Label:  name,
-			Kind:   kindForObject(obj),
-			Detail: typecheck.ObjectString(obj, qualifier(pkg)),
+			Kind:   kind,
+			Detail: unimportedDetail(kind, pkg.Path()),
 		})
 	}
 	return items
+}
+
+// unimportedDetail describes a member of a package not imported yet, whose
+// type the item does not spell out.
+func unimportedDetail(kind CompletionKind, importPath string) string {
+	word := "type"
+	switch kind {
+	case KindFunc:
+		word = "func"
+	case KindVar:
+		word = "var"
+	case KindConst:
+		word = "const"
+	}
+	return word + " (from " + strconv.Quote(importPath) + ")"
 }
 
 // kindForObject maps a types.Object to its CompletionKind.
@@ -355,9 +431,17 @@ func kindForObject(obj types.Object) CompletionKind {
 			return KindField
 		}
 		return KindVar
-	case *types.Const, *types.Nil, *types.Label:
+	case *types.Const, *types.Label:
 		return KindConst
+	case *types.Nil:
+		return KindVar
 	case *types.TypeName:
+		switch o.Type().Underlying().(type) {
+		case *types.Struct:
+			return KindStruct
+		case *types.Interface:
+			return KindInterface
+		}
 		return KindType
 	case *types.PkgName:
 		return KindPackage
@@ -383,7 +467,8 @@ const (
 func filterAndRankBase(items []CompletionItem, prefix, exactBase, fuzzyBase string) []CompletionItem {
 	lowerPrefix := strings.ToLower(prefix)
 	out := make([]CompletionItem, 0, len(items))
-	for _, it := range items {
+	for i := range items {
+		it := items[i]
 		switch {
 		case prefix == "" || strings.HasPrefix(it.Label, prefix):
 			it.SortText = exactBase + it.Label

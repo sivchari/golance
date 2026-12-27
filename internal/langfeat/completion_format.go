@@ -6,12 +6,17 @@ import (
 	"go/types"
 	"strconv"
 	"strings"
-
-	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // ellipsis spreads a slice into variadic parameters.
 const ellipsis = "..."
+
+// labelDetail describes a statement label, and elidedStruct a struct whose
+// fields are left out.
+const (
+	labelDetail  = "label"
+	elidedStruct = "struct{...}"
+)
 
 // list ranks the collected candidates and formats those that are returned.
 // Formatting happens only here: rendering types is too costly to do for
@@ -33,6 +38,7 @@ func (c *completer) list() *CompletionList {
 		}
 		seen[item.Label] = true
 		item.SortText = fmt.Sprintf("%s%05d", rankInScope, len(out.Items))
+		item.Score = candidates[i].score
 		// Preselecting is only worth overriding a client's memory of past
 		// choices when the type says the candidate is wanted.
 		item.Preselect = len(out.Items) == 0 && candidates[i].typed
@@ -56,7 +62,7 @@ func (c *completer) format(cand *candidate) CompletionItem {
 		return item
 	}
 	if item.Detail == "" {
-		item.Detail = typecheck.ObjectString(cand.obj, c.qualifier)
+		item.Detail = c.detail(cand)
 	}
 	text := c.writeUse(cand, &item)
 	before, after := c.wrapping(cand, &item)
@@ -76,6 +82,43 @@ func (c *completer) format(cand *candidate) CompletionItem {
 	return item
 }
 
+// detail describes cand as gopls does: the type of its object rather than
+// its declaration, the signature of a call without type parameters, and only
+// the shape of a struct or an interface.
+func (c *completer) detail(cand *candidate) string {
+	obj := cand.obj
+	if _, ok := obj.(*types.Builtin); ok {
+		return builtinDetail(obj.Name())
+	}
+	if obj.Parent() == types.Universe {
+		return ""
+	}
+	switch o := obj.(type) {
+	case *types.PkgName:
+		return strconv.Quote(o.Imported().Path())
+	case *types.Label:
+		return labelDetail
+	case *types.TypeName:
+		switch u := o.Type().Underlying().(type) {
+		case *types.Struct:
+			return elidedStruct
+		case *types.Interface:
+			return "interface{...}"
+		default:
+			return types.TypeString(u, c.qualifier)
+		}
+	case *types.Var:
+		if _, ok := o.Type().(*types.Struct); ok {
+			return elidedStruct
+		}
+	}
+	t := obj.Type()
+	if sig, ok := t.Underlying().(*types.Signature); ok && cand.fit.call {
+		t = types.NewSignatureType(nil, nil, nil, sig.Params(), sig.Results(), sig.Variadic())
+	}
+	return strings.TrimPrefix(types.TypeString(t, c.qualifier), "untyped ")
+}
+
 // writeUse returns the text that uses cand: its name, with a call or type
 // arguments where those are wanted.
 func (c *completer) writeUse(cand *candidate, item *CompletionItem) string {
@@ -85,6 +128,18 @@ func (c *completer) writeUse(cand *candidate, item *CompletionItem) string {
 	}
 	if c.exp.wantType && c.opts.Snippets && isGenericType(cand.obj) && !c.followedByBracket() {
 		text, item.Snippet = escapeSnippet(text)+"[${1:}]", true
+	}
+	for _, op := range cand.fit.suffix {
+		switch {
+		case op == opSlice:
+			text += "[:]"
+		case c.opts.Snippets:
+			// Which element is for the user to fill in.
+			if !item.Snippet {
+				text, item.Snippet = escapeSnippet(text), true
+			}
+			text += "[${" + strconv.Itoa(strings.Count(text, "${")+1) + ":}]"
+		}
 	}
 	if cand.fit.spread {
 		text += ellipsis

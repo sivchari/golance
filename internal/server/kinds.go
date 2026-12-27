@@ -21,7 +21,11 @@ func completionItemKind(k langfeat.CompletionKind) protocol.CompletionItemKind {
 	case langfeat.KindConst:
 		return protocol.CompletionItemKindConstant
 	case langfeat.KindType:
+		return protocol.CompletionItemKindClass
+	case langfeat.KindStruct:
 		return protocol.CompletionItemKindStruct
+	case langfeat.KindInterface:
+		return protocol.CompletionItemKindInterface
 	case langfeat.KindPackage:
 		return protocol.CompletionItemKindModule
 	case langfeat.KindKeyword:

@@ -3,9 +3,8 @@ package langfeat
 // UnimportedSymbol is an exported member of a package known only from its
 // source, without type information.
 type UnimportedSymbol struct {
-	Name   string
-	Kind   CompletionKind
-	Detail string
+	Name string
+	Kind CompletionKind
 	// TypeArgs names the type parameters a call of the function must write
 	// out, and Params lists its parameters.
 	TypeArgs, Params []string
@@ -28,7 +27,7 @@ func UnimportedSymbolItems(file string, text []byte, offset int, prefix string, 
 		item := CompletionItem{
 			Label:               symbol.Name,
 			Kind:                symbol.Kind,
-			Detail:              symbol.Detail,
+			Detail:              unimportedDetail(symbol.Kind, candidate.ImportPath),
 			Deprecated:          symbol.Deprecated,
 			AdditionalTextEdits: []Edit{edit},
 		}

@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -198,5 +199,58 @@ func TestUnimportedMemberItems_ImportErrorIsLogged(t *testing.T) {
 	}
 	if !strings.Contains(logged, "example.com/servermod/doesnotexistpkg") {
 		t.Errorf("log output = %q, want it to name the failing candidate import path", logged)
+	}
+}
+
+// TestHandleCompletion_UnimportedMemberOfAnOlderFile checks that a member
+// the file's Go version does not have yet is not offered.
+func TestHandleCompletion_UnimportedMemberOfAnOlderFile(t *testing.T) {
+	for _, tt := range []struct {
+		name, constraint string
+		want             bool
+	}{
+		{name: "module version", want: true},
+		{name: "older file", constraint: "//go:build go1.19\n\n", want: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _, root := newTestServer(t)
+			path := filepath.Join(root, "unimported", "unimported.go")
+			text := tt.constraint + "package unimported\n\nvar _ = strings.CutPre\n"
+			didOpenFile(t, s, path, text)
+
+			items := completionItemsAt(t, s, path, []byte(text), "strings.CutPre")
+			got := slices.ContainsFunc(items, func(item protocol.CompletionItem) bool { return item.Label == "CutPrefix" })
+			if got != tt.want {
+				t.Errorf("CutPrefix offered = %v, want %v, in %+v", got, tt.want, items)
+			}
+		})
+	}
+}
+
+// TestHandleCompletion_UnimportedPackageNamedInScope checks that a package is
+// not offered under a name the cursor already sees, even where that name
+// itself cannot be used.
+func TestHandleCompletion_UnimportedPackageNamedInScope(t *testing.T) {
+	for _, tt := range []struct {
+		name, declare string
+		want          bool
+	}{
+		{name: "free name", declare: "other := 1\n\t_ = other", want: true},
+		{name: "name of a variable", declare: "greet := 1\n\t_ = greet", want: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _, root := newTestServer(t)
+			path := filepath.Join(root, "unimported", "unimported.go")
+			text := "package unimported\n\nfunc f() {\n\t" + tt.declare + "\n\tvar x gree\n}\n"
+			didOpenFile(t, s, path, text)
+
+			items := completionItemsAt(t, s, path, []byte(text), "var x gree")
+			got := slices.ContainsFunc(items, func(item protocol.CompletionItem) bool {
+				return item.Label == "greet" && item.Kind == protocol.CompletionItemKindModule
+			})
+			if got != tt.want {
+				t.Errorf("package greet offered = %v, want %v, in %+v", got, tt.want, items)
+			}
+		})
 	}
 }

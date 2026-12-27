@@ -15,7 +15,7 @@ import (
 
 // realBuiltinGo returns the path to the installed toolchain's
 // $GOROOT/src/builtin/builtin.go, resolved independently of
-// langfeat's own goroot() cache, so the ground-truth helpers below track
+// langfeat's own GOROOT lookup, so the ground-truth helpers below track
 // whatever the installed toolchain's real source says rather than a
 // hardcoded, version-fragile constant (mirrors wantDeclPosition in
 // definition_test.go, and TestDependencyDefinition_Stdlib's own doc for

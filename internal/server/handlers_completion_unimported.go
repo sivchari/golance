@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/langfeat"
+	"github.com/sivchari/golance/internal/stdversion"
 )
 
 // maxUnimportedPackages bounds how many shape-1 (bare package-name prefix)
@@ -40,7 +40,7 @@ func (s *Server) appendUnimported(ctx context.Context, cf checkedFileResult, lis
 	var items []langfeat.CompletionItem
 	var incomplete bool
 	if uctx.Selector == "" {
-		items, incomplete = s.unimportedPackages(ctx, ws, cf, uctx.Prefix)
+		items, incomplete = s.unimportedPackages(ctx, ws, cf, uctx.Prefix, list.Items)
 	} else {
 		// The import below waits for an index being opened.
 		if s.warmOpen.wait(ctx) != nil {
@@ -55,9 +55,16 @@ func (s *Server) appendUnimported(ctx context.Context, cf checkedFileResult, lis
 }
 
 // unimportedPackages returns, for a shape-1 lookup, the packages whose name
-// starts with prefix.
-func (s *Server) unimportedPackages(ctx context.Context, ws *workspace, cf checkedFileResult, prefix string) (items []langfeat.CompletionItem, incomplete bool) {
+// starts with prefix and is not that of a candidate already offered.
+func (s *Server) unimportedPackages(ctx context.Context, ws *workspace, cf checkedFileResult, prefix string, offered []langfeat.CompletionItem) (items []langfeat.CompletionItem, incomplete bool) {
 	l := s.newUnimportedLookup(ctx, ws, cf)
+	// Such a name is not offered again, so it takes no place among the few.
+	labels := make(map[string]bool, len(offered))
+	for i := range offered {
+		labels[offered[i].Label] = true
+	}
+	declared := langfeat.NamesInScope(cf.cp, cf.path, cf.offset-len(prefix))
+	l.taken = func(name string) bool { return labels[name] || declared(name) }
 	candidates, more := l.packagesStartingWith(prefix)
 	incomplete = l.std == nil || more
 	if len(candidates) == 0 {
@@ -89,10 +96,9 @@ func (s *Server) unimportedMembers(ctx context.Context, ws *workspace, cf checke
 	incomplete = l.std == nil
 
 	var importErrs []string
-	var found []string // the paths whose members matched
-	var groups [][]langfeat.CompletionItem
+	var groups [][]langfeat.CompletionItem // of the packages whose members matched
 	for i, c := range choices {
-		if len(found) > 0 && c.tier != choices[i-1].tier {
+		if len(groups) > 0 && c.tier != choices[i-1].tier {
 			// A longer prefix may match none of these and some of those.
 			incomplete = true
 			break
@@ -104,16 +110,9 @@ func (s *Server) unimportedMembers(ctx context.Context, ws *workspace, cf checke
 		incomplete = incomplete || pending
 		if len(members) > 0 {
 			groups = append(groups, members)
-			found = append(found, c.path)
 		}
 	}
-	for i, group := range groups {
-		// Members of packages sharing a name are told apart by their path.
-		if len(groups) > 1 {
-			for j := range group {
-				group[j].Detail += " (from " + strconv.Quote(found[i]) + ")"
-			}
-		}
+	for _, group := range groups {
 		items = append(items, group...)
 	}
 	// Logged only when nothing was found: one unusable package among several
@@ -136,6 +135,7 @@ func (l *unimportedLookup) members(c packageChoice, prefix string) (items []lang
 		pkg, err := l.ws.depCache.importer().ImportFrom(c.path, "", 0)
 		if err == nil {
 			items = langfeat.UnimportedMemberItems(l.cf.path, l.cf.text, prefix, candidate, pkg)
+			items = l.availableMembers(c.path, items)
 			langfeat.SnippetUnimportedCalls(items, pkg, l.cf.text, l.cf.offset, opts)
 			return items, false, nil
 		}
@@ -148,7 +148,20 @@ func (l *unimportedLookup) members(c packageChoice, prefix string) (items []lang
 	if !ok {
 		return nil, true, nil
 	}
-	return langfeat.UnimportedSymbolItems(l.cf.path, l.cf.text, l.cf.offset, prefix, candidate, source.symbols, opts), false, nil
+	items = langfeat.UnimportedSymbolItems(l.cf.path, l.cf.text, l.cf.offset, prefix, candidate, source.symbols, opts)
+	return l.availableMembers(c.path, items), false, nil
+}
+
+// availableMembers drops the members of the package path that the Go version
+// of the file does not have.
+func (l *unimportedLookup) availableMembers(path string, items []langfeat.CompletionItem) []langfeat.CompletionItem {
+	minor := langfeat.FileGoMinor(l.cp, l.cf.path)
+	if minor == 0 {
+		return items
+	}
+	return slices.DeleteFunc(items, func(item langfeat.CompletionItem) bool {
+		return stdversion.Since(path, item.Label) > minor
+	})
 }
 
 // importedPackagePaths returns the import path of every package any file of

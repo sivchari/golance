@@ -63,6 +63,13 @@ type completionFixture struct {
 // testdata/completionmod, with the cursor at cursorMarker.
 func newCompletionFixture(t testing.TB, src string) completionFixture {
 	t.Helper()
+	return newCompletionFixtureIn(t, "zz_scratch.go", src)
+}
+
+// newCompletionFixtureIn is newCompletionFixture with src as the file name of
+// the package sc.
+func newCompletionFixtureIn(t testing.TB, name, src string) completionFixture {
+	t.Helper()
 	offset := strings.Index(src, cursorMarker)
 	if offset < 0 {
 		t.Fatalf("source has no %s marker:\n%s", cursorMarker, src)
@@ -77,7 +84,7 @@ func newCompletionFixture(t testing.TB, src string) completionFixture {
 	if err != nil {
 		t.Fatalf("abs: %v", err)
 	}
-	path := filepath.Join(root, "sc", "zz_scratch.go")
+	path := filepath.Join(root, "sc", name)
 	reader := overlay.New()
 	reader.DidOpen(&protocol.DidOpenTextDocumentParams{
 		TextDocument: protocol.TextDocumentItem{URI: uri.File(path), Text: src},

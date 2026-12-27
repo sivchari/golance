@@ -108,7 +108,7 @@ func TestCompletion_ExpectedType(t *testing.T) {
 		{
 			name:  "selector member matching the type",
 			src:   scHeader + "func f(o Outer) {\n\tvar s string = o.<>\n\t_ = s\n}\n",
-			first: []string{"Label"},
+			first: []string{"leaf", "Label"}, // an unexported name ranks higher
 		},
 		{
 			name:  "address of a local for a pointer parameter",
@@ -141,6 +141,33 @@ func TestCompletion_DeprecatedLast(t *testing.T) {
 	}
 	if !list.Items[1].Deprecated {
 		t.Errorf("thingOld not marked deprecated")
+	}
+}
+
+// TestCompletion_DeprecationOfDeepCandidates asserts that a deprecated deep
+// candidate still ranks lower, and that only those that could be offered are
+// asked about: telling means reading their package.
+func TestCompletion_DeprecationOfDeepCandidates(t *testing.T) {
+	complete := func(t *testing.T, typed string) (labels []string, asked map[string]bool) {
+		t.Helper()
+		f := newCompletionFixture(t, scHeader+"func f() {\n\tvar addr string = "+typed+"<>\n}\n")
+		asked = map[string]bool{}
+		list := f.complete(t, langfeat.CompletionOptions{Deprecated: func(obj types.Object) bool {
+			name := obj.Pkg().Path() + "." + obj.Name()
+			asked[name] = true
+			return name == "strings.Clone"
+		}})
+		return completionLabels(list), asked
+	}
+
+	got, _ := complete(t, "")
+	if slices.Contains(got, "strings.Clone") || !slices.Contains(got, "strings.Join") {
+		t.Errorf("labels = %q, want strings.Join offered in place of the deprecated strings.Clone", got)
+	}
+	// "pp" is in ToUpper, but does not match it.
+	got, asked := complete(t, "pp")
+	if slices.Contains(got, "strings.ToUpper") || asked["strings.ToUpper"] {
+		t.Errorf("labels = %q, asked about strings.ToUpper = %v, want neither", got, asked["strings.ToUpper"])
 	}
 }
 
@@ -201,27 +228,40 @@ func TestCompletion_Fuzzy(t *testing.T) {
 			first: []string{"set"},
 		},
 		{
-			name:   "first letter must start a word",
-			src:    scHeader + decls + "\t_ = orks<>\n}\n",
-			absent: []string{"workspace", "workspaceReady"},
+			name: "a long enough match may start inside a word",
+			src:  scHeader + decls + "\t_ = orks<>\n}\n",
+			want: []string{"workspace", "workspaceReady"},
 		},
 		{
-			name: "fuzzy selector member",
-			src:  scHeader + "func f(c *dep.Config) {\n\tc.vld<>\n}\n",
+			name: "selector member in another case",
+			src:  scHeader + "func f(c *dep.Config) {\n\tc.vali<>\n}\n",
 			want: []string{"Validate"},
+		},
+		{
+			name:   "scattered letters of a selector member",
+			src:    scHeader + "func f(c *dep.Config) {\n\tc.vld<>\n}\n",
+			absent: []string{"Validate"},
 		},
 	})
 }
 
 func TestResolveCompletionDoc_Labels(t *testing.T) {
 	cases := []struct {
-		name, src, label, want string
+		name, src, label string
+		// want is in the doc; empty if the label names no candidate.
+		want string
 	}{
 		{
 			name:  "deep candidate",
-			src:   scHeader + "func f(l *Logger) {\n\tvar p string = <>\n}\n",
+			src:   "package sc\n\nfunc f(l *Logger) {\n\tvar p string = <>\n}\n",
 			label: "l.Prefix",
 			want:  "Prefix returns the prefix.",
+		},
+		{
+			// The imports' functions take the three deep candidates.
+			name:  "deep candidate behind imports",
+			src:   scHeader + "func f(l *Logger) {\n\tvar p string = <>\n}\n",
+			label: "l.Prefix",
 		},
 		{
 			name:  "struct literal field",
@@ -241,7 +281,12 @@ func TestResolveCompletionDoc_Labels(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ResolveCompletionDoc: %v", err)
 			}
-			if info == nil || !strings.Contains(info.Doc, tc.want) {
+			switch {
+			case tc.want == "":
+				if info != nil {
+					t.Errorf("info = %+v, want nil", info)
+				}
+			case info == nil || !strings.Contains(info.Doc, tc.want):
 				t.Errorf("info = %+v, want doc containing %q", info, tc.want)
 			}
 		})

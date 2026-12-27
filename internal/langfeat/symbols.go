@@ -139,7 +139,7 @@ func (o outline) typeDetails(expr ast.Expr) (kind SymbolKind, detail string, chi
 		if len(children) == 0 {
 			return SymbolType, "struct{}", nil
 		}
-		return SymbolType, "struct{...}", children
+		return SymbolType, elidedStruct, children
 	case *ast.InterfaceType:
 		children = o.fields(t.Methods, SymbolMethod)
 		if len(children) == 0 {

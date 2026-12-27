@@ -36,7 +36,7 @@ type postfix struct {
 // snippet text. imports are the standard library packages text refers to.
 func (p *postfix) add(name, detail, text string, imports ...string) {
 	c := p.c
-	match := matchScore(c.prefix, name)
+	match := c.match(name)
 	if match == 0 {
 		return
 	}
@@ -52,7 +52,7 @@ func (p *postfix) add(name, detail, text string, imports ...string) {
 		edits = append(edits, edit)
 	}
 	c.candidates = append(c.candidates, candidate{
-		label: name + "!", kind: KindSnippet, score: stdScore * 0.5 * match,
+		label: name + "!", kind: KindSnippet, score: lowScore * match,
 		insert: text, snippet: true, filter: name, detail: detail, edits: edits,
 	})
 }
@@ -154,8 +154,11 @@ func isMapIndex(c *completer, x ast.Expr) bool {
 	return ok
 }
 
-// common adds the snippets that apply to any value.
+// common adds the snippets that apply to any value. Each is a statement.
 func (p *postfix) common() {
+	if !p.stmt {
+		return
+	}
 	if tuple, ok := p.t.(*types.Tuple); ok {
 		p.tuple(tuple)
 		return
@@ -166,10 +169,8 @@ func (p *postfix) common() {
 	}
 	format := p.pkg("fmt") + "Printf(\"" + strings.ReplaceAll(p.x, "\"", "") + ": " + verb + "\\\\n\", " + p.x + ")"
 	p.add("print", "print to stdout", format, "fmt")
-	if p.stmt {
-		p.add("var", "assign to a variable", p.c.stop(1, p.fresh(shortName(p.t)))+" := "+p.x)
-	}
-	if nillable(p.t) && p.stmt {
+	p.add("var", "assign to a variable", p.c.stop(1, p.fresh(shortName(p.t)))+" := "+p.x)
+	if nillable(p.t) {
 		p.add("ifnotnil", "if not nil", "if "+p.x+" != nil {\n\t${1:}\n}")
 	}
 }

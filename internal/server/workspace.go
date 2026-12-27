@@ -874,6 +874,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		imports: imports, dependencies: &dependencyCache{},
 	}
 	s.ws.Store(newWS)
+	s.goMods.Store(&goModCache{})
 	// Any failure failWorkspaceLoad recorded is now moot: requests stop
 	// reporting it and go.mod changes go back to the ordinary reload path.
 	s.wsLoadErr.Store(nil)

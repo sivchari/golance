@@ -206,13 +206,27 @@ func TestCompletion_Deep(t *testing.T) {
 	runCompletionCases(t, []completionCase{
 		{
 			name: "field of a field",
-			src:  scHeader + "func f(s *Server) {\n\tvar addr string = <>\n}\n",
+			// No imports: a package's functions returning a string would rank
+			// above a field two selectors down.
+			src:  "package sc\n\nfunc f(s *Server) {\n\tvar addr string = <>\n}\n",
 			want: []string{"s.options.address"},
 		},
 		{
 			name: "zero-argument method",
-			src:  scHeader + "func f(l *Logger) {\n\tvar addr string = <>\n}\n",
+			src:  "package sc\n\nfunc f(l *Logger) {\n\tvar addr string = <>\n}\n",
 			want: []string{"l.Prefix"},
+		},
+		{
+			name:   "field of a field behind imports",
+			src:    scHeader + "func f(s *Server) {\n\tvar addr string = <>\n}\n",
+			first:  []string{"strings.Clone", "strings.Join", "strings.Map"},
+			absent: []string{"s.options.address"},
+		},
+		{
+			name:   "zero-argument method behind imports",
+			src:    scHeader + "func f(l *Logger) {\n\tvar addr string = <>\n}\n",
+			first:  []string{"l.prefix", "strings.Clone", "strings.Join"},
+			absent: []string{"l.Prefix"},
 		},
 		{
 			name: "below a selector",
@@ -222,12 +236,14 @@ func TestCompletion_Deep(t *testing.T) {
 		{
 			name: "package constant",
 			src:  scHeader + "func f() {\n\ttime.Sleep(<>)\n}\n",
-			want: []string{"time.Second"},
+			// Every constant of the type, beyond the three deep candidates.
+			want: []string{"time.Hour", "time.Second", "time.Duration()"},
 		},
 		{
 			name:   "none without an expected type",
 			src:    scHeader + "func f(s *Server) {\n\t<>\n}\n",
 			absent: []string{"s.options", "s.options.port"},
+			first:  []string{"s"},
 		},
 		{
 			name:  "direct candidates rank first",
@@ -272,6 +288,13 @@ func TestCompletion_Postfix(t *testing.T) {
 			src:   scHeader + "func f(n int) {\n\tn.pri<>\n}\n",
 			label: "print!",
 			want:  "fmt.Printf(\"n: %v\\\\n\", n)",
+			opts:  snippetOpts,
+		},
+		{
+			name:  "literal behind a package puts the address before it",
+			src:   scHeader + "type zzValidator interface{ Validate() error }\n\nvar _ zzValidator = dep.<>\n",
+			label: "Config{}",
+			want:  "var _ zzValidator = &dep.Config{${1:}}",
 			opts:  snippetOpts,
 		},
 		{

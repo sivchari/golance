@@ -8,8 +8,8 @@ import (
 )
 
 func hasLabel(items []langfeat.CompletionItem, label string) bool {
-	for _, it := range items {
-		if it.Label == label {
+	for i := range items {
+		if items[i].Label == label {
 			return true
 		}
 	}

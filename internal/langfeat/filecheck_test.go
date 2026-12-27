@@ -3,7 +3,6 @@ package langfeat_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"go/token"
 	"go/types"
@@ -157,10 +156,8 @@ func newFileCheckEngine(t *testing.T) (e *check.Engine, ov *overlay.Overlay, edi
 }
 
 // answers renders what the requests answered from a file check say about every
-// position of path, keyed by request and position. A position completion
-// cannot rank from ranked, and so answers from the whole package, has no
-// completion entry.
-func answers(t *testing.T, ranked, file *check.CheckedPackage, path string) map[string]string {
+// position of path, keyed by request and position.
+func answers(t *testing.T, file *check.CheckedPackage, path string) map[string]string {
 	t.Helper()
 	text, ok := file.FileText(path)
 	if !ok {
@@ -201,10 +198,8 @@ func answers(t *testing.T, ranked, file *check.CheckedPackage, path string) map[
 		highlights, err := langfeat.DocumentHighlight(file, path, offset)
 		out[fmt.Sprintf("highlight at %d", offset)] = render(highlights, err)
 		out[fmt.Sprintf("on identifier at %d", offset)] = fmt.Sprint(langfeat.OnIdentifier(file, path, offset))
-		list, err := langfeat.CompletionWithOptions(context.Background(), ranked, text, path, offset, langfeat.CompletionOptions{DeepBudget: time.Minute})
-		if !errors.Is(err, langfeat.ErrNeedsWholePackage) {
-			out[fmt.Sprintf("completion at %d", offset)] = render(list, err)
-		}
+		list, err := langfeat.CompletionWithOptions(context.Background(), file, text, path, offset, langfeat.CompletionOptions{})
+		out[fmt.Sprintf("completion at %d", offset)] = render(list, err)
 	}
 	tokens, err := langfeat.SemanticTokens(file, path, text)
 	out["semantic tokens"] = render(tokens, err)
@@ -233,9 +228,7 @@ func compareAnswers(t *testing.T, got, want map[string]string, size int) {
 			t.Errorf("%s from the file check:\n%s\nfrom the whole check:\n%s", key, answer, want[key])
 		}
 	}
-	// A few positions offer what a generic instance declares, which only the
-	// whole package ranks.
-	if completions < size*9/10 {
+	if completions != size+1 {
 		t.Errorf("completion answered from the file check at %d of %d positions", completions, size+1)
 	}
 }
@@ -278,25 +271,21 @@ func TestFileCheck_AnswersAsTheWholeCheck(t *testing.T) {
 			}
 			text := strings.Replace(fileCheckEdited, "\treturn msg\n", typed, 1)
 			ov.DidOpen(&protocol.DidOpenTextDocumentParams{TextDocument: protocol.TextDocumentItem{URI: uri.File(path), Text: text}})
-			ranked, err := e.GetRanked(ctx, path)
-			if err != nil {
-				t.Fatalf("GetRanked: %v", err)
-			}
 			file, err := e.GetFile(ctx, path)
 			if err != nil {
 				t.Fatalf("GetFile: %v", err)
 			}
-			if !ranked.FileOnly() || !file.FileOnly() {
-				t.Fatalf("FileOnly = %v, %v, want checks of the file", ranked.FileOnly(), file.FileOnly())
+			if !file.FileOnly() {
+				t.Fatal("FileOnly = false, want a check of the file")
 			}
-			got := answers(t, ranked, file, path)
+			got := answers(t, file, path)
 
 			release()
 			whole, err := e.Get(ctx, path)
 			if err != nil || whole.FileOnly() {
 				t.Fatalf("Get after release: FileOnly or err = %v", err)
 			}
-			want := answers(t, whole, whole, path)
+			want := answers(t, whole, path)
 
 			compareAnswers(t, got, want, len(text))
 		})

@@ -12,7 +12,7 @@ import (
 
 // typeKind is a set of underlying type shapes, expected where no single type
 // is.
-type typeKind uint16
+type typeKind uint32
 
 const (
 	kindSlice typeKind = 1 << iota
@@ -25,6 +25,14 @@ const (
 	kindComplex
 	kindFunc
 	kindRangeFunc
+	// What only a format verb asks for.
+	kindBool
+	kindFloat
+	kindBytes
+	kindPointer
+	kindInterface
+	kindStringer
+	kindError
 )
 
 // typeMod is an operator standing between the cursor and the expected type,
@@ -41,16 +49,17 @@ const (
 // expression or type being completed.
 type expectation struct {
 	typ types.Type
-	// variadic marks typ as the element of a variadic parameter, so a
-	// slice of it can be spread.
+	// variadic marks typ as the element of a variadic parameter.
 	variadic bool
-	// condition marks the whole condition of an "if" or "for", which often
-	// starts with a value about to be compared.
-	condition bool
+	// spread marks the place a slice of typ can be spread: the first of the
+	// variadic arguments, with none after it.
+	spread bool
 	// assignees are the types wanted from one call returning several
-	// results.
+	// results: a call returning another number of them is ranked down.
 	assignees []types.Type
-	kinds     typeKind
+	// variadicAssignees lets the last of them take any number of results.
+	variadicAssignees bool
+	kinds             typeKind
 	// mods are applied to a candidate's type, innermost first.
 	mods []typeMod
 	// name is the parameter, field or variable being filled.
@@ -65,7 +74,9 @@ type expectation struct {
 	call bool
 
 	// The remaining fields describe a position naming a type.
-	wantType       bool
+	wantType bool
+	// stars counts the "*" written before the type.
+	stars          int
 	assertableFrom types.Type
 	comparable     bool
 	seenTypes      []types.Type
@@ -120,9 +131,8 @@ func (c *completer) expressionExpectation(expr ast.Expr, child ast.Node, i int) 
 	case *ast.ParenExpr:
 		return c.expectation(i)
 	case *ast.SelectorExpr:
-		if ast.Node(n.Sel) == child {
-			return c.expectation(i)
-		}
+		// Either half stands for the whole selector.
+		return c.expectation(i)
 	case *ast.UnaryExpr:
 		return c.unaryExpectation(n, i)
 	case *ast.StarExpr:
@@ -141,11 +151,13 @@ func (c *completer) expressionExpectation(expr ast.Expr, child ast.Node, i int) 
 		if ast.Node(n.Index) == child {
 			return c.indexExpectation(n.X)
 		}
-		return expectation{kinds: kindSlice | kindArray | kindMap | kindString}
+		// What is indexed stands where the expression does.
+		return c.expectation(i)
 	case *ast.SliceExpr:
 		if ast.Node(n.X) != child {
 			return expectation{typ: types.Typ[types.Int]}
 		}
+		return c.expectation(i)
 	}
 	return expectation{}
 }
@@ -166,17 +178,14 @@ func (c *completer) statementExpectation(stmt ast.Stmt, child ast.Node, i int) e
 		if nodeIndex(n.List, child) >= 0 {
 			return c.caseExpectation(n, i)
 		}
-	case *ast.IfStmt:
-		if ast.Node(n.Cond) == child {
-			return expectation{typ: types.Typ[types.Bool], condition: true}
-		}
-	case *ast.ForStmt:
-		if ast.Node(n.Cond) == child {
-			return expectation{typ: types.Typ[types.Bool], condition: true}
-		}
 	case *ast.RangeStmt:
 		if ast.Node(n.X) == child {
-			return expectation{kinds: kindSlice | kindArray | kindMap | kindString | kindChan | kindInteger | kindRangeFunc}
+			e := expectation{kinds: kindSlice | kindArray | kindMap | kindString | kindRangeFunc}
+			// A channel or an integer gives one value a turn.
+			if n.Value == nil {
+				e.kinds |= kindChan | kindInteger
+			}
+			return e
 		}
 	case *ast.DeferStmt, *ast.GoStmt:
 		return expectation{kinds: kindFunc, call: true}
@@ -190,9 +199,11 @@ func (c *completer) statementExpectation(stmt ast.Stmt, child ast.Node, i int) e
 // the view's i'th enclosing node.
 func (c *completer) callExpectation(call *ast.CallExpr, child ast.Node, i int) expectation {
 	if ast.Node(call.Fun) == child {
-		// The function is wanted for what its result will be.
+		// The function is wanted for what its result will be, which the
+		// operators before the call apply to. No "&" can: a result is not
+		// addressable.
 		e := c.expectation(i)
-		e.mods = nil
+		e.mods = slices.DeleteFunc(slices.Clone(e.mods), func(m typeMod) bool { return m == modReference })
 		return e
 	}
 	if arg := nodeIndex(call.Args, child); arg >= 0 {
@@ -242,15 +253,15 @@ func (c *completer) typePosition(i int) (expectation, bool) {
 		return want, n.Type != nil && ast.Node(n.Type) == child
 	case *ast.TypeSpec:
 		return want, ast.Node(n.Type) == child
-	case *ast.Ellipsis, *ast.ChanType:
-		return want, true
-	case *ast.ArrayType:
-		return want, ast.Node(n.Elt) == child
-	case *ast.MapType:
-		want.comparable = ast.Node(n.Key) == child
-		return want, true
-	case *ast.StarExpr:
+	case *ast.Ellipsis, *ast.ChanType, *ast.ArrayType, *ast.MapType:
+		return elementPosition(n, child)
+	case *ast.SelectorExpr:
+		// Either half of a qualified name is where the whole of it is.
 		return c.typePosition(i + 1)
+	case *ast.StarExpr:
+		t, ok := c.typePosition(i + 1)
+		t.stars++
+		return t, ok
 	case *ast.CompositeLit:
 		return c.literalHeadPosition(n, child, i+1)
 	case *ast.TypeAssertExpr:
@@ -261,8 +272,38 @@ func (c *completer) typePosition(i int) (expectation, bool) {
 		return want, true
 	case *ast.CaseClause:
 		return c.typeCasePosition(n, child, i+1)
+	case *ast.IndexExpr:
+		return want, c.isTypeArg(n.X, child)
+	case *ast.IndexListExpr:
+		return want, c.isTypeArg(n.X, child)
 	}
 	return expectation{}, false
+}
+
+// elementPosition returns the expectation of child if it names a type n is
+// made of.
+func elementPosition(n, child ast.Node) (expectation, bool) {
+	want := expectation{wantType: true}
+	switch n := n.(type) {
+	case *ast.ArrayType:
+		return want, ast.Node(n.Elt) == child
+	case *ast.MapType:
+		want.comparable = ast.Node(n.Key) == child
+	}
+	return want, true
+}
+
+// isTypeArg reports whether child, in the brackets after e, is a type
+// argument: e names a generic type or function.
+func (c *completer) isTypeArg(e ast.Expr, child ast.Node) bool {
+	if ast.Node(e) == child {
+		return false
+	}
+	if c.isTypeExpr(e) {
+		return true
+	}
+	fn, ok := c.objectOf(e).(*types.Func)
+	return ok && fn.Signature().TypeParams().Len() > 0
 }
 
 // literalHeadPosition handles the type heading the composite literal that is
@@ -276,6 +317,10 @@ func (c *completer) literalHeadPosition(lit *ast.CompositeLit, child ast.Node, i
 		want.typ = outer.typ
 		if ptr, ok := outer.typ.Underlying().(*types.Pointer); ok {
 			want.typ = ptr.Elem()
+		} else if slices.Contains(outer.mods, modReference) {
+			// The "&" is there already: the type has only to implement the
+			// interface once a pointer to it.
+			want.stars = 1
 		}
 	}
 	return want, true
@@ -317,19 +362,14 @@ func (c *completer) typeCasePosition(clause *ast.CaseClause, child ast.Node, i i
 }
 
 func (c *completer) unaryExpectation(n *ast.UnaryExpr, i int) expectation {
-	if n.Op == token.NOT {
-		return expectation{typ: types.Typ[types.Bool]}
-	}
+	// Only "&" and "<-" say anything of their own: what is around the other
+	// operators decides.
 	e := c.expectation(i)
 	switch n.Op {
 	case token.AND:
 		e.mods = append([]typeMod{modReference}, e.mods...)
 	case token.ARROW:
 		e.mods = append([]typeMod{modReceive}, e.mods...)
-	default:
-		if e.typ == nil {
-			e.kinds |= kindNumeric
-		}
 	}
 	return e
 }
@@ -473,42 +513,51 @@ func (c *completer) assignExpectation(n *ast.AssignStmt, child ast.Node) expecta
 	}
 	var e expectation
 	// Assigning a variable to itself is never wanted.
-	if n.Tok == token.ASSIGN && j < len(n.Lhs) {
+	if n.Tok == token.ASSIGN && j < len(n.Lhs) && c.view.ident != nil && child == ast.Node(c.view.ident) {
 		if id, ok := n.Lhs[j].(*ast.Ident); ok {
 			if obj := c.objectOf(id); obj != nil {
 				e.used = map[types.Object]bool{obj: true}
 			}
 		}
 	}
-	if len(n.Rhs) == 1 && len(n.Lhs) > 1 {
-		for k := range n.Lhs {
-			e.assignees = append(e.assignees, c.assigneeType(n, k))
+	k := min(j, len(n.Lhs)-1)
+	if len(n.Rhs) == 1 {
+		for _, lhs := range n.Lhs {
+			e.assignees = append(e.assignees, c.operandType(lhs))
 		}
-		e.typ = e.assignees[0]
-		return e
+	} else {
+		e.assignees = []types.Type{c.operandType(n.Lhs[k])}
 	}
-	e.typ = c.assigneeType(n, j)
-	if j < len(n.Lhs) {
-		e.name = exprName(n.Lhs[j])
-	}
+	e.typ = c.assigneeType(n, k)
+	e.name = exprName(n.Lhs[k])
 	return e
+}
+
+// operandType returns the type the checker gave the left operand, or nil.
+func (c *completer) operandType(lhs ast.Expr) types.Type {
+	if id, ok := lhs.(*ast.Ident); ok {
+		// A new name, blank or not, has the type of what is now assigned to it.
+		if obj := c.objectOf(id); obj != nil && validType(obj.Type()) {
+			return obj.Type()
+		}
+		return nil
+	}
+	return c.typeOf(lhs)
 }
 
 // assigneeType returns the type n's k'th left operand takes a value of, or
 // nil if it takes its type from the right side.
 func (c *completer) assigneeType(n *ast.AssignStmt, k int) types.Type {
-	if k >= len(n.Lhs) {
-		return nil
-	}
 	id, ok := n.Lhs[k].(*ast.Ident)
 	if !ok || n.Tok != token.DEFINE {
 		return c.typeOf(n.Lhs[k])
 	}
-	if id.Name == "_" {
-		return nil
-	}
-	if _, obj := c.lookup(id.Name); obj != nil {
-		return obj.Type()
+	// A name declared here says nothing about the value wanted: only one
+	// declared before does.
+	if orig, ok := c.original(id).(*ast.Ident); ok {
+		if obj := c.info.Uses[orig]; obj != nil && validType(obj.Type()) {
+			return obj.Type()
+		}
 	}
 	return nil
 }
@@ -609,7 +658,7 @@ func (c *completer) caseExpectation(clause *ast.CaseClause, i int) expectation {
 		return expectation{}
 	}
 	if sw.Tag == nil {
-		return expectation{typ: types.Typ[types.Bool]}
+		return expectation{}
 	}
 	e := expectation{typ: c.typeOf(sw.Tag), used: map[types.Object]bool{}}
 	// The tag itself matches every case it could be compared with.
@@ -651,6 +700,9 @@ func (c *completer) argExpectation(call *ast.CallExpr, j, i int) expectation {
 	if ok && sig.TypeParams().Len() > 0 {
 		c.inferTypeArgs(&e, sig, call, j, i)
 	}
+	if ok && e.variadic {
+		e.kinds |= c.printfKinds(fun, sig, call, j)
+	}
 	return e
 }
 
@@ -682,17 +734,20 @@ func paramExpectation(sig *types.Signature, call *ast.CallExpr, j int) (expectat
 		e.typ, e.name = param.Type(), param.Name()
 		if slice, ok := e.typ.Underlying().(*types.Slice); ok && !call.Ellipsis.IsValid() {
 			e.typ, e.variadic = slice.Elem(), true
+			e.spread = j == n-1 && len(call.Args) <= n
 		}
 	case j < n:
 		param := sig.Params().At(j)
 		e.typ, e.name = param.Type(), param.Name()
-		if len(call.Args) == 1 && n > 1 {
-			for v := range sig.Params().Variables() {
-				e.assignees = append(e.assignees, v.Type())
-			}
-		}
 	default:
 		return expectation{}, false
+	}
+	if len(call.Args) <= 1 && j == 0 {
+		// The one argument may be a call supplying every parameter.
+		for v := range sig.Params().Variables() {
+			e.assignees = append(e.assignees, v.Type())
+		}
+		e.variadicAssignees = sig.Variadic()
 	}
 	return e, true
 }
@@ -836,7 +891,7 @@ func (c *completer) appendExpectation(call *ast.CallExpr, j, i int) expectation 
 		return e
 	}
 	if s, ok := underlyingOf(c.argType(call, 0)).(*types.Slice); ok {
-		return expectation{typ: s.Elem(), variadic: true}
+		return expectation{typ: s.Elem(), variadic: true, spread: j == 1 && len(call.Args) <= 2}
 	}
 	return expectation{}
 }

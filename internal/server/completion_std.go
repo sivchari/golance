@@ -391,19 +391,14 @@ func (p *stdPackage) addSpecs(d *ast.GenDecl, deprecated map[string]bool) {
 	for _, spec := range d.Specs {
 		switch s := spec.(type) {
 		case *ast.TypeSpec:
-			detail := "type " + s.Name.Name + " " + typeShape(s.Type)
-			p.add(&langfeat.UnimportedSymbol{Name: s.Name.Name, Kind: langfeat.KindType, Detail: detail}, specDoc(s.Doc, d), deprecated)
+			p.add(&langfeat.UnimportedSymbol{Name: s.Name.Name, Kind: langfeat.KindType}, specDoc(s.Doc, d), deprecated)
 		case *ast.ValueSpec:
-			kind, keyword := langfeat.KindVar, "var "
+			kind := langfeat.KindVar
 			if d.Tok == token.CONST {
-				kind, keyword = langfeat.KindConst, "const "
+				kind = langfeat.KindConst
 			}
 			for _, name := range s.Names {
-				detail := keyword + name.Name
-				if s.Type != nil {
-					detail += " " + types.ExprString(s.Type)
-				}
-				p.add(&langfeat.UnimportedSymbol{Name: name.Name, Kind: kind, Detail: detail}, specDoc(s.Doc, d), deprecated)
+				p.add(&langfeat.UnimportedSymbol{Name: name.Name, Kind: kind}, specDoc(s.Doc, d), deprecated)
 			}
 		}
 	}
@@ -418,18 +413,6 @@ func specDoc(own *ast.CommentGroup, d *ast.GenDecl) *ast.CommentGroup {
 	return d.Doc
 }
 
-// typeShape writes a type declaration's right side, leaving out the fields
-// and methods of a literal type.
-func typeShape(e ast.Expr) string {
-	switch e.(type) {
-	case *ast.StructType:
-		return "struct"
-	case *ast.InterfaceType:
-		return "interface"
-	}
-	return types.ExprString(e)
-}
-
 // funcSymbol describes the function d declares.
 func funcSymbol(d *ast.FuncDecl) langfeat.UnimportedSymbol {
 	var params []string
@@ -442,20 +425,8 @@ func funcSymbol(d *ast.FuncDecl) langfeat.UnimportedSymbol {
 			params = append(params, name.Name+" "+typ)
 		}
 	}
-	typeParams := ""
-	if d.Type.TypeParams != nil {
-		var list []string
-		for _, field := range d.Type.TypeParams.List {
-			for _, name := range field.Names {
-				list = append(list, name.Name+" "+types.ExprString(field.Type))
-			}
-		}
-		typeParams = "[" + strings.Join(list, ", ") + "]"
-	}
-	signature := strings.TrimPrefix(types.ExprString(d.Type), "func")
 	return langfeat.UnimportedSymbol{
 		Name: d.Name.Name, Kind: langfeat.KindFunc,
-		Detail:   "func " + d.Name.Name + typeParams + signature,
 		TypeArgs: explicitTypeParams(d.Type), Params: params,
 	}
 }

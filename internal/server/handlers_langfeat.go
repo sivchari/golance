@@ -70,16 +70,6 @@ func (s *Server) resolveFile(ctx context.Context, ws *workspace, path string) (*
 	return ws.engine.GetFile(ctx, path)
 }
 
-// resolveRanked is resolveFile for completion, which also ranks by what the
-// rest of the package refers to.
-func (s *Server) resolveRanked(ctx context.Context, ws *workspace, path string) (*check.CheckedPackage, error) {
-	if _, ok := ws.nonWorkspacePackageForFile(path); ok {
-		return s.resolveCheckedPackage(ctx, ws, path)
-	}
-	phaseTimerFrom(ctx).enter("engine.GetRanked")
-	return ws.engine.GetRanked(ctx, path)
-}
-
 // parsedPackage returns path parsed on its own, as a CheckedPackage without
 // a package or type information, and its text.
 //
@@ -721,12 +711,4 @@ func formattingTextEdits(text, formatted []byte) ([]protocol.TextEdit, bool) {
 		out = append(out, protocol.TextEdit{Range: protocol.Range{Start: start, End: end}, NewText: e.New})
 	}
 	return out, true
-}
-
-// countWholeRetry tells the debug log that the file check completion was
-// answered from did not do for path.
-func (s *Server) countWholeRetry(path string) {
-	if ws := s.workspace(); ws != nil {
-		ws.engine.CountAnswer("ranked", path, check.NeedsWholePackage)
-	}
 }

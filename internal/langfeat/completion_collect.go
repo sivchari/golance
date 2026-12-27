@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"math"
 	"slices"
 	"strings"
 )
@@ -12,17 +13,22 @@ import (
 // Base scores. A candidate fitting the expected type scores typedFactor
 // times its base, so fitting outweighs every other consideration.
 const (
-	lowScore     = 0.01
-	stdScore     = 1.0
-	highScore    = 10.0
-	typedFactor  = 10.0
+	lowScore    = 0.01
+	stdScore    = 1.0
+	highScore   = 10.0
+	typedFactor = 10.0
+	// fieldScore ranks a field just behind a method.
+	fieldScore   = stdScore - 0.01
 	literalScore = highScore / 2
-	caseScore    = highScore * 2
-	// depthFactor ranks each enclosing scope or embedding level below the
-	// one inside it.
+	// depthFactor ranks what an outer node declares below what an inner one
+	// does.
 	depthFactor = 0.99
-	// embeddedFactor ranks a promoted member below the type's own.
-	embeddedFactor = 0.9
+	// unexportedBonus favors unexported names, which are nearer at hand.
+	unexportedBonus = 1.1
+	// methodCallFactor ranks calling a method below naming a value, and
+	// indexFactor an element below the value itself.
+	methodCallFactor = 0.9
+	indexFactor      = 0.9
 	// deprecatedFactor puts deprecated candidates after all others.
 	deprecatedFactor = 1e-4
 )
@@ -36,8 +42,11 @@ type candidate struct {
 	// typed reports that the candidate fits the expected type.
 	typed      bool
 	deprecated bool
-	fit        fit
-	edits      []Edit
+	// ordered marks a candidate kept in declaration order, however much it
+	// is used.
+	ordered bool
+	fit     fit
+	edits   []Edit
 	// insert overrides label as the inserted text.
 	insert  string
 	snippet bool
@@ -46,6 +55,8 @@ type candidate struct {
 	// member marks a candidate reached through a selector, where an
 	// operator goes before the selector's base.
 	member bool
+	// viaPackage marks a candidate reached through a package's members.
+	viaPackage bool
 }
 
 // isSlice reports whether the candidate's value is a slice.
@@ -60,21 +71,36 @@ func (c *candidate) isSlice() bool {
 // addObject adds obj as a candidate under label if the typed text matches
 // it. base ranks it among candidates that fit equally well.
 func (c *completer) addObject(obj types.Object, label string, base float64, addressable bool) *candidate {
-	match := matchScore(c.prefix, label)
+	match := c.match(label)
 	if match == 0 || obj.Name() == "_" {
 		return nil
 	}
-	cand := candidate{obj: obj, label: label, kind: kindForObject(obj), score: base * match}
-	if c.exp.wantType {
-		if !c.scoreTypeName(&cand) {
-			return nil
-		}
-	} else {
-		c.scoreValue(&cand, addressable)
+	cand := candidate{obj: obj, label: label, kind: kindForObject(obj)}
+	if !c.weigh(&cand, base, addressable) {
+		return nil
 	}
-	c.weighObject(&cand)
+	c.penalizeDeprecated(&cand)
+	cand.score *= match
 	c.candidates = append(c.candidates, cand)
 	return &c.candidates[len(c.candidates)-1]
+}
+
+// weigh rates cand but for how well its label matches the typed text, and
+// reports whether it may appear at the cursor at all.
+func (c *completer) weigh(cand *candidate, base float64, addressable bool) bool {
+	if c.hidden(cand.obj) {
+		return false
+	}
+	cand.score = base
+	if c.exp.wantType {
+		if !c.scoreTypeName(cand) {
+			return false
+		}
+	} else {
+		c.scoreValue(cand, addressable)
+	}
+	c.weighObject(cand)
+	return true
 }
 
 // scoreTypeName rates cand for a position naming a type, and reports whether
@@ -82,22 +108,18 @@ func (c *completer) addObject(obj types.Object, label string, base float64, addr
 func (c *completer) scoreTypeName(cand *candidate) bool {
 	switch cand.obj.(type) {
 	case *types.PkgName:
-		// Only on the way to a type.
-		cand.score *= 0.8
-		return true
+		return true // on the way to a type
 	case *types.TypeName:
 	default:
 		return false
 	}
-	if !c.exp.constrainsTypes() {
-		return true
-	}
 	op, ok := c.fitType(cand.obj.Type())
 	if !ok {
+		// Types that would not compile are left out.
 		return c.exp.kinds == 0 && c.exp.assertableFrom == nil
 	}
 	cand.score *= typedFactor
-	cand.typed = true
+	cand.typed = c.exp.constrainsTypes()
 	cand.fit.prefix = op
 	return true
 }
@@ -106,37 +128,42 @@ func (c *completer) scoreTypeName(cand *candidate) bool {
 // to be written there.
 func (c *completer) scoreValue(cand *candidate, addressable bool) {
 	if _, isType := cand.obj.(*types.TypeName); isType {
-		// A type name is a value only through a conversion or a literal.
-		cand.score *= 0.9
-		return
+		return // a value only through a conversion or a literal
 	}
-	cand.fit = c.fitValue(cand.obj, cand.obj.Type(), addressable)
-	if cand.fit.weight > 0 {
+	cand.fit = c.fitValue(cand.obj, cand.obj.Type(), addressable, cand.viaPackage)
+	switch {
+	case cand.fit.weight > 0:
 		cand.score *= typedFactor * cand.fit.weight
 		cand.typed = true
+	case cand.fit.short:
+		cand.score /= 2
 	}
 	if !cand.typed && isFuncObject(cand.obj) {
 		cand.fit.call = true
 	}
+	if slices.Contains(cand.fit.suffix, opIndex) {
+		cand.score *= indexFactor
+	}
 }
 
-// weighObject applies to cand what does not depend on the expected type.
+// weighObject applies to cand what does not depend on the expected type, but
+// for deprecation: see penalizeDeprecated.
 func (c *completer) weighObject(cand *candidate) {
 	obj := cand.obj
 	if cand.fit.call && cand.kind == KindMethod {
-		cand.score *= 0.9
+		cand.score *= methodCallFactor
 	}
 	if !obj.Exported() && obj.Parent() != types.Universe {
-		cand.score *= 1.1
+		cand.score *= unexportedBonus
 	}
-	cand.score *= nameAffinity(c.exp.name, obj)
 	if c.exp.used[obj] {
 		cand.score *= 0.1
 	}
-	c.penalizeDeprecated(cand)
 }
 
-// penalizeDeprecated marks and demotes a deprecated candidate.
+// penalizeDeprecated marks and demotes a deprecated candidate. Telling can
+// mean reading the package that declares it, so it is asked only of what can
+// still be offered.
 func (c *completer) penalizeDeprecated(cand *candidate) {
 	if c.isDeprecated(cand.obj) {
 		cand.deprecated = true
@@ -152,24 +179,45 @@ func isFuncObject(obj types.Object) bool {
 	return false
 }
 
-// nameAffinity favors a value named like the parameter or field it fills.
-func nameAffinity(want string, obj types.Object) float64 {
-	if want == "" {
-		return 1
+// scopeScores returns the score of what each scope declares, from the one at
+// the cursor outward: as gopls ranks them, by how many nodes of the syntax
+// lie between the cursor and the one opening the scope.
+func (c *completer) scopeScores() []float64 {
+	path := c.view.path
+	var nodes []int
+	for i, n := range path {
+		switch n := n.(type) {
+		case *ast.File, *ast.FuncDecl, *ast.FuncLit, *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt,
+			*ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.CaseClause, *ast.CommClause:
+			nodes = append(nodes, i)
+		case *ast.TypeSpec:
+			if n.TypeParams != nil {
+				nodes = append(nodes, i)
+			}
+		case *ast.BlockStmt:
+			if i+1 < len(path) {
+				switch path[i+1].(type) {
+				case *ast.FuncDecl, *ast.FuncLit, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+					continue // no scope of its own
+				}
+			}
+			nodes = append(nodes, i)
+		}
 	}
-	switch obj.(type) {
-	case *types.Var, *types.Const, *types.Func:
-	default:
-		return 1
+	// The package's scope and the universe's lie beyond the file.
+	nodes = append(nodes, len(path), len(path)+1)
+
+	var scopes int
+	for s := c.scope; s != nil; s = s.Parent() {
+		scopes++
 	}
-	name, want := strings.ToLower(obj.Name()), strings.ToLower(want)
-	switch {
-	case name == want:
-		return 1.3
-	case len(name) >= 3 && len(want) >= 3 && (strings.Contains(name, want) || strings.Contains(want, name)):
-		return 1.1
+	// Paired from the outside, so that a scope only one of the two knows of
+	// is an inner one.
+	scores := make([]float64, scopes)
+	for i := range scores {
+		scores[i] = math.Pow(depthFactor, float64(nodes[max(len(nodes)-scopes+i, 0)]))
 	}
-	return 1
+	return scores
 }
 
 // collectLexical adds the objects visible at the cursor.
@@ -177,13 +225,17 @@ func (c *completer) collectLexical() {
 	excluded := c.declaredHere()
 	inConst := c.inConstDecl()
 	seen := map[string]bool{}
-	score := stdScore
-	for s := c.scope; s != nil; s = s.Parent() {
+	scores := c.scopeScores()
+	for s, level := c.scope, 0; s != nil; s, level = s.Parent(), level+1 {
 		if c.ctx.Err() != nil {
 			return
 		}
-		for _, name := range s.Names() {
-			if seen[name] || matchScore(c.prefix, name) == 0 {
+		names := s.Names()
+		// A package scope holds thousands: growing by doubling copies them
+		// all again and again.
+		c.candidates = slices.Grow(c.candidates, len(names))
+		for _, name := range names {
+			if seen[name] {
 				continue
 			}
 			// Declared later in this scope, or shadowed by an inner one.
@@ -203,16 +255,59 @@ func (c *completer) collectLexical() {
 					continue
 				}
 			}
-			base := score
+			base := scores[level]
 			if name == nilName && s == types.Universe {
 				base /= 2
 			}
-			c.addObject(obj, name, base, isVariable(obj))
+			c.addVisible(obj, name, base)
 		}
-		score *= depthFactor
 	}
+	c.addExpectedPackage(seen)
 	c.collectTypeConstants()
 	c.collectTypeLiteralNames()
+}
+
+// addVisible adds obj, visible at the cursor as name, and keeps a variable or
+// a package for the deep search.
+func (c *completer) addVisible(obj types.Object, name string, base float64) {
+	c.addObject(obj, name, base, isVariable(obj))
+	switch obj.(type) {
+	case *types.Var, *types.PkgName:
+		c.roots = append(c.roots, deepRoot{obj: obj, name: name, addressable: isVariable(obj)})
+	}
+}
+
+// addExpectedPackage adds the package of the expected type if the file does
+// not import it, so that what it declares can be reached. seen holds the
+// names that already mean something here.
+func (c *completer) addExpectedPackage(seen map[string]bool) {
+	t := c.exp.typ
+	if t == nil {
+		return
+	}
+	if ptr, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok {
+		return
+	}
+	pkg := named.Obj().Pkg()
+	if pkg == nil || pkg == c.pkg || seen[pkg.Name()] || !canImport(c.pkg.Path(), pkg.Path()) {
+		return
+	}
+	if _, imported := c.imports[pkg.Path()]; imported {
+		return
+	}
+	edits, ok := c.importEdits(pkg)
+	if !ok {
+		return
+	}
+	// The file does not import pkg, so it may hold only what was referred to.
+	obj := types.NewPkgName(token.NoPos, c.pkg, pkg.Name(), c.cp.Complete(pkg))
+	if cand := c.addObject(obj, pkg.Name(), stdScore, false); cand != nil {
+		cand.edits = edits
+	}
 }
 
 func isVariable(obj types.Object) bool {
@@ -317,11 +412,15 @@ func (c *completer) collectSelector(sel *ast.SelectorExpr) {
 	if pn, ok := c.objectOf(sel.X).(*types.PkgName); ok {
 		scope := pn.Imported().Scope()
 		for _, name := range scope.Names() {
-			if obj := scope.Lookup(name); obj.Exported() {
-				c.addMember(c.addObject(obj, name, stdScore, isVariable(obj)))
+			obj := scope.Lookup(name)
+			if !obj.Exported() {
+				continue
+			}
+			c.addMember(obj, stdScore, isVariable(obj))
+			if tn, ok := obj.(*types.TypeName); ok {
+				c.addImplementingLiteral(tn, "")
 			}
 		}
-		c.collectDeep()
 		return
 	}
 	t := c.typeOf(sel.X)
@@ -334,25 +433,38 @@ func (c *completer) collectSelector(sel *ast.SelectorExpr) {
 		c.collectMethodExpr(t)
 		return
 	}
-	for _, m := range c.members(t, c.addressable(sel.X)) {
-		base := stdScore
-		if _, ok := m.obj.(*types.Var); !ok {
-			base -= 0.005
-		}
-		for range m.depth {
-			base *= embeddedFactor
-		}
-		c.addMember(c.addObject(m.obj, m.obj.Name(), base, m.addressable))
+	members := c.members(t, c.addressable(sel.X))
+	// Methods come first, as gopls looks through them before the fields.
+	slices.SortStableFunc(members, compareMembers)
+	for _, m := range members {
+		c.addMember(m.obj, memberBase(m.obj), m.addressable)
 	}
 	c.collectPostfix(sel, t)
-	c.collectDeep()
+	c.collectDeep(t)
 	c.collectStatements()
 }
 
-// addMember marks cand, if any, as reached through a selector.
-func (c *completer) addMember(cand *candidate) {
-	if cand != nil {
+// compareMembers orders methods before fields.
+func compareMembers(a, b member) int {
+	return cmp.Compare(memberBase(b.obj), memberBase(a.obj))
+}
+
+// memberBase ranks a method or a field selected on a value.
+func memberBase(obj types.Object) float64 {
+	if _, ok := obj.(*types.Var); ok {
+		return fieldScore
+	}
+	return stdScore
+}
+
+// addMember adds obj, reached through the selector at the cursor, and keeps a
+// field for the deep search.
+func (c *completer) addMember(obj types.Object, base float64, addressable bool) {
+	if cand := c.addObject(obj, obj.Name(), base, addressable); cand != nil {
 		cand.member = true
+	}
+	if v, ok := obj.(*types.Var); ok && !v.Embedded() {
+		c.roots = append(c.roots, deepRoot{obj: obj, name: obj.Name(), addressable: addressable})
 	}
 }
 
@@ -364,8 +476,8 @@ func (c *completer) collectMethodExpr(t types.Type) {
 		if !obj.Exported() && obj.Pkg() != c.pkg {
 			continue
 		}
-		match := matchScore(c.prefix, obj.Name())
-		if match == 0 {
+		match := c.match(obj.Name())
+		if match == 0 || c.hidden(obj) {
 			continue
 		}
 		// A method expression is a value, never a call of the method.
@@ -449,12 +561,8 @@ func (c *completer) members(t types.Type, addressable bool) []member {
 			}
 		}
 	}
-	methodSet := t
-	if _, ok := t.Underlying().(*types.Pointer); !ok && !types.IsInterface(t) {
-		methodSet = types.NewPointer(t)
-	}
-	for method := range types.NewMethodSet(methodSet).Methods() {
-		add(method.Obj().Name())
+	for _, name := range methodNames(t) {
+		add(name)
 	}
 
 	_, isPointer := t.Underlying().(*types.Pointer)
@@ -467,6 +575,51 @@ func (c *completer) members(t types.Type, addressable bool) []member {
 		out = append(out, member{obj: obj, depth: len(index) - 1, addressable: addressable || isPointer || indirect})
 	}
 	return out
+}
+
+// methodNames returns the names in the method set of t, or of *t if that
+// has more, in the order of the method set.
+func methodNames(t types.Type) []string {
+	if named, ok := declaresAllItsMethods(t); ok {
+		// Reading them off the type saves building the set.
+		methods := slices.SortedFunc(named.Methods(), func(a, b *types.Func) int { return strings.Compare(a.Id(), b.Id()) })
+		names := make([]string, len(methods))
+		for i, m := range methods {
+			names[i] = m.Name()
+		}
+		return names
+	}
+	if _, ok := t.Underlying().(*types.Pointer); !ok && !types.IsInterface(t) {
+		t = types.NewPointer(t)
+	}
+	var names []string
+	for method := range types.NewMethodSet(t).Methods() {
+		names = append(names, method.Obj().Name())
+	}
+	return names
+}
+
+// declaresAllItsMethods returns the defined type t is or points to, if its
+// method set is what that type declares: nothing is promoted into it.
+func declaresAllItsMethods(t types.Type) (*types.Named, bool) {
+	if ptr, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok {
+		return nil, false
+	}
+	switch u := named.Underlying().(type) {
+	case *types.Interface, *types.Pointer:
+		return nil, false
+	case *types.Struct:
+		for f := range u.Fields() {
+			if f.Embedded() {
+				return nil, false
+			}
+		}
+	}
+	return named, true
 }
 
 // literalField describes the struct literal whose field names apply at the
@@ -544,13 +697,14 @@ func (c *completer) collectFields(lit literalField) {
 		if lit.set[f.Name()] || (!f.Exported() && f.Pkg() != c.pkg) {
 			continue
 		}
-		match := matchScore(c.prefix, f.Name())
+		match := c.match(f.Name())
 		if match == 0 {
 			continue
 		}
 		cand := candidate{
 			obj: f, label: f.Name(), kind: KindField,
-			score: (highScore*typedFactor*2 - float64(i)*1e-3) * match,
+			score:   (highScore*typedFactor*2 - float64(i)*1e-3) * match,
+			ordered: true,
 		}
 		if c.isDeprecated(f) {
 			cand.deprecated = true
@@ -572,8 +726,8 @@ func (c *completer) collectLabels(stmt *ast.BranchStmt) {
 	score := highScore
 	for _, label := range labels {
 		name := label.Label.Name
-		if match := matchScore(c.prefix, name); match > 0 {
-			c.candidates = append(c.candidates, candidate{label: name, kind: KindConst, score: score * match, detail: "label"})
+		if match := c.match(name); match > 0 {
+			c.candidates = append(c.candidates, candidate{label: name, kind: KindConst, score: score * match, detail: labelDetail})
 			score *= depthFactor
 		}
 	}
@@ -642,6 +796,7 @@ func (c *completer) enclosingBody() *ast.BlockStmt {
 // finish ranks the collected candidates and cuts them to the item limit.
 func (c *completer) finish() []candidate {
 	c.weighUsage()
+	c.capQualified()
 	slices.SortStableFunc(c.candidates, func(a, b candidate) int {
 		if n := cmp.Compare(b.score, a.score); n != 0 {
 			return n
@@ -660,75 +815,4 @@ func (c *completer) finish() []candidate {
 		c.incomplete = true
 	}
 	return c.candidates
-}
-
-// weighUsage breaks ties among equally fitting candidates: what the package
-// refers to often ranks higher, and so does a local that nothing uses yet,
-// which is likely the reason it was declared.
-func (c *completer) weighUsage() {
-	uses := c.countUses()
-	for i := range c.candidates {
-		cand := &c.candidates[i]
-		n, ok := uses[cand.obj]
-		if !ok {
-			continue
-		}
-		if v, isVar := cand.obj.(*types.Var); isVar && c.isLocal(v) {
-			cand.score *= c.localBonus(v, n)
-			continue
-		}
-		cand.score *= 1 + 0.002*float64(min(n, 50))
-	}
-}
-
-// canRank reports whether the check tells how often the package refers to each
-// candidate's object.
-func (c *completer) canRank() bool {
-	return !slices.ContainsFunc(c.candidates, func(cand candidate) bool {
-		if cand.obj == nil {
-			return false
-		}
-		_, ok := c.cp.UsesElsewhere(cand.obj)
-		return !ok
-	})
-}
-
-// countUses returns how often the package refers to each candidate's object.
-func (c *completer) countUses() map[types.Object]int {
-	uses := make(map[types.Object]int, len(c.candidates))
-	for i := range c.candidates {
-		if obj := c.candidates[i].obj; obj != nil && obj.Pkg() != nil {
-			uses[obj] = 0
-		}
-	}
-	if len(uses) == 0 {
-		return uses
-	}
-	for _, obj := range c.info.Uses {
-		if n, ok := uses[obj]; ok {
-			uses[obj] = n + 1
-		}
-	}
-	for obj, n := range uses {
-		elsewhere, _ := c.cp.UsesElsewhere(obj)
-		uses[obj] = n + elsewhere
-	}
-	return uses
-}
-
-func (c *completer) isLocal(v *types.Var) bool {
-	return !v.IsField() && v.Parent() != nil && v.Parent() != c.pkg.Scope()
-}
-
-// localBonus favors an unused local, and of two the one declared nearer the
-// cursor. Both bonuses together stay below one level of scope.
-func (c *completer) localBonus(v *types.Var, uses int) float64 {
-	bonus := 1.0
-	if uses == 0 {
-		bonus = 1.004
-	}
-	if dist := c.pos - v.Pos(); v.Pos().IsValid() && dist > 0 {
-		bonus *= 1 + 0.004/(1+float64(dist)/1000)
-	}
-	return bonus
 }

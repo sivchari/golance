@@ -99,11 +99,11 @@ func (c *completer) assignedError() (string, bool) {
 // already typed. The score is 0 anywhere else.
 func (c *completer) errorCheckPosition(errName string) (match float64, needsIf bool) {
 	if c.atStatementStart() {
-		return matchScore(c.prefix, "if"), true
+		return c.match("if"), true
 	}
 	if len(c.view.path) > 1 {
 		if s, ok := c.view.path[1].(*ast.IfStmt); ok && s.Cond == ast.Expr(c.view.ident) {
-			return matchScore(c.prefix, errName), false
+			return c.match(errName), false
 		}
 	}
 	return 0, false
@@ -191,7 +191,7 @@ func (c *completer) addReturnValues() {
 	if !c.opts.Placeholders || !c.atStatementStart() {
 		return
 	}
-	match := matchScore(c.prefix, "return")
+	match := c.match("return")
 	results, ok := c.enclosingResults()
 	if match == 0 || !ok || len(results) == 0 {
 		return
@@ -222,7 +222,7 @@ func (c *completer) addAppend() {
 }
 
 func (c *completer) addAppendValue(assign *ast.AssignStmt) {
-	match := matchScore(c.prefix, builtinAppend)
+	match := c.match(builtinAppend)
 	j := nodeIndex(assign.Rhs, c.view.ident)
 	if match == 0 || j < 0 || j >= len(assign.Lhs) || assign.Tok == token.ADD_ASSIGN {
 		return

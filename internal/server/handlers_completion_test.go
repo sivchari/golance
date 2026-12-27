@@ -130,8 +130,8 @@ func TestHandleCompletion_PlainClient(t *testing.T) {
 	if !ok {
 		t.Fatalf("TextEdit = %#v, want a plain edit", item.TextEdit)
 	}
-	if edit.NewText != "scratchTake" || edit.Range.End != pos {
-		t.Errorf("edit = %+v, want the name ending at the cursor %+v", edit, pos)
+	if edit.NewText != "scratchTake" || edit.Range.End.Character != pos.Character+2 {
+		t.Errorf("edit = %+v, want the name replacing the whole identifier at %+v", edit, pos)
 	}
 	if item.InsertTextFormat == protocol.InsertTextFormatSnippet {
 		t.Error("snippet sent to a client without snippet support")

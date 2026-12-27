@@ -10,28 +10,15 @@ import (
 	"go/token"
 	"go/types"
 	"log"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/tools/go/ast/astutil"
-)
 
-// goroot resolves the toolchain's GOROOT once: "go env GOROOT" is the
-// supported way to locate it (runtime.GOROOT is deprecated since Go 1.24
-// and wrong for a relocated binary), with the GOROOT environment variable
-// as a fallback when the go binary is not on PATH.
-var goroot = sync.OnceValue(func() string {
-	if out, err := exec.Command("go", "env", "GOROOT").Output(); err == nil {
-		if root := strings.TrimSpace(string(out)); root != "" {
-			return root
-		}
-	}
-	return os.Getenv("GOROOT")
-})
+	"github.com/sivchari/golance/internal/depexport"
+)
 
 // parseBuiltinFile parses the toolchain's $GOROOT/src/builtin/builtin.go —
 // gopls's own resolution target for every universe (predeclared) identifier
@@ -46,7 +33,7 @@ var goroot = sync.OnceValue(func() string {
 // builtinRetryInterval while failing — see loadBuiltinFile below, which
 // memoizes it.
 func parseBuiltinFile() (*ast.File, *token.FileSet, error) {
-	root := goroot()
+	root := depexport.GOROOT()
 	if root == "" {
 		return nil, nil, errors.New("langfeat: GOROOT could not be determined")
 	}
@@ -119,6 +106,58 @@ func loadBuiltinFile() (*ast.File, *token.FileSet, error) {
 	return file, fset, err
 }
 
+// builtinDetail writes the signature of the builtin function name as
+// builtin.go declares it, its type classes replaced by their common member,
+// or returns "" if that cannot be read.
+func builtinDetail(name string) string {
+	file, fset, err := loadBuiltinFile()
+	if err != nil {
+		return ""
+	}
+	for _, decl := range file.Decls {
+		d, ok := decl.(*ast.FuncDecl)
+		if !ok || d.Name.Name != name || d.Recv != nil {
+			continue
+		}
+		params, _ := builtinFields(fset, d.Type.Params)
+		signature := "func(" + strings.Join(params, ", ") + ")"
+		results, parens := builtinFields(fset, d.Type.Results)
+		switch {
+		case len(results) == 0:
+			return signature
+		case parens:
+			return signature + " (" + strings.Join(results, ", ") + ")"
+		}
+		return signature + " " + results[0]
+	}
+	return ""
+}
+
+var builtinClasses = strings.NewReplacer("ComplexType", "complex128", "FloatType", "float64", "IntegerType", "int")
+
+// builtinFields writes each parameter or result of list, and reports whether
+// results so written need parentheses.
+func builtinFields(fset *token.FileSet, list *ast.FieldList) (out []string, parens bool) {
+	if list == nil {
+		return nil, false
+	}
+	for i, field := range list.List {
+		var b bytes.Buffer
+		if err := printer.Fprint(&b, fset, field.Type); err != nil {
+			continue
+		}
+		typ := builtinClasses.Replace(b.String())
+		parens = parens || i > 0 || len(field.Names) > 0
+		if len(field.Names) == 0 {
+			out = append(out, typ)
+		}
+		for _, name := range field.Names {
+			out = append(out, name.Name+" "+typ)
+		}
+	}
+	return out, parens || len(out) > 1
+}
+
 // resolveBuiltinIdent resolves obj — a universe (predeclared) object or the
 // error interface's Error method, both identified by types.Object.Pkg() ==
 // nil — to its declaring identifier in builtin.go. Mirrors gopls's own
@@ -188,7 +227,7 @@ func hoverBuiltin(obj types.Object, info *HoverInfo) {
 // loadUnsafeFile parses the toolchain's unsafe.go, which documents the
 // declarations of package unsafe.
 func loadUnsafeFile() (*ast.File, *token.FileSet, error) {
-	root := goroot()
+	root := depexport.GOROOT()
 	if root == "" {
 		return nil, nil, errors.New("langfeat: GOROOT could not be determined")
 	}
