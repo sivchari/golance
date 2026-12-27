@@ -43,7 +43,7 @@ type Edit struct {
 // file's current content text, or ok=false if OrganizeImports makes no
 // change (already organized) or cannot process text (e.g. a syntax error).
 func OrganizeImportsAction(file string, text []byte) (CodeAction, bool, error) {
-	return OrganizeImportsActionChoosing(file, text, nil)
+	return OrganizeImportsActionChoosing(file, text, PackageChooser{})
 }
 
 // OrganizeImportsActionChoosing is OrganizeImportsAction with choose

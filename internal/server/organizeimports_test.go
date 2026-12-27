@@ -1,14 +1,18 @@
 package server
 
 import (
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
+	goimports "golang.org/x/tools/imports"
 )
 
 // As in gopls, the packages organizing imports chooses among declare what the
@@ -79,6 +83,145 @@ func TestHandleCodeAction_OrganizeImportsSeesUnsavedDeclarations(t *testing.T) {
 				t.Errorf("organized file = %q, want it to hold %q", text, tt.want)
 			}
 		})
+	}
+}
+
+// searchedCandidate matches the line x/tools logs for each package it
+// considers in its search.
+var searchedCandidate = regexp.MustCompile(`(\w+) candidate \d+/\d+:`)
+
+// x/tools searches the module cache once, and only for the names that the
+// import graph, the sibling files and the standard library leave undecided.
+func TestHandleCodeAction_OrganizeImportsSearchesOnlyForUndecidedNames(t *testing.T) {
+	const goMod = "module example.com/a\n\ngo 1.26\n\nrequire example.com/ext v0.0.0\n\nreplace example.com/ext => ./ext\n"
+	graphPackages := map[string]string{
+		"ext/service/s.go":      "package service\n\nfunc New() {}\n\nfunc Stop() {}\n",
+		"util/argocd/argocd.go": "package service\n\nfunc New() {}\n\nfunc Stop() {}\n",
+	}
+	tests := []struct {
+		name           string
+		files          map[string]string
+		want, searched []string
+	}{
+		{
+			name:  "decided by the graph",
+			files: map[string]string{"cmd/run.go": "package cmd\n\nfunc Run() { service.New() }\n"},
+			want:  []string{`service "example.com/a/util/argocd"`},
+		},
+		{
+			name:  "one of the graph and one of the standard library",
+			files: map[string]string{"cmd/run.go": "package cmd\n\nfunc Run() { service.New(); strings.ToUpper(\"a\") }\n"},
+			want:  []string{`service "example.com/a/util/argocd"`, `"strings"`},
+		},
+		{
+			name: "what a sibling imports for another symbol",
+			files: map[string]string{
+				"cmd/other.go": "package cmd\n\nimport \"example.com/ext/service\"\n\nfunc Other() { service.New() }\n",
+				"cmd/run.go":   "package cmd\n\nfunc Run() { service.Stop() }\n",
+			},
+			want: []string{`"example.com/ext/service"`},
+		},
+		{
+			name:     "only the module cache has it",
+			files:    map[string]string{"cmd/run.go": "package cmd\n\nfunc Run() { lone.New() }\n"},
+			want:     []string{`"example.org/lone"`},
+			searched: []string{"lone"},
+		},
+		{
+			name:     "one of the graph beside one only the module cache has",
+			files:    map[string]string{"cmd/run.go": "package cmd\n\nfunc Run() { service.New(); lone.New() }\n"},
+			want:     []string{`service "example.com/a/util/argocd"`, `"example.org/lone"`},
+			searched: []string{"lone"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			modCache := t.TempDir()
+			writeTempModule(t, filepath.Join(modCache, "example.org", "lone@v1.0.0"), "example.org/lone", "package lone\n\nfunc New() {}\n")
+			t.Setenv("GOMODCACHE", modCache)
+			files := map[string]string{"go.mod": goMod, "ext/go.mod": "module example.com/ext\n\ngo 1.26\n"}
+			maps.Copy(files, graphPackages)
+			maps.Copy(files, tt.files)
+			s, root := newActionServer(t, files, codeActionClient{})
+			// An editor starts the server in the workspace, whose modules are
+			// those x/tools searches.
+			t.Chdir(root)
+			path := filepath.Join(root, "cmd", "run.go")
+
+			var logged lockedBuffer
+			previous := log.Writer()
+			log.SetOutput(&logged)
+			goimports.Debug = true
+			actions := codeActionsAt(t, s, path, protocol.Range{}, protocol.CodeActionContext{
+				Only: []protocol.CodeActionKind{protocol.CodeActionKindSourceOrganizeImports},
+			})
+			goimports.Debug = false
+			log.SetOutput(previous)
+
+			if calls := strings.Count(logged.String(), "fixImports(filename="); calls != 1 {
+				t.Errorf("x/tools organized the imports %d times, want 1", calls)
+			}
+			var searched []string
+			for _, m := range searchedCandidate.FindAllStringSubmatch(logged.String(), -1) {
+				searched = append(searched, m[1])
+			}
+			slices.Sort(searched)
+			if searched = slices.Compact(searched); !slices.Equal(searched, tt.searched) {
+				t.Errorf("x/tools searched for %q, want %q", searched, tt.searched)
+			}
+			// What only the module cache has is not required yet, so the
+			// result does not build.
+			applyFileEdits(t, path, actionTitled(t, actions, "Organize imports").Edit.Changes[uri.File(path)])
+			text, err := os.ReadFile(filepath.Clean(path))
+			if err != nil {
+				t.Fatalf("read %s: %v", path, err)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(string(text), want) {
+					t.Errorf("organized file = %q, want it to hold %q", text, want)
+				}
+			}
+		})
+	}
+}
+
+func writeTempModule(t *testing.T, dir, path, source string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	writeTempFile(t, dir, "go.mod", "module "+path+"\n\ngo 1.26\n")
+	writeTempFile(t, dir, "lib.go", source)
+}
+
+// A file's import is known by the name of its package, which its path need
+// not tell, so that no second package of that name is added.
+func TestHandleCodeAction_OrganizeImportsKeepsAnImportNamedOtherwiseThanItsPath(t *testing.T) {
+	const run = "package cmd\n\nimport \"example.com/a/util/argocd\"\n\nfunc Run() { service.New() }\n"
+	s, root := newActionServer(t, map[string]string{
+		"util/argocd/argocd.go":  "package service\n\nfunc New() {}\n",
+		"cmd/zz/service/s.go":    "package service\n\nfunc New() {}\n",
+		"cmd/zz/service/in/i.go": "package in\n",
+		"cmd/run.go":             run,
+	}, codeActionClient{})
+	// An editor starts the server in the workspace, where x/tools reads the
+	// name of an imported package.
+	t.Chdir(root)
+	path := filepath.Join(root, "cmd", "run.go")
+	for _, action := range codeActionsAt(t, s, path, protocol.Range{}, protocol.CodeActionContext{
+		Only: []protocol.CodeActionKind{protocol.CodeActionKindSourceOrganizeImports},
+	}) {
+		for _, edits := range action.Edit.Changes {
+			applyFileEdits(t, path, edits)
+		}
+	}
+	text, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	// As with goimports, the name the path does not tell is written out.
+	if want := strings.Replace(run, "import ", "import service ", 1); string(text) != want {
+		t.Errorf("organized file = %q, want %q", text, want)
 	}
 }
 
