@@ -131,12 +131,45 @@ func TestServer_UnreadablePackage_IsNotAwaited(t *testing.T) {
 
 			tt.read(t, s, root)
 
-			if n := s.status.awaited(s.status.latest()); n != 0 {
-				t.Errorf("awaited() = %d, want 0", n)
+			if s.lacking(needCurrent, new(arrival)) != nil {
+				t.Error("a query still waits for a")
 			}
 			if !s.status.stale().has(staleA) {
 				t.Error("a is no longer pending")
 			}
 		})
 	}
+}
+
+// A query waits for what had changed when it found the index: not for what
+// changed later, nor for what no read is coming for, nor without an index to
+// come.
+func TestServer_Lacking(t *testing.T) {
+	s := &Server{}
+	s.ws.Store(&workspace{})
+	s.idx.Store(&indexState{})
+	s.status.mark("a")
+	var at arrival
+	waits := func(want bool, when string) {
+		t.Helper()
+		if got := s.lacking(needCurrent, &at) != nil; got != want {
+			t.Errorf("%s: a query waits = %v, want %v", when, got, want)
+		}
+	}
+
+	waits(true, "with a package to read")
+	s.status.mark("b")
+	s.status.read(at.seq, []string{"a"})
+	waits(false, "with only a later change to read")
+
+	at = arrival{}
+	waits(true, "arriving after that change")
+	s.status.fail(s.status.latest(), everyPackage)
+	waits(false, "with no read coming")
+
+	s.status.enter(indexBuilding)
+	waits(true, "with an index being built")
+	s.idx.Store(nil)
+	s.status.enter(indexNone)
+	waits(false, "with no index coming")
 }

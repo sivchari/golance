@@ -179,8 +179,7 @@ func failIndexer(t *testing.T) {
 func beginColdBuild(t *testing.T, s *Server) {
 	t.Helper()
 	awaitServerPersisting(t, s)
-	s.buildingCold.Store(true)
-	s.indexBuild.begin()
+	s.status.enter(indexBuilding)
 }
 
 // publishedWithoutIndex checks what a check of app.go published before there
@@ -227,7 +226,7 @@ func TestColdIndex_PublishesNothingAMissingImportCanCause(t *testing.T) {
 			}
 		}},
 		{"another session's index", false, func(t *testing.T, s *Server, root string, snap *graph.Snapshot) func() {
-			s.indexBuild.begin()
+			s.status.enter(indexRebuilding)
 			return func() {
 				s.openIndexAfterBuild(context.Background(), buildColdIndex(t, root, snap), nil, "", 0)
 			}
@@ -375,7 +374,7 @@ func TestColdIndex_PublishesNothingForPackagesNamedUnlikeTheirPath(t *testing.T)
 			if building {
 				beginColdBuild(t, s)
 			} else {
-				s.indexBuild.begin()
+				s.status.enter(indexRebuilding)
 			}
 			app := filepath.Join(root, "app", "app.go")
 			two := filepath.Join(root, "two", "two.go")

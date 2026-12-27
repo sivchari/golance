@@ -2,12 +2,9 @@ package server
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -15,7 +12,6 @@ import (
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/rpc"
 	"github.com/sivchari/golance/internal/store"
-	"github.com/sivchari/golance/internal/xref"
 )
 
 // A package written since the index was built is listed by a reloaded
@@ -49,9 +45,7 @@ func TestHandleReferences_WaitsForTheRepair(t *testing.T) {
 			if err != nil {
 				t.Fatalf("graph.Load: %v", err)
 			}
-			// The repair below may take any time on a loaded machine.
-			s.repairWait = time.Minute
-			s.indexLag.fallBehind()
+			s.status.ask() // as a graph reload does before it installs
 			s.installSnapshot(root, snap)
 			if s.idx.Load().db != idx.db {
 				t.Fatal("installSnapshot replaced the index")
@@ -108,102 +102,4 @@ func newWarmServer(t *testing.T, root string) (*Server, *indexState) {
 	s.idx.Store(idx)
 	t.Cleanup(func() { _ = idx.db.Close() })
 	return s, idx
-}
-
-func TestIndexLag(t *testing.T) {
-	over := func(ch <-chan struct{}) bool {
-		select {
-		case <-ch:
-			return true
-		default:
-			return false
-		}
-	}
-
-	var l indexLag
-	if l.behind() != nil {
-		t.Fatal("a new index lag is behind")
-	}
-	first := l.fallBehind()
-	behind := l.behind()
-	second := l.fallBehind()
-	l.caughtUp(first)
-	if over(behind) {
-		t.Error("caught up although something fell behind since")
-	}
-	l.caughtUp(second)
-	if !over(behind) || l.behind() != nil {
-		t.Error("still behind after catching up with the latest")
-	}
-
-	third := l.fallBehind()
-	behind = l.behind()
-	l.abandon()
-	if !over(behind) {
-		t.Error("abandon leaves queries waiting")
-	}
-	l.caughtUp(third) // must not close again
-}
-
-func TestOnceRecorded(t *testing.T) {
-	missing := fmt.Errorf("no facts: %w", store.ErrNotFound)
-	found := []xref.Location{{File: "x.go"}}
-
-	t.Run("asks again once caught up", func(t *testing.T) {
-		s := &Server{}
-		n := s.indexLag.fallBehind()
-		calls := 0
-		locs, err := s.onceRecorded(context.Background(), func() ([]xref.Location, error) {
-			calls++
-			if calls > 1 {
-				return found, nil
-			}
-			s.indexLag.caughtUp(n) // while the query runs
-			return nil, missing
-		})
-		if err != nil || len(locs) != 1 || calls != 2 {
-			t.Errorf("onceRecorded = %v, %v after %d calls, want the second answer", locs, err, calls)
-		}
-	})
-
-	t.Run("gives the error when the index is not behind", func(t *testing.T) {
-		s := &Server{}
-		calls := 0
-		_, err := s.onceRecorded(context.Background(), func() ([]xref.Location, error) {
-			calls++
-			return nil, missing
-		})
-		if !errors.Is(err, store.ErrNotFound) || calls != 1 {
-			t.Errorf("onceRecorded error = %v after %d calls, want the query's own once", err, calls)
-		}
-	})
-
-	t.Run("stops waiting with the request", func(t *testing.T) {
-		s := &Server{}
-		s.indexLag.fallBehind()
-		ctx, cancel := context.WithCancel(context.Background())
-		_, err := s.onceRecorded(ctx, func() ([]xref.Location, error) {
-			cancel()
-			return nil, missing
-		})
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("onceRecorded error = %v, want context.Canceled", err)
-		}
-	})
-
-	t.Run("does not wait for a rebuild", func(t *testing.T) {
-		s := &Server{}
-		s.indexLag.fallBehind()
-		calls := 0
-		_, err := s.onceRecorded(context.Background(), func() ([]xref.Location, error) {
-			calls++
-			if calls == 1 {
-				s.indexLag.abandon()
-			}
-			return nil, missing
-		})
-		if !errors.Is(err, store.ErrNotFound) || calls != 2 {
-			t.Errorf("onceRecorded error = %v after %d calls, want the query's own after 2", err, calls)
-		}
-	})
 }
