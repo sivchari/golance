@@ -224,10 +224,8 @@ func TestCompletion_Deep(t *testing.T) {
 		{
 			name: "package constant",
 			src:  scHeader + "func f() {\n\ttime.Sleep(<>)\n}\n",
-			// Three deep candidates are offered, the first by name of those
-			// that rank alike.
-			want:   []string{"time.Hour", "time.Microsecond", "time.Millisecond", "time.Duration()"},
-			absent: []string{"time.Second"},
+			// Every constant of the type, beyond the three deep candidates.
+			want: []string{"time.Hour", "time.Second", "time.Duration()"},
 		},
 		{
 			name:  "without an expected type",
