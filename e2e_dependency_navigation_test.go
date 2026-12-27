@@ -128,9 +128,10 @@ func typeDefinitionAt(t *testing.T, c *lspClient, file string, pos protocol.Posi
 }
 
 // TestE2E_DependencyFullBodyNavigation drives a real golance binary against
-// golance's OWN repository root (like TestE2E_DependencyDefinitionExactColumn:
-// only golance's own go.mod/go.sum already resolves a real, non-stdlib
-// dependency without fabricating one) and covers Phase 3's unification of
+// golance's OWN repository root (only golance's own go.mod/go.sum already
+// resolves a real, non-stdlib dependency without fabricating one). "Go to
+// Definition" into that dependency must land on the declaring identifier, not
+// merely in the right file. It also covers Phase 3's unification of
 // files opened INSIDE a dependency onto internal/depcheck's full-bodies mode
 // (see internal/depcheck.Provider.PackageWithBodies and
 // internal/server.resolveCheckedPackage): before this phase, such a file
@@ -177,8 +178,11 @@ func TestE2E_DependencyFullBodyNavigation(t *testing.T) {
 		t.Fatalf("definition(bbolt.Open) = %+v, want exactly 1 location", first)
 	}
 	dbGoFile := first[0].URI.FsPath()
-	if !strings.HasSuffix(filepath.ToSlash(dbGoFile), "db.go") {
-		t.Fatalf("definition(bbolt.Open) = %s, want a path ending in db.go (inside the go.etcd.io/bbolt module cache)", dbGoFile)
+	if slash := filepath.ToSlash(dbGoFile); !strings.Contains(slash, "go.etcd.io/bbolt@") || !strings.HasSuffix(slash, "db.go") {
+		t.Fatalf("definition(bbolt.Open) = %s, want a path ending in db.go inside the go.etcd.io/bbolt module cache", dbGoFile)
+	}
+	if want := declPosition(t, dbGoFile, "Open"); first[0].Range.Start != want {
+		t.Errorf("definition(bbolt.Open) landed at %+v, want %+v (Open's own declaring identifier in %s)", first[0].Range.Start, want, dbGoFile)
 	}
 	c.openFile(t, dbGoFile)
 

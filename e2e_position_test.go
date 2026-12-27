@@ -6,7 +6,6 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"go.lsp.dev/protocol"
@@ -51,12 +50,9 @@ func selectorIdentPosition(t *testing.T, path, pkgAlias, sel string) protocol.Po
 }
 
 // declPosition returns the LSP position of name's own top-level func/type/
-// const/var declaring identifier in path — the ground truth
-// TestE2E_DependencyDefinitionExactColumn (and, for a const/var declaration,
-// TestE2E_DependencyFullBodyNavigation's onward-jump-to-a-dependency check)
-// verifies the live server's definition result against, derived by parsing
-// the real target file directly rather than hardcoding a version-fragile
-// line/column constant.
+// const/var declaring identifier in path — the ground truth for the live
+// server's definition result, derived by parsing the real target file rather
+// than hardcoding a version-fragile line/column constant.
 func declPosition(t *testing.T, path, name string) protocol.Position {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Clean(path))
@@ -86,45 +82,6 @@ func posAtOffset(t *testing.T, path string, fset *token.FileSet, data []byte, po
 		t.Fatalf("%s: offset %d out of range", path, offset)
 	}
 	return p
-}
-
-// TestE2E_DependencyDefinitionExactColumn verifies, through a real running
-// golance session, that "Go to Definition" into a real module dependency
-// (go.etcd.io/bbolt — one of golance's own go.mod requirements) lands at
-// the EXACT line and column of the declaration, not merely the correct
-// file — the precision bar internal/depcheck's source-checked dependency
-// provider exists to meet (see the provider's own package doc and
-// internal/langfeat.DependencyDefinition). This runs golance against its
-// OWN repository root rather than a synthetic temp module: only golance's
-// own go.mod/go.sum already resolves a real, non-stdlib dependency without
-// this test fabricating (and needing to keep in sync) one of its own.
-func TestE2E_DependencyDefinitionExactColumn(t *testing.T) {
-	skipUnlessE2E(t)
-
-	root, err := filepath.Abs(".")
-	if err != nil {
-		t.Fatalf("abs repo root: %v", err)
-	}
-	storeFile := filepath.Join(root, "internal", "store", "store.go")
-
-	c := startClient(t, root)
-	c.initialize(t, root)
-	c.openFile(t, storeFile)
-	c.waitForIndexReady(t)
-
-	pos := selectorIdentPosition(t, storeFile, "bbolt", "Open")
-	got := definitionAt(t, c, storeFile, pos)
-	if len(got) != 1 {
-		t.Fatalf("definition(bbolt.Open) = %+v, want exactly 1 location", got)
-	}
-	gotPath := got[0].URI.FsPath()
-	if !strings.Contains(filepath.ToSlash(gotPath), "go.etcd.io/bbolt@") {
-		t.Fatalf("definition(bbolt.Open) = %s, want a path inside the go.etcd.io/bbolt module cache", gotPath)
-	}
-	want := declPosition(t, gotPath, "Open")
-	if got[0].Range.Start != want {
-		t.Errorf("definition(bbolt.Open) landed at %+v, want %+v (Open's own declaring identifier in %s)", got[0].Range.Start, want, gotPath)
-	}
 }
 
 // topLevelDeclIdent returns the declaring identifier of the top-level
