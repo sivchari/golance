@@ -42,7 +42,10 @@ func (r *Resolver) Implementation(ctx context.Context, file string, line, col in
 		return nil, err
 	}
 	if dep != nil {
-		return r.dependencyImplementationsOf(ctx, dep)
+		// Only the declaration queried is left out: a query on an alias
+		// reports the type it names.
+		self, _ := r.declarationOf(dep.obj)
+		return r.objectImplementations(ctx, dep.obj, self)
 	}
 	locs, err := r.workspaceImplementationsOf(ctx, target)
 	if err != nil {
