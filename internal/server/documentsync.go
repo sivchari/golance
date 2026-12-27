@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	bolterrors "go.etcd.io/bbolt/errors"
 	"go.lsp.dev/protocol"
@@ -173,8 +174,11 @@ func (s *Server) recheckChanged(ws *workspace, path string) {
 // path's package, directly or not, and schedules a recheck of those with
 // open files.
 func (s *Server) recheckImporters(ws *workspace, path string) {
-	pkgPath, _, goFiles, ok := ws.graphSrc.PackageForFile(path)
-	if !ok || !ws.graphSrc.IsRoot(pkgPath) || !slices.Contains(goFiles, path) {
+	pkgPath, _, _, ok := ws.graphSrc.PackageForFile(path)
+	// A test file declares nothing to importers. The path is not looked for
+	// among the package's files: one closed without ever being saved has left
+	// them.
+	if !ok || !ws.graphSrc.IsRoot(pkgPath) || strings.HasSuffix(path, "_test.go") {
 		return
 	}
 	var open, closed []string

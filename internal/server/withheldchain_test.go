@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/index"
 )
 
@@ -77,8 +78,13 @@ func TestEngineImporter_WithheldExport_ChecksALongChainOnce(t *testing.T) {
 	ws := s.workspace()
 	// checkSource asks for the Go version of each directory it checks.
 	checked := make(map[string]int)
-	// No engine backs root imports: whatever reached it would panic.
+	// The engine behind root imports only lists files here: a check by it,
+	// which is what a root import reaching it takes, would panic.
+	listing := check.New(ws.graphSrc, s.overlay, func(context.Context) types.ImporterFrom {
+		panic("a root import reached the engine behind them")
+	}, check.Options{})
 	ei := &engineImporter{
+		fallback:   listing,
 		unsaved:    s.unsaved,
 		depCache:   ws.depCache,
 		graphSrc:   ws.graphSrc,

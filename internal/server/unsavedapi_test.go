@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -227,6 +228,65 @@ func TestHandleDidChange_DependentsSeeWhatBrokenContentDeclares(t *testing.T) {
 				synctest.Wait()
 				if got := messages(t, s, dep); len(got) != 0 {
 					t.Errorf("dependent after repairing reports %q, want none", got)
+				}
+			})
+		})
+	}
+}
+
+// TestHandleDidOpen_UnsavedFileJoinsItsPackage asserts that a file nobody has
+// saved is part of its package for the packages importing it, until it is
+// closed.
+func TestHandleDidOpen_UnsavedFileJoinsItsPackage(t *testing.T) {
+	const content = "package s\n\n// W is in a file nobody has saved.\nfunc W() {}\n"
+	const uses = "package dep\n\nimport \"example.com/savemod/s\"\n\n// F calls W.\nfunc F() { s.W() }\n"
+	tests := []struct {
+		name        string
+		openedFirst bool
+	}{
+		{"opened before the dependent refers to it", true},
+		{"opened after the dependent refers to it", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, paths := newIndexedServer(t)
+				dep, added := paths["dep/d.go"], filepath.Join(filepath.Dir(paths["s/s.go"]), "w.go")
+				open := func() {
+					t.Helper()
+					if err := s.handleDidOpen(context.Background(), mustMarshal(t, &protocol.DidOpenTextDocumentParams{
+						TextDocument: protocol.TextDocumentItem{URI: uri.File(added), Version: 1, Text: content},
+					})); err != nil {
+						t.Fatalf("handleDidOpen: %v", err)
+					}
+					pauseEditing()
+				}
+				use := func() {
+					t.Helper()
+					editDoc(t, s, dep, 2, uses)
+					pauseEditing()
+				}
+				openFile(t, s, dep)
+				synctest.Wait()
+
+				if tt.openedFirst {
+					open()
+					use()
+				} else {
+					use()
+					open()
+				}
+				if published(s, "example.com/savemod/dep", dep) {
+					t.Error("diagnostics of the dependent are still published")
+				}
+				if got := messages(t, s, dep); len(got) != 0 {
+					t.Errorf("dependent reports %q, want none", got)
+				}
+
+				closeFile(t, s, added)
+				pauseEditing()
+				if !published(s, "example.com/savemod/dep", dep) {
+					t.Error("no diagnostics were published for the dependent after the file was closed")
 				}
 			})
 		})

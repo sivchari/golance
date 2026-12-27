@@ -216,14 +216,12 @@ func (s *Server) recheckTargets(ws *workspace, paths []string, limit int) []stri
 	var queue []string
 	seen := make(map[string]bool)
 	for _, path := range paths {
-		pkgPath, _, goFiles, ok := ws.graphSrc.PackageForFile(path)
+		pkgPath, _, _, ok := ws.graphSrc.PackageForFile(path)
 		if !ok || !ws.graphSrc.IsRoot(pkgPath) {
 			continue
 		}
 		if strings.HasSuffix(path, "_test.go") {
 			pkgPath, ok = externalTestOf(ws.snap, pkgPath)
-		} else {
-			ok = slices.Contains(goFiles, path)
 		}
 		if ok && !seen[pkgPath] {
 			seen[pkgPath] = true
