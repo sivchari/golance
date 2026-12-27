@@ -797,6 +797,7 @@ func (s *Server) compareIndex(ctx context.Context) (pkgs []string, wholeDBStale 
 	pkgs, wholeDBStale, refresh, err := index.CompareStale(ctx, ws.snap.Saved(), idx.db, index.DefaultToolchainFingerprint(), "", RelativeIndexPaths(ws.root))
 	if err != nil {
 		s.logger.Printf("golance: revalidate index: %v", err)
+		s.pending.fail(upTo, everyPackage)
 		return nil, false, nil
 	}
 	// A database stale as a whole says nothing about single packages.
