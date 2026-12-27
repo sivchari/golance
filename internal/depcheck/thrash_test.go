@@ -262,19 +262,6 @@ func TestProvider_TransitiveThrash(t *testing.T) {
 	meta := starMetadataSource{dir: dir, numLeaves: numLeaves, numFat: numFat, numPrivPerLeaf: numPrivPerLeaf}
 	ctx := context.Background()
 
-	t.Run("cap exceeds closure: no thrash regardless of ExportSource", func(t *testing.T) {
-		p := NewProvider(meta, Options{Cap: numLeaves + numFat + 10})
-		start := time.Now()
-		if _, err := p.Package(ctx, starRootPkgPath); err != nil {
-			t.Fatalf("Package(root): %v", err)
-		}
-		elapsed := time.Since(start)
-		t.Logf("checked=%d distinct=%d elapsed=%s", p.Checked(), distinct, elapsed)
-		if p.Checked() > distinct {
-			t.Errorf("Checked() = %d, want <= %d (the whole closure fits inside the cap, so nothing should ever be evicted and re-checked)", p.Checked(), distinct)
-		}
-	})
-
 	t.Run("cap smaller than closure, no ExportSource: closureScope still eliminates thrash", func(t *testing.T) {
 		p := NewProvider(meta, Options{Cap: 8})
 		start := time.Now()

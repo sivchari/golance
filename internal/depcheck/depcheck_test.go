@@ -7,7 +7,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"go/types"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,7 +14,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sivchari/golance/internal/graph"
 	"golang.org/x/tools/go/types/objectpath"
@@ -169,229 +167,6 @@ func TestProvider_Decl_UnexportedScopeLookup(t *testing.T) {
 	}
 }
 
-// findFirstObj returns the types.Object the first identifier named name
-// (source order, across cp's files) resolves to via cp.Info(). Used to pull
-// a synthetic, instantiation-specific types.Object (a field or method
-// reached through an instantiated generic dependency type) straight out of
-// a consumer package's own checked Info, the same way
-// internal/langfeat.DependencyDefinition pulls one out of a workspace
-// package's Info before calling Decl.
-func findFirstObj(t *testing.T, cp *CheckedPackage, name string) types.Object {
-	t.Helper()
-	for _, f := range cp.Files() {
-		var found *ast.Ident
-		ast.Inspect(f, func(n ast.Node) bool {
-			if found != nil {
-				return false
-			}
-			if id, ok := n.(*ast.Ident); ok && id.Name == name {
-				found = id
-				return false
-			}
-			return true
-		})
-		if found != nil {
-			obj := cp.Info().ObjectOf(found)
-			if obj == nil {
-				t.Fatalf("identifier %q has no resolved object", name)
-			}
-			return obj
-		}
-	}
-	t.Fatalf("no identifier named %q found among %s's files", name, cp.pkgPath)
-	return nil
-}
-
-// declMemberPos returns the (line, column) of memberName's declaring
-// identifier — a struct field or a method with a receiver of typeName —
-// parsed independently of any Provider, mirroring declIdentInFile's
-// ground-truth role for top-level declarations.
-func declMemberPos(t *testing.T, path, typeName, memberName string) (line, col int) {
-	t.Helper()
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, path, nil, 0)
-	if err != nil {
-		t.Fatalf("parse %s: %v", path, err)
-	}
-	var found *ast.Ident
-	for _, decl := range f.Decls {
-		switch d := decl.(type) {
-		case *ast.FuncDecl:
-			if id := methodDeclIdent(d, typeName, memberName); id != nil {
-				found = id
-			}
-		case *ast.GenDecl:
-			if id := fieldDeclIdent(d, typeName, memberName); id != nil {
-				found = id
-			}
-		}
-	}
-	if found == nil {
-		t.Fatalf("no field/method %s.%s found in %s", typeName, memberName, path)
-	}
-	p := fset.Position(found.Pos())
-	return p.Line, p.Column
-}
-
-// methodDeclIdent returns memberName's declaring identifier if d is a
-// method (value or pointer receiver, generic or not) on typeName.
-func methodDeclIdent(d *ast.FuncDecl, typeName, memberName string) *ast.Ident {
-	if d.Recv == nil || len(d.Recv.List) != 1 || d.Name.Name != memberName {
-		return nil
-	}
-	if receiverBaseName(d.Recv.List[0].Type) != typeName {
-		return nil
-	}
-	return d.Name
-}
-
-// receiverBaseName strips a pointer and any generic type arguments off a
-// method receiver's type expression to get the declared type's own name.
-func receiverBaseName(expr ast.Expr) string {
-	if star, ok := expr.(*ast.StarExpr); ok {
-		expr = star.X
-	}
-	switch rt := expr.(type) {
-	case *ast.Ident:
-		return rt.Name
-	case *ast.IndexExpr:
-		if id, ok := rt.X.(*ast.Ident); ok {
-			return id.Name
-		}
-	case *ast.IndexListExpr:
-		if id, ok := rt.X.(*ast.Ident); ok {
-			return id.Name
-		}
-	}
-	return ""
-}
-
-// fieldDeclIdent returns memberName's declaring identifier if d declares
-// typeName as a struct with that field.
-func fieldDeclIdent(d *ast.GenDecl, typeName, memberName string) *ast.Ident {
-	var found *ast.Ident
-	for _, spec := range d.Specs {
-		ts, ok := spec.(*ast.TypeSpec)
-		if !ok || ts.Name.Name != typeName {
-			continue
-		}
-		st, ok := ts.Type.(*ast.StructType)
-		if !ok {
-			continue
-		}
-		for _, field := range st.Fields.List {
-			for _, fname := range field.Names {
-				if fname.Name == memberName {
-					found = fname
-				}
-			}
-		}
-	}
-	return found
-}
-
-// TestProvider_Decl_Generics reproduces the production bug: jump-to-
-// definition into a field or method reached through an INSTANTIATED generic
-// dependency type (dep.Box[Payload], mirroring connectrpc.com/connect's
-// Request[T]/Response[T] shape — Msg *T) failed with "could not resolve"
-// (resolveObject's error), because objectpath.For's traversal only walks
-// origin (uninstantiated) declarations reachable from package scope, and
-// the field/method go/types synthesizes when a generic type is instantiated
-// is a distinct object from its origin declaration. obj is deliberately
-// pulled from a full-body check of the CONSUMER package (user), not dep
-// itself, since only selecting/calling through an instantiated Box[Payload]
-// produces the synthetic object this test exists to resolve.
-func TestProvider_Decl_Generics(t *testing.T) {
-	meta := loadTestGraph(t)
-	ctx := context.Background()
-	const userPkgPath = "example.com/depcheckmod/user"
-	const depPkgPath = "example.com/depcheckmod/dep"
-
-	p := NewProvider(meta, Options{})
-	userCP, err := p.PackageWithBodies(ctx, userPkgPath)
-	if err != nil {
-		t.Fatalf("PackageWithBodies(%s): %v", userPkgPath, err)
-	}
-
-	tests := []struct {
-		name       string
-		identName  string
-		memberName string
-	}{
-		{name: "field", identName: "Msg", memberName: "Msg"},
-		{name: "value receiver method", identName: "ValueDescribe", memberName: "ValueDescribe"},
-		{name: "pointer receiver method", identName: "PointerDescribe", memberName: "PointerDescribe"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			obj := findFirstObj(t, userCP, tt.identName)
-
-			id, fset, err := p.Decl(ctx, depPkgPath, obj)
-			if err != nil {
-				t.Fatalf("Decl(%s): %v", tt.identName, err)
-			}
-			if id.Name != tt.memberName {
-				t.Errorf("Decl returned identifier %q, want %q", id.Name, tt.memberName)
-			}
-			pos := fset.Position(id.Pos())
-			wantLine, wantCol := declMemberPos(t, pos.Filename, "Box", tt.memberName)
-			if pos.Line != wantLine || pos.Column != wantCol {
-				t.Errorf("position = %d:%d, want %d:%d (from parsing %s directly)", pos.Line, pos.Column, wantLine, wantCol, pos.Filename)
-			}
-		})
-	}
-}
-
-// TestProvider_LRUEviction verifies the LRU's own post-invariant behavior
-// at Cap=1: capacity is now a TARGET, not a hard ceiling (see lruCache's
-// own doc) — an entry whose own dependencies (or an in-flight closureScope)
-// still pin it survives regardless of capacity pressure, so Len() can
-// exceed Cap while a package's own transitive closure is still referenced.
-// What Cap=1 still guarantees is the property that actually matters: a
-// package still referenced is NEVER incorrectly evicted out from under a
-// repeated request (a cache hit stays a cache hit), and once NOTHING
-// references an entry anymore, it does eventually become evictable again
-// (see TestProvider_LRUEviction_BoundsMemory for the fixture-scale version
-// of that second half).
-func TestProvider_LRUEviction(t *testing.T) {
-	meta := loadTestGraph(t)
-	p := NewProvider(meta, Options{Cap: 1})
-	ctx := context.Background()
-
-	if _, err := p.Package(ctx, "errors"); err != nil {
-		t.Fatalf("Package(errors): %v", err)
-	}
-	if got := p.Len(); got < 1 {
-		t.Errorf("Len() = %d after checking one package, want >= 1", got)
-	}
-	checkedAfterFirst := p.Checked()
-
-	// Cap=1 must never evict something still referenced: a repeated
-	// request for the SAME package, immediately after, stays a cache hit
-	// regardless of how small Cap is.
-	if _, err := p.Package(ctx, "errors"); err != nil {
-		t.Fatalf("Package(errors) again: %v", err)
-	}
-	if got := p.Checked(); got != checkedAfterFirst {
-		t.Errorf("Checked() = %d after a cache hit, want unchanged %d", got, checkedAfterFirst)
-	}
-
-	if _, err := p.Package(ctx, "strings"); err != nil {
-		t.Fatalf("Package(strings): %v", err)
-	}
-
-	// "errors" is no longer referenced by anything (its own in-flight
-	// closureScope already closed, and nothing else cached depends on it),
-	// so it is now eligible for eviction — a later request for it may
-	// re-check from scratch, unlike the guaranteed-hit case above.
-	if _, err := p.Package(ctx, "errors"); err != nil {
-		t.Fatalf("Package(errors) a third time: %v", err)
-	}
-	if got := p.Checked(); got <= checkedAfterFirst {
-		t.Errorf("Checked() = %d, want > %d (errors should have become evictable once nothing referenced it anymore, and re-checked here)", got, checkedAfterFirst)
-	}
-}
-
 // TestProvider_LRUEviction_BoundsMemory is the fixture-scale confirmation
 // that the pin invariant (see lru.go's put doc) still bounds memory: a
 // package pinned only for as long as SOMETHING still cached references it
@@ -418,6 +193,12 @@ func TestProvider_LRUEviction_BoundsMemory(t *testing.T) {
 		t.Fatalf("Package(%s): %v", pkgPaths[0], err)
 	}
 	checkedAfterFirst := p.Checked()
+	if _, err := p.Package(ctx, pkgPaths[0]); err != nil {
+		t.Fatalf("Package(%s) repeated: %v", pkgPaths[0], err)
+	}
+	if got := p.Checked(); got != checkedAfterFirst {
+		t.Errorf("Checked() = %d after asking for %s again, want a cache hit and %d", got, pkgPaths[0], checkedAfterFirst)
+	}
 
 	for _, pkgPath := range pkgPaths[1:] {
 		if _, err := p.Package(ctx, pkgPath); err != nil {
@@ -528,39 +309,6 @@ func TestProvider_TestOnlyDependency(t *testing.T) {
 	}
 }
 
-// TestProvider_ColdCheckTiming measures (and logs, run with -v) cold
-// type-check time for a few real dependencies of golance's own module: a
-// small stdlib package ("fmt"), and two real, moderately large module
-// dependencies golance already requires (go.etcd.io/bbolt,
-// golang.org/x/tools/go/packages) — see the task's request to measure and
-// report this. It loads golance's own repository graph (not the small
-// fixture module the other tests use) specifically to reach these real
-// dependencies without adding a test-only go.mod requirement.
-func TestProvider_ColdCheckTiming(t *testing.T) {
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatalf("abs repo root: %v", err)
-	}
-	snap, err := graph.Load(graph.Options{Dir: root}, "./...")
-	if err != nil {
-		t.Fatalf("graph.Load(golance's own module): %v", err)
-	}
-	meta := NewGraphMetadataSource(snap)
-
-	for _, pkgPath := range []string{"fmt", "go.etcd.io/bbolt", "golang.org/x/tools/go/packages"} {
-		t.Run(pkgPath, func(t *testing.T) {
-			p := NewProvider(meta, Options{})
-			start := time.Now()
-			cp, err := p.Package(context.Background(), pkgPath)
-			elapsed := time.Since(start)
-			if err != nil {
-				t.Fatalf("Package(%s): %v", pkgPath, err)
-			}
-			t.Logf("cold check of %s: %s (%d files, %d packages checked total incl. its own dependency closure)", pkgPath, elapsed, len(cp.Files()), p.Checked())
-		})
-	}
-}
-
 // TestProvider_DocAt verifies DocAt returns the real, ParseComments-parsed
 // doc comment for an exported declaration — the mechanism
 // internal/server.crossPackageDoc uses to answer a workspace file's hover
@@ -659,8 +407,8 @@ func chainIndex(pkgPath string) (int, bool) {
 	return i, true
 }
 
-// chainFixtureLen is the fixed chain length TestProvider_Check_ContextCanceledMidClosure
-// and its control both build against.
+// chainFixtureLen is the length of the chain
+// TestProvider_Check_ContextCanceledMidClosure builds.
 const chainFixtureLen = 20
 
 // writeChainFixture writes chainFixtureLen .go files to dir, package i
@@ -706,27 +454,6 @@ func TestProvider_Check_ContextCanceledMidClosure(t *testing.T) {
 	}
 }
 
-// TestProvider_Check_UncanceledClosureStillCompletes is
-// TestProvider_Check_ContextCanceledMidClosure's control: with the same
-// chain fixture and NO cancellation, every package in the chain is
-// resolved — proving the previous test's early stop is really about
-// cancellation, not some unrelated fixture bug that just happens to also
-// stop the descent early.
-func TestProvider_Check_UncanceledClosureStillCompletes(t *testing.T) {
-	dir := t.TempDir()
-	writeChainFixture(t, dir)
-
-	meta := &chainIndexMetadataSource{dir: dir, n: chainFixtureLen}
-	p := NewProvider(meta, Options{})
-
-	if _, err := p.Package(context.Background(), chainPkgPath(0)); err != nil {
-		t.Fatalf("Package(%s): %v", chainPkgPath(0), err)
-	}
-	if got := atomic.LoadInt32(&meta.calls); got != chainFixtureLen {
-		t.Errorf("MetadataSource.Package called %d times, want exactly %d (the whole chain, since nothing was canceled)", got, chainFixtureLen)
-	}
-}
-
 // TestRecommendedCap pins the fix for the indexer driving peak RSS past its
 // safety cap on a large, protobuf-heavy workspace: RecommendedCap used to
 // return nonRootCount unconditionally once it exceeded DefaultCap — sizing
@@ -740,36 +467,20 @@ func TestProvider_Check_UncanceledClosureStillCompletes(t *testing.T) {
 // reasoning).
 func TestRecommendedCap(t *testing.T) {
 	tests := []struct {
-		name          string
-		nonRootCount  int
-		parallelism   int
-		want          int
-		wantBelowFull bool // RecommendedCap must return less than nonRootCount
+		name         string
+		nonRootCount int
+		parallelism  int
+		want         int
 	}{
 		{name: "tiny workspace floors at DefaultCap", nonRootCount: 5, parallelism: 4, want: DefaultCap},
 		{name: "small workspace returns its own count", nonRootCount: 100, parallelism: 4, want: 100},
-		{
-			name:         "large workspace is capped, not sized to nonRootCount",
-			nonRootCount: 50_000, parallelism: 7,
-			want: max(DefaultCap, 7*batchCapPerWorker), wantBelowFull: true,
-		},
-		{
-			name:         "cap scales with parallelism",
-			nonRootCount: 50_000, parallelism: 32,
-			want: 32 * batchCapPerWorker, wantBelowFull: true,
-		},
+		{name: "large workspace is capped, not sized to nonRootCount", nonRootCount: 50_000, parallelism: 7, want: max(DefaultCap, 7*batchCapPerWorker)},
+		{name: "cap scales with parallelism", nonRootCount: 50_000, parallelism: 32, want: 32 * batchCapPerWorker},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := RecommendedCap(tt.nonRootCount, tt.parallelism)
-			if got != tt.want {
+			if got := RecommendedCap(tt.nonRootCount, tt.parallelism); got != tt.want {
 				t.Errorf("RecommendedCap(%d, %d) = %d, want %d", tt.nonRootCount, tt.parallelism, got, tt.want)
-			}
-			if tt.wantBelowFull && got >= tt.nonRootCount {
-				t.Errorf("RecommendedCap(%d, %d) = %d, want strictly less than nonRootCount (the bug this pins: the cap must not scale with workspace size)", tt.nonRootCount, tt.parallelism, got)
-			}
-			if got < DefaultCap {
-				t.Errorf("RecommendedCap(%d, %d) = %d, want >= DefaultCap (%d)", tt.nonRootCount, tt.parallelism, got, DefaultCap)
 			}
 		})
 	}

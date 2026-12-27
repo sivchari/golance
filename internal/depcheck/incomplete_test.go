@@ -52,63 +52,28 @@ func writeIncompleteFixture(t *testing.T, dir string) {
 	}
 }
 
-// TestCheckedPackage_Incomplete_UnresolvedImport verifies H9's core
-// mechanism: checking a package whose own import cannot be resolved (the
-// transient-unresolvable-dependency scenario H9 exists for) reports
-// Incomplete() == true, even though check's own best-effort Error handling
-// still returns a usable CheckedPackage rather than failing outright.
-func TestCheckedPackage_Incomplete_UnresolvedImport(t *testing.T) {
+// TestCheckedPackage_Incomplete covers a package with an import that cannot be
+// resolved, which is still checked, and one that only imports such a package:
+// it has no type error of its own, so only propagation marks it incomplete.
+func TestCheckedPackage_Incomplete(t *testing.T) {
 	dir := t.TempDir()
 	writeIncompleteFixture(t, dir)
-	meta := incompleteFixtureMetadataSource{dir: dir}
-	p := NewProvider(meta, Options{})
-
-	cp, err := p.Package(context.Background(), incompleteBrokenPkgPath)
-	if err != nil {
-		t.Fatalf("Package(%s): %v", incompleteBrokenPkgPath, err)
-	}
-	if !cp.Incomplete() {
-		t.Error("Incomplete() = false for a package with an unresolvable import, want true")
-	}
-	if cp.Types() == nil {
-		t.Error("Types() = nil; check should still return a usable, if degraded, *types.Package")
-	}
-}
-
-// TestCheckedPackage_Incomplete_CleanImportIsFalse is the control: a
-// package with no unresolvable imports must report Incomplete() == false.
-func TestCheckedPackage_Incomplete_CleanImportIsFalse(t *testing.T) {
-	dir := t.TempDir()
-	writeIncompleteFixture(t, dir)
-	meta := incompleteFixtureMetadataSource{dir: dir}
-	p := NewProvider(meta, Options{})
-
-	cp, err := p.Package(context.Background(), incompleteCleanPkgPath)
-	if err != nil {
-		t.Fatalf("Package(%s): %v", incompleteCleanPkgPath, err)
-	}
-	if cp.Incomplete() {
-		t.Error("Incomplete() = true for a package with no unresolvable imports, want false")
-	}
-}
-
-// TestCheckedPackage_Incomplete_PropagatesTransitively verifies that
-// importing an Incomplete package makes the importer Incomplete too, even
-// when the importer's own files trigger no type error of their own: without
-// this propagation (see ctxImporter.importIncomplete), "outer" would report
-// Incomplete() == false purely because go/types does not reliably re-invoke
-// Config.Error just for referencing an already-degraded import.
-func TestCheckedPackage_Incomplete_PropagatesTransitively(t *testing.T) {
-	dir := t.TempDir()
-	writeIncompleteFixture(t, dir)
-	meta := incompleteFixtureMetadataSource{dir: dir}
-	p := NewProvider(meta, Options{})
-
-	cp, err := p.Package(context.Background(), incompleteOuterPkgPath)
-	if err != nil {
-		t.Fatalf("Package(%s): %v", incompleteOuterPkgPath, err)
-	}
-	if !cp.Incomplete() {
-		t.Error("Incomplete() = false for a package importing an Incomplete dependency, want true (transitive propagation)")
+	for name, tt := range map[string]struct {
+		path string
+		want bool
+	}{
+		"unresolved import":         {incompleteBrokenPkgPath, true},
+		"no unresolved import":      {incompleteCleanPkgPath, false},
+		"imports an incomplete one": {incompleteOuterPkgPath, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cp, err := NewProvider(incompleteFixtureMetadataSource{dir: dir}, Options{}).Package(context.Background(), tt.path)
+			if err != nil {
+				t.Fatalf("Package(%s): %v", tt.path, err)
+			}
+			if cp.Incomplete() != tt.want || cp.Types() == nil {
+				t.Errorf("Incomplete() = %v, Types() = %v, want %v and a package", cp.Incomplete(), cp.Types(), tt.want)
+			}
+		})
 	}
 }
