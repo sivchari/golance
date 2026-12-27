@@ -1,6 +1,7 @@
 package overlay
 
 import (
+	"crypto/sha256"
 	"errors"
 	"os"
 	"path/filepath"
@@ -59,7 +60,6 @@ func TestDidChange(t *testing.T) {
 	o := New()
 	u := uri.File("/virtual/a.go")
 	open(o, u, "hello world")
-	_, _, before, _ := o.Get(u)
 
 	err := change(o, u, &protocol.TextDocumentContentChangePartial{
 		Range: protocol.Range{Start: protocol.Position{Character: 5}, End: protocol.Position{Character: 11}},
@@ -68,12 +68,12 @@ func TestDidChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DidChange() error = %v", err)
 	}
-	text, version, after, ok := o.Get(u)
+	text, version, hash, ok := o.Get(u)
 	if !ok || string(text) != "hello, Go" || version != 2 {
 		t.Errorf("Get() = %q, version %d, %v, want %q, version 2, true", text, version, ok, "hello, Go")
 	}
-	if after == before {
-		t.Error("hash unchanged after content changed")
+	if hash != sha256.Sum256([]byte("hello, Go")) {
+		t.Error("hash is not that of the changed content")
 	}
 
 	// A failed change leaves no baseline to apply further ones to, so the
