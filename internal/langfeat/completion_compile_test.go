@@ -63,8 +63,10 @@ func TestCompletion_OnlyWhatCompiles(t *testing.T) {
 				line := strings.Count(tt.src[:strings.Index(tt.src, cursorMarker)], "\n")
 				got = strings.TrimSpace(strings.Split(f.accept(list, &item), "\n")[line])
 			}
-			if got != tt.want {
-				t.Errorf("accepting %q gives the line %q, want %q", tt.label, got, tt.want)
+			// An accepted item may leave the line blank, so ask whether it
+			// was offered at all.
+			if ok != (tt.want != "") || got != tt.want {
+				t.Errorf("%q offered = %v giving the line %q, want %q", tt.label, ok, got, tt.want)
 			}
 		})
 	}
