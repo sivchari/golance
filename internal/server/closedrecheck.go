@@ -150,7 +150,7 @@ func (s *Server) recheckPass(ctx context.Context) {
 			return
 		}
 		ended := s.reindexesEnded()
-		report, ok := s.checkClosed(ctx, ws, pkgPath)
+		report, ok := s.unsavedReport(ctx, ws, pkgPath)
 		if ctx.Err() != nil {
 			return
 		}
@@ -192,8 +192,9 @@ func (c *closedRecheck) checked(sig [sha256.Size]byte, pkgPath string) {
 	}
 }
 
-// checkClosed checks pkgPath from the editor's content.
-func (s *Server) checkClosed(ctx context.Context, ws *workspace, pkgPath string) (index.Report, bool) {
+// unsavedReport checks pkgPath, which nothing is open in, from the editor's
+// content and reports on it, false if it could not.
+func (s *Server) unsavedReport(ctx context.Context, ws *workspace, pkgPath string) (index.Report, bool) {
 	pkg, ok := ws.snap.Package(pkgPath)
 	if !ok {
 		return index.Report{}, false
