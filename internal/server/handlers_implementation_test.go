@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"go.lsp.dev/protocol"
@@ -14,10 +16,7 @@ import (
 
 // corruptExportDataForTest overwrites pkgPath's stored CAS blob so its
 // Export field decodes to nothing usable, while leaving its Facts field
-// untouched -- mirroring internal/xref's own corruptExportData (see
-// implementation_decodefailure_test.go), reimplemented here since this
-// package's fallback path is deliberately independent of internal/xref
-// (see implementationLiveFallback's doc in handlers_xref.go).
+// untouched.
 func corruptExportDataForTest(t *testing.T, db *store.DB, cas *store.CAS, pkgPath string) {
 	t.Helper()
 	pkgHash := store.Hash(pkgPath)
@@ -77,20 +76,72 @@ func TestHandleImplementation_MethodOnInterfaceListsImplementer(t *testing.T) {
 	}
 }
 
-// TestHandleImplementation_LiveFallback_QueriedPackageDecodeFailure is the
-// regression test for the root cause behind "no implementation found" on a
-// warm, fully built index: internal/xref's Resolver.Implementation always
-// needs to decode the QUERIED interface/method's OWN declaring package's
-// export data (never a candidate's -- see internal/xref's doc.go), so once
-// that specific decode fails -- reproduced here via corruptExportDataForTest
-// on "example.com/servermod/typeh" itself, simulating an export-data cache
-// eviction or a not-yet-persisted dependency -- it used to come back as a
-// silent empty result. handleImplementation must now answer via
-// implementationLiveFallback instead, sourced from the file's own live,
-// already type-checked go/types info rather than the now-undecodable
-// export data, both for a query on the interface's method (I.F) and on the
-// interface's own name (I).
-func TestHandleImplementation_LiveFallback_QueriedPackageDecodeFailure(t *testing.T) {
+// TestHandleImplementation_UnsavedInterface asks about methods of typeh.I
+// that the index has no position for.
+func TestHandleImplementation_UnsavedInterface(t *testing.T) {
+	s, snap, _ := newTestServer(t)
+	file := snap.Packages["example.com/servermod/typeh"].GoFiles[0]
+	saved, err := os.ReadFile(filepath.Clean(file))
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	openDoc(t, s, file, string(saved))
+
+	tests := []struct {
+		name, iface, method string
+		// want is each answer's file and line, as the buffers have them.
+		want []string
+	}{
+		{
+			name:   "a method added",
+			iface:  "type I interface {\n\tF()\n\tG()\n}",
+			method: "G",
+			want:   []string{"typeh.go: G()", "typeh.go: func (S) G() {}", "typehdep.go: G()", "typehdep.go: func (BS) G() {}"},
+		},
+		{
+			// I, as saved, satisfies the query too: its method must still be
+			// told apart as the one asked about.
+			name:   "a method moved",
+			iface:  "type I interface{ F() }",
+			method: "F",
+			want:   []string{"typeh.go: F()", "typeh.go: func (S) F() {}", "typehdep.go: F()", "typehdep.go: F()", "typehdep.go: func (BS) F() {}"},
+		},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			text := strings.Replace(string(saved), "type I interface {\n\tF()\n}", tt.iface, 1)
+			changeDoc(t, s, file, int32(i)+2, text)
+
+			result, err := s.handleImplementation(context.Background(), mustMarshal(t, &protocol.ImplementationParams{
+				TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+					TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
+					Position:     identPositionIn(t, file, []byte(text), tt.method, 1),
+				},
+			}))
+			if err != nil {
+				t.Fatalf("handleImplementation: %v", err)
+			}
+			var got []string
+			for _, loc := range implementationResultLocations(t, result) {
+				answered, err := s.overlay.ReadFile(loc.URI.FsPath())
+				if err != nil {
+					t.Fatalf("read %s: %v", loc.URI, err)
+				}
+				line := strings.Split(string(answered), "\n")[loc.Range.Start.Line]
+				got = append(got, filepath.Base(loc.URI.FsPath())+": "+strings.TrimSpace(line))
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("implementations of I.%s = %q, want %q", tt.method, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestHandleImplementation_QueriedPackageExportUnreadable answers a query on
+// an interface's method and on its name when the export data of the package
+// declaring it cannot be read.
+func TestHandleImplementation_QueriedPackageExportUnreadable(t *testing.T) {
 	s, snap, _ := newTestServer(t)
 	idx := s.idx.Load()
 	if idx == nil {
@@ -117,7 +168,7 @@ func TestHandleImplementation_LiveFallback_QueriedPackageDecodeFailure(t *testin
 		}
 		locs := implementationResultLocations(t, result)
 		if len(locs) == 0 {
-			t.Fatal("handleImplementation(I.F) with corrupted export data = no locations, want the live fallback to still find S.F")
+			t.Fatal("handleImplementation(I.F) with corrupted export data = no locations, want S.F")
 		}
 	})
 
@@ -134,7 +185,7 @@ func TestHandleImplementation_LiveFallback_QueriedPackageDecodeFailure(t *testin
 		}
 		locs := implementationResultLocations(t, result)
 		if len(locs) == 0 {
-			t.Fatal("handleImplementation(I) with corrupted export data = no locations, want the live fallback to still find S")
+			t.Fatal("handleImplementation(I) with corrupted export data = no locations, want S")
 		}
 	})
 }
