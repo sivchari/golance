@@ -10,7 +10,7 @@ import (
 )
 
 // privateIndexFiles returns every session-private index database file (see
-// internal/server's privateIndexDBFile — named "index-<hash>.private-<id>.db",
+// internal/server's privateDBPath — named "index-<hash>.private-<id>.db",
 // as opposed to the shared "index-<hash>.db") found under fakeHome's cache
 // directory. cacheBaseDir's own OS-specific rule (os.UserCacheDir) is
 // duplicated here rather than imported, since it is unexported; e2eEnv sets

@@ -697,7 +697,7 @@ func (s *Server) unimportedCompletionDoc(ctx context.Context, ws *workspace, own
 		}
 	}
 	// Logged only once every same-named candidate has been tried and none
-	// produced a result, mirroring unimportedMemberItems's identical
+	// produced a result, mirroring unimportedMembers's identical
 	// precedent (handlers_completion_unimported.go): several packages
 	// sharing selector's declared name, with only one actually usable here,
 	// is the ordinary case and stays silent.

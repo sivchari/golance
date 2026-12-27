@@ -112,3 +112,10 @@ func TestClosedRecheck_EditDuringReindex(t *testing.T) {
 	release()
 	w.waitShown(t, "use/use.go", "undefined: lib.Old")
 }
+
+// reindexHolds reports whether a reindex under way has yet to check a package.
+func (s *Server) reindexHolds() bool {
+	s.indexDiags.mu.Lock()
+	defer s.indexDiags.mu.Unlock()
+	return len(s.indexDiags.pending) > 0
+}

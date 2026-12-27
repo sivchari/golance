@@ -404,7 +404,7 @@ func coldCheckoutBesideIndexed(t *testing.T, private bool) (s *Server, root stri
 	}
 	sibling := indexDBFile(mainRoot)
 	if private {
-		sibling = privateIndexDBFile(mainRoot, "some-other-session")
+		sibling = privateDBPath(indexDBFile(mainRoot), "some-other-session")
 	}
 	buildTestIndexDB(t, mainSnap, sibling, mainCAS)
 	registerCASMember(t, sibling, casDir(mainRoot))
@@ -779,15 +779,15 @@ func TestRelayIndexOutput_StatsErrors(t *testing.T) {
 	}
 }
 
-// TestStaleIndexPackages_MismatchedFingerprint verifies that a stale
+// TestCompareIndex_MismatchedFingerprint verifies that a stale
 // database (here, a mismatched toolchain fingerprint) is reported via
-// staleIndexPackages' wholeDBStale return — the whole-database short
+// compareIndex's wholeDBStale return — the whole-database short
 // circuit revalidateIndex uses to route straight to a full rebuild (not
 // exercised directly here: buildIndex launches a real subprocess, which is
 // out of scope for a unit test — see the e2e suite for full-process
-// coverage) rather than a per-package targeted repair, since Reindex never
-// writes a build fingerprint (see index.RevalidateStale's own doc).
-func TestStaleIndexPackages_MismatchedFingerprint(t *testing.T) {
+// coverage) rather than a per-package targeted repair, since ReindexPackages never
+// writes a build fingerprint (see index.CompareStale's own doc).
+func TestCompareIndex_MismatchedFingerprint(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	s := newWorkspaceOnlyServer(t)
 	root := s.workspace().root
@@ -820,12 +820,12 @@ func TestStaleIndexPackages_MismatchedFingerprint(t *testing.T) {
 	s.idx.Store(idx)
 	t.Cleanup(func() { _ = idx.db.Close() })
 
-	pkgs, wholeDBStale := s.staleIndexPackages(context.Background())
+	pkgs, wholeDBStale, _ := s.compareIndex(context.Background())
 	if !wholeDBStale {
-		t.Error("staleIndexPackages() wholeDBStale = false, want true for a mismatched toolchain fingerprint")
+		t.Error("compareIndex() wholeDBStale = false, want true for a mismatched toolchain fingerprint")
 	}
 	if len(pkgs) != 0 {
-		t.Errorf("staleIndexPackages() pkgs = %v, want empty when wholeDBStale", pkgs)
+		t.Errorf("compareIndex() pkgs = %v, want empty when wholeDBStale", pkgs)
 	}
 }
 
@@ -911,7 +911,7 @@ func TestRevalidateIndex_TargetedRepairFixesMissingPackageWithoutFullRebuild(t *
 // out stale exactly like TestRevalidateIndex_TargetedRepairFixesMissingPackageWithoutFullRebuild
 // (a UnitPointer missing entirely from the warm-opened database), but its
 // own source file is removed from disk before the repair runs, forcing
-// index.Reindex to fail for a real reason (a read error, not a type error —
+// index.ReindexPackages to fail for a real reason (a read error, not a type error —
 // a type error records a diagnostic and still counts as success), so the
 // repair must now report that failure to the client via window/logMessage.
 func TestRepairIndexPackagesLocked_ReportsFailureViaLogMessage(t *testing.T) {
@@ -952,7 +952,7 @@ func TestRepairIndexPackagesLocked_ReportsFailureViaLogMessage(t *testing.T) {
 		t.Fatal("pkgb missing from fullSnap; test setup is wrong")
 	}
 
-	// pkgb is still known to fullSnap (staleIndexPackages flags it exactly
+	// pkgb is still known to fullSnap (compareIndex flags it exactly
 	// as the successful-repair test above does, from the snapshot/database
 	// mismatch alone), but its own file is now gone from disk -- forcing the
 	// repair itself to fail for real instead of merely recording a
@@ -1080,7 +1080,7 @@ func TestOpenIndexAfterBuild_LockedSharedIndexFallsBackToPrivateIndex(t *testing
 }
 
 // TestStop_RemovesPrivateIndexFiles verifies that Stop removes a session's
-// own private index database (see privateIndexDBFile) once it has fallen
+// own private index database (see privateDBPath) once it has fallen
 // back to one, so a crashed-free session never leaks these files.
 func TestStop_RemovesPrivateIndexFiles(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
@@ -1135,7 +1135,7 @@ func TestCleanupOrphanedPrivateIndexes(t *testing.T) {
 
 	// An orphaned private index: created, then its lock released (no
 	// process holds it anymore), simulating a crashed prior session.
-	orphanPath := privateIndexDBFile(root, "orphan-session")
+	orphanPath := privateDBPath(indexDBFile(root), "orphan-session")
 	orphanDB, err := store.Open(orphanPath)
 	if err != nil {
 		t.Fatalf("store.Open (orphan): %v", err)
@@ -1145,7 +1145,7 @@ func TestCleanupOrphanedPrivateIndexes(t *testing.T) {
 	}
 
 	// A private index still genuinely in use by another live session.
-	livePath := privateIndexDBFile(root, "live-session")
+	livePath := privateDBPath(indexDBFile(root), "live-session")
 	liveDB, err := store.Open(livePath)
 	if err != nil {
 		t.Fatalf("store.Open (live): %v", err)

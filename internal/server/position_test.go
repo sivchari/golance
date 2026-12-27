@@ -163,31 +163,6 @@ func TestLineColByteOffsetRoundTrip(t *testing.T) {
 	}
 }
 
-func TestPositionToXref(t *testing.T) {
-	tests := []struct {
-		name      string
-		text      string
-		pos       protocol.Position
-		line, col int
-		wantOK    bool
-	}{
-		{"ascii mid line", asciiText, protocol.Position{Line: 2, Character: 5}, 3, 6, true},
-		{"jp run", jpText, protocol.Position{Line: 2, Character: 8}, 3, 19, true},
-		{"out of range", asciiText, protocol.Position{Line: 99, Character: 0}, 0, 0, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			line, col, ok := positionToXref([]byte(tt.text), tt.pos)
-			if ok != tt.wantOK {
-				t.Fatalf("positionToXref(%+v) ok = %v, want %v", tt.pos, ok, tt.wantOK)
-			}
-			if ok && (line != tt.line || col != tt.col) {
-				t.Fatalf("positionToXref(%+v) = (%d,%d), want (%d,%d)", tt.pos, line, col, tt.line, tt.col)
-			}
-		})
-	}
-}
-
 func TestXrefRangeToLSP(t *testing.T) {
 	// "func main() {}" starts at byte 18 on line 3 (1-based) of asciiText,
 	// column 1; "main" spans columns 6..10 (1-based, exclusive end).

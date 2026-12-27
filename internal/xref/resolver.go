@@ -108,43 +108,6 @@ type Resolver struct {
 // internal/rpc.Option.
 type Option func(*Resolver)
 
-// WithUnitCacheBytes overrides r.units' default total-byte bound
-// (defaultUnitCacheBytes) with n. Callers with an unusually large or small
-// memory budget for a session (e.g. an E2E test asserting eviction
-// behavior against a small bound) use this instead of the default; every
-// other caller gets defaultUnitCacheBytes by not passing this Option.
-func WithUnitCacheBytes(n int64) Option {
-	return func(r *Resolver) {
-		r.units = newUnitCache(n)
-	}
-}
-
-// WithExportCacheBytes overrides r's default gcexportdata decode-cache
-// bound (defaultExportCacheBytes) with n. Same rationale as
-// WithUnitCacheBytes; a test asserting exportCache's coarse-reset eviction
-// behavior needs a bound small enough to cross at fixture scale, which
-// defaultExportCacheBytes deliberately is not.
-func WithExportCacheBytes(n int64) Option {
-	return func(r *Resolver) {
-		r.exportCacheBytes = n
-	}
-}
-
-// WithConfirmMemoCapacity overrides r's default candidate-confirmation memo
-// bound (confirmMemoCapacity, applied to all four of
-// implementingTypesMemo/embeddingInterfacesMemo/implementedInterfacesMemo/
-// interfacesSatisfiedByMethodMemo) with n entries. Same rationale as
-// WithUnitCacheBytes/WithExportCacheBytes: a test asserting LRU eviction
-// needs a cap small enough to cross at fixture scale.
-func WithConfirmMemoCapacity(n int) Option {
-	return func(r *Resolver) {
-		r.implementingTypesMemo = newConfirmMemo[candidateKey, candidateOccurrences](n)
-		r.embeddingInterfacesMemo = newConfirmMemo[candidateKey, candidateOccurrences](n)
-		r.implementedInterfacesMemo = newConfirmMemo[candidateKey, candidateOccurrences](n)
-		r.interfacesSatisfiedByMethodMemo = newConfirmMemo[methodMemoKey, []resolvedSymbol](n)
-	}
-}
-
 // New returns a Resolver over db's per-root index, cas's content-addressed
 // blobs, and snap's import graph. relative must match the
 // internal/index.Options.RelativePaths value they were built or reindexed
@@ -529,31 +492,6 @@ func (r *Resolver) exportCache() (*token.FileSet, *typecheck.Cache) {
 		r.exportCacheResets++
 	}
 	return r.fset, r.cache
-}
-
-// exportCacheResetCount returns the number of times exportCache has
-// discarded and replaced r's (fset, cache) pair for crossing
-// r.exportCacheBytes, so far. Test-observability hook for asserting the
-// byte cap actually evicts (see exportCache's own regression test): once a
-// reset has happened, r.cache.Decodes() alone under-reports total decode
-// work, since typecheck.NewCache's replacement starts that counter back at
-// 0.
-func (r *Resolver) exportCacheResetCount() int64 {
-	r.cacheMu.Lock()
-	defer r.cacheMu.Unlock()
-	return r.exportCacheResets
-}
-
-// confirmRunCount returns the number of times implementingTypesConfirm/
-// embeddingInterfacesConfirm/implementedInterfacesConfirm/
-// interfacesSatisfiedByMethodByKeyConfirm have actually executed (a memo miss),
-// as opposed to being served from implementation.go's own memo wrappers.
-// Test-observability hook, mirroring typecheck.Cache.Decodes' role: asserts
-// that a repeat Implementation/References query reuses a prior
-// confirmation instead of re-running the LookupMethod-plus-fingerprint/
-// decode loop that dominates the "resolve" phase on a large workspace.
-func (r *Resolver) confirmRunCount() int64 {
-	return r.confirmRuns.Load()
 }
 
 // resolveNamed decodes pkgPath's export data through ctx's pinned

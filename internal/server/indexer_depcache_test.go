@@ -1,6 +1,11 @@
 package server
 
-import "testing"
+import (
+	"go/types"
+	"testing"
+
+	"github.com/sivchari/golance/internal/typecheck"
+)
 
 // TestShouldDiscardDepCache covers shouldDiscardDepCache's own decision
 // table: only a full rebuild (rebuild=true) that actually installed a fresh
@@ -65,4 +70,10 @@ func TestServer_DiscardStaleDepCache(t *testing.T) {
 		s := &Server{}
 		s.discardStaleDepCache() // must not panic
 	})
+}
+
+// decodeExport decodes data, pkgPath's export data, into d's current pair.
+func (d *depCacheHolder) decodeExport(pkgPath string, data []byte) (*types.Package, error) {
+	target := d.decodeTarget()
+	return typecheck.ReadExport(data, target.fset, pkgPath, target.cache)
 }

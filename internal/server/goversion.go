@@ -57,13 +57,6 @@ func newGoVersionNotice() *goVersionNotice {
 	return &goVersionNotice{builtWith: runtime.Version()}
 }
 
-// reset starts over as a binary built with builtWith.
-func (n *goVersionNotice) reset(builtWith string) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.builtWith, n.shown = builtWith, false
-}
-
 // stdlibVersion returns the version of the Go whose standard library snap was
 // loaded from, "" if snap has none of it or that Go does not say.
 func stdlibVersion(snap *graph.Snapshot) string {

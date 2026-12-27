@@ -68,20 +68,6 @@ func (s *Server) unimportedPackages(ctx context.Context, ws *workspace, cf check
 	return langfeat.UnimportedPackageItems(cf.path, cf.text, s.localPrefix(), uctx.Prefix, candidates), incomplete
 }
 
-// unimportedPackageCandidates returns the packages of ws's import graph to
-// offer for a bare name starting with prefix, in cp.
-func unimportedPackageCandidates(ws *workspace, cp *check.CheckedPackage, prefix string) []langfeat.UnimportedPackageCandidate {
-	candidates, _ := graphLookup(ws, cp).packagesStartingWith(prefix)
-	return candidates
-}
-
-// unimportedMemberItems returns the candidates of a shape-2 "pkg.Prefix"
-// lookup.
-func (s *Server) unimportedMemberItems(ws *workspace, cf checkedFileResult, uctx langfeat.UnimportedContext) []langfeat.CompletionItem {
-	items, _ := s.unimportedMembers(context.Background(), ws, cf, uctx)
-	return items
-}
-
 // unimportedMembers resolves a shape-2 "pkg.Prefix" lookup: among the
 // packages called uctx.Selector, it offers the matching members of every one
 // of the first tier having any, as gopls does.

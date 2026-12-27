@@ -111,7 +111,7 @@ type workspace struct {
 	// pkgNameIndex maps a graph-known package's declared name (e.g.
 	// "strings") to the sorted import paths of every package sharing that
 	// name — the candidate source for unimported-package completion (see
-	// unimportedPackageCandidates/unimportedMemberCandidates). Built once
+	// packagesStartingWith and unimportedMembers). Built once
 	// per snapshot from snap.Packages' already-loaded Name field (free —
 	// see graph.Package.Name's doc), never touched again until the next
 	// setWorkspace, so a completion request never walks the graph itself.
@@ -357,13 +357,13 @@ type Server struct {
 
 	// sessionID uniquely identifies this Server instance (not just this
 	// process — see newSessionID's doc), embedded in this session's own
-	// private index database filename (see privateIndexDBFile) once
+	// private index database filename (see privateDBPath) once
 	// usePrivateIndex is set.
 	sessionID string
 
 	// usePrivateIndex reports whether this session has switched from the
 	// shared per-root facts index (indexDBFile) to a session-private one
-	// (privateIndexDBFile) after finding the shared database locked by
+	// (privateDBPath) after finding the shared database locked by
 	// another live session (see switchToPrivateIndex). Sticky for the rest
 	// of the session once set: dbPath, and the file Stop removes, must
 	// keep agreeing on the same path.

@@ -108,20 +108,6 @@ func (r *Resolver) Corresponding(ctx context.Context, sym Symbol) ([]Symbol, err
 	return out, nil
 }
 
-// EmbeddedFields returns the fields that embedding a type at any of uses
-// declares, which a rename of the type renames too.
-func (r *Resolver) EmbeddedFields(ctx context.Context, uses []Location) ([]Symbol, error) {
-	fields, err := r.embeddedFieldSymbols(ctx, uses)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Symbol, len(fields))
-	for i, f := range fields {
-		out[i] = r.symbolOf(f)
-	}
-	return out, nil
-}
-
 // MethodSetOf returns the method set of the type sym names, or of its
 // receiver's type if sym is a method. ok is false if this index cannot
 // compare it: it does not declare sym, the type has no methods, or it is

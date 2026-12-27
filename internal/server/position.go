@@ -115,18 +115,6 @@ func byteOffsetForLineCol(text []byte, line, col uint32) (int, bool) {
 	return offset, true
 }
 
-// positionToXref converts an LSP Position (UTF-16, against text's current
-// content) to the 1-based line/byte-column coordinates internal/xref
-// queries take.
-func positionToXref(text []byte, pos protocol.Position) (line, col int, ok bool) {
-	offset, ok := byteOffsetForPosition(text, pos)
-	if !ok {
-		return 0, 0, false
-	}
-	l, c := lineColForByteOffset(text, offset)
-	return int(l), int(c), true
-}
-
 // xrefRangeToLSP converts a single-line span given in internal/xref's
 // 1-based line/byte-column coordinates ([col, endCol) on line) into an LSP
 // Range against text's current content.

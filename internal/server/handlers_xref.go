@@ -48,8 +48,8 @@ func (s *Server) indexUnavailableError(ctx context.Context, feature string) erro
 // take. The queries need the context withUnsaved returns to read them against
 // that content.
 //
-// ok is also false, silently, when pos falls outside text's current bounds
-// (positionToXref): a narrow race between the client's query and a
+// ok is also false, silently, when pos falls outside text's current bounds: a
+// narrow race between the client's query and a
 // just-applied edit shrinking the file, which the client's very next
 // request already answers against the up-to-date buffer -- logging that
 // would be noise for something that is never actionable. An overlay read
