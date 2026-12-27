@@ -23,7 +23,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -404,16 +403,11 @@ func TestE2E_GoplsParity_InlayHint_GenericCall(t *testing.T) {
 	// argument to "invalid type" until recheckOpenFilesAfterIndexReady
 	// (internal/server/indexer.go) self-heals it once the facts index is
 	// ready.
-	deadline := time.Now().Add(e2eIndexBudget)
 	var glHints []protocol.InlayHint
-	for {
+	if !eventually(e2eIndexBudget, func() bool {
 		glHints = requestInlayHints(t, gl, testFile, fullRange)
-		if hasInlayHintLabelText(glHints, "[int]") || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if !hasInlayHintLabelText(glHints, "[int]") {
+		return hasInlayHintLabelText(glHints, "[int]")
+	}) {
 		t.Errorf("golance is missing the %q functionTypeParameters inlay hint gopls gives for the generic Sum(1, 2, 3) call: %+v", "[int]", glHints)
 	}
 }
@@ -474,19 +468,11 @@ func TestE2E_Hover_CrossPackageDoc_RacesIndexReady(t *testing.T) {
 	const wantDoc = "returns a Widget with the given id"
 
 	gl.waitForIndexReady(t)
-	deadline := time.Now().Add(e2eRequestBudget)
 	var after string
-	var attempts int
-	for time.Now().Before(deadline) {
-		attempts++
+	if !eventually(e2eRequestBudget, func() bool {
 		after = hoverText(requestHover(t, gl, crossFile, pos))
-		if strings.Contains(after, wantDoc) {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Logf("doc appeared after %d hover attempt(s) following waitForIndexReady", attempts)
-	if !strings.Contains(after, wantDoc) {
+		return strings.Contains(after, wantDoc)
+	}) {
 		t.Errorf("hover doc still missing after waitForIndexReady (retried for %s): %s", e2eRequestBudget, after)
 	}
 }
@@ -529,14 +515,11 @@ func TestE2E_GoplsParity_Completion(t *testing.T) {
 	gp.openNewFile(t, scratchFile, content)
 
 	var glLabels []string
-	deadline := time.Now().Add(e2eRequestBudget)
-	for time.Now().Before(deadline) {
+	// The check below reports a label that never came.
+	eventually(e2eRequestBudget, func() bool {
 		glLabels = requestCompletion(t, gl, scratchFile, pos)
-		if containsLabel(glLabels, "Value") {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return containsLabel(glLabels, "Value")
+	})
 	gpLabels := requestCompletion(t, gp, scratchFile, pos)
 
 	if !containsLabel(gpLabels, "Value") {

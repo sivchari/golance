@@ -108,22 +108,20 @@ func notifyWatchedFileChanged(t *testing.T, c *lspClient, path string, kind prot
 // needs its own polling loop rather than reusing that one.
 func waitForWorkspaceSymbol(t *testing.T, c *lspClient, query string, timeout time.Duration) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for {
+	if !eventually(timeout, func() bool {
 		resp := c.call(t, protocol.MethodWorkspaceSymbol, &protocol.WorkspaceSymbolParams{Query: query}, e2eRequestBudget)
 		if len(resp.Error) == 0 {
 			var syms protocol.SymbolInformationSlice
 			if err := protocol.Unmarshal(resp.Result, &syms); err == nil {
 				for _, s := range syms {
 					if s.Name == query {
-						return
+						return true
 					}
 				}
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("workspace/symbol never found %q within %s of the watched-file notification", query, timeout)
-		}
-		time.Sleep(20 * time.Millisecond)
+		return false
+	}) {
+		t.Fatalf("workspace/symbol never found %q within %s of the watched-file notification", query, timeout)
 	}
 }

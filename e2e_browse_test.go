@@ -63,8 +63,9 @@ func (c *lspClient) browseAction(t *testing.T, path, at, title string) *protocol
 		Line:      uint32(strings.Count(before, "\n")),                       //nolint:gosec // a short fixture
 		Character: uint32(len(before) - strings.LastIndex(before, "\n") - 1), //nolint:gosec // a short fixture
 	}
-	deadline := time.Now().Add(e2eIndexBudget)
-	for {
+	var found *protocol.CodeAction
+	var titles []string
+	if !eventually(e2eIndexBudget, func() bool {
 		resp := c.call(t, protocol.MethodTextDocumentCodeAction, &protocol.CodeActionParams{
 			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(path)},
 			Range:        protocol.Range{Start: pos, End: pos},
@@ -77,18 +78,19 @@ func (c *lspClient) browseAction(t *testing.T, path, at, title string) *protocol
 		if err := protocol.Unmarshal(resp.Result, &actions); err != nil {
 			t.Fatalf("unmarshal the actions: %v", err)
 		}
-		var titles []string
+		titles = titles[:0]
 		for i := range actions {
 			if actions[i].Title == title {
-				return &actions[i]
+				found = &actions[i]
+				return true
 			}
 			titles = append(titles, actions[i].Title)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no action %q in %q", title, titles)
-		}
-		time.Sleep(20 * time.Millisecond)
+		return false
+	}) {
+		t.Fatalf("no action %q in %q", title, titles)
 	}
+	return found
 }
 
 // show runs a and returns the document the server asks to have shown.

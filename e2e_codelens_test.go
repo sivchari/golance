@@ -3,7 +3,6 @@ package golance_test
 import (
 	"path/filepath"
 	"testing"
-	"time"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -59,17 +58,14 @@ func findCodeLensByTitle(lenses []protocol.CodeLens, title string) (protocol.Cod
 // instead of trusting a single request.
 func pollCodeLensE2E(t *testing.T, c *lspClient, path string, ready func([]protocol.CodeLens) bool) []protocol.CodeLens {
 	t.Helper()
-	deadline := time.Now().Add(e2eIndexBudget)
-	for {
-		lenses := requestCodeLensE2E(t, c, path)
-		if ready(lenses) {
-			return lenses
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("codeLens for %s never became ready within %s; last result: %+v", path, e2eIndexBudget, lenses)
-		}
-		time.Sleep(20 * time.Millisecond)
+	var lenses []protocol.CodeLens
+	if !eventually(e2eIndexBudget, func() bool {
+		lenses = requestCodeLensE2E(t, c, path)
+		return ready(lenses)
+	}) {
+		t.Fatalf("codeLens for %s never became ready within %s; last result: %+v", path, e2eIndexBudget, lenses)
 	}
+	return lenses
 }
 
 // TestE2E_CodeLens_Generate drives a real golance binary over stdio and

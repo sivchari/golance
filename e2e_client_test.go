@@ -697,23 +697,33 @@ func isIndexUnavailableError(resp *message) bool {
 	return rpcErr.Code == indexUnavailableRPCCode
 }
 
+// eventually polls cond until it reports true, and reports whether it did
+// before timeout elapsed.
+func eventually(timeout time.Duration, cond func() bool) bool {
+	deadline := time.Now().Add(timeout)
+	for !cond() {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return true
+}
+
 // callRetryIndexUnavailable is c.call, retried while (and only while) the
 // response is indexUnavailableRPCCode's transient error, until it gets a
 // different response or timeout elapses — see that constant's doc for the
 // short race window this exists to ride out.
 func (c *lspClient) callRetryIndexUnavailable(t *testing.T, method string, params any, timeout time.Duration) *message {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for {
-		resp := c.call(t, method, params, e2eRequestBudget)
-		if !isIndexUnavailableError(resp) {
-			return resp
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s kept answering index-unavailable for %s after the index became ready: %s", method, timeout, resp.Error)
-		}
-		time.Sleep(20 * time.Millisecond)
+	var resp *message
+	if !eventually(timeout, func() bool {
+		resp = c.call(t, method, params, e2eRequestBudget)
+		return !isIndexUnavailableError(resp)
+	}) {
+		t.Fatalf("%s kept answering index-unavailable for %s after the index became ready: %s", method, timeout, resp.Error)
 	}
+	return resp
 }
 
 // waitForNonEmptyLocations polls method (a definition/references-shaped
@@ -726,24 +736,20 @@ func (c *lspClient) callRetryIndexUnavailable(t *testing.T, method string, param
 // window either way.
 func (c *lspClient) waitForNonEmptyLocations(t *testing.T, method string, params any, timeout time.Duration) protocol.LocationSlice {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for {
+	var got protocol.LocationSlice
+	if !eventually(timeout, func() bool {
 		resp := c.callRetryIndexUnavailable(t, method, params, timeout)
 		if len(resp.Error) > 0 {
 			t.Fatalf("%s failed: %s", method, resp.Error)
 		}
-		var got protocol.LocationSlice
 		if err := protocol.Unmarshal(resp.Result, &got); err != nil {
 			t.Fatalf("unmarshal %s result: %v", method, err)
 		}
-		if len(got) > 0 {
-			return got
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s returned no locations within %s of the index becoming ready", method, timeout)
-		}
-		time.Sleep(20 * time.Millisecond)
+		return len(got) > 0
+	}) {
+		t.Fatalf("%s returned no locations within %s of the index becoming ready", method, timeout)
 	}
+	return got
 }
 
 // frameWriter writes Content-Length-framed JSON-RPC messages to golance's

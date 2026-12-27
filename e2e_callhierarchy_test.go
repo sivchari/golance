@@ -118,22 +118,18 @@ func TestE2E_CallHierarchy(t *testing.T) {
 // rides out for a definition/references-shaped request.
 func waitForNonEmptyIncomingCalls(t *testing.T, c *lspClient, item *protocol.CallHierarchyItem, timeout time.Duration) []protocol.CallHierarchyIncomingCall {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for {
+	var got []protocol.CallHierarchyIncomingCall
+	if !eventually(timeout, func() bool {
 		resp := c.callRetryIndexUnavailable(t, protocol.MethodCallHierarchyIncomingCalls, &protocol.CallHierarchyIncomingCallsParams{Item: *item}, timeout)
 		if len(resp.Error) > 0 {
 			t.Fatalf("incomingCalls failed: %s", resp.Error)
 		}
-		var got []protocol.CallHierarchyIncomingCall
 		if err := protocol.Unmarshal(resp.Result, &got); err != nil {
 			t.Fatalf("unmarshal incomingCalls result: %v", err)
 		}
-		if len(got) > 0 {
-			return got
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("incomingCalls returned no results within %s of the index becoming ready", timeout)
-		}
-		time.Sleep(20 * time.Millisecond)
+		return len(got) > 0
+	}) {
+		t.Fatalf("incomingCalls returned no results within %s of the index becoming ready", timeout)
 	}
+	return got
 }

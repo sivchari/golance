@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -453,8 +452,7 @@ func checkE2ERangeFormatting(t *testing.T, c *lspClient, locs *e2eNavLocs) {
 		Start: protocol.Position{Line: locs.binaryOperandA.Line, Character: 0},
 		End:   protocol.Position{Line: locs.binaryOperandA.Line + 1, Character: 0},
 	}
-	deadline := time.Now().Add(e2eRequestBudget)
-	for {
+	if !eventually(e2eRequestBudget, func() bool {
 		resp := c.call(t, protocol.MethodTextDocumentRangeFormatting, &protocol.DocumentRangeFormattingParams{
 			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(locs.appFile)},
 			Range:        rng,
@@ -466,12 +464,8 @@ func checkE2ERangeFormatting(t *testing.T, c *lspClient, locs *e2eNavLocs) {
 		if err := protocol.Unmarshal(resp.Result, &edits); err != nil {
 			t.Fatalf("unmarshal rangeFormatting result: %v", err)
 		}
-		if len(edits) > 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("rangeFormatting returned no edits for a misformatted range within the budget")
-		}
-		time.Sleep(20 * time.Millisecond)
+		return len(edits) > 0
+	}) {
+		t.Fatal("rangeFormatting returned no edits for a misformatted range within the budget")
 	}
 }
