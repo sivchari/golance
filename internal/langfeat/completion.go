@@ -86,6 +86,9 @@ type CompletionOptions struct {
 	// Deprecated reports whether obj, declared outside the package being
 	// edited, is documented as deprecated.
 	Deprecated func(obj types.Object) bool
+	// Usage keeps what ranking counted in files between requests. nil counts
+	// them again for every request.
+	Usage *UsageCache
 }
 
 // CompletionList is CompletionWithOptions' result.

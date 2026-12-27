@@ -3,6 +3,7 @@ package langfeat
 import (
 	"bytes"
 	"math"
+	"strings"
 )
 
 // The scoring rules here are those of gopls's default "Fuzzy" matcher, so
@@ -343,10 +344,36 @@ func (m *fuzzyMatcher) scattered(roles []runeRole) bool {
 	return false
 }
 
-// match rates name against the text typed before the cursor.
+// How a name starting with the typed text rates, and one only holding its
+// letters. A scattered match stays so far below that it never outranks a
+// name starting with the text, even one of the expected type.
+const (
+	exactScore      = 1.1
+	prefixScore     = 1.0
+	foldPrefixScore = 0.8
+	scatteredScore  = 0.08
+)
+
+// match rates name against the text typed before the cursor, or returns 0 if
+// it does not match.
 func (c *completer) match(name string) float64 {
+	switch n := len(c.prefix); {
+	case n == 0:
+		return prefixScore
+	case name == c.prefix:
+		return exactScore
+	case strings.HasPrefix(name, c.prefix):
+		return prefixScore
+	case hasPrefixFold(name, c.prefix):
+		return foldPrefixScore
+	}
 	if c.matcher == nil || c.matcher.pattern != c.prefix {
 		c.matcher = newFuzzyMatcher(c.prefix)
 	}
-	return c.matcher.score(name)
+	return c.matcher.score(name) * scatteredScore
+}
+
+// hasPrefixFold reports whether name starts with prefix, whatever the case.
+func hasPrefixFold(name, prefix string) bool {
+	return len(name) >= len(prefix) && strings.EqualFold(name[:len(prefix)], prefix)
 }

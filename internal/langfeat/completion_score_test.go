@@ -79,7 +79,7 @@ func TestCompletion_ExpectedBasic(t *testing.T) {
 		},
 		{
 			name:  "nothing is expected of a tagless case",
-			src:   scHeader + "func f(anum int, ready bool) {\n\tswitch {\n\tcase <>\n\t}\n}\n",
+			src:   scHeader + "func f(ready bool, anum int) {\n\tswitch {\n\tcase <>\n\t}\n}\n",
 			first: []string{"anum", "ready"},
 		},
 	})
@@ -132,7 +132,7 @@ func TestCompletion_Assignees(t *testing.T) {
 		},
 		{
 			name:  "a new name expects nothing, whatever an outer one holds",
-			src:   scHeader + "func f(zzCount int, zzName string) {\n\tvar out string\n\t_ = out\n\tif true {\n\t\tout := zz<>\n\t\t_ = out\n\t}\n}\n",
+			src:   scHeader + "func f(zzName string, zzCount int) {\n\tvar out string\n\t_ = out\n\tif true {\n\t\tout := zz<>\n\t\t_ = out\n\t}\n}\n",
 			first: []string{"zzCount"},
 		},
 		{

@@ -147,6 +147,8 @@ type Server struct {
 	renames rename.Cache
 	// requirements is the go.mod completion last parsed.
 	requirements requirementsMemo
+	// usage is what completion counted in the files it ranked against.
+	usage langfeat.UsageCache
 
 	opts    Options
 	logger  *log.Logger

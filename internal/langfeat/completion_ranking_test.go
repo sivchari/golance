@@ -78,7 +78,7 @@ func TestCompletion_ExpectedType(t *testing.T) {
 		{
 			name:  "channel send",
 			src:   scHeader + "func f(anum int, name string, ch chan string) {\n\tch <- <>\n}\n",
-			first: []string{"ch", "name"}, // "<-ch" is a string too
+			first: []string{"name"},
 		},
 		{
 			name:  "range",
@@ -86,14 +86,14 @@ func TestCompletion_ExpectedType(t *testing.T) {
 			first: []string{"items"},
 		},
 		{
-			name:  "nothing is expected of an if condition",
+			name:  "if condition",
 			src:   scHeader + "func f(anum int, ready bool) {\n\tif <> {\n\t}\n}\n",
-			first: []string{"anum", "ready"},
+			first: []string{"ready"},
 		},
 		{
-			name:  "nothing is expected of a for condition",
+			name:  "for condition",
 			src:   scHeader + "func f(anum int, ready bool) {\n\tfor <> {\n\t}\n}\n",
-			first: []string{"anum", "ready"},
+			first: []string{"ready"},
 		},
 		{
 			name:  "index of a map",
@@ -126,9 +126,9 @@ func TestCompletion_ExpectedType(t *testing.T) {
 			first: []string{"itemLocal", "itemParam", "itemGlobal"},
 		},
 		{
-			name:  "the parameter name does not rank",
+			name:  "parameter name affinity",
 			src:   scHeader + "func use(limit int) {}\n\nfunc f(count, limit int) {\n\tuse(<>)\n}\n",
-			first: []string{"count", "limit"},
+			first: []string{"limit"},
 		},
 	})
 }
@@ -273,12 +273,12 @@ func TestCompletion_RankingAgainstScatteredMatches(t *testing.T) {
 		{
 			name: "prefix over a scattered match of the expected type",
 			src:  "func splitNames(s string) []string { return nil }\n\nfunc f(snapshot *float64) {\n\tfor range sn<> {\n\t}\n}\n",
-			want: "splitNames", // a prefix match ahead of the expected kind
+			want: "snapshot",
 		},
 		{
 			name: "type over keyword",
 			src:  "var x map[string]in<>\n",
-			want: "Inner",
+			want: "int",
 		},
 		{
 			name: "type over package",

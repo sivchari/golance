@@ -155,6 +155,7 @@ func (s *Server) completionCandidates(ctx context.Context, p *protocol.Completio
 		return cf, nil, nil
 	}
 	opts := s.completionSnippetOptions()
+	opts.Usage = &s.usage
 	pathsCut := false
 	if ws := s.workspace(); ws != nil {
 		opts.ImportPaths = func() []string {

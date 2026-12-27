@@ -42,8 +42,11 @@ type candidate struct {
 	// typed reports that the candidate fits the expected type.
 	typed      bool
 	deprecated bool
-	fit        fit
-	edits      []Edit
+	// ordered marks a candidate kept in declaration order, however much it
+	// is used.
+	ordered bool
+	fit     fit
+	edits   []Edit
 	// insert overrides label as the inserted text.
 	insert  string
 	snippet bool
@@ -698,7 +701,8 @@ func (c *completer) collectFields(lit literalField) {
 		}
 		cand := candidate{
 			obj: f, label: f.Name(), kind: KindField,
-			score: (highScore*typedFactor*2 - float64(i)*1e-3) * match,
+			score:   (highScore*typedFactor*2 - float64(i)*1e-3) * match,
+			ordered: true,
 		}
 		if c.isDeprecated(f) {
 			cand.deprecated = true
@@ -789,6 +793,8 @@ func (c *completer) enclosingBody() *ast.BlockStmt {
 
 // finish ranks the collected candidates and cuts them to the item limit.
 func (c *completer) finish() []candidate {
+	c.weighUsage()
+	c.capQualified()
 	slices.SortStableFunc(c.candidates, func(a, b candidate) int {
 		if n := cmp.Compare(b.score, a.score); n != 0 {
 			return n
