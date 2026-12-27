@@ -553,16 +553,6 @@ func underDir(path, root string) bool {
 	return rel == "." || (!strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel))
 }
 
-// digest returns the CAS key for pkgPath's export data (see walker.node),
-// or zero if pkgPath is not known.
-func (c *Cache) digest(pkgPath, _ string) uint64 {
-	n := c.newWalker().node(pkgPath)
-	if n == nil {
-		return 0
-	}
-	return n.key
-}
-
 // defaultGOROOT resolves the USER's actual toolchain GOROOT — deliberately
 // NOT runtime.GOROOT(), which returns the GOROOT baked into THIS BINARY's
 // own build (wrong the moment the binary runs on a different machine than

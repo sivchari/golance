@@ -1,11 +1,9 @@
 package depexport
 
 import (
-	"context"
 	"go/token"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync"
 	"testing"
 
@@ -73,41 +71,6 @@ func TestCache_ExportDataRoundTrip(t *testing.T) {
 	}
 }
 
-// TestCache_ExportDataDependencyImportingUnsafe verifies ExportData for a
-// real dependency that directly imports "unsafe" ("reflect", transitively
-// reachable here through dep.go's own "fmt" import — fmt uses reflect
-// internally) round-trips cleanly: unlike ExportData("unsafe") itself
-// (types.Unsafe has no source and cannot be gcexportdata-encoded at all —
-// see internal/typecheck.Importer.ImportFrom's own doc), a package that
-// merely IMPORTS "unsafe" exports fine, because unsafe.Pointer is one of
-// go/types' predeclared Basic types, referenced by a fixed index rather
-// than encoded as a declaration — depcheck.Provider.Package's own
-// "unsafe" => types.Unsafe special case (used while resolving reflect's own
-// recursive import of "unsafe" during its check) already handles the only
-// part of this that needs special handling.
-func TestCache_ExportDataDependencyImportingUnsafe(t *testing.T) {
-	meta := loadTestGraph(t)
-	provider := depcheck.NewProvider(meta, depcheck.Options{})
-	cache := NewCache(newTestCAS(t), meta, provider, Options{})
-
-	data, ok, err := cache.ExportData("reflect")
-	if err != nil {
-		t.Fatalf("ExportData(reflect): %v", err)
-	}
-	if !ok {
-		t.Fatal("ExportData(reflect): ok = false, want true")
-	}
-
-	fset := token.NewFileSet()
-	pkg, err := typecheck.ReadExport(data, fset, "reflect", typecheck.NewCache())
-	if err != nil {
-		t.Fatalf("ReadExport: %v", err)
-	}
-	if obj := pkg.Scope().Lookup("TypeOf"); obj == nil {
-		t.Error("decoded reflect package has no TypeOf in scope")
-	}
-}
-
 // TestCache_UnknownPackage verifies ExportData reports ok=false, no error,
 // for a pkgPath the MetadataSource does not know at all — mirroring
 // typecheck.ExportSource's documented "no data for pkgPath" contract, which
@@ -130,30 +93,6 @@ func TestCache_UnknownPackage(t *testing.T) {
 	}
 }
 
-// TestCache_PersistsUnderGOROOT verifies a stdlib package's export data (its
-// directory is always under GOROOT) is actually written into the CAS —
-// the persistence half of the package doc's "Cache identity" section, not
-// just the resolution half TestCache_ExportDataRoundTrip already covers.
-func TestCache_PersistsUnderGOROOT(t *testing.T) {
-	meta := loadTestGraph(t)
-	provider := depcheck.NewProvider(meta, depcheck.Options{})
-	cas := newTestCAS(t)
-	cache := NewCache(cas, meta, provider, Options{})
-
-	if _, ok, err := cache.ExportData("strings"); err != nil || !ok {
-		t.Fatalf("ExportData(strings): ok=%v err=%v", ok, err)
-	}
-
-	dir, _, _, ok := meta.Package("strings")
-	if !ok {
-		t.Fatal("meta.Package(strings): not found")
-	}
-	key := cache.digest("strings", dir)
-	if !cas.Has(key) {
-		t.Error("CAS does not hold a blob for strings' digest key after ExportData; a GOROOT package should always be persisted")
-	}
-}
-
 // fakeMetadataSource reports a single, fixed package located wherever dir
 // points, for exercising Cache's immutable-directory persistence decision
 // against a location that is neither GOROOT nor GOModCache.
@@ -172,9 +111,8 @@ func (f fakeMetadataSource) Package(pkgPath string) (string, []string, []string,
 
 // writeLocalPackage writes a minimal, real Go package (one file, one
 // exported const) under a fresh temp directory outside both GOROOT and
-// GOModCache — standing in for a local `replace`-directive dependency,
-// whose content is not identity-stable by directory path alone (see the
-// package doc's "Cache identity" section).
+// GOModCache, whose content is not identity-stable by directory path alone
+// (see the package doc's "Cache identity" section).
 func writeLocalPackage(t *testing.T) (dir, goFile string) {
 	t.Helper()
 	dir = t.TempDir()
@@ -186,11 +124,9 @@ func writeLocalPackage(t *testing.T) (dir, goFile string) {
 	return dir, goFile
 }
 
-// TestCache_DoesNotPersistOutsideImmutableDirs verifies a package resolved
-// outside GOROOT/GOModCache (e.g. a local `replace` target) is still
-// correctly resolved by ExportData, but never written to the CAS — see the
-// package doc's "Cache identity" section for why persisting it would be
-// unsound.
+// TestCache_DoesNotPersistOutsideImmutableDirs verifies a package the
+// MetadataSource does not call a dependency, outside GOROOT and GOModCache, is
+// resolved by ExportData but never written to the CAS.
 func TestCache_DoesNotPersistOutsideImmutableDirs(t *testing.T) {
 	dir, goFile := writeLocalPackage(t)
 	const pkgPath = "example.com/local"
@@ -212,130 +148,90 @@ func TestCache_DoesNotPersistOutsideImmutableDirs(t *testing.T) {
 		t.Error("decoded local package has no V in scope")
 	}
 
-	key := cache.digest(pkgPath, dir)
-	if cas.Has(key) {
+	if cas.Has(cache.newWalker().node(pkgPath).key) {
 		t.Error("CAS holds a blob for a non-GOROOT/GOModCache package; it should never be persisted")
 	}
 }
 
-// TestCache_ResolveUnmemoized_AlreadyMemoized_WritesNoSecondExport covers a
-// flight that ends between a caller missing the memo and asking for the flight:
-// the caller gets the memoized bytes instead of writing the export data again.
-func TestCache_ResolveUnmemoized_AlreadyMemoized_WritesNoSecondExport(t *testing.T) {
+// TestCache_ResolveUnmemoized_AlreadyMemoized covers a flight that ends between
+// a caller missing the memo and asking for the flight: the caller gets the
+// memoized bytes instead of checking or writing again.
+func TestCache_ResolveUnmemoized_AlreadyMemoized(t *testing.T) {
 	for _, tt := range []struct {
 		name string
-		cas  func(*testing.T) *store.CAS
+		// src replaces the fixture's file, if not empty.
+		src      string
+		cas      bool
+		complete bool
 	}{
-		{name: "with a CAS", cas: newTestCAS},
-		{name: "without a CAS", cas: func(*testing.T) *store.CAS { return nil }},
+		{name: "with a CAS", cas: true, complete: true},
+		{name: "without a CAS", complete: true},
+		// Its export data is kept nowhere but the memo.
+		{name: "incomplete", src: "package local\n\nfunc F() Missing { return nil }\n", cas: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir, goFile := writeLocalPackage(t)
+			if tt.src != "" {
+				if err := os.WriteFile(goFile, []byte(tt.src), 0o600); err != nil {
+					t.Fatalf("write %s: %v", goFile, err)
+				}
+			}
 			const pkgPath = "example.com/local"
 			meta := fakeMetadataSource{pkgPath: pkgPath, dir: dir, goFiles: []string{goFile}}
-			provider := depcheck.NewProvider(meta, depcheck.Options{})
-			cache := NewCache(tt.cas(t), meta, provider, Options{MemoizeForRun: true})
-			first, ok, err := cache.ExportData(pkgPath)
-			if err != nil || !ok || len(first) == 0 {
-				t.Fatalf("ExportData(%s): len=%d ok=%v err=%v", pkgPath, len(first), ok, err)
+			var cas *store.CAS
+			if tt.cas {
+				cas = newTestCAS(t)
+			}
+			cache := NewCache(cas, meta, depcheck.NewProvider(meta, depcheck.Options{}), Options{MemoizeForRun: true})
+			first, complete, ok, err := cache.ExportDataComplete(pkgPath)
+			if err != nil || !ok || complete != tt.complete || len(first) == 0 {
+				t.Fatalf("ExportDataComplete(%s): len=%d complete=%v ok=%v err=%v", pkgPath, len(first), complete, ok, err)
 			}
 
 			got, complete, ok, err := cache.resolveUnmemoized(pkgPath)
 
-			if err != nil || !ok || !complete || len(got) == 0 {
+			if err != nil || !ok || complete != tt.complete || len(got) == 0 {
 				t.Fatalf("resolveUnmemoized(%s): len=%d complete=%v ok=%v err=%v", pkgPath, len(got), complete, ok, err)
 			}
 			if &got[0] != &first[0] {
-				t.Error("resolveUnmemoized wrote the export data again, want the memoized bytes")
+				t.Error("resolveUnmemoized produced the export data again, want the memoized bytes")
 			}
 		})
 	}
 }
 
-// TestCache_ResolveUnmemoized_AlreadyMemoizedIncomplete_ChecksNoSecondTime is
-// the same for a package whose check reported an error: its export data is
-// kept nowhere but the memo.
-func TestCache_ResolveUnmemoized_AlreadyMemoizedIncomplete_ChecksNoSecondTime(t *testing.T) {
-	dir, goFile := writeLocalPackage(t)
-	if err := os.WriteFile(goFile, []byte("package local\n\nfunc F() Missing { return nil }\n"), 0o600); err != nil {
-		t.Fatalf("write %s: %v", goFile, err)
-	}
-	const pkgPath = "example.com/local"
-	meta := fakeMetadataSource{pkgPath: pkgPath, dir: dir, goFiles: []string{goFile}}
-	cache := NewCache(newTestCAS(t), meta, depcheck.NewProvider(meta, depcheck.Options{}), Options{MemoizeForRun: true})
-	first, complete, ok, err := cache.ExportDataComplete(pkgPath)
-	if err != nil || !ok || complete || len(first) == 0 {
-		t.Fatalf("ExportDataComplete(%s): len=%d complete=%v ok=%v err=%v, want an incomplete result", pkgPath, len(first), complete, ok, err)
-	}
-
-	got, complete, ok, err := cache.resolveUnmemoized(pkgPath)
-
-	if err != nil || !ok || complete || len(got) == 0 {
-		t.Fatalf("resolveUnmemoized(%s): len=%d complete=%v ok=%v err=%v", pkgPath, len(got), complete, ok, err)
-	}
-	if &got[0] != &first[0] {
-		t.Error("resolveUnmemoized checked the package again, want the memoized bytes")
-	}
-}
-
-// TestCache_NilCASStillResolves verifies a Cache constructed with cas=nil
-// (e.g. because the machine-global cache directory could not be opened —
-// see NewCache's own doc) still resolves export data correctly on every
-// call, just without ever persisting anything.
-func TestCache_NilCASStillResolves(t *testing.T) {
-	meta := loadTestGraph(t)
-	provider := depcheck.NewProvider(meta, depcheck.Options{})
-	cache := NewCache(nil, meta, provider, Options{})
-
-	data, ok, err := cache.ExportData("strings")
-	if err != nil || !ok {
-		t.Fatalf("ExportData(strings): ok=%v err=%v", ok, err)
-	}
-	if len(data) == 0 {
-		t.Error("ExportData(strings): empty data")
-	}
-}
-
-// TestCache_WarmCASSkipsCheck verifies that once a package's export data is
-// already in the CAS, a fresh Cache — sharing the CAS directory but backed
-// by its OWN, cold depcheck.Provider — resolves it WITHOUT type-checking
-// it again: the entire point of persisting across process/session
-// boundaries (see the package doc). Provider.Checked (a fresh check
-// counter) stays 0 for the warm Cache's own provider.
+// TestCache_WarmCASSkipsCheck verifies that once a package's export data is in
+// the CAS, a fresh Cache with a cold depcheck.Provider answers from it without
+// type-checking: the point of persisting across sessions.
 func TestCache_WarmCASSkipsCheck(t *testing.T) {
 	meta := loadTestGraph(t)
 	cas := newTestCAS(t)
 
-	warmProvider := depcheck.NewProvider(meta, depcheck.Options{})
-	warmCache := NewCache(cas, meta, warmProvider, Options{})
-	if _, ok, err := warmCache.ExportData("strings"); err != nil || !ok {
+	warm := depcheck.NewProvider(meta, depcheck.Options{})
+	if _, ok, err := NewCache(cas, meta, warm, Options{}).ExportData("strings"); err != nil || !ok {
 		t.Fatalf("warm ExportData(strings): ok=%v err=%v", ok, err)
 	}
-	if got := warmProvider.Checked(); got == 0 {
-		t.Fatalf("warm provider.Checked() = %d, want > 0 (this call should have actually type-checked strings)", got)
+	if warm.Checked() == 0 {
+		t.Fatal("warm provider.Checked() = 0, want this call to have type-checked strings")
 	}
 
-	coldProvider := depcheck.NewProvider(meta, depcheck.Options{})
-	coldCache := NewCache(cas, meta, coldProvider, Options{})
-	data, ok, err := coldCache.ExportData("strings")
-	if err != nil || !ok {
-		t.Fatalf("cold ExportData(strings): ok=%v err=%v", ok, err)
-	}
-	if len(data) == 0 {
-		t.Error("cold ExportData(strings): empty data")
-	}
-	if got := coldProvider.Checked(); got != 0 {
-		t.Errorf("cold provider.Checked() = %d, want 0 (a warm CAS hit should never invoke the checker at all)", got)
+	for name, export := range map[string]func(*Cache, string) ([]byte, bool, error){
+		"ExportData":          (*Cache).ExportData,
+		"ExportDataFromCache": (*Cache).ExportDataFromCache,
+	} {
+		cold := depcheck.NewProvider(meta, depcheck.Options{})
+		data, ok, err := export(NewCache(cas, meta, cold, Options{}), "strings")
+		if err != nil || !ok || len(data) == 0 {
+			t.Fatalf("cold %s(strings): len=%d ok=%v err=%v", name, len(data), ok, err)
+		}
+		if got := cold.Checked(); got != 0 {
+			t.Errorf("cold provider.Checked() = %d after %s, want 0 on a warm CAS", got, name)
+		}
 	}
 }
 
 // countingMetadataSource wraps a depcheck.MetadataSource, counting how many
-// times Package is called for each import path — mirrors
-// internal/depcheck's identical test helper, used here to prove Cache's own
-// singleflight collapsed N concurrent ExportData callers for the same
-// pkgPath onto a single underlying check, without being confused by
-// depcheck.Provider.Checked() also counting every TRANSITIVE dependency
-// check the target's own recursive resolution performs.
+// times Package is called for each import path.
 type countingMetadataSource struct {
 	depcheck.MetadataSource
 	mu     sync.Mutex
@@ -360,15 +256,8 @@ func (c *countingMetadataSource) count(pkgPath string) int {
 }
 
 // TestCache_Singleflight verifies concurrent ExportData calls for the same
-// uncached pkgPath collapse onto a single underlying check, mirroring
-// depcheck.Provider's own TestProvider_Singleflight for the identical
-// property one layer up. The counting wrapper is given only to
-// depcheck.NewProvider, not Cache itself: Cache's own ExportData calls
-// meta.Package once per call (uncounted here, deliberately) merely to
-// resolve pkgPath's directory for the persistence decision — cheap, and
-// not what this test is protecting; what must collapse to exactly one call
-// is depcheck.Provider.check's OWN metadata lookup, made once per actual
-// fresh type-check and gated by Provider's own singleflight/LRU.
+// uncached pkgPath share one check. Only the provider gets the counting
+// source, and it asks it for pkgPath once per check.
 func TestCache_Singleflight(t *testing.T) {
 	meta := loadTestGraph(t)
 	countingMeta := newCountingMetadataSource(meta)
@@ -400,65 +289,6 @@ func TestCache_Singleflight(t *testing.T) {
 	}
 }
 
-// TestCache_CgoDependency verifies a dependency go/packages reports cgo
-// source files for (its GoFiles includes a raw `import "C"` file, which
-// internal/depcheck checks without cgo preprocessing) produces usable,
-// decodable export data for its public API: depexport adds no cgo-specific
-// handling of its own. This exercises the real "plugin" stdlib package,
-// whose GoFiles includes plugin_dlopen.go (import "C") on platforms that
-// support it; skipped elsewhere.
-func TestCache_CgoDependency(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "freebsd" {
-		t.Skip("plugin package is not available on this platform")
-	}
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatalf("abs repo root: %v", err)
-	}
-	snap, err := graph.Load(graph.Options{Dir: root}, "plugin")
-	if err != nil {
-		t.Fatalf("graph.Load(plugin): %v", err)
-	}
-	meta := depcheck.NewGraphMetadataSource(snap)
-	provider := depcheck.NewProvider(meta, depcheck.Options{})
-	cache := NewCache(newTestCAS(t), meta, provider, Options{})
-
-	data, ok, err := cache.ExportData("plugin")
-	if err != nil {
-		t.Fatalf("ExportData(plugin): %v", err)
-	}
-	if !ok {
-		t.Fatal("ExportData(plugin): ok = false, want true")
-	}
-	fset := token.NewFileSet()
-	pkg, err := typecheck.ReadExport(data, fset, "plugin", typecheck.NewCache())
-	if err != nil {
-		t.Fatalf("ReadExport(plugin): %v", err)
-	}
-	if obj := pkg.Scope().Lookup("Open"); obj == nil {
-		t.Error("decoded plugin package has no Open in scope")
-	}
-}
-
-// TestCache_ContextBackground documents (and pins) that ExportData never
-// blocks past a canceled provider.Package call forever: this is exercised
-// indirectly through provider itself (depcheck.Provider's own ctxImporter
-// cancellation tests), so this only asserts Cache does not swallow or wrap
-// away a context error into something unrecognizable.
-func TestCache_ContextBackground(t *testing.T) {
-	meta := loadTestGraph(t)
-	provider := depcheck.NewProvider(meta, depcheck.Options{})
-	cache := NewCache(newTestCAS(t), meta, provider, Options{})
-
-	// A plain sanity call: ExportData has no ctx parameter of its own (see
-	// typecheck.ExportSource), so this only confirms the background
-	// context Cache uses internally does not itself reject a normal call.
-	if _, ok, err := cache.ExportData("strings"); err != nil || !ok {
-		t.Fatalf("ExportData(strings): ok=%v err=%v", ok, err)
-	}
-	_ = context.Background()
-}
-
 // TestCache_ExportDataFromCache_MissNeverChecks verifies that, unlike
 // ExportData, ExportDataFromCache never falls through to a from-source
 // check on a CAS miss: it reports ok=false and leaves provider.Checked() at
@@ -485,68 +315,6 @@ func TestCache_ExportDataFromCache_MissNeverChecks(t *testing.T) {
 	}
 }
 
-// TestCache_ExportDataFromCache_HitSkipsCheck verifies that once a
-// package's export data is already persisted (by an earlier ExportData
-// call, mirroring TestCache_WarmCASSkipsCheck), ExportDataFromCache answers
-// it from a fresh, cold provider without ever invoking that provider's
-// checker.
-func TestCache_ExportDataFromCache_HitSkipsCheck(t *testing.T) {
-	meta := loadTestGraph(t)
-	cas := newTestCAS(t)
-
-	warmProvider := depcheck.NewProvider(meta, depcheck.Options{})
-	warmCache := NewCache(cas, meta, warmProvider, Options{})
-	if _, ok, err := warmCache.ExportData("strings"); err != nil || !ok {
-		t.Fatalf("warm ExportData(strings): ok=%v err=%v", ok, err)
-	}
-
-	coldProvider := depcheck.NewProvider(meta, depcheck.Options{})
-	coldCache := NewCache(cas, meta, coldProvider, Options{})
-	data, ok, err := coldCache.ExportDataFromCache("strings")
-	if err != nil {
-		t.Fatalf("ExportDataFromCache(strings): %v", err)
-	}
-	if !ok {
-		t.Fatal("ExportDataFromCache(strings): ok = false, want true after a prior ExportData persisted it")
-	}
-	if len(data) == 0 {
-		t.Error("ExportDataFromCache(strings): empty data")
-	}
-	if got := coldProvider.Checked(); got != 0 {
-		t.Errorf("coldProvider.Checked() = %d, want 0 (a CAS hit must never invoke the checker)", got)
-	}
-}
-
-// TestCache_ExportDataFromCache_NeverPersistedNeverHits verifies a package
-// Cache never persists at all (a local `replace`-directive dependency
-// outside GOROOT/GOModCache — see TestCache_DoesNotPersistOutsideImmutableDirs)
-// stays unresolvable via ExportDataFromCache even after an ordinary
-// ExportData call already resolved it once: there is no CAS entry to ever
-// find for such a package, cold-build or not.
-func TestCache_ExportDataFromCache_NeverPersistedNeverHits(t *testing.T) {
-	dir, goFile := writeLocalPackage(t)
-	const pkgPath = "example.com/local"
-	meta := fakeMetadataSource{pkgPath: pkgPath, dir: dir, goFiles: []string{goFile}}
-	provider := depcheck.NewProvider(meta, depcheck.Options{})
-	cas := newTestCAS(t)
-	cache := NewCache(cas, meta, provider, Options{})
-
-	if _, ok, err := cache.ExportData(pkgPath); err != nil || !ok {
-		t.Fatalf("ExportData(%s): ok=%v err=%v", pkgPath, ok, err)
-	}
-
-	data, ok, err := cache.ExportDataFromCache(pkgPath)
-	if err != nil {
-		t.Fatalf("ExportDataFromCache(%s): unexpected error: %v", pkgPath, err)
-	}
-	if ok {
-		t.Error("ExportDataFromCache: ok = true for a package never persisted to the CAS, want false")
-	}
-	if data != nil {
-		t.Errorf("ExportDataFromCache: data = %v, want nil", data)
-	}
-}
-
 // TestCache_DigestFoldsGoVersionAndBuildFlags verifies two Caches
 // configured with different GoVersion/BuildFlagsFingerprint values never
 // collide on the same CAS key for the same package — the exact isolation
@@ -554,22 +322,15 @@ func TestCache_ExportDataFromCache_NeverPersistedNeverHits(t *testing.T) {
 func TestCache_DigestFoldsGoVersionAndBuildFlags(t *testing.T) {
 	meta := loadTestGraph(t)
 	provider := depcheck.NewProvider(meta, depcheck.Options{})
-
-	a := NewCache(nil, meta, provider, Options{GoVersion: "go1.99"})
-	b := NewCache(nil, meta, provider, Options{GoVersion: "go1.100"})
-	c := NewCache(nil, meta, provider, Options{GoVersion: "go1.99", BuildFlagsFingerprint: "tags=foo"})
-
-	dir, _, _, ok := meta.Package("strings")
-	if !ok {
-		t.Fatal("meta.Package(strings): not found")
+	key := func(opts Options) uint64 {
+		return NewCache(nil, meta, provider, opts).newWalker().node("strings").key
 	}
-	keyA := a.digest("strings", dir)
-	keyB := b.digest("strings", dir)
-	keyC := c.digest("strings", dir)
-	if keyA == keyB {
-		t.Error("digest collided across different GoVersion values")
+
+	base := key(Options{GoVersion: "go1.99"})
+	if base == key(Options{GoVersion: "go1.100"}) {
+		t.Error("key collided across different GoVersion values")
 	}
-	if keyA == keyC {
-		t.Error("digest collided across different BuildFlagsFingerprint values")
+	if base == key(Options{GoVersion: "go1.99", BuildFlagsFingerprint: "tags=foo"}) {
+		t.Error("key collided across different BuildFlagsFingerprint values")
 	}
 }

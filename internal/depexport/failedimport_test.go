@@ -73,8 +73,7 @@ func TestCache_ExportData_SharedUnresolvableImportIsNotDuplicate(t *testing.T) {
 		t.Error("ExportDataComplete(top): empty data")
 	}
 
-	key := cache.digest("top", dir)
-	if cas.Has(key) {
+	if cas.Has(cache.newWalker().node("top").key) {
 		t.Error("CAS holds a blob for an incomplete closure; it must never be persisted")
 	}
 }
