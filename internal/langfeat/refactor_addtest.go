@@ -451,13 +451,15 @@ func (c *actionContext) writeTest(t *testTarget) ([]FileChange, error) {
 	if t.file == nil {
 		return c.newTestFile(t, w.imports.added, text)
 	}
-	edits := (&importSet{file: t.file, added: w.imports.added}).edits(t.tf, t.text)
 	sep := "\n"
 	if !bytes.HasSuffix(t.text, []byte("\n")) {
 		sep = "\n\n"
 	}
 	end := len(t.text)
-	edits = append(edits, Edit{Range: Range{StartOffset: end, EndOffset: end}, NewText: sep + string(text)})
+	edits, err := (&importSet{added: w.imports.added}).apply(t.path, t.text, []Edit{{Range: Range{StartOffset: end, EndOffset: end}, NewText: sep + string(text)}})
+	if err != nil {
+		return nil, err
+	}
 	out, err := rewriteSource(t.path, t.text, edits)
 	if err != nil {
 		return nil, err
@@ -662,7 +664,7 @@ func (c *actionContext) newTestFile(t *testTarget, imports []importSpecText, fun
 		fmt.Fprintf(&b, "import (\n\t%s\n)\n\n", strings.Join(lines, "\n\t"))
 	}
 	b.Write(function)
-	out, err := format.Source(b.Bytes())
+	out, err := groupImports(t.path, b.Bytes())
 	if err != nil {
 		return nil, unsafef("the generated file does not parse: %v", err)
 	}

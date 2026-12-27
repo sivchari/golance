@@ -358,15 +358,27 @@ func AddImportFix(file string, text []byte, offset int, name string, candidates 
 }
 
 // importInsertEdit returns the minimal-diff Edit that adds an import for
-// importPath (naming it pkgName only when goimportsName does not tell that
-// from the path) into file's current content text, sorted into its import block
-// the same way gofmt would leave it (via ast.SortImports). Unimported
-// completion and the add-import fix use it, and write what refers to the
-// import as an edit of their own, so text does not refer to importPath yet.
-// That is why this formats through go/format rather than
-// OrganizeImports/goimports: goimports treats an import nothing refers to as
-// unused and deletes it right back out.
+// importPath to file's current content text, naming it pkgName only when
+// goimportsName does not tell that from the path. Unimported completion and
+// the add-import fix write what refers to the import as an edit of their own.
 func importInsertEdit(file string, text []byte, pkgName, importPath string) (Edit, error) {
+	spec := importSpecText{path: importPath}
+	if goimportsName(importPath) != pkgName {
+		spec.name = pkgName
+	}
+	out, err := withImports(file, text, spec)
+	if err != nil {
+		return Edit{}, err
+	}
+	return organizeImportsEdit(text, out), nil
+}
+
+// withImports returns text, the content of file, with specs added to its
+// import declarations.
+//
+// It does not go through OrganizeImports: text need not refer to the imports
+// yet, and goimports would delete them as unused.
+func withImports(file string, text []byte, specs ...importSpecText) ([]byte, error) {
 	// Only the imports are read and written: the rest is not this edit's
 	// business, often does not parse while being typed, and is too much to
 	// print again for every package offered.
@@ -375,27 +387,29 @@ func importInsertEdit(file string, text []byte, pkgName, importPath string) (Edi
 		// A comment opening beside the last import leaves no such part.
 		header = text
 		if astFile, fset, err = parseSource(file, text); err != nil {
-			return Edit{}, fmt.Errorf("langfeat: parse %s for import insertion: %w", file, err)
+			return nil, fmt.Errorf("langfeat: parse %s for import insertion: %w", file, err)
 		}
 	}
-	name := ""
-	if goimportsName(importPath) != pkgName {
-		name = pkgName
+	for _, spec := range specs {
+		astutil.AddNamedImport(fset, astFile, spec.name, spec.path)
 	}
-	astutil.AddNamedImport(fset, astFile, name, importPath)
 	ast.SortImports(fset, astFile)
 
 	var buf bytes.Buffer
 	if err := format.Node(&buf, fset, astFile); err != nil {
-		return Edit{}, fmt.Errorf("langfeat: print %s: %w", file, err)
+		return nil, fmt.Errorf("langfeat: print %s: %w", file, err)
 	}
-	// The standard library's imports are set apart from the others, as
-	// goimports and gopls do.
 	grouped := buf.Bytes()
-	if formatted, err := imports.Process(file, grouped, &imports.Options{FormatOnly: true, Comments: true, TabIndent: true, TabWidth: 8}); err == nil {
+	if formatted, err := groupImports(file, grouped); err == nil {
 		grouped = formatted
 	}
-	return organizeImportsEdit(text, append(slices.Clip(grouped), text[len(header):]...)), nil
+	return append(slices.Clip(grouped), text[len(header):]...), nil
+}
+
+// groupImports formats src, the content of file, with the standard library's
+// imports set apart from the others, as goimports and gopls do.
+func groupImports(file string, src []byte) ([]byte, error) {
+	return imports.Process(file, src, &imports.Options{FormatOnly: true, Comments: true, TabIndent: true, TabWidth: 8})
 }
 
 // parseImports parses text up to the end of the line closing its last

@@ -17,8 +17,9 @@ func addTest(tc *actionCase, name string) actionCase {
 const addedAdd = `package p_test
 
 import (
-	"example.com/m/p"
 	"testing"
+
+	"example.com/m/p"
 )
 
 func TestAdd(t *testing.T) {
@@ -66,7 +67,7 @@ func TestRefactorings_AddTest(t *testing.T) {
 		addTest(&actionCase{
 			name:  "the copyright and build constraint come along",
 			files: one("// Copyright 2026 Someone.\n\n//go:build !plan9\n\n// Package p does things.\npackage p\n\nfunc F()‸ {}\n"),
-			want: map[string]string{"p/p_test.go": "// Copyright 2026 Someone.\n\n//go:build !plan9\n\npackage p_test\n\nimport (\n\t\"example.com/m/p\"\n\t\"testing\"\n)\n\n" +
+			want: map[string]string{"p/p_test.go": "// Copyright 2026 Someone.\n\n//go:build !plan9\n\npackage p_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/p\"\n)\n\n" +
 				"func TestF(t *testing.T) {\n\ttests := []struct {\n\t\tname string // description of this test case\n\t}{\n\t\t// TODO: Add test cases.\n\t}\n" +
 				"\tfor _, tt := range tests {\n\t\tt.Run(tt.name, func(t *testing.T) {\n\t\t\tp.F()\n\t\t})\n\t}\n}\n"},
 		}, "F"),

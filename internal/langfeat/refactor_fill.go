@@ -181,7 +181,7 @@ func (c *actionContext) applyFillStruct(lit *ast.CompositeLit, missing []*types.
 		}
 		edits = append(edits, c.insertBeforeBrace(lit.Rbrace, lines.String(), indent))
 	}
-	return c.change(append(edits, imports.edits(c.tf, c.text)...)...)
+	return c.changeImporting(imports, edits...)
 }
 
 // containsComma reports whether src holds a comma token.
@@ -449,7 +449,7 @@ func (c *actionContext) applyFillSwitch(stmt ast.Stmt, named *types.Named, opera
 		fmt.Fprintf(&b, "%s\tpanic(%q)\n", indent, "unexpected "+typeName)
 	}
 	edits := []Edit{c.insertBeforeBrace(body.Rbrace, b.String(), indent)}
-	return c.change(append(edits, imports.edits(c.tf, c.text)...)...)
+	return c.changeImporting(imports, edits...)
 }
 
 // isDottedPath reports whether e is an identifier or a chain of field
