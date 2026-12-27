@@ -84,6 +84,9 @@ type selection struct {
 	// files restricts the units examined to those holding one of them, for
 	// objects only their own file can name.
 	files []string
+	// receiverOf, set if the object is a declared receiver, is the type whose
+	// methods' receivers are renamed with it, in whichever files declare them.
+	receiverOf string
 	// whole, if set, are the only packages whose every function body is
 	// checked: elsewhere the bodies mentioning neither name are left out. It
 	// is set only for an object such a body can neither refer to nor rely on:

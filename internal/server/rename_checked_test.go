@@ -71,6 +71,84 @@ func find(key string) int { return shared.lookup(key) + shared.size() }
 	"asm/asm_amd64.s": "#include \"go_asm.h\"\n// frame_slot const_width\n",
 }
 
+// uncheckableModule has a package with a Windows file that another platform
+// cannot check: its syscall has no Handle.
+var uncheckableModule = map[string]string{
+	"go.mod": "module example.com/uncheckable\n\ngo 1.25\n",
+	"dev/dev.go": `package dev
+
+type T struct{ «field»total int }
+
+func («coupled»t T) «size»Size() int { return t.total }
+
+type Plain struct{}
+
+func («recv»p Plain) Do() Plain { return p }
+
+func «shared»Shared() int {
+	«local»count := «helper»helper()
+	return count
+}
+
+func helper() int { return 1 }
+
+var «named»Named = 1
+
+type failed struct{}
+
+func (failed) «error»Error() string { return "" }
+`,
+	"dev/dev_windows.go": `package dev
+
+import "syscall"
+
+func (t T) Close(h syscall.Handle) int {
+	count := Named
+	return count
+}
+`,
+}
+
+// TestRename_BesideAFileThatCannotBeChecked renames in a package with a file
+// that build constraints exclude and that cannot be checked here: what the
+// file cannot concern is renamed all the same.
+func TestRename_BesideAFileThatCannotBeChecked(t *testing.T) {
+	module, marks := renameMarks(uncheckableModule)
+	s, paths := newIndexedServerOver(t, module)
+	root := filepath.Dir(paths[goModName])
+
+	for _, tt := range []struct {
+		label, newName string
+		refused        bool
+	}{
+		{label: "shared", newName: "Common"},
+		{label: "helper", newName: "assist"},
+		// The file declares a local of the same name, which is another.
+		{label: "local", newName: "sum"},
+		{label: "field", newName: "sum"},
+		{label: "size", newName: "Len"},
+		{label: "recv", newName: "q"},
+		// The file declares another method of the receiver's type.
+		{label: "coupled", newName: "v", refused: true},
+		{label: "named", newName: "Listed", refused: true},
+		// The universe's error requires the method without naming it.
+		{label: "error", newName: "Text", refused: true},
+	} {
+		t.Run(tt.label, func(t *testing.T) {
+			mark := marks[tt.label]
+			edit, err := renameAt(t, s, paths[mark.file], mark.pos, tt.newName)
+			if tt.refused {
+				checkRefused(t, edit, err, "cannot check")
+				return
+			}
+			if err != nil || edit == nil {
+				t.Fatalf("rename = %v, %v; want edits", edit, err)
+			}
+			vetAll(t, applyRename(t, root, edit), "./...", []string{"linux", "windows"})
+		})
+	}
+}
+
 // TestRenameChecked_AgreesWithTheFullAnalysis renames every identifier of the
 // rename fixtures from the open file's check alone, to a new name and to names
 // their packages already spell. Whatever that accepts, the full analysis must
@@ -86,6 +164,7 @@ func TestRenameChecked_AgreesWithTheFullAnalysis(t *testing.T) {
 		{name: "scope", module: scopeModule, names: []string{"zzfresh"}},
 		{name: "variants", module: variantModule, names: []string{"zzfresh"}},
 		{name: "importers", module: importersModule, names: []string{"zzfresh"}},
+		{name: "uncheckable", module: uncheckableModule, names: []string{"zzfresh", "count"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			module, _ := renameMarks(tt.module)
