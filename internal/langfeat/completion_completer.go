@@ -82,6 +82,18 @@ func newCompleter(ctx context.Context, cp *check.CheckedPackage, text []byte, fi
 	return c, nil
 }
 
+// hidden reports whether obj, though declared, would not compile at the
+// cursor: only the test files of the package declare it and the file being
+// completed is not one.
+func (c *completer) hidden(obj types.Object) bool {
+	if obj.Pkg() != c.pkg || isTestFile(c.path) {
+		return false
+	}
+	// The file's own name, not what a line directive in it says.
+	f := c.cp.FileSet().File(obj.Pos())
+	return f != nil && isTestFile(f.Name())
+}
+
 // collect gathers the candidates that apply at the cursor.
 func (c *completer) collect() {
 	word := c.text[c.identStart:c.identEnd]

@@ -61,7 +61,7 @@ func (c *candidate) isSlice() bool {
 // it. base ranks it among candidates that fit equally well.
 func (c *completer) addObject(obj types.Object, label string, base float64, addressable bool) *candidate {
 	match := matchScore(c.prefix, label)
-	if match == 0 || obj.Name() == "_" {
+	if match == 0 || obj.Name() == "_" || c.hidden(obj) {
 		return nil
 	}
 	cand := candidate{obj: obj, label: label, kind: kindForObject(obj), score: base * match}
@@ -365,7 +365,7 @@ func (c *completer) collectMethodExpr(t types.Type) {
 			continue
 		}
 		match := matchScore(c.prefix, obj.Name())
-		if match == 0 {
+		if match == 0 || c.hidden(obj) {
 			continue
 		}
 		// A method expression is a value, never a call of the method.

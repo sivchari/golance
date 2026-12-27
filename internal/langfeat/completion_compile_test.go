@@ -1,0 +1,38 @@
+package langfeat_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/sivchari/golance/internal/langfeat"
+)
+
+// TestCompletion_OnlyWhatCompiles checks that accepting an item does not
+// break the code, and that what could only do so is not offered.
+func TestCompletion_OnlyWhatCompiles(t *testing.T) {
+	tests := []struct {
+		name, src, label string
+		want             string // the line of the cursor once accepted, "" if the label is not offered
+	}{
+		{
+			name:  "what only test files declare",
+			src:   scHeader + "func f() {\n\tonlyT<>\n}\n",
+			label: "onlyTests",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newCompletionFixture(t, tt.src)
+			list := f.complete(t, langfeat.CompletionOptions{Snippets: true, Postfix: true})
+			item, ok := findItem(list, tt.label)
+			got := ""
+			if ok {
+				line := strings.Count(tt.src[:strings.Index(tt.src, cursorMarker)], "\n")
+				got = strings.TrimSpace(strings.Split(f.accept(list, &item), "\n")[line])
+			}
+			if got != tt.want {
+				t.Errorf("accepting %q gives the line %q, want %q", tt.label, got, tt.want)
+			}
+		})
+	}
+}
