@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -52,7 +53,7 @@ func TestBuild_RelativePaths_StoresRootRelativeFileTable(t *testing.T) {
 	}
 }
 
-// TestRevalidate_RelativePaths_UnchangedAcrossRoots is the core worktree-
+// TestCompareStale_RelativePaths_UnchangedAcrossRoots is the core worktree-
 // sharing guarantee at the internal/index layer, without needing a real git
 // worktree: a database built with Options.RelativePaths for one root must
 // report no changes when revalidated against a byte-identical copy of the
@@ -60,7 +61,7 @@ func TestBuild_RelativePaths_StoresRootRelativeFileTable(t *testing.T) {
 // that stored paths were made root-relative (so they resolve under the new
 // root) and that the content hash no longer bakes in the writing root's
 // absolute path (see contentHash's doc).
-func TestRevalidate_RelativePaths_UnchangedAcrossRoots(t *testing.T) {
+func TestCompareStale_RelativePaths_UnchangedAcrossRoots(t *testing.T) {
 	rootA := mutableTestModule(t)
 	snapA := loadSnapshot(t, rootA)
 	db := openTestDB(t)
@@ -74,12 +75,8 @@ func TestRevalidate_RelativePaths_UnchangedAcrossRoots(t *testing.T) {
 	rootB := mutableTestModule(t) // an independent, byte-identical copy under a different root
 	snapB := loadSnapshot(t, rootB)
 
-	changed, err := Revalidate(ctx, snapB, db, DefaultToolchainFingerprint(), "", true)
-	if err != nil {
-		t.Fatalf("Revalidate: %v", err)
-	}
-	if changed {
-		t.Error("Revalidate() = true, want false: rootB is a byte-identical copy of rootA")
+	if stale := stalePackages(t, snapB, db, true); len(stale) != 0 {
+		t.Errorf("CompareStale() = %v, want nothing stale: rootB is a byte-identical copy of rootA", stale)
 	}
 
 	// An edit made only under rootB must still be detected.
@@ -88,20 +85,12 @@ func TestRevalidate_RelativePaths_UnchangedAcrossRoots(t *testing.T) {
 		t.Fatalf("edit rootB leaf.go: %v", err)
 	}
 
-	changed, err = Revalidate(ctx, snapB, db, DefaultToolchainFingerprint(), "", true)
-	if err != nil {
-		t.Fatalf("Revalidate: %v", err)
-	}
-	if !changed {
-		t.Error("Revalidate() = false, want true after editing rootB's leaf.go")
+	if stale := stalePackages(t, snapB, db, true); !slices.Contains(stale, pkgLeaf) {
+		t.Errorf("CompareStale() = %v, want it to include %s after editing rootB's leaf.go", stale, pkgLeaf)
 	}
 
 	// rootA, untouched, must still report no changes of its own.
-	changed, err = Revalidate(ctx, snapA, db, DefaultToolchainFingerprint(), "", true)
-	if err != nil {
-		t.Fatalf("Revalidate: %v", err)
-	}
-	if changed {
-		t.Error("Revalidate() = true for untouched rootA, want false")
+	if stale := stalePackages(t, snapA, db, true); len(stale) != 0 {
+		t.Errorf("CompareStale() = %v for untouched rootA, want nothing stale", stale)
 	}
 }

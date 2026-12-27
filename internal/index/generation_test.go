@@ -15,7 +15,7 @@ func TestGenTable_TryCommit_OlderGenerationDoesNotClobberNewer(t *testing.T) {
 	genOld := gt.nextGen()
 	genNew := gt.nextGen()
 
-	// The newer generation commits first (its Reindex call started later
+	// The newer generation commits first (its ReindexPackages call started later
 	// but finished sooner).
 	if !gt.tryCommit(pkgHash, genNew) {
 		t.Fatal("tryCommit(genNew) rejected, want accepted (first commit for pkgHash)")
@@ -47,7 +47,7 @@ func TestGenTable_TryCommit_IndependentPackagesDoNotInterfere(t *testing.T) {
 
 // TestGenTableFor_SameDBReturnsSameTable verifies genTableFor returns the
 // same *genTable for repeated calls against the same db, and a distinct one
-// for a different db — the sharing that lets concurrent Reindex calls
+// for a different db — the sharing that lets concurrent ReindexPackages calls
 // against one db's ordering state actually interact, without letting
 // unrelated databases (e.g. different tests' own temp DBs) influence each
 // other's generations.

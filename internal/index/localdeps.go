@@ -14,7 +14,7 @@ import (
 // a local directory. A unit key has to cover both, as such a package has no
 // unit of its own whose export hash could stand for it.
 //
-// A localDeps serves one Build, Reindex or Revalidate run, and hashes each
+// A localDeps serves one Build, ReindexPackages or CompareStale run, and hashes each
 // package at most once in it.
 type localDeps struct {
 	// read reads the files hashed, nil for the disk. A run that also checks

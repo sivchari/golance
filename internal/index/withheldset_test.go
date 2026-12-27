@@ -22,7 +22,7 @@ func TestReindex_WithheldSetFollowsTheExport(t *testing.T) {
 	reindex := func(t *testing.T, src string) {
 		t.Helper()
 		writeFile(t, dir, "a/a.go", src)
-		if _, err := Reindex(context.Background(), loadSnapshot(t, dir), db, cas, pkgA, readFileDisk, &Options{}); err != nil {
+		if _, err := ReindexPackages(context.Background(), loadSnapshot(t, dir), db, cas, []string{pkgA}, readFileDisk, &Options{}); err != nil {
 			t.Fatalf("Reindex: %v", err)
 		}
 	}

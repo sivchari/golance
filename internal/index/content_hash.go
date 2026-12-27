@@ -13,7 +13,7 @@ import (
 // contentHash returns a deterministic hash of goFiles' contents plus
 // buildFlagsFP, used as [store.UnitPointer].ContentHash to detect whether a
 // package needs rebuilding. readFile is used instead of os.ReadFile so
-// Reindex can source the changed package's content through an overlay.
+// ReindexPackages can source the changed package's content through an overlay.
 //
 // Each file's path is folded into the hash alongside its bytes, so e.g. two
 // files swapping content is still detected as a change even though the
@@ -21,7 +21,7 @@ import (
 // path is made relative to root first (see Options.RelativePaths) — without
 // this, the same package checked out identically in two different git
 // worktrees would hash to two different values purely because their
-// absolute paths differ, defeating Revalidate's whole point of recognizing
+// absolute paths differ, defeating CompareStale's whole point of recognizing
 // unchanged content across worktrees.
 func contentHash(goFiles []string, buildFlagsFP string, readFile func(string) ([]byte, error), root string, relative bool) (uint64, error) {
 	files := append([]string(nil), goFiles...)

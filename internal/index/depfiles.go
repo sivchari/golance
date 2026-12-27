@@ -2,7 +2,7 @@ package index
 
 import "path/filepath"
 
-// newDepReader returns the reader one Build or Reindex run has for the files
+// newDepReader returns the reader one Build or ReindexPackages run has for the files
 // of what it checks against.
 //
 // A file in a mutable directory is read once, so that what localDeps hashes

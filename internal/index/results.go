@@ -125,7 +125,7 @@ func (r *buildResults) flush() {
 // (already durably committed) was rolled back or that db's toolchain-level
 // identity (about to be recorded via PutBuildFingerprint) is now suspect.
 // Each lost package simply has no UnitPointer, exactly the shape
-// index.RevalidateStale already treats as one stale package needing a
+// index.CompareStale already treats as one stale package needing a
 // targeted repair (see internal/server's revalidateIndex) — scoped to just
 // these packages, instead of forcing a full close-and-rebuild of a database
 // that is otherwise current, the mechanism traced back from a cold-start

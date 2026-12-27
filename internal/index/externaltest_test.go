@@ -161,7 +161,7 @@ func checkExternalTestPosting(t *testing.T, db *store.DB, cas *store.CAS, pkgFoo
 }
 
 // TestBuild_ExternalTestPackage_ReindexPropagatesFromBase verifies that
-// Reindex, driven off the base package's own path (as a didSave on foo.go
+// ReindexPackages, driven off the base package's own path (as a didSave on foo.go
 // would be), reprocesses the external test package too (via
 // graph.Snapshot.ClosureUnits' reverse-dependency closure, which already
 // includes it unconditionally — see graph.go's newSnapshot), keeping its
@@ -182,7 +182,7 @@ func TestBuild_ExternalTestPackage_ReindexPropagatesFromBase(t *testing.T) {
 	}
 
 	// Add a new exported symbol to foo.go -- an export-data-changing edit,
-	// unlike a body-only change (which Reindex's own early-cutoff behavior
+	// unlike a body-only change (which ReindexPackages's own early-cutoff behavior
 	// deliberately does NOT propagate downstream, since it cannot change
 	// what any importer, including the external test package, observes) --
 	// and reindex from the base package, exactly as a didSave on foo.go
@@ -192,7 +192,7 @@ func TestBuild_ExternalTestPackage_ReindexPropagatesFromBase(t *testing.T) {
 	if err := os.WriteFile(fooGo, []byte(fooSrc), 0o600); err != nil {
 		t.Fatalf("rewrite foo.go: %v", err)
 	}
-	stats, err := Reindex(context.Background(), snap, db, cas, pkgFoo, readFileDisk, &Options{})
+	stats, err := ReindexPackages(context.Background(), snap, db, cas, []string{pkgFoo}, readFileDisk, &Options{})
 	if err != nil {
 		t.Fatalf("Reindex: %v", err)
 	}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sivchari/golance/internal/store"
 )
@@ -52,7 +53,7 @@ func panicReader(t *testing.T, path string) FileReader {
 // blockingOverlayReader returns a FileReader that serves content for path,
 // closing started (once) and then waiting on release before returning it
 // each time path is read — letting a test force a specific interleaving
-// between this reader's own Reindex call and a concurrent one. It falls
+// between this reader's own ReindexPackages call and a concurrent one. It falls
 // back to disk immediately for everything else.
 func blockingOverlayReader(t *testing.T, path string, content []byte, started chan<- struct{}, release <-chan struct{}) FileReader {
 	t.Helper()
@@ -101,7 +102,7 @@ func Shout(name string) string {
 `)
 	reader := overlayReader(t, midSrcPath, edited)
 
-	stats, err := Reindex(ctx, snap, db, cas, pkgMid, reader, &Options{})
+	stats, err := ReindexPackages(ctx, snap, db, cas, []string{pkgMid}, reader, &Options{})
 	if err != nil {
 		t.Fatalf("Reindex: %v", err)
 	}
@@ -143,7 +144,7 @@ func Shout(name string, n int) string {
 `)
 	reader := overlayReader(t, midSrcPath, edited)
 
-	stats, err := Reindex(ctx, snap, db, cas, pkgMid, reader, &Options{})
+	stats, err := ReindexPackages(ctx, snap, db, cas, []string{pkgMid}, reader, &Options{})
 	if err != nil {
 		t.Logf("Reindex returned error (expected: top.go still calls the old 1-arg Shout): %v", err)
 	}
@@ -153,7 +154,7 @@ func Shout(name string, n int) string {
 }
 
 // TestReindex_Stats_ChangedTracksActuallyReprocessedHops verifies
-// Stats.Changed reflects exactly the hops Reindex actually reprocessed
+// Stats.Changed reflects exactly the hops ReindexPackages actually reprocessed
 // (skipped == false), not the whole reverse-dependency closure it walked:
 // a body-only edit to mid (imported by top) must list mid alone, while a
 // signature-changing edit must list both mid and top.
@@ -219,7 +220,7 @@ func Shout(name string, n int) string {
 			}
 
 			reader := overlayReader(t, midSrcPath, tt.edited)
-			stats, err := Reindex(ctx, snap, db, cas, pkgMid, reader, &Options{})
+			stats, err := ReindexPackages(ctx, snap, db, cas, []string{pkgMid}, reader, &Options{})
 			if err != nil {
 				t.Logf("Reindex returned error (may be expected: top.go's call site can be stale): %v", err)
 			}
@@ -289,7 +290,7 @@ func helperV() int { return V() }
 `
 	reader := overlayReader(t, testPath, []byte(testSrc2))
 
-	stats, err := Reindex(ctx, snap, db, cas, pkgDef, reader, &Options{})
+	stats, err := ReindexPackages(ctx, snap, db, cas, []string{pkgDef}, reader, &Options{})
 	if err != nil {
 		t.Fatalf("Reindex: %v", err)
 	}
@@ -372,9 +373,9 @@ func Run(name string) string {
 }
 `)
 
-	ro, err := store.OpenReadOnly(dbPath)
+	ro, err := store.OpenReadOnlyTimeout(dbPath, time.Second)
 	if err != nil {
-		t.Fatalf("store.OpenReadOnly: %v", err)
+		t.Fatalf("store.OpenReadOnlyTimeout: %v", err)
 	}
 	defer func() {
 		if err := ro.Close(); err != nil {
@@ -382,7 +383,7 @@ func Run(name string) string {
 		}
 	}()
 
-	stats, err := Reindex(ctx, snap, ro, cas, pkgLeaf, readFileDisk, &Options{})
+	stats, err := ReindexPackages(ctx, snap, ro, cas, []string{pkgLeaf}, readFileDisk, &Options{})
 	if err == nil {
 		t.Fatal("Reindex returned nil error; want a fatal persist failure")
 	}
@@ -400,7 +401,7 @@ func Run(name string) string {
 // TestReindex_PanicDuringProcessingIsRecordedAsPerPackageError verifies
 // that a panic while resolving mid's own unit (e.g. a type-checker edge
 // case facts extraction does not yet handle) is recovered by
-// processUnitRecovered and reported through Reindex as mid's own
+// processUnitRecovered and reported through ReindexPackages as mid's own
 // per-package error, instead of taking down the caller — the didSave/
 // self-heal path this exercises used to call processUnit directly, with no
 // recovery, so this same panic used to crash the whole server.
@@ -420,7 +421,7 @@ func TestReindex_PanicDuringProcessingIsRecordedAsPerPackageError(t *testing.T) 
 
 	reader := panicReader(t, midSrcPath)
 
-	stats, err := Reindex(ctx, snap, db, cas, pkgMid, reader, &Options{})
+	stats, err := ReindexPackages(ctx, snap, db, cas, []string{pkgMid}, reader, &Options{})
 	if err == nil {
 		t.Fatal("Reindex returned nil error, want the recovered panic reported as mid's own error")
 	}
@@ -436,7 +437,7 @@ func TestReindex_PanicDuringProcessingIsRecordedAsPerPackageError(t *testing.T) 
 }
 
 // TestReindex_ConcurrentReindexDoesNotLetOlderClobberNewer verifies the
-// invariant genTable exists to uphold: two Reindex calls racing on the same
+// invariant genTable exists to uphold: two ReindexPackages calls racing on the same
 // package, with no ordering guarantee between them, must never let a call
 // started earlier but still running overwrite a faster call's write that
 // already committed after it started — otherwise the index would end up
@@ -491,14 +492,14 @@ func Shout(name string) string {
 
 	olderDone := make(chan error, 1)
 	go func() {
-		_, err := Reindex(ctx, snap, db, cas, pkgMid, olderReader, &Options{})
+		_, err := ReindexPackages(ctx, snap, db, cas, []string{pkgMid}, olderReader, &Options{})
 		olderDone <- err
 	}()
 
 	<-started // the older call has been assigned its generation and is now blocked reading mid.go.
 
 	newerReader := overlayReader(t, midSrcPath, newer)
-	if _, err := Reindex(ctx, snap, db, cas, pkgMid, newerReader, &Options{}); err != nil {
+	if _, err := ReindexPackages(ctx, snap, db, cas, []string{pkgMid}, newerReader, &Options{}); err != nil {
 		t.Fatalf("newer Reindex: %v", err)
 	}
 
@@ -516,7 +517,7 @@ func Shout(name string) string {
 	if _, err := Build(ctx, snap, refDB, cas, &Options{}); err != nil {
 		t.Fatalf("reference Build: %v", err)
 	}
-	if _, err := Reindex(ctx, snap, refDB, cas, pkgMid, overlayReader(t, midSrcPath, newer), &Options{}); err != nil {
+	if _, err := ReindexPackages(ctx, snap, refDB, cas, []string{pkgMid}, overlayReader(t, midSrcPath, newer), &Options{}); err != nil {
 		t.Fatalf("reference Reindex: %v", err)
 	}
 	want, err := refDB.GetUnit(ctx, store.Hash(pkgMid))
@@ -559,6 +560,7 @@ func C() int { return 1 }
 
 import (
 	"testing"
+	"time"
 
 	"example.com/testonlyreindex/dep"
 )
@@ -616,7 +618,7 @@ func W() int { return 2 }
 `)
 	reader := overlayReader(t, filepath.Join(dir, "dep", "dep.go"), edited)
 
-	stats, err := Reindex(ctx, snap, db, cas, pkgDep, reader, &Options{})
+	stats, err := ReindexPackages(ctx, snap, db, cas, []string{pkgDep}, reader, &Options{})
 	if err != nil {
 		t.Fatalf("Reindex: %v", err)
 	}

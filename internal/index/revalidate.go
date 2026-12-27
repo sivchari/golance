@@ -13,62 +13,7 @@ import (
 	"github.com/sivchari/golance/internal/store"
 )
 
-// Revalidate reports whether any root package in snap would need real work
-// (a parse/type-check) if [Build] ran against db and its CAS right now: a
-// missing or stale [store.UnitPointer], a toolchain fingerprint mismatch, a
-// genuine change to its own content or a direct dependency's exported API
-// (see the package doc's key composition), or a recorded [store.UnitPointer]
-// whose blob has gone missing from the CAS entirely (see packageChanged's
-// doc). relative must match the Options.RelativePaths value db was last
-// built or reindexed with, so a stored [store.UnitPointer].Files path is
-// joined back onto snap.Dir() correctly before comparison. buildFlagsFP left
-// empty defaults to snap's own [graph.Snapshot.BuildFlagsFingerprint] (see
-// [resolveBuildFlagsFingerprint]), exactly like Options.BuildFlagsFingerprint
-// does for Build/Reindex.
-//
-// It never writes to db. It touches the CAS only to stat (never read) each
-// package's recorded blob — see [store.CAS.Has] — so it remains safe and
-// cheap to run concurrently with any other use of db, including a caller
-// that already has db open for interactive queries or in-session Reindex
-// writes: bbolt permits any number of concurrent readers alongside one
-// writer on the same open handle. Packages are checked concurrently, at a
-// higher fan-out than Build's own Options.Parallelism: unlike Build, this
-// never type-checks anything, so its work is I/O-bound (a stat per file,
-// occasionally a source read for the content-hash fallback, and now one
-// more stat per package for the CAS blob check) rather than CPU-bound.
-func Revalidate(ctx context.Context, snap *graph.Snapshot, db *store.DB, toolchainFP, buildFlagsFP string, relative bool) (bool, error) {
-	stale, wholeDBStale, err := revalidateImpl(ctx, snap, db, toolchainFP, resolveBuildFlagsFingerprint(snap, buildFlagsFP), relative, nil)
-	if err != nil {
-		return false, err
-	}
-	return wholeDBStale || len(stale) > 0, nil
-}
-
-// RevalidateStale is Revalidate's per-package variant: instead of a single
-// bool, it returns the sorted import paths of every stale root package, for
-// a caller that wants to repair only what changed — one [Reindex] call per
-// entry — rather than forcing a full [Build] rebuild whenever anything at
-// all is stale.
-//
-// wholeDBStale mirrors Revalidate's own whole-database short-circuit: db's
-// build fingerprint (see [store.DB.BuildFingerprint]) is missing or does
-// not match toolchainFP, so nothing recorded in db is trustworthy enough to
-// compare packages against. Reindex never writes a build fingerprint (only
-// [Build] calls [store.DB.PutBuildFingerprint]), so a caller must not route
-// a wholeDBStale=true result through per-package Reindex — that would leave
-// the fingerprint missing/mismatched forever, and every future Revalidate
-// or RevalidateStale call would keep reporting the whole database stale
-// regardless of how many individual packages get reindexed. When
-// wholeDBStale is true, pkgs is always nil; only a full Build resolves it.
-//
-// Unlike a boolean short-circuit, this always scans every root package in
-// snap: the caller needs the complete stale set, not merely proof that one
-// exists, so there is no early exit once the first stale package is found.
-func RevalidateStale(ctx context.Context, snap *graph.Snapshot, db *store.DB, toolchainFP, buildFlagsFP string, relative bool) ([]string, bool, error) {
-	return revalidateImpl(ctx, snap, db, toolchainFP, resolveBuildFlagsFingerprint(snap, buildFlagsFP), relative, nil)
-}
-
-// PackageChanged is Revalidate's single-package variant, for a caller that
+// PackageChanged is CompareStale for a single package, for a caller that
 // only needs a cheap answer for one specific root package — e.g.
 // internal/server's didOpen-time self-heal — rather than fanning out over
 // the whole workspace. It costs one [store.DB.BuildFingerprint] read, one
@@ -77,7 +22,7 @@ func RevalidateStale(ctx context.Context, snap *graph.Snapshot, db *store.DB, to
 // recorded blob; it never touches any other package's files or blobs.
 //
 // The whole-database build-fingerprint check runs first, exactly as in
-// Revalidate: if it is missing or does not match toolchainFP, PackageChanged
+// CompareStale: if it is missing or does not match toolchainFP, PackageChanged
 // reports true without even looking path up in snap, since nothing recorded
 // in db could be trusted regardless of what path's own state turns out to
 // be.
@@ -157,14 +102,26 @@ func blobCAS(db *store.DB) (*store.CAS, error) {
 	return cas, nil
 }
 
-// revalidateImpl is the shared implementation behind Revalidate and
-// RevalidateStale: it scans every schedulable package in snap (see
-// schedulableRoot — every root package plus each one's external "_test"
-// package, if it has one) concurrently and reports which ones are stale
-// (see packageChanged), short-circuiting only on the cheap whole-database
-// build-fingerprint check both public entry points document. The stats it
-// finds out of date are added to refresh, unless that is nil.
-func revalidateImpl(ctx context.Context, snap *graph.Snapshot, db *store.DB, toolchainFP, buildFlagsFP string, relative bool, refresh *StatRefresh) (stale []string, wholeDBStale bool, err error) {
+// CompareStale returns the sorted import paths of the packages of snap that
+// [Build] would have to parse or type-check again: every schedulable package
+// (see schedulableRoot) whose [store.UnitPointer] is missing, whose content or a
+// direct dependency's exported API has changed (see the package doc), or whose
+// blob is gone from the CAS. relative must match the Options.RelativePaths db
+// was built with. An empty buildFlagsFP defaults to snap's own, as it does for
+// Build.
+//
+// wholeDBStale reports that db's build fingerprint is missing or is not
+// toolchainFP's, so nothing in it can be compared against and stale is nil.
+// Only a full Build resolves that: ReindexPackages never writes the
+// fingerprint.
+//
+// CompareStale writes nothing to db and only stats the CAS, so it is safe beside
+// queries and reindexing on the same handle. The file stats worth recording in
+// db are returned for the caller to write. Packages are compared at a higher
+// fan-out than Build's, since the work is bound by I/O.
+func CompareStale(ctx context.Context, snap *graph.Snapshot, db *store.DB, toolchainFP, buildFlagsFP string, relative bool) (stale []string, wholeDBStale bool, refresh *StatRefresh, err error) {
+	refresh = &StatRefresh{db: db}
+	buildFlagsFP = resolveBuildFlagsFingerprint(snap, buildFlagsFP)
 	toolchainFP, buildFlagsFP = withToolchain(toolchainFP, snap), snap.WithToolchain(buildFlagsFP)
 	// Cheap whole-database short-circuit: if db was never fully built under
 	// the running toolchain at all (see index.Build's PutBuildFingerprint),
@@ -179,18 +136,18 @@ func revalidateImpl(ctx context.Context, snap *graph.Snapshot, db *store.DB, too
 	fp, err := db.BuildFingerprint()
 	notFound := errors.Is(err, store.ErrNotFound)
 	if err != nil && !notFound {
-		return nil, false, fmt.Errorf("index: revalidate: read build fingerprint: %w", err)
+		return nil, false, refresh, fmt.Errorf("index: revalidate: read build fingerprint: %w", err)
 	}
 	// notFound and a genuine fingerprint mismatch both mean the same thing
 	// here: nothing trustworthy to compare packages against, so report the
 	// whole database stale without a per-package fan-out.
 	if notFound || fp != toolchainFP {
-		return nil, true, nil
+		return nil, true, refresh, nil
 	}
 
 	cas, err := blobCAS(db)
 	if err != nil {
-		return nil, false, err
+		return nil, false, refresh, err
 	}
 
 	root := snap.Dir()
@@ -198,7 +155,6 @@ func revalidateImpl(ctx context.Context, snap *graph.Snapshot, db *store.DB, too
 	keys.refresh = refresh
 	slots := make(chan struct{}, max(1, runtime.NumCPU()*2))
 	var mu sync.Mutex
-	var staleList []string
 	var firstErr firstErrRecorder
 	var wg sync.WaitGroup
 	for path, pkg := range snap.Packages {
@@ -221,17 +177,17 @@ func revalidateImpl(ctx context.Context, snap *graph.Snapshot, db *store.DB, too
 			}
 			if pkgChanged {
 				mu.Lock()
-				staleList = append(staleList, path)
+				stale = append(stale, path)
 				mu.Unlock()
 			}
 		}(path, pkg)
 	}
 	wg.Wait()
 	if err := firstErr.get(); err != nil {
-		return nil, false, err
+		return nil, false, refresh, err
 	}
-	sort.Strings(staleList)
-	return staleList, false, nil
+	sort.Strings(stale)
+	return stale, false, refresh, nil
 }
 
 // packageChanged reports whether pkg differs from what db last recorded for
@@ -260,10 +216,10 @@ func packageChanged(ctx context.Context, db *store.DB, cas *store.CAS, keys *key
 	// testFilesInPackage's doc): otherwise a stat/content-hash comparison
 	// against pkg.GoFiles alone would never match what Build last recorded
 	// for a package with in-package test files (its stored Files/
-	// ContentHash always cover them too), making Revalidate report every
+	// ContentHash always cover them too), making CompareStale report every
 	// such package as changed on every call regardless of whether anything
-	// actually did. Always disk-based (readFileDisk): unlike Reindex,
-	// Revalidate never runs against an editor overlay.
+	// actually did. Always disk-based (readFileDisk): unlike ReindexPackages,
+	// CompareStale never runs against an editor overlay.
 	testFiles := testFilesInPackage(pkg, readFileDisk)
 	effectiveFiles := keyFiles(snap, pkg, testFiles, readFileDisk)
 

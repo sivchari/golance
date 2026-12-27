@@ -44,12 +44,12 @@ func buildReplaced(t *testing.T, dir string, opts *Options) (*graph.Snapshot, *s
 
 func stalePackages(t *testing.T, snap *graph.Snapshot, db *store.DB, relative bool) []string {
 	t.Helper()
-	stale, whole, err := RevalidateStale(context.Background(), snap, db, DefaultToolchainFingerprint(), "", relative)
+	stale, whole, _, err := CompareStale(context.Background(), snap, db, DefaultToolchainFingerprint(), "", relative)
 	if err != nil {
-		t.Fatalf("RevalidateStale: %v", err)
+		t.Fatalf("CompareStale: %v", err)
 	}
 	if whole {
-		t.Fatal("RevalidateStale reports the whole database stale")
+		t.Fatal("CompareStale reports the whole database stale")
 	}
 	return stale
 }
@@ -98,7 +98,7 @@ func TestRevalidateStale_ReplacedDependencyChange(t *testing.T) {
 				t.Errorf("PackageExportChanged(%s) = true, want the export data still usable", pkgReplacedUse)
 			}
 
-			stats, err := Reindex(context.Background(), next, db, cas, pkgReplacedUse, readFileDisk, &Options{})
+			stats, err := ReindexPackages(context.Background(), next, db, cas, []string{pkgReplacedUse}, readFileDisk, &Options{})
 			if err != nil {
 				t.Fatalf("Reindex: %v", err)
 			}
@@ -234,7 +234,7 @@ func TestReindex_TypeReachedThroughDependencyAPI(t *testing.T) {
 	uses, apart := blobKey("example.com/app/uses"), blobKey("example.com/app/apart")
 
 	writeFile(t, dir, "decl/decl.go", "package decl\n\ntype T struct{ G int }\n")
-	if _, err := Reindex(context.Background(), loadSnapshot(t, dir), db, cas, "example.com/app/decl", readFileDisk, &Options{}); err != nil {
+	if _, err := ReindexPackages(context.Background(), loadSnapshot(t, dir), db, cas, []string{"example.com/app/decl"}, readFileDisk, &Options{}); err != nil {
 		t.Fatalf("Reindex: %v", err)
 	}
 

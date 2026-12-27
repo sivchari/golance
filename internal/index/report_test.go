@@ -165,7 +165,7 @@ func TestReports_FollowReindex(t *testing.T) {
 	reindex := func(content string) Stats {
 		t.Helper()
 		writeFile(t, dir, "lib/lib.go", content)
-		stats, err := Reindex(context.Background(), snap, db, cas, "example.com/app/lib", readFileDisk, &Options{})
+		stats, err := ReindexPackages(context.Background(), snap, db, cas, []string{"example.com/app/lib"}, readFileDisk, &Options{})
 		if err != nil {
 			t.Fatalf("Reindex: %v", err)
 		}
@@ -211,7 +211,7 @@ func TestReports_FileExcludedSinceGraphLoad(t *testing.T) {
 	}
 
 	writeFile(t, dir, "p/b.go", "//go:build never\n\npackage p\n\nvar V = 2\n")
-	if _, err := Reindex(context.Background(), snap, db, cas, "example.com/app/p", readFileDisk, &Options{}); err != nil {
+	if _, err := ReindexPackages(context.Background(), snap, db, cas, []string{"example.com/app/p"}, readFileDisk, &Options{}); err != nil {
 		t.Fatalf("Reindex: %v", err)
 	}
 

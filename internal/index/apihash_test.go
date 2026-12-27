@@ -53,7 +53,7 @@ func TestReindex_MovedDeclarations_ChecksTheEditedPackageAlone(t *testing.T) {
 			t.Fatalf("GetUnit(c): %v", err)
 		}
 		writeFile(t, dir, "a/a.go", edit.content)
-		stats, err := Reindex(ctx, snap, db, cas, pkgA, os.ReadFile, &Options{})
+		stats, err := ReindexPackages(ctx, snap, db, cas, []string{pkgA}, os.ReadFile, &Options{})
 		if err != nil {
 			t.Fatalf("%s: Reindex: %v", edit.name, err)
 		}

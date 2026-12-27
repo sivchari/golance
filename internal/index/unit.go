@@ -24,7 +24,7 @@ import (
 const parseMode = parser.ParseComments | parser.AllErrors | parser.SkipObjectResolution
 
 // unitOutcome is what [processUnit] computed for one package, for the
-// caller (Build's worker, or Reindex's per-hop step) to persist.
+// caller (Build's worker, or ReindexPackages's per-hop step) to persist.
 // Exactly one of entry/ptrRefresh is non-nil, or neither — the latter
 // meaning nothing at all needs writing (a genuine no-op skip).
 type unitOutcome struct {
@@ -40,7 +40,7 @@ type unitOutcome struct {
 // when nothing looks touched, a CAS hit when this exact (own content,
 // dependency API) combination was already built before, or a real
 // parse/type-check otherwise. It is the shared core behind both Build (via
-// the dependency-ordered scheduler) and Reindex (via the reverse-dependency
+// the dependency-ordered scheduler) and ReindexPackages (via the reverse-dependency
 // closure walk) — see the package doc for the key composition that makes
 // this sound for both.
 //
@@ -66,15 +66,15 @@ type unitOutcome struct {
 // of them having to remember to do it individually.
 //
 // reader is used only to read goFiles' content when a content-hash
-// recompute or a real type-check is needed — Reindex passes an overlay
+// recompute or a real type-check is needed — ReindexPackages passes an overlay
 // reader for the package the caller knows changed, and disk reads for
 // everything else; Build always passes disk reads.
 //
 // trustStat controls whether the on-disk (size, mtime) stat fast path may
 // be trusted at all: it compares against the filesystem directly
 // (os.Stat), which is only meaningful when reader also reads from disk.
-// Build and Reindex's closure hops both pass true (their reader is always
-// readFileDisk); Reindex passes false for the package it already knows
+// Build and ReindexPackages's closure hops both pass true (their reader is always
+// readFileDisk); ReindexPackages passes false for the package it already knows
 // changed, since that call's reader may be an editor overlay whose content
 // differs from disk while disk's own stat stays untouched — trusting stat
 // there would silently skip a genuinely edited-but-unsaved package.
@@ -357,9 +357,9 @@ func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, snap *gr
 // package whose only edge to a dependency is through its own _test.go file
 // still gets a combined key that changes when that contribution does; this
 // is what actually makes [graph.Snapshot.ClosureUnits] walking it worth
-// doing (see Reindex's closure walk) rather than every visit resolving to
+// doing (see ReindexPackages's closure walk) rather than every visit resolving to
 // an unchanged no-op. Dependency-ordered processing (Build's scheduler, or
-// Reindex's topologically-ordered closure walk) never asks for a dependency
+// ReindexPackages's topologically-ordered closure walk) never asks for a dependency
 // before it has itself finished this run — resolved and stable in db (if
 // left untouched), freshly resolved (if touched), or, if it was touched but
 // failed to resolve, explicitly recorded as such via keys.fail (see
