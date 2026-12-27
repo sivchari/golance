@@ -34,8 +34,9 @@ const maxColdReferenceDirs = 16
 // coldReferences answers references to a package-level declaration while the
 // index is being built, by type-checking the packages that can name it, and to
 // a local one from the check of its file. ok is false where the index has to
-// answer: for methods and fields, for a name too widely used, and whenever a
-// check might be incomplete.
+// answer: for methods and fields, for a name too widely used, for a
+// package-level declaration after a change, and whenever a check might be
+// incomplete.
 func (s *Server) coldReferences(ctx context.Context, u uri.URI, pos protocol.Position, includeDecl bool) (locs []xref.Location, ok bool) {
 	ws, cp, obj, ok := s.coldReferenceTarget(ctx, u, pos)
 	if !ok {
@@ -43,6 +44,11 @@ func (s *Server) coldReferences(ctx context.Context, u uri.URI, pos protocol.Pos
 	}
 	if isLocal(obj) {
 		return localReferences(cp, obj, includeDecl)
+	}
+	// The build reads the files of a package once, so after a change a check of
+	// an importer may be against what is no longer there.
+	if changed, _ := s.unsaved.changed(); len(changed) > 0 || s.pending.current() != nil {
+		return nil, false
 	}
 	pkgPath, name := obj.Pkg().Path(), obj.Name()
 	if pkg, found := ws.snap.Package(pkgPath); !found || !pkg.Root {
