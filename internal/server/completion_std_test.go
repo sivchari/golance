@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"go/build"
 	"os"
 	"path/filepath"
 	"slices"
@@ -169,6 +170,28 @@ func TestHandleCompletion_PrefersPackagesTheWorkspaceUses(t *testing.T) {
 	items, _ = completeExpr(t, s, root, "rand.Prim<>")
 	if len(importing(items, "Prime", "crypto/rand")) != 1 {
 		t.Errorf("Prime of crypto/rand is not offered among %d items", len(items))
+	}
+}
+
+// A package written for a newer Go than this parser offers what it declares,
+// what follows a body the parser cannot read included.
+func TestSourcePackage_Read_BodyTheParserDoesNotKnow(t *testing.T) {
+	dir := t.TempDir()
+	src := "package p\n\nfunc sum(v [2]int) int { return v[0] + v[1] }\n\n" +
+		"func Unparsable() int {\n\treturn sum(={1, 2})\n}\n\ntype Status string\n"
+	if err := os.WriteFile(filepath.Join(dir, "p.go"), []byte(src), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	var pkg sourcePackage
+	pkg.read(&build.Default, dir)
+
+	var got []string
+	for i := range pkg.symbols {
+		got = append(got, pkg.symbols[i].Name)
+	}
+	if want := []string{"Unparsable", "Status"}; !slices.Equal(got, want) {
+		t.Errorf("read lists %q, want %q", got, want)
 	}
 }
 
