@@ -744,12 +744,12 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	} else {
 		graphSrc = check.NewGraphSource(snap, s.overlay)
 		depCache = newDepCacheHolder(depExports, depProvider, depExportProvider, func() bool {
-			// The wait has no request to end it, and needs none: an open holds
-			// the gate no longer than lockedOpenLimit.
-			_ = s.warmOpen.wait(context.Background())
-			return s.idx.Load() != nil
+			// The wait has no request to end it, and needs none: the open
+			// of an index ends by itself.
+			_, idx, _ := s.view(context.Background(), needOpened)
+			return idx != nil
 		})
-		depCache.gaveUp = s.indexGivenUp.Load
+		depCache.gaveUp = func() bool { return s.status.state() == indexNone }
 		depCache.cold = &coldImports{exports: depExports, building: s.answeringCold}
 		// rootExport resolves a ROOT package's already-persisted export data
 		// straight from the facts index (see its own doc): built once here,
@@ -858,24 +858,10 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		imports: imports, dependencies: &dependencyCache{},
 	}
 	s.ws.Store(newWS)
-	// Any failure failWorkspaceLoad recorded is now moot: requests stop
-	// reporting it and go.mod changes go back to the ordinary reload path.
-	s.wsLoadErr.Store(nil)
-	// Unblocks any waitWorkspace caller (checkedFile) parked from before
-	// this, the workspace's first ever install — a no-op on every later
-	// setWorkspace call (revalidateGraph, a watched-files-triggered
-	// reload), or after failWorkspaceLoad already released the channel
-	// (such a caller only ever gets a nil workspace from that earlier
-	// release; later callers see s.workspace() directly), since the channel
-	// is already closed by then. s.wsReady is
-	// nil for a Server built by test code as a bare &Server{...} literal
-	// rather than through New (a pattern several existing unit tests use
-	// for a minimal server with only the fields their own test needs) —
-	// harmless to skip there, since such a test never calls waitWorkspace
-	// concurrently with this.
-	if s.wsReady != nil {
-		s.wsReadyOnce.Do(func() { close(s.wsReady) })
-	}
+	// Ends the waits for the workspace, and makes a failure recorded before
+	// moot: requests stop reporting it and go.mod changes go back to the
+	// ordinary reload path.
+	s.status.loaded()
 	// A no-op past the workspace's first install: handleDidOpen only ever
 	// queues a path via markPendingOpen while s.workspace() is nil, so
 	// nothing is pending here again once it is not.
@@ -1070,8 +1056,8 @@ func (s *Server) reloadGraph(opts graph.Options, patterns []string) (switched, o
 			snap = snap.Keep(ws.snap)
 		}
 		// Before the install, which lists what the index may not have yet;
-		// revalidateIndex, run next by the caller, ends the lag.
-		s.indexLag.fallBehind()
+		// revalidateIndex, run next by the caller, answers.
+		s.status.ask()
 		switched = s.installSnapshot(opts.Dir, snap)
 		s.imports.stale()
 		s.imports.prime(s.workspace())
@@ -1233,7 +1219,7 @@ func (s *Server) markChanged(changes []protocol.FileEvent) {
 // they are now. A retry that fails again calls failWorkspaceLoad itself,
 // which re-notifies the user.
 func (s *Server) retryFailedWorkspaceLoad(changes []protocol.FileEvent) {
-	failed := s.wsLoadErr.Load()
+	failed := s.status.loadError()
 	if failed == nil || !slices.ContainsFunc(changes, func(ch protocol.FileEvent) bool { return isModuleFile(ch.URI.FsPath()) }) {
 		return
 	}
@@ -1243,7 +1229,7 @@ func (s *Server) retryFailedWorkspaceLoad(changes []protocol.FileEvent) {
 // restartFailedLoad re-runs the initial load if it failed and no retry is in
 // flight already.
 func (s *Server) restartFailedLoad() {
-	failed := s.wsLoadErr.Load()
+	failed := s.status.loadError()
 	if failed == nil || !s.wsLoadRetrying.CompareAndSwap(false, true) {
 		return
 	}

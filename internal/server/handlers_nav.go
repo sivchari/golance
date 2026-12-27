@@ -151,7 +151,7 @@ func (s *Server) typeDefinitionSameFile(info *langfeat.TypeDefInfo) (protocol.Lo
 // identical resolver-then-depProvider chain for plain "Go to Definition".
 //
 // A root-package target waits for an index being built. With none to wait for
-// (resolverOrWarn's ok=false), it is reported via indexUnavailableError instead
+// (resolverFor's ok=false), it is reported via indexUnavailableError instead
 // of an empty result, matching references/implementation/rename:
 // dependencyTypeDeclaration always declines a root package too (see its own
 // doc), so without this distinction such a target would silently look
@@ -183,7 +183,7 @@ func (s *Server) typeDefinitionCrossPackage(ctx context.Context, info *langfeat.
 // identifier" apart from "the facts index is the only possible source for
 // this identifier and is not ready yet" — callers that need that
 // distinction (typeDefinitionCrossPackage, crossPackageFuncLocation) check
-// this directly alongside resolverOrWarn's own ok.
+// this directly alongside resolverFor's own ok.
 func (s *Server) isRootPackage(pkgPath string) bool {
 	ws := s.workspace()
 	if ws == nil {

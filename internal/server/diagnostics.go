@@ -213,7 +213,7 @@ func (s *Server) publishPartial(res *check.Result) {
 // gateLifted reports whether checks get all the dependencies there are: the
 // index is open, or none is coming.
 func (s *Server) gateLifted() bool {
-	return s.idx.Load() != nil || s.indexGivenUp.Load()
+	return s.idx.Load() != nil || s.status.state() == indexNone
 }
 
 // pushPullBasedRefreshes tells a client that declared refreshSupport for a

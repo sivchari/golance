@@ -238,19 +238,6 @@ type Server struct {
 	// depMethodSetsVal indexes the method sets of the same dependency set,
 	// for implementation queries; built on the first one.
 	depMethodSetsVal *depindex.Lazy
-	// warmOpen holds queries while an existing index is being opened.
-	warmOpen warmOpenGate
-	// indexBuild holds the answers that cannot be given without the index,
-	// from the load of the workspace until there is one or none is coming.
-	indexBuild warmOpenGate
-	// buildingCold is set once there turns out to be no index to open, so that
-	// open files are answered from their own closures while one is built. A
-	// warm open that is merely slow does not set it.
-	buildingCold atomic.Bool
-	// indexLag holds the cross-reference queries while the index is behind
-	// the workspace, repairWait at most unless they fail for it.
-	indexLag   indexLag
-	repairWait time.Duration
 	// depExportCAS is the machine-global, content-addressed store
 	// internal/depexport persists checked non-root dependency export data
 	// into (see its own package doc): unlike depProviderVal, this is opened
@@ -294,12 +281,9 @@ type Server struct {
 	// never registered (and so never attempted) at all.
 	reindexWG sync.WaitGroup
 
-	// status is what the index has yet to read.
+	// status is what is still waited for of the workspace and the index, see
+	// view.
 	status indexStatus
-
-	// warmCompare is set from installing an index opened from disk until it
-	// is first compared with the files, see recheckAfterWarmComparison.
-	warmCompare atomic.Bool
 
 	// analyzers runs go/analysis analyzers over checked packages.
 	analyzers *analyzerScheduler
@@ -330,11 +314,6 @@ type Server struct {
 	indexDiags indexDiagnostics
 	// closedRecheck checks for indexDiags what unsaved edits affect.
 	closedRecheck closedRecheck
-
-	indexBuildingWarned atomic.Bool // one-time window/logMessage while the index is still building
-	indexFailedWarned   atomic.Bool // one-time window/showMessage after an indexer failure
-	// indexGivenUp is set while there is no index and none is being built.
-	indexGivenUp atomic.Bool
 
 	watch           *watchDebouncer                     // coalesces workspace/didChangeWatchedFiles .go events into revalidateWorkspace passes
 	watchFP         *watchFingerprints                  // recognizes and suppresses a no-op watched-files event before it reaches s.watch (see watchFingerprints)
@@ -388,18 +367,6 @@ type Server struct {
 	// keep agreeing on the same path.
 	usePrivateIndex atomic.Bool
 
-	// wsReady is closed exactly once, by whichever comes first: the first
-	// setWorkspace call to install a workspace, or failWorkspaceLoad
-	// recording that the initial load failed (see waitWorkspace) —
-	// signaling any blocked caller that it should re-read s.workspace(),
-	// which is non-nil after an install and nil after a failure. Relevant
-	// only during the async window between handleInitialize returning and
-	// its background loadWorkspaceAsync call finishing; an already-ready
-	// session never observes it closed, since waitWorkspace checks
-	// s.workspace() itself first.
-	wsReady     chan struct{}
-	wsReadyOnce sync.Once
-
 	// modules holds the diagnostics the check engine does not produce.
 	modules moduleState
 	// templates caches the workspace's template files.
@@ -407,14 +374,6 @@ type Server struct {
 	// templateExts is the templateExtensions setting, kept on the primary.
 	templateExts atomic.Pointer[[]string]
 
-	// wsLoadErr records why the initial workspace load failed (e.g. an untidy
-	// go.mod: `go: updates to go.mod needed`) while s.workspace() is still
-	// nil, or nil when no failure is outstanding. Set by failWorkspaceLoad,
-	// cleared by setWorkspace once any load finally succeeds. Read by
-	// indexUnavailableError so a request reports the real cause instead of a
-	// misleading "index still building", and by handleDidChangeWatchedFiles
-	// to know a go.mod/go.sum/go.work change should retry the load.
-	wsLoadErr atomic.Pointer[workspaceLoadError]
 	// wsLoadRetrying is true while a go.mod-triggered retry of the failed
 	// initial load is in flight, so a burst of watched-file events (an editor
 	// saving go.mod and go.sum together) starts one retry, not several
@@ -457,10 +416,7 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 		overlay:   overlay.New(),
 		diagFiles: make(map[string]map[string]bool),
 		sessionID: newSessionID(),
-		wsReady:   make(chan struct{}),
 		config:    configState{ready: make(chan struct{})},
-
-		repairWait: repairWaitLimit,
 
 		planRefactorings: langfeat.Refactorings,
 		loadPackage:      enginePackage,
@@ -624,61 +580,21 @@ type workspaceLoadError struct {
 	err  error
 }
 
-// releaseWorkspaceWaiters lets every current and future waitWorkspace caller
-// go, with whatever workspace there is.
-func (s *Server) releaseWorkspaceWaiters() {
-	// nil for a Server built as a literal rather than by New.
-	if s.wsReady != nil {
-		s.wsReadyOnce.Do(func() { close(s.wsReady) })
-	}
-}
-
 // failWorkspaceLoad records that loading root's import graph failed with err,
-// releases every current and future waitWorkspace caller (which then sees a
-// nil workspace right away instead of waiting out its request timeout),
-// and tells the user, since the log alone never reaches the editor. The
-// message names the recovery step because handleDidChangeWatchedFiles retries
-// the load on the next go.mod/go.sum/go.work change.
+// which ends every wait for the workspace, and tells the user, since the log
+// alone never reaches the editor. The message names the recovery step because
+// handleDidChangeWatchedFiles retries the load on the next
+// go.mod/go.sum/go.work change.
 //
-// Safe to call again after a failed retry: wsReadyOnce makes the release a
-// no-op the second time, and the user gets a fresh message for the new
-// failure.
+// A retry that fails again calls it again, and the user gets a fresh message
+// for the new failure.
 func (s *Server) failWorkspaceLoad(root string, err error) {
-	s.wsLoadErr.Store(&workspaceLoadError{root: root, err: err})
-	s.releaseWorkspaceWaiters()
+	s.status.failLoad(&workspaceLoadError{root: root, err: err})
 	what := "workspace packages"
 	if s.key.root != "" {
 		what = "module " + s.key.root
 	}
 	s.showMessage(protocol.MessageTypeError, fmt.Sprintf("golance: failed to load %s: %v; fix it (e.g. run `go mod tidy`) and save go.mod to retry", what, err))
-}
-
-// waitWorkspace returns the current workspace, blocking until one becomes
-// available, the initial load fails (see failWorkspaceLoad), or ctx is done,
-// whichever comes first, if none is loaded yet; the last two return nil.
-// checkedFile — the resolution chokepoint behind hover, completion,
-// signature help, and textDocument/definition's index-unavailable fallback
-// — uses this instead of workspace() so a request arriving during
-// golance's async initial graph load (see handleInitialize/
-// loadWorkspaceAsync) gets a real answer once that finishes, within
-// whatever the client's own ctx allows (its request timeout, or an
-// explicit $/cancelRequest), rather than an immediate empty result for the
-// window's whole duration — mirroring how gopls itself generally waits for
-// its own snapshot to become ready rather than answering empty. A request
-// waiting here occupies no worker.
-func (s *Server) waitWorkspace(ctx context.Context) *workspace {
-	ws := s.workspace()
-	if ws != nil {
-		return ws
-	}
-	rpc.Await(ctx, func() {
-		select {
-		case <-s.wsReady:
-			ws = s.workspace()
-		case <-ctx.Done():
-		}
-	})
-	return ws
 }
 
 // markPendingOpen records path as seen by handleDidOpen while s.workspace()

@@ -340,11 +340,9 @@ func (set *sessionSet) sessionLocked(key sessionKey) *Server {
 		key:       key,
 		diagFiles: make(map[string]map[string]bool),
 		sessionID: newSessionID(),
-		wsReady:   make(chan struct{}),
 
 		depExportCAS: p.depExportCAS,
 
-		repairWait:       p.repairWait,
 		planRefactorings: p.planRefactorings,
 		loadPackage:      p.loadPackage,
 

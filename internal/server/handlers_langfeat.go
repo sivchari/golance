@@ -336,7 +336,7 @@ func (s *Server) crossPackageDoc(ctx context.Context, pkgPath, objPath string) s
 		return ""
 	}
 	if pkg, ok := ws.snap.Packages[pkgPath]; ok && pkg.Root {
-		if resolver, ok := s.resolverOrWarn(ctx); ok {
+		if resolver, ok := s.resolverFor(ctx, needOpened); ok {
 			doc, _ := resolver.SymbolDoc(ctx, pkgPath, objPath)
 			return doc
 		}

@@ -139,8 +139,8 @@ func TestOpenIndexAfterBuild(t *testing.T) {
 			s, logs := newWorkspaceOnlyServerWithLogBuffer(t)
 			dbPath := filepath.Join(t.TempDir(), "index.db")
 			buildTestIndexDB(t, s.workspace().snap, dbPath, openTestCAS(t))
-			s.indexBuildingWarned.Store(true)
-			s.indexFailedWarned.Store(true)
+			s.status.notice()
+			s.status.failBuild()
 
 			s.openIndexAfterBuild(context.Background(), dbPath, tt.waitErr, tt.stderr, tt.statsErrors)
 
@@ -153,7 +153,7 @@ func TestOpenIndexAfterBuild(t *testing.T) {
 					t.Errorf("db.Close: %v", err)
 				}
 			})
-			if tt.waitErr == nil && (s.indexBuildingWarned.Load() || s.indexFailedWarned.Load()) {
+			if forgotten := s.status.notice() && s.status.failBuild(); tt.waitErr == nil && !forgotten {
 				t.Error("the notices of an earlier attempt were not forgotten")
 			}
 			got := logs.String()
