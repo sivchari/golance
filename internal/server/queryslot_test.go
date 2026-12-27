@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/sivchari/golance/internal/rpc"
-	"github.com/sivchari/golance/internal/store"
-	"github.com/sivchari/golance/internal/xref"
 )
 
 // outcome is what a request returned.
@@ -97,19 +95,14 @@ func TestQueryWaits_LeaveTheWorkerToOtherRequests(t *testing.T) {
 		wait func(ctx context.Context, s *Server)
 	}{
 		{"the index catching up", func(ctx context.Context, s *Server) {
-			// Without an open index there is no repair to wait for.
+			// Without an open index there is nothing to catch up.
 			s.idx.Store(&indexState{})
-			s.repairWait = time.Hour
-			s.indexLag.fallBehind()
-			s.repairedResolver(ctx)
-		}},
-		{"facts still to be recorded", func(ctx context.Context, s *Server) {
-			s.indexLag.fallBehind()
-			_, _ = s.onceRecorded(ctx, func() ([]xref.Location, error) { return nil, store.ErrNotFound })
+			s.status.ask()
+			s.resolverFor(ctx, needCurrent)
 		}},
 		{"an index being opened", func(ctx context.Context, s *Server) {
-			s.warmOpen.begin()
-			_ = s.warmOpen.wait(ctx)
+			s.status.enter(indexOpening)
+			_, _, _ = s.view(ctx, needOpened)
 		}},
 		{"the workspace being loaded", func(ctx context.Context, s *Server) {
 			s.waitWorkspace(ctx)

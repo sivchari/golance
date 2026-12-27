@@ -76,7 +76,7 @@ type parsedFile struct {
 // type-checking the package, and s.decls spares even that for a declaration
 // asked for before. files holds what was parsed for this request.
 func (s *Server) indexedDeclaration(ctx context.Context, obj types.Object, objPath string, files map[string]parsedFile) (langfeat.Declaration, bool) {
-	resolver, ok := s.resolverOrWarn(ctx)
+	resolver, ok := s.resolverFor(ctx, needOpened)
 	if !ok || resolver == nil {
 		return langfeat.Declaration{}, false
 	}

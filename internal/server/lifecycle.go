@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -42,25 +43,10 @@ var graphLoad = graph.Load
 // revalidate decision) run entirely in the background, via
 // loadWorkspaceAsync.
 //
-// Through v0.5.0 this handler ran that whole sequence synchronously before
-// responding. On a brand-new git worktree of a large monorepo that made
-// "initialize" itself take as long as the import graph load — routinely
-// minutes, since GOCACHE is keyed by absolute path and so starts out 100%
-// cold for the new worktree's own workspace packages (see loadMode's own
-// doc in internal/graph for the -export compilation cost this also
-// removes) — comfortably past many editors' own initialize timeout, which
-// tears the connection down with no server at all rather than a slow one.
-// Every handler that needs the workspace already degrades gracefully while
-// s.workspace() is nil (an empty/no-op result, e.g. handlers_langfeat.go's
-// handleDocumentSymbol, or resolverOrWarn's own "index still building"
-// signal for cross-reference queries); checkedFile — hover, completion,
-// signature help, textDocument/definition's index-unavailable fallback,
-// and every other per-position feature — additionally blocks briefly on
-// waitWorkspace, bounded by the request's own ctx, so a query arriving
-// during this now-longer window still gets a real answer once the load
-// finishes rather than silence for its whole duration. handleDidOpen
-// arriving before the workspace is ready is queued (see
-// markPendingOpen/drainPendingOpens) rather than dropped.
+// The load takes minutes on a new worktree of a large monorepo, longer than
+// editors wait for "initialize" before giving the server up. A request that
+// needs the workspace therefore waits for it (see view), and a didOpen is
+// queued (see markPendingOpen/drainPendingOpens).
 func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (any, error) {
 	var p protocol.InitializeParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
@@ -115,11 +101,10 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 }
 
 // loadInBackground loads root's workspace in the background. Where that cannot
-// start, it releases those waiting for the workspace, who would otherwise wait
-// until their requests end.
+// start, the workspace is not coming, and those waiting for it are told.
 func (s *Server) loadInBackground(root string) {
 	if !s.spawn(func(ctx context.Context) { s.loadWorkspaceAsync(ctx, root) }) {
-		s.releaseWorkspaceWaiters()
+		s.status.failLoad(&workspaceLoadError{root: root, err: errors.New("the server is shutting down")})
 	}
 }
 
@@ -166,7 +151,7 @@ func (s *Server) loadWorkspaceAsync(ctx context.Context, root string) {
 	if !s.loadInitialWorkspace(root) {
 		return
 	}
-	s.warmStdIndex(ctx)
+	s.warmStdIndex()
 	s.buildIndex(ctx, root)
 	s.revalidateIndex(ctx, root)
 
@@ -191,9 +176,8 @@ func (s *Server) loadInitialWorkspace(root string) bool {
 		snap, err = graphLoad(loadOpts, patterns...)
 		if err != nil {
 			s.logger.Printf("server: initialize: load import graph: %v", err)
-			// Logging alone leaves every waitWorkspace caller parked until its
-			// request timeout and the client none the wiser; see
-			// failWorkspaceLoad.
+			// Logging alone leaves every waitWorkspace caller parked until the
+			// client gives up and none the wiser; see failWorkspaceLoad.
 			s.failWorkspaceLoad(root, err)
 			return false
 		}
@@ -204,12 +188,11 @@ func (s *Server) loadInitialWorkspace(root string) bool {
 	} else if graph.Shared(root) || graph.Stale(root) {
 		s.spawn(func(context.Context) { s.revalidateGraph(loadOpts, []string{allPackagesPattern}) })
 	}
-	// Begun before setWorkspace releases the requests waiting for it.
-	s.warmOpen.begin()
-	s.indexBuild.begin()
-	// The index on disk may be behind what snap lists, until revalidateIndex
-	// has repaired it.
-	s.indexLag.fallBehind()
+	// Announced before setWorkspace lets the requests waiting for it go on: an
+	// index is coming, which may be behind what snap lists until
+	// revalidateIndex has compared it.
+	s.status.enter(indexOpening)
+	s.status.ask()
 	s.setWorkspace(root, snap)
 	s.imports.prime(s.workspace())
 	return true
@@ -221,11 +204,9 @@ func (s *Server) loadInitialWorkspace(root string) bool {
 // depCacheHolder.importer) leave its uncached imports unresolved, a result
 // the engine would otherwise keep serving until the file changed.
 func (s *Server) installWarmIndex(idx *indexState) {
-	s.warmCompare.Store(true)
+	s.status.opened()
 	s.idx.Store(idx)
-	s.indexGivenUp.Store(false)
-	s.warmOpen.release() // before the recheck, which asks for the index
-	s.indexBuild.release()
+	s.status.arrived() // before the recheck, which asks for the index
 	if ws := s.workspace(); ws != nil {
 		s.recheckOpenFilesAfterIndexReady(ws)
 	}

@@ -225,8 +225,8 @@ func newCodeLensRefreshCaptureServer(t *testing.T) (s *Server, snap *graph.Snaps
 
 // TestOpenIndexAfterBuild_RechecksOpenFilesWithoutEditOrSave is the
 // regression test for B2: a file opened DURING a cold index build, and
-// never subsequently edited or saved -- the one case drainDirty's own
-// markDirty/takeDirty queue does not cover (see
+// never subsequently edited or saved -- the one case reading what is unread
+// does not cover (see
 // recheckOpenFilesAfterIndexReady's doc in indexer.go) -- must still get a
 // fresh recheck the moment the index becomes ready, so navigation into a
 // cross-package WORKSPACE import starts working without the user touching

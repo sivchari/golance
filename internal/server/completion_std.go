@@ -16,20 +16,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 	"weak"
 
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
-)
-
-// How long one completion request waits for work on the standard library not
-// done yet, which goes on afterwards for the next request. Listing its
-// packages happens once, normally long before any request, and everything a
-// list offers depends on it; reading one package is repeated for many.
-const (
-	stdIndexWait = time.Second
-	stdReadWait  = 20 * time.Millisecond
+	"github.com/sivchari/golance/internal/rpc"
 )
 
 // stdLibrary reads the standard library from source, as completion asks for
@@ -105,62 +96,43 @@ type stdPackage struct {
 	docs    map[string]string
 }
 
-// stdDeadline returns when a request stops waiting, given the usual wait.
-// completionCache.stdWait overrides that; negative, it means not at all.
-func (s *Server) stdDeadline(usual time.Duration) time.Time {
-	if s.completions.stdWait != 0 {
-		usual = s.completions.stdWait
-	}
-	return time.Now().Add(usual)
-}
-
-// awaitStd reports whether done closes before deadline. started says the
-// work was only just begun, which a request not waiting at all does not
-// expect to be over.
-func awaitStd(ctx context.Context, done <-chan struct{}, started bool, deadline time.Time) bool {
-	left := time.Until(deadline)
-	if left <= 0 && started {
-		return false
-	}
-	select {
-	case <-done:
-		return true
-	default:
-	}
-	timer := time.NewTimer(left)
-	defer timer.Stop()
-	select {
-	case <-done:
-		return true
-	case <-ctx.Done():
-	case <-timer.C:
-	}
-	return false
+// awaitStd reports whether done closes before ctx ends. What is read of the
+// standard library is read once, so a request waits for it rather than leave
+// out what it has not read yet.
+func awaitStd(ctx context.Context, done <-chan struct{}) bool {
+	ready := true
+	rpc.Await(ctx, func() {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			ready = false
+		}
+	})
+	return ready
 }
 
 // stdIndexOf returns the index of ws's standard library, beginning to make
-// it if needed. ok is false if it is not ready by deadline.
-func (s *Server) stdIndexOf(ctx context.Context, ws *workspace, deadline time.Time) (*stdIndex, bool) {
-	index, started := s.stdReading(ws)
-	return index, awaitStd(ctx, index.done, started, deadline)
+// it if needed. ok is false if ctx ended before it was ready.
+func (s *Server) stdIndexOf(ctx context.Context, ws *workspace) (*stdIndex, bool) {
+	index := s.stdReading(ws)
+	return index, awaitStd(ctx, index.done)
 }
 
 // stdReading returns the reading of ws's standard library that s completes
-// from, shared with every session of the same Go environment. started
-// reports that this call began it.
-func (s *Server) stdReading(ws *workspace) (index *stdIndex, started bool) {
+// from, shared with every session of the same Go environment.
+func (s *Server) stdReading(ws *workspace) *stdIndex {
 	key, buildContext, env := stdSettings(ws)
 
 	lib := &s.completions.std
 	lib.mu.Lock()
 	defer lib.mu.Unlock()
 	if lib.index != nil && lib.index.key == key {
-		return lib.index, false
+		return lib.index
 	}
 	// The primary outlives every other session, so that a reading others
 	// share does not end with the one that began it.
 	primary := s.primary()
-	index, started = primary.completions.shared.of(&key, func() *stdIndex {
+	index, started := primary.completions.shared.of(&key, func() *stdIndex {
 		return &stdIndex{key: key, build: buildContext, done: make(chan struct{}), packages: map[string]*stdPackage{}}
 	})
 	lib.index = index
@@ -182,7 +154,7 @@ func (s *Server) stdReading(ws *workspace) (index *stdIndex, started bool) {
 			close(index.done)
 		}
 	}
-	return index, started
+	return index
 }
 
 // stdSettings returns what the standard library of ws is read by: the key
@@ -211,9 +183,9 @@ func stdSettings(ws *workspace) (key stdKey, buildContext build.Context, env []s
 
 // warmStdIndex begins listing the standard library, so that completion does
 // not wait for it.
-func (s *Server) warmStdIndex(ctx context.Context) {
+func (s *Server) warmStdIndex() {
 	if ws := s.workspace(); ws != nil {
-		s.stdIndexOf(ctx, ws, time.Time{})
+		s.stdReading(ws)
 	}
 }
 
@@ -297,9 +269,8 @@ func unimportableDir(name string) bool {
 }
 
 // stdPackageOf returns what the package at importPath of index exports,
-// beginning to read it if needed. ok is false if it is not read by
-// deadline.
-func (s *Server) stdPackageOf(ctx context.Context, index *stdIndex, importPath string, deadline time.Time) (*stdPackage, bool) {
+// beginning to read it if needed. ok is false if ctx ended before it was read.
+func (s *Server) stdPackageOf(ctx context.Context, index *stdIndex, importPath string) (*stdPackage, bool) {
 	index.mu.Lock()
 	pkg, known := index.packages[importPath]
 	if !known {
@@ -315,7 +286,7 @@ func (s *Server) stdPackageOf(ctx context.Context, index *stdIndex, importPath s
 		}
 	}
 	index.mu.Unlock()
-	return pkg, awaitStd(ctx, pkg.done, !known, deadline)
+	return pkg, awaitStd(ctx, pkg.done)
 }
 
 // stdDoc returns the documentation of label in the standard package at

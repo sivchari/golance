@@ -10,11 +10,9 @@ package server
 // for prepareCallHierarchy. supertypes/subtypes instead answer from the
 // persisted facts index (internal/xref.Resolver.Supertypes/Subtypes, built
 // over the same method postings textDocument/implementation's
-// Implementation query already uses), so they run Background and share its
-// readiness contract: while the index is still building, they answer
-// indexUnavailableError (LSPErrorCodesRequestFailed) rather than an empty
-// result -- see resolverOrWarn's doc for why an empty result is unsafe
-// there.
+// Implementation query already uses), so they run Background and wait for
+// the index as it does: with none to wait for, they answer
+// indexUnavailableError, whose doc says why not an empty result.
 
 import (
 	"context"
@@ -117,7 +115,7 @@ func (s *Server) handleTypeHierarchySubtypes(ctx context.Context, params json.Ra
 // why no further de-duplication is needed here, unlike gopls's own
 // CompactFunc pass.
 func (s *Server) relatedTypeHierarchy(ctx context.Context, item *protocol.TypeHierarchyItem, feature string, query func(*xref.Resolver, context.Context, string, int, int) ([]xref.TypeHierarchyItemInfo, error)) (any, error) {
-	resolver, ok := s.repairedResolver(ctx)
+	resolver, ok := s.resolverFor(ctx, needCurrent)
 	if !ok {
 		return nil, s.indexUnavailableError(ctx, "type hierarchy "+feature)
 	}

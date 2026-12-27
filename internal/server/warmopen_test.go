@@ -1,8 +1,13 @@
 package server
 
 import (
+	"bufio"
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -33,7 +38,7 @@ func TestWarmOpen_ChecksWaitForTheIndexBeingOpened(t *testing.T) {
 	indexReady := s.workspace().depCache.indexReady
 
 	synctest.Test(t, func(t *testing.T) {
-		s.warmOpen.begin()
+		s.status.enter(indexOpening)
 		answered, ready := false, false
 		go func() {
 			ready = indexReady()
@@ -51,42 +56,59 @@ func TestWarmOpen_ChecksWaitForTheIndexBeingOpened(t *testing.T) {
 	})
 }
 
-func TestWarmOpenGate_ReleaseAfter(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var g warmOpenGate
-		if err := g.wait(t.Context()); err != nil { // nothing pending
-			t.Fatalf("wait: %v", err)
-		}
+// holdDBEnv makes the test binary hold the database it names, see holdDB.
+const holdDBEnv = "GOLANCE_TEST_HOLD_DB"
 
-		g.begin()
-		start := time.Now()
-		g.releaseAfter(time.Second)
-		_ = g.wait(t.Context())
-		if waited := time.Since(start); waited != time.Second {
-			t.Fatalf("waited %v, want %v", waited, time.Second)
-		}
-		g.release() // the open ending later is harmless
-
-		g.begin()
-		stop := g.releaseAfter(time.Second)
-		stop()
-		released := false
-		go func() {
-			_ = g.wait(t.Context())
-			released = true
-		}()
-		time.Sleep(2 * time.Second)
-		synctest.Wait()
-		if released {
-			t.Fatal("gate released by a stopped timer")
-		}
-		g.release()
-	})
+// holdDB is another golance process that has the index at path open until its
+// standard input closes.
+func holdDB(path string) int {
+	db, err := store.Open(path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println("held")
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	if err := db.Close(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
 }
 
-// An index locked by another session does not hold queries back until the
-// wait for its lock is over.
-func TestTryWarmOpen_LockedIndexReleasesWaitingQueries(t *testing.T) {
+// holdDBInAnotherProcess has another process hold the database at path for as
+// long as the test runs.
+func holdDBInAnotherProcess(t *testing.T, path string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), os.Args[0]) //nolint:gosec // the test binary itself
+	cmd.Env = append(os.Environ(), holdDBEnv+"="+path)
+	cmd.Stderr = os.Stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("StdinPipe: %v", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("StdoutPipe: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the holder: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := stdin.Close(); err != nil {
+			t.Errorf("close the holder's stdin: %v", err)
+		}
+		// The test's context, canceled by now, may have killed it first.
+		_ = cmd.Wait()
+	})
+	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil {
+		t.Fatalf("the holder does not hold %s: %q, %v", path, line, err)
+	}
+}
+
+// An index another process holds does not hold queries back, for however long
+// that process keeps it: the session works on a copy of its own.
+func TestTryWarmOpen_IndexHeldByAnotherProcess(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	s := newWorkspaceOnlyServer(t)
 	root := s.workspace().root
@@ -94,32 +116,76 @@ func TestTryWarmOpen_LockedIndexReleasesWaitingQueries(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
 		t.Fatalf("mkdir index dir: %v", err)
 	}
-	holder, err := store.Open(dbPath)
+	holdDBInAnotherProcess(t, dbPath)
+
+	clone := cloneSharedIndex
+	t.Cleanup(func() { cloneSharedIndex = clone })
+	cloneSharedIndex = func(src, dst string) error {
+		if !returns(func() { _, _, _ = s.view(t.Context(), needOpened) }) {
+			t.Error("queries are held while the index is copied")
+		}
+		return clone(src, dst)
+	}
+
+	s.status.enter(indexOpening)
+	idx, ok := s.tryWarmOpen(root)
+	if !ok {
+		t.Fatal("tryWarmOpen() = not ok, want a copy of the held index")
+	}
+	if err := idx.db.Close(); err != nil {
+		t.Errorf("db.Close: %v", err)
+	}
+	if !s.usePrivateIndex.Load() {
+		t.Error("the session does not use an index of its own")
+	}
+}
+
+// A sweep of the CAS only reads an index, so that one is waited for rather
+// than copied, with no query held for it.
+func TestTryWarmOpen_IndexBeingReadIsWaitedFor(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s := newWorkspaceOnlyServer(t)
+	root := s.workspace().root
+	dbPath := indexDBFile(root)
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
+		t.Fatalf("mkdir index dir: %v", err)
+	}
+	db, err := store.Open(dbPath)
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
-	t.Cleanup(func() {
-		if err := holder.Close(); err != nil {
-			t.Errorf("close holder: %v", err)
-		}
-	})
+	if err := db.Close(); err != nil {
+		t.Fatalf("db.Close: %v", err)
+	}
+	reader, err := store.OpenReadOnlyTimeout(dbPath, time.Second)
+	if err != nil {
+		t.Fatalf("store.OpenReadOnlyTimeout: %v", err)
+	}
+	closeReader := sync.OnceValue(reader.Close)
+	t.Cleanup(func() { _ = closeReader() })
 
-	s.warmOpen.begin()
+	s.status.enter(indexOpening)
 	opened := make(chan struct{})
 	go func() {
 		defer close(opened)
-		if idx, ok := s.tryWarmOpen(root); ok {
-			if err := idx.db.Close(); err != nil {
-				t.Errorf("db.Close: %v", err)
-			}
+		idx, ok := s.tryWarmOpen(root)
+		if !ok {
+			t.Error("tryWarmOpen() = not ok, want the index once it is let go")
+			return
+		}
+		if err := idx.db.Close(); err != nil {
+			t.Errorf("db.Close: %v", err)
 		}
 	}()
-	// Let tryWarmOpen get to the lock it cannot take before asking.
-	_ = s.warmOpen.wait(t.Context())
-	select {
-	case <-opened:
-		t.Error("queries were held until the open of a locked index was over")
-	default:
+	t.Cleanup(func() { <-opened })
+	if !returns(func() { _, _, _ = s.view(t.Context(), needOpened) }) {
+		t.Fatal("queries are held for an index being read elsewhere")
+	}
+	if err := closeReader(); err != nil {
+		t.Errorf("close the reader: %v", err)
 	}
 	<-opened
+	if s.usePrivateIndex.Load() {
+		t.Error("the session copied an index that was only being read")
+	}
 }

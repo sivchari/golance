@@ -35,8 +35,8 @@ func returns(f func()) bool {
 // A request the client gave up on stops waiting for the index being opened.
 func TestHandleReferences_CancelledWhileTheIndexOpens(t *testing.T) {
 	s := newWorkspaceOnlyServer(t)
-	s.warmOpen.begin()
-	t.Cleanup(s.warmOpen.release)
+	s.status.enter(indexOpening)
+	t.Cleanup(s.status.arrived)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
@@ -84,7 +84,7 @@ func TestTryWarmOpen_SlowSiblingCloneReleasesWaitingQueries(t *testing.T) {
 	}
 	t.Cleanup(func() { cloneSharedIndex = clone })
 
-	s.warmOpen.begin()
+	s.status.enter(indexOpening)
 	opened := make(chan struct{})
 	go func() {
 		defer close(opened)
@@ -99,7 +99,7 @@ func TestTryWarmOpen_SlowSiblingCloneReleasesWaitingQueries(t *testing.T) {
 	if !returns(func() { <-cloning }) {
 		t.Fatalf("tryWarmOpen never cloned the sibling's index (stat: %v)", statError(indexDBFile(mainRoot)))
 	}
-	if !returns(func() { _ = s.warmOpen.wait(t.Context()) }) {
+	if !returns(func() { _, _, _ = s.view(t.Context(), needOpened) }) {
 		t.Fatal("queries are held for as long as the sibling's index takes to clone")
 	}
 }
@@ -114,14 +114,14 @@ func statError(path string) error {
 func TestDepCacheImporter_WaitsForTheIndexOutsideItsLock(t *testing.T) {
 	s := newWorkspaceOnlyServer(t)
 	holder := s.workspace().depCache
-	s.warmOpen.begin()
+	s.status.enter(indexOpening)
 	imported := make(chan struct{})
 	go func() {
 		defer close(imported)
 		holder.importer()
 	}()
 	t.Cleanup(func() { <-imported })
-	t.Cleanup(s.warmOpen.release)
+	t.Cleanup(s.status.arrived)
 
 	// There is no observing that importer has reached the gate; asking
 	// several times gives it every chance to have taken its lock first.

@@ -74,7 +74,9 @@ func (r *rootExportSource) blob(ctx context.Context, pkgPath string) (data []byt
 		return nil, false
 	}
 	_, goFiles, pok := r.graphSrc.PackageDir(pkgPath)
-	if !pok || len(goFiles) == 0 {
+	// A dependency has no record to be out of date: told to outOfDate, it
+	// would be indexed with every package importing it.
+	if !pok || len(goFiles) == 0 || !r.graphSrc.IsRoot(pkgPath) {
 		return nil, false
 	}
 	if !r.current(ctx, idx, pkgPath) {

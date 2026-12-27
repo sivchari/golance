@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"go.lsp.dev/protocol"
 )
@@ -38,7 +37,7 @@ func TestStdIndexOf_SharedByModulesOfOneEnvironment(t *testing.T) {
 			if ws == nil {
 				return nil
 			}
-			index, ok := s.stdIndexOf(t.Context(), ws, time.Now().Add(time.Minute))
+			index, ok := s.stdIndexOf(t.Context(), ws)
 			if !ok {
 				return nil
 			}

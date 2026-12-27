@@ -7,15 +7,10 @@ import (
 	"go/token"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
 )
-
-// standardImportWait bounds how long organizing imports waits to read the
-// standard library.
-const standardImportWait = 5 * time.Second
 
 // importChooser answers for file's missing imports from the import graph and
 // the standard library. It chooses as gopls does: of the graph's packages
@@ -65,13 +60,12 @@ func (s *Server) importChooser(ctx context.Context, file string) langfeat.Packag
 // name declares each of symbols. It reports true if that cannot be told,
 // which leaves name to x/tools, as the standard library comes first.
 func (s *Server) standardDeclares(ctx context.Context, ws *workspace, name string, symbols []string) bool {
-	deadline := s.stdDeadline(standardImportWait)
-	index, ok := s.stdIndexOf(ctx, ws, deadline)
+	index, ok := s.stdIndexOf(ctx, ws)
 	if !ok || index.src == "" {
 		return true
 	}
 	return slices.ContainsFunc(index.byName[name], func(importPath string) bool {
-		pkg, ok := s.stdPackageOf(ctx, index, importPath, deadline)
+		pkg, ok := s.stdPackageOf(ctx, index, importPath)
 		return !ok || !slices.ContainsFunc(symbols, func(symbol string) bool {
 			return !slices.ContainsFunc(pkg.symbols, func(declared langfeat.UnimportedSymbol) bool { return declared.Name == symbol })
 		})
