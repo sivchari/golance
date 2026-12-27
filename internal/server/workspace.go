@@ -751,7 +751,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		// without needing its own retargeting — see newRootExportSource's
 		// doc for why.
 		rootExport := newRootExportSource(graphSrc, s.overlay, func() *indexState { return s.idx.Load() }, RelativeIndexPaths(root))
-		rootExport.outOfDate = s.pending.observe
+		rootExport.outOfDate = s.recordOutOfDate
 		// engine's own dependency Importer is engineImporter, not
 		// depCache.importer directly: it resolves a ROOT-package import
 		// through the facts index's own persisted export data first
@@ -1014,8 +1014,11 @@ func (s *Server) workspaceReadyRefreshes() []func(context.Context) {
 // not only the one that might have mattered — costs nothing worth
 // special-casing around.
 func (s *Server) revalidateGraph(opts graph.Options, patterns []string) {
+	upTo := s.pending.latest()
 	switched, ok := s.reloadGraph(opts, patterns)
 	if !ok {
+		// No comparison follows to read what changed.
+		s.pending.fail(upTo, everyPackage)
 		return
 	}
 	s.recheckGoVersionChanges()

@@ -11,13 +11,24 @@ import (
 // comparison with the files) until they are read again. The zero value has
 // none.
 type pendingPackages struct {
-	// mu guards seq and marks.
+	// mu guards seq, marks and observed.
 	mu  sync.Mutex
 	seq uint64
-	// marks holds the number of the latest event naming each package.
-	marks map[string]uint64
+	// marks holds the events naming each package that no read has covered.
+	marks map[string]unreadMark
+	// observed holds the record each package was last found out of date in,
+	// see observe.
+	observed map[string]uint64
 	// set is what current returns, replaced when the packages in marks change.
 	set atomic.Pointer[pendingSet]
+}
+
+// unreadMark is the events naming a package that no read of it has covered.
+type unreadMark struct {
+	// first and last number the oldest and the latest of them.
+	first, last uint64
+	// failed is set once no read is coming: the last one did not succeed.
+	failed bool
 }
 
 // pendingSet is an unchanging set of import paths, nil being the empty one.
@@ -63,19 +74,28 @@ func (p *pendingPackages) mark(pkgPaths ...string) {
 }
 
 // observe marks pkgPath, whose record was found out of date with no event
-// saying so. Any later read of it, or comparison, lifts the mark, whenever that
-// began: a change it did not see has its own event or is found again.
-func (p *pendingPackages) observe(pkgPath string) {
+// saying so, and reports whether it is to be read again. Any later read of it,
+// or comparison, lifts the mark, whenever that began: a change it did not see
+// has its own event or is found again. A record already found so is not read
+// for again, as that read left it as it was.
+func (p *pendingPackages) observe(pkgPath string, record uint64) (read bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if _, marked := p.marks[pkgPath]; marked {
-		return
+		return false
 	}
 	if p.marks == nil {
-		p.marks = make(map[string]uint64)
+		p.marks = make(map[string]unreadMark)
 	}
-	p.marks[pkgPath] = 0 // before every event
+	if p.observed == nil {
+		p.observed = make(map[string]uint64)
+	}
+	last, again := p.observed[pkgPath]
+	read = !again || last != record
+	p.observed[pkgPath] = record
+	p.marks[pkgPath] = unreadMark{failed: !read} // before every event
 	p.publishLocked()
+	return read
 }
 
 // done forgets those of pkgPaths that no event after upTo names: their files
@@ -84,11 +104,45 @@ func (p *pendingPackages) done(upTo uint64, pkgPaths []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, pkgPath := range pkgPaths {
-		if p.marks[pkgPath] <= upTo {
+		switch m, marked := p.marks[pkgPath]; {
+		case !marked:
+		case m.last <= upTo:
 			delete(p.marks, pkgPath)
+		default:
+			m.first = max(m.first, upTo+1)
+			p.marks[pkgPath] = m
 		}
 	}
 	p.publishLocked()
+}
+
+// fail records that no read is coming for those of the packages wanted says
+// that no event after upTo names. They stay pending.
+func (p *pendingPackages) fail(upTo uint64, wanted func(pkgPath string) bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for pkgPath, m := range p.marks {
+		if m.last <= upTo && wanted(pkgPath) {
+			m.failed = true
+			p.marks[pkgPath] = m
+		}
+	}
+}
+
+// everyPackage is what fail is given when nothing is going to be read.
+func everyPackage(string) bool { return true }
+
+// awaited returns how many packages named by an event up to upTo are still to
+// be read.
+func (p *pendingPackages) awaited(upTo uint64) (n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, m := range p.marks {
+		if m.first <= upTo && !m.failed {
+			n++
+		}
+	}
+	return n
 }
 
 // settle applies a comparison of the index with the files made after event
@@ -97,7 +151,7 @@ func (p *pendingPackages) done(upTo uint64, pkgPaths []string) {
 func (p *pendingPackages) settle(upTo uint64, stale []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	maps.DeleteFunc(p.marks, func(_ string, seq uint64) bool { return seq <= upTo })
+	maps.DeleteFunc(p.marks, func(_ string, m unreadMark) bool { return m.last <= upTo })
 	p.addLocked(stale)
 	p.publishLocked()
 }
@@ -105,11 +159,16 @@ func (p *pendingPackages) settle(upTo uint64, stale []string) {
 // addLocked names pkgPaths in one event. p.mu must be held.
 func (p *pendingPackages) addLocked(pkgPaths []string) {
 	if p.marks == nil {
-		p.marks = make(map[string]uint64)
+		p.marks = make(map[string]unreadMark)
 	}
 	p.seq++
 	for _, pkgPath := range pkgPaths {
-		p.marks[pkgPath] = p.seq
+		m, marked := p.marks[pkgPath]
+		if !marked {
+			m.first = p.seq
+		}
+		m.last, m.failed = p.seq, false
+		p.marks[pkgPath] = m
 	}
 }
 

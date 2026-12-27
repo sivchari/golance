@@ -557,6 +557,8 @@ func (s *Server) reindexPackages(ctx context.Context, ws *workspace, idx *indexS
 	defer progress.end()
 	// An event later than this may be of a state the run does not read.
 	upTo := s.pending.latest()
+	// Nothing else is coming to read what of pkgPaths this run does not.
+	defer s.pending.fail(upTo, func(pkgPath string) bool { return slices.Contains(pkgPaths, pkgPath) })
 	var read []string
 	opts := &index.Options{RelativePaths: RelativeIndexPaths(ws.root), DepCAS: s.depExportCAS, Checked: func(pkgPath string, err error) {
 		switch {

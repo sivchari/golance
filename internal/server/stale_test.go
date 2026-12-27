@@ -66,7 +66,7 @@ func (c *staleChecker) check(t *testing.T, when string) *engineImporter {
 	t.Helper()
 	ws := c.s.workspace()
 	rootExport := newRootExportSource(ws.graphSrc, c.s.overlay, c.s.idx.Load, RelativeIndexPaths(ws.root))
-	rootExport.outOfDate = c.s.pending.observe
+	rootExport.outOfDate = c.s.recordOutOfDate
 	ei := &engineImporter{
 		unsaved:    c.s.unsaved,
 		pending:    &c.s.pending,
