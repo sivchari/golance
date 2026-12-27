@@ -106,6 +106,8 @@ func stopWorkspaceEngineOnCleanup(t testing.TB, s *Server) {
 		s.idx.Store(nil)
 		s.reindexWG.Wait()
 		s.idxMu.Unlock()
+		// So does the writer of a search's symbol cache.
+		s.symbols.writes.Wait()
 	})
 }
 

@@ -50,12 +50,13 @@ func (s *Server) resolverOrWarn(ctx context.Context) (*xref.Resolver, bool) {
 	return idx.resolver, true
 }
 
-// indexUnavailableError is the LSP error references/implementation/
-// workspaceSymbol/rename answer with when there is no index and none to wait
-// for, instead of an ordinary empty result: an automated client (e.g. an AI
-// coding agent) cannot otherwise tell "0 matches for want of an index" apart
-// from a genuine "0 matches, this symbol is really unused". A build under way
-// is not such a case: those requests wait for it (awaitIndex).
+// indexUnavailableError is the LSP error references/implementation/rename
+// answer with when there is no index and none to wait for, instead of an
+// ordinary empty result: an automated client (e.g. an AI coding agent) cannot
+// otherwise tell "0 matches for want of an index" apart from a genuine "0
+// matches, this symbol is really unused". A build under way is not such a
+// case: those requests wait for it (awaitIndex). workspace/symbol needs no
+// index, and answers with it only if no workspace loaded.
 //
 // The message itself distinguishes a build that failed (s.indexFailedWarned —
 // set only when a build attempt finished leaving no index open at all, see
@@ -631,13 +632,10 @@ func (s *Server) factsIndexDeclaration(ctx context.Context, cf checkedFileResult
 //
 // gopls itself returns one location per file of the resolved package (see
 // golang.org/x/tools/gopls's importDefinition); this instead points at just
-// the package's first Go file's package-clause identifier -- the same
-// single-file simplification handlers_codeaction.go's packageNameOf
-// already makes for the identical "read a package's own declared name"
-// need. A definition result needs one always-present, unambiguous
-// location, and this still lands the cursor inside the target package,
-// without a query-time parse of every one of its files for marginal
-// benefit.
+// the package's first Go file's package-clause identifier. A definition
+// result needs one always-present, unambiguous location, and this still lands
+// the cursor inside the target package, without a query-time parse of every
+// one of its files for marginal benefit.
 func (s *Server) importDefinition(cf checkedFileResult) (xref.Location, bool) {
 	pkgPath, ok := langfeat.ImportPathDefinition(cf.cp, cf.path, cf.offset)
 	if !ok {
@@ -654,11 +652,11 @@ func (s *Server) importDefinition(cf checkedFileResult) (xref.Location, bool) {
 	return packageClauseLocation(pkg.GoFiles[0])
 }
 
-// packageClauseLocation parses file's package clause fresh from disk (like
-// packageNameOf in handlers_codeaction.go) and returns a Location for its
-// package name identifier -- e.g. the "io" in "package io" -- rather than
-// the bare "package" keyword, consistent with every other Location this
-// package returns pointing at a name span, not a keyword.
+// packageClauseLocation parses file's package clause fresh from disk and
+// returns a Location for its package name identifier -- e.g. the "io" in
+// "package io" -- rather than the bare "package" keyword, consistent with
+// every other Location this package returns pointing at a name span, not a
+// keyword.
 func packageClauseLocation(file string) (xref.Location, bool) {
 	fset := token.NewFileSet()
 	astFile, err := parser.ParseFile(fset, file, nil, parser.PackageClauseOnly)
@@ -897,31 +895,31 @@ func (s *Server) handleWorkspaceSymbol(ctx context.Context, params json.RawMessa
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	infos, ok, err := s.workspaceSymbols(ctx, p.Query)
+	found, ok, err := s.workspaceSymbols(ctx, p.Query)
 	if !ok {
 		return nil, s.indexUnavailableError(ctx, "workspace symbol")
 	}
 	if err != nil {
-		// Unlike Definition/References/Implementation, a WorkspaceSymbol
-		// error is never an ordinary "nothing at this position" miss (it
-		// takes no position at all) — it always means a genuine DB lookup
-		// failure, so it is always worth logging.
+		// Not a miss: a search takes no position, so this is a failure.
 		s.logger.Printf("server: workspace symbol %q: %v", p.Query, err)
 		return protocol.SymbolInformationSlice(nil), nil
 	}
-	out := make(protocol.SymbolInformationSlice, 0, len(infos))
-	for _, info := range infos {
-		loc, ok := s.lspLocation(info.Location)
-		if !ok {
-			continue
-		}
+	out := make(protocol.SymbolInformationSlice, 0, len(found))
+	for i := range found {
+		f := &found[i]
 		out = append(out, protocol.SymbolInformation{
 			BaseSymbolInformation: protocol.BaseSymbolInformation{
-				Name:          info.Name,
-				Kind:          workspaceSymbolKind(info.Kind),
-				ContainerName: &info.Container,
+				Name:          f.Name,
+				Kind:          f.Kind,
+				ContainerName: &f.Container,
 			},
-			Location: loc,
+			Location: protocol.Location{
+				URI: uri.File(f.File),
+				Range: protocol.Range{
+					Start: protocol.Position{Line: f.Line, Character: f.Start},
+					End:   protocol.Position{Line: f.Line, Character: f.End},
+				},
+			},
 		})
 	}
 	return out, nil

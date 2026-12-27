@@ -60,7 +60,7 @@ func (s *Server) importablePaths(ctx context.Context, ws *workspace) (paths []st
 		}
 	}
 	for path, pkg := range ws.snap.Packages {
-		if pkg.Name != "main" && pkg.ForTest == "" {
+		if pkg.Name != mainPackage && pkg.ForTest == "" {
 			add(path)
 		}
 	}

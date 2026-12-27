@@ -9,7 +9,7 @@ import (
 // UnitBlob is the immutable, content-addressed record for one package's
 // exact source version: its facts blob (see [Builder]/[View]) and export
 // data verbatim, plus everything a later revalidation pass needs without
-// re-type-checking anything — a per-file stat snapshot, the name/method/
+// re-type-checking anything — a per-file stat snapshot, the method and
 // SymbolID-string index entries this version contributes, and what its check
 // found wrong. It is stored whole under one [CAS] key; see the package doc for
 // what that key covers.
@@ -28,6 +28,9 @@ type UnitBlob struct {
 
 const (
 	unitMagic = "GLUB"
+	// unitVersion is bumped to 5 for dropping the name index entries, from the
+	// header and from the body.
+	//
 	// unitVersion is bumped to 4 for the trailing Report section.
 	//
 	// unitVersion is bumped to 3 for the reverse reference index's
@@ -45,14 +48,14 @@ const (
 	// decodeMethodEntries now expects (and internal/index's
 	// factsSchemaVersion forces every CAS key to change so a fresh build
 	// never asks casHitOutcome to decode a stale version-1 blob at all).
-	unitVersion = 4
+	unitVersion = 5
 	// unitHeaderSize is EncodeUnitBlob's fixed-size header length (magic,
-	// version, reserved, factsLen, exportLen, fileCount, namesCount -- see
-	// its doc for the exact byte layout). Facts begins immediately after
-	// it, which is what makes [UnitFactsRange] possible: a caller that
-	// wants only Facts can read this many header bytes plus exactly
-	// factsLen more, instead of the whole blob.
-	unitHeaderSize = 24
+	// version, reserved, factsLen, exportLen, fileCount -- see its doc for the
+	// exact byte layout). Facts begins immediately after it, which is what
+	// makes [UnitFactsRange] possible: a caller that wants only Facts can read
+	// this many header bytes plus exactly factsLen more, instead of the whole
+	// blob.
+	unitHeaderSize = 20
 )
 
 // UnitFactsRange validates header -- a unit blob's first unitHeaderSize
@@ -78,25 +81,21 @@ func UnitFactsRange(header []byte) (offset, length int, err error) {
 // EncodeUnitBlob serializes u as:
 //
 //	[4]magic [2]version [2]reserved
-//	[4]factsLen [4]exportLen [4]fileCount [4]namesCount [4]methodsCount [4]symstrCount
+//	[4]factsLen [4]exportLen [4]fileCount
 //	[factsLen]facts [exportLen]export
 //	fileCount * { [4]pathLen [pathLen]path [8]size [8]modTimeNanos }
-//	namesCount * { [4]nameLen [nameLen]name [8]idHash }
-//	methodsCount * { [4]nameLen [nameLen]name [8]pkgHash [8]typeSymbolIDHash [8]methodPkgHash [8]methodIDHash [8]fingerprint }
-//	symstrCount * { [8]idHash [4]symbolIDLen [symbolIDLen]symbolID }
-//	postingsCount * { [8]targetPkgHash [8]targetIDHash [4]pathLen [pathLen]path [4]line [4]col [4]endCol }
+//	[4]methodsCount methodsCount * { [4]nameLen [nameLen]name [8]pkgHash [8]typeSymbolIDHash [8]methodPkgHash [8]methodIDHash [8]fingerprint }
+//	[4]symstrCount symstrCount * { [8]idHash [4]symbolIDLen [symbolIDLen]symbolID }
+//	[4]postingsCount postingsCount * { [8]targetPkgHash [8]targetIDHash [4]pathLen [pathLen]path [4]line [4]col [4]endCol }
 //	[4]reportLen [reportLen]report
 //	[8]apiHash, if not zero
 func EncodeUnitBlob(u *UnitBlob) []byte {
-	size := 24 + 12 + len(u.Facts) + len(u.Export) + 4 + len(u.Report) // +12: methodsCount, symstrCount, postingsCount (see putIndexEntries)
+	size := unitHeaderSize + 12 + len(u.Facts) + len(u.Export) + 4 + len(u.Report) // +12: methodsCount, symstrCount, postingsCount (see putIndexEntries)
 	if u.APIHash != 0 {
 		size += 8
 	}
 	for _, f := range u.Files {
 		size += 4 + len(f.Path) + 16
-	}
-	for _, n := range u.Index.Names {
-		size += 4 + len(n.Name) + 8
 	}
 	for _, m := range u.Index.Methods {
 		size += 4 + len(m.Name) + 40
@@ -114,8 +113,7 @@ func EncodeUnitBlob(u *UnitBlob) []byte {
 	binary.LittleEndian.PutUint32(b[8:12], u32len(len(u.Facts)))
 	binary.LittleEndian.PutUint32(b[12:16], u32len(len(u.Export)))
 	binary.LittleEndian.PutUint32(b[16:20], u32len(len(u.Files)))
-	binary.LittleEndian.PutUint32(b[20:24], u32len(len(u.Index.Names)))
-	off := 24
+	off := unitHeaderSize
 	off += copy(b[off:], u.Facts)
 	off += copy(b[off:], u.Export)
 	for _, f := range u.Files {
@@ -149,18 +147,9 @@ func EncodeUnitBlob(u *UnitBlob) []byte {
 	return b[:off]
 }
 
-// putIndexEntries appends the methodsCount/symstrCount-prefixed sections
-// following the fixed-size header's namesCount-and-earlier fields: the
-// header only reserves space for namesCount because methods/symstrs counts
-// are folded into the trailing sections themselves (see decodeUnitBlob).
+// putIndexEntries writes idx's sections at off, each prefixed by its count,
+// and returns the offset after them.
 func putIndexEntries(b []byte, off int, idx *PackageIndexEntries) int {
-	for _, n := range idx.Names {
-		binary.LittleEndian.PutUint32(b[off:], u32len(len(n.Name)))
-		off += 4
-		off += copy(b[off:], n.Name)
-		binary.LittleEndian.PutUint64(b[off:], n.IDHash)
-		off += 8
-	}
 	binary.LittleEndian.PutUint32(b[off:], u32len(len(idx.Methods)))
 	off += 4
 	for _, m := range idx.Methods {
@@ -239,7 +228,6 @@ func DecodeUnitBlob(b []byte) (UnitBlob, error) {
 	}
 	exportLen := int(binary.LittleEndian.Uint32(b[12:16]))
 	fileCount := int(binary.LittleEndian.Uint32(b[16:20]))
-	nameCount := int(binary.LittleEndian.Uint32(b[20:24]))
 
 	facts, off, err := takeBytes(b, off, factsLen)
 	if err != nil {
@@ -251,10 +239,6 @@ func DecodeUnitBlob(b []byte) (UnitBlob, error) {
 	}
 
 	files, off, err := decodeFileStats(b, off, fileCount)
-	if err != nil {
-		return UnitBlob{}, err
-	}
-	names, off, err := decodeNameEntries(b, off, nameCount)
 	if err != nil {
 		return UnitBlob{}, err
 	}
@@ -290,7 +274,7 @@ func DecodeUnitBlob(b []byte) (UnitBlob, error) {
 		Facts:   facts,
 		Export:  export,
 		Files:   files,
-		Index:   PackageIndexEntries{Names: names, Methods: methods, SymStrs: symStrs, Postings: postings},
+		Index:   PackageIndexEntries{Methods: methods, SymStrs: symStrs, Postings: postings},
 		Report:  report,
 		APIHash: apiHash,
 	}, nil
@@ -322,27 +306,6 @@ func decodeFileStats(b []byte, off, count int) ([]FileStat, int, error) {
 		files[i] = FileStat{Path: path, Size: int64(rawSize), ModTimeNanos: int64(rawMtime)}
 	}
 	return files, off, nil
-}
-
-// decodeNameEntries decodes count fixed-format NameEntry records starting
-// at off.
-func decodeNameEntries(b []byte, off, count int) ([]NameEntry, int, error) {
-	names := make([]NameEntry, count)
-	var err error
-	for i := range names {
-		var name string
-		name, off, err = takeString(b, off)
-		if err != nil {
-			return nil, 0, fmt.Errorf("store: unit blob name %d: %w", i, err)
-		}
-		var idHash uint64
-		idHash, off, err = takeUint64(b, off)
-		if err != nil {
-			return nil, 0, fmt.Errorf("store: unit blob name %d idHash: %w", i, err)
-		}
-		names[i] = NameEntry{Name: name, IDHash: idHash}
-	}
-	return names, off, nil
 }
 
 // decodeMethodEntries decodes the methodsCount-prefixed MethodSymbolEntry

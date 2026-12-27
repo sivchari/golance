@@ -57,15 +57,9 @@ import "example.com/await/dep"
 func Use(s dep.Square) int { return s.Side + s.Area() }
 `
 
-const awaitBroken = `package broken
-
-func f() { _ = New(1) }
-`
-
 // awaitFixture is a cold start on a workspace whose requests need the index.
 type awaitFixture struct {
 	coldFixture
-	broken string
 }
 
 func newAwaitFixture(t *testing.T) *awaitFixture {
@@ -78,7 +72,6 @@ func newAwaitFixture(t *testing.T) *awaitFixture {
 		main: writeModuleFile(t, root, "main.go", awaitMain),
 	}}
 	writeModuleFile(t, root, "other/other.go", awaitOther)
-	f.broken = writeModuleFile(t, root, "broken/broken.go", awaitBroken)
 	snap, err := graph.Load(graph.Options{Dir: root}, "./...")
 	if err != nil {
 		t.Fatalf("graph.Load: %v", err)
@@ -117,14 +110,12 @@ func indexRequests(t *testing.T, f *awaitFixture) map[string]serverRequest {
 	prepareCalls := requestOf(t, s.handlePrepareCallHierarchy, &protocol.CallHierarchyPrepareParams{TextDocumentPositionParams: f.on(t, "New", 1)})
 	prepareShape := requestOf(t, s.handlePrepareTypeHierarchy, &protocol.TypeHierarchyPrepareParams{TextDocumentPositionParams: f.on(t, "Shape", 1)})
 	prepareSquare := requestOf(t, s.handlePrepareTypeHierarchy, &protocol.TypeHierarchyPrepareParams{TextDocumentPositionParams: f.on(t, "Square", 1)})
-	brokenAt := identPositionIn(t, f.broken, []byte(awaitBroken), "New", 1)
 	return map[string]serverRequest{
 		"references of a field":  references("Side"),
 		"references of a method": references("Area"),
 		"implementation": requestOf(t, s.handleImplementation, &protocol.ImplementationParams{
 			TextDocumentPositionParams: f.on(t, "Shape", 1),
 		}),
-		"workspace symbol":       requestOf(t, s.handleWorkspaceSymbol, &protocol.WorkspaceSymbolParams{Query: "Square"}),
 		"prepare call hierarchy": prepareCalls,
 		"incoming calls": func(ctx context.Context) (any, error) {
 			return onPrepared(ctx, prepareCalls, func(items []protocol.CallHierarchyItem) (any, error) {
@@ -152,14 +143,6 @@ func indexRequests(t *testing.T, f *awaitFixture) map[string]serverRequest {
 		"rename":         requestOf(t, s.handleRename, &protocol.RenameParams{TextDocumentPositionParams: f.on(t, "Side", 1), NewName: "Edge"}),
 		"type definition": requestOf(t, s.handleTypeDefinition, &protocol.TypeDefinitionParams{
 			TextDocumentPositionParams: f.on(t, "v", 1),
-		}),
-		"add import": requestOf(t, s.handleCodeAction, &protocol.CodeActionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(f.broken)},
-			Range:        protocol.Range{Start: brokenAt, End: brokenAt},
-			Context: protocol.CodeActionContext{
-				Only:        []protocol.CodeActionKind{protocol.CodeActionKindQuickFix},
-				Diagnostics: []protocol.Diagnostic{{Range: protocol.Range{Start: brokenAt, End: brokenAt}, Message: protocol.String("undefined: New")}},
-			},
 		}),
 	}
 }
@@ -237,6 +220,17 @@ func TestRequests_DuringIndexBuild_WaitAndAnswerAsAfterwards(t *testing.T) {
 	}
 }
 
+// The symbol search reads sources, so it has nothing to wait for an index for.
+func TestWorkspaceSymbol_DuringIndexBuild_Answers(t *testing.T) {
+	f := newAwaitFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	result, err := requestOf(t, f.s.handleWorkspaceSymbol, &protocol.WorkspaceSymbolParams{Query: "Square"})(ctx)
+	if err != nil || empty(result) {
+		t.Errorf("workspace symbol during the index build = %#v, %v, want the declarations", result, err)
+	}
+}
+
 func TestRequests_DuringIndexBuild_CanceledByTheClient(t *testing.T) {
 	f := newAwaitFixture(t)
 	requests := indexRequests(t, f)
@@ -271,7 +265,7 @@ func TestRequests_BuildEndedWithoutIndex_Fail(t *testing.T) {
 	if a := <-answered; a.err == nil {
 		t.Error("references after the build ended without an index: error = nil")
 	}
-	for _, name := range []string{"implementation", "workspace symbol", "rename"} {
+	for _, name := range []string{"implementation", "rename"} {
 		if _, err := requests[name](ctx); err == nil {
 			t.Errorf("%s with no index to wait for: error = nil", name)
 		}

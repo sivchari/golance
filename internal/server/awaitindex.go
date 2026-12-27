@@ -5,11 +5,8 @@ package server
 
 import (
 	"context"
-	"slices"
-	"strings"
 
 	"github.com/sivchari/golance/internal/xref"
-	"go.lsp.dev/protocol"
 )
 
 // awaitIndex holds a query until s has its index, or none is coming: the
@@ -19,13 +16,8 @@ func (s *Server) awaitIndex(ctx context.Context) error {
 	for s.idx.Load() == nil {
 		// Before the workspace is loaded nothing has begun, so there would be
 		// nothing to wait for.
-		if s.workspace() == nil && s.wsReady != nil {
-			if err := s.whileServing(ctx, func(ctx context.Context) error {
-				s.waitWorkspace(ctx)
-				return ctx.Err()
-			}); err != nil {
-				return err
-			}
+		if err := s.awaitWorkspace(ctx); err != nil {
+			return err
 		}
 		gate := &s.indexBuild
 		if s.warmOpen.underWay() {
@@ -39,6 +31,18 @@ func (s *Server) awaitIndex(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// awaitWorkspace holds a query until s has loaded its workspace or failed to.
+// It fails only when ctx, or s itself, ends the wait.
+func (s *Server) awaitWorkspace(ctx context.Context) error {
+	if s.workspace() != nil || s.wsReady == nil {
+		return nil
+	}
+	return s.whileServing(ctx, func(ctx context.Context) error {
+		s.waitWorkspace(ctx)
+		return ctx.Err()
+	})
 }
 
 // whileServing calls wait with a context that ctx or the end of s cancels: a
@@ -61,18 +65,6 @@ func (s *Server) awaitIndexes(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-// awaitImportCandidates holds a listing of the fixes for diags until the index
-// can say which packages declare a name one of them reports undefined.
-func (s *Server) awaitImportCandidates(ctx context.Context, diags []protocol.Diagnostic) error {
-	if !slices.ContainsFunc(diags, func(d protocol.Diagnostic) bool {
-		msg, ok := diagnosticMessage(&d)
-		return ok && strings.HasPrefix(msg, "undefined: ")
-	}) {
-		return nil
-	}
-	return s.awaitIndex(ctx)
 }
 
 // declaringResolver is the resolver to ask where pkgPath declares something.

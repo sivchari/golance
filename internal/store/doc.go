@@ -13,7 +13,7 @@
 //     the same bytes harmlessly instead of needing a lock.
 //   - [DB]: a small, per-root (per-worktree) bbolt database recording only
 //     which CAS blob key each package currently resolves to ([UnitPointer]),
-//     plus the name/method/SymbolID-string/reference-posting lookup indices
+//     plus the method/SymbolID-string/reference-posting lookup indices
 //     built from those blobs. The reference-posting index (bucketRefPostings,
 //     queried via [DB.PostingsFor]; see postings.go) is the odd one out
 //     among these: unlike the others, which tolerate a stale entry as

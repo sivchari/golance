@@ -3,7 +3,6 @@ package index
 import (
 	"fmt"
 	"go/token"
-	"slices"
 	"testing"
 
 	"github.com/sivchari/golance/internal/store"
@@ -76,10 +75,21 @@ func TestCheckOnePackage_OnlyCgoFiles(t *testing.T) {
 // names.
 func assertIndexedNames(t *testing.T, result *checkResult, names ...string) {
 	t.Helper()
+	view, err := store.NewView(result.Facts)
+	if err != nil {
+		t.Fatalf("store.NewView: %v", err)
+	}
+	defined := make(map[string]bool)
+	for i := range view.SymbolCount() {
+		sym, err := view.SymbolAt(i)
+		if err != nil {
+			t.Fatalf("SymbolAt(%d): %v", i, err)
+		}
+		defined[sym.Name()] = true
+	}
 	for _, name := range names {
-		found := slices.ContainsFunc(result.Index.Names, func(e store.NameEntry) bool { return e.Name == name })
-		if !found {
-			t.Errorf("index lacks a definition of %q", name)
+		if !defined[name] {
+			t.Errorf("facts lack a definition of %q", name)
 		}
 	}
 }

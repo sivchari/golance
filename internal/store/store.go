@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -32,7 +31,6 @@ const openTimeout = 5 * time.Second
 var (
 	bucketUnit               = []byte("unit")            // pkgPathHash -> UnitPointer (see PutUnit)
 	bucketMeta               = []byte("meta")            // reserved keys, e.g. buildFingerprintKey
-	bucketName               = []byte("name")            // lowercased symbol name 0x00 symbolIDHash -> nil (see nameKey)
 	bucketMethod             = []byte("method")          // method name 0x00 MethodEntry -> nil (see methodKey)
 	bucketSymStr             = []byte("symstr")          // symbolIDHash original SymbolID string -> nil (see symStrKey)
 	bucketRefPostings        = []byte("refposting")      // (targetPkgHash, targetIDHash, srcPkgHash) -> []PostingLocation (see PostingsFor)
@@ -40,13 +38,13 @@ var (
 	bucketReport             = []byte("report")          // pkgPathHash -> UnitEntry.Report, only for packages that have one
 )
 
-var allBuckets = [][]byte{bucketUnit, bucketMeta, bucketName, bucketMethod, bucketSymStr, bucketRefPostings, bucketRefPostingManifest, bucketReport}
+var allBuckets = [][]byte{bucketUnit, bucketMeta, bucketMethod, bucketSymStr, bucketRefPostings, bucketRefPostingManifest, bucketReport}
 
 // buildFingerprintKey is a reserved bucketMeta key for the whole
 // database's build fingerprint (see PutBuildFingerprint).
 var buildFingerprintKey = []byte("\x00golance:fingerprint")
 
-// schemaVersion is the on-disk layout version of the unit/name/method/
+// schemaVersion is the on-disk layout version of the unit/method/
 // symstr/refposting/refpostmanifest buckets (see UnitPointer's encoding in
 // encodeUnitPointer). Bump it whenever that encoding changes incompatibly;
 // Open discards and recreates any database it finds recorded under a
@@ -60,11 +58,14 @@ var buildFingerprintKey = []byte("\x00golance:fingerprint")
 // internal/server). A decode-error check alone cannot catch that; this
 // version marker can.
 //
+// Bumped to 6 for dropping the name bucket, which would otherwise keep its
+// space in the file.
+//
 // Bumped to 5 for the report bucket: a database written before it records
 // nothing wrong with any package until each is checked again.
 //
-// Bumped to 4 for one key per entry in the name/method/symstr buckets (see
-// nameKey): each bucket used to hold one list value per name or hash, and a
+// Bumped to 4 for one key per entry in the method and symstr buckets (see
+// methodKey): each used to hold one list value per name or hash, and a
 // version-3 database's list values would now be read as malformed keys.
 // Nothing in the CAS blobs changed, so internal/index's factsSchemaVersion
 // does not move with it.
@@ -86,7 +87,7 @@ var buildFingerprintKey = []byte("\x00golance:fingerprint")
 // internal/index's factsSchemaVersion for the matching CAS-side key bump
 // (this field alone does not force a rebuild of the [CAS] blobs a discarded
 // database's fresh Open would otherwise point right back at).
-const schemaVersion uint16 = 5
+const schemaVersion uint16 = 6
 
 // schemaVersionKey is a reserved bucketMeta key recording the schemaVersion
 // the database's buckets were last (re)written under.
@@ -94,8 +95,8 @@ var schemaVersionKey = []byte("\x00golance:schema")
 
 // DB is a handle to golance's per-root index: a small bbolt database mapping
 // each workspace package to its current [CAS] blob key (see [UnitPointer]),
-// plus the name/method/SymbolID-string lookup indices built from those
-// blobs' contents. It holds no facts or export data itself — those live in
+// plus the method/SymbolID-string lookup indices built from those blobs'
+// contents. It holds no facts or export data itself — those live in
 // the shared, lock-free [CAS] this root's session opens alongside it (see
 // the package doc). A *DB is safe for concurrent use by multiple
 // goroutines, and — being per-root/per-worktree rather than shared across a
@@ -787,7 +788,7 @@ func (db *DB) GetUnit(ctx context.Context, pkgHash uint64) (UnitPointer, error) 
 	return p, err
 }
 
-// UnitEntry bundles one package's [UnitPointer] and the name/method/
+// UnitEntry bundles one package's [UnitPointer] and the method and
 // SymbolID-string index entries its current blob contributes, for an atomic
 // write via [DB.PutUnit] or [DB.PutUnitsBatch].
 type UnitEntry struct {
@@ -828,7 +829,7 @@ func (db *DB) PutUnitsBatch(entries []UnitEntry) error {
 
 // PutUnitPointersBatch stores every (pkgHash, UnitPointer) pair in entries
 // in a single transaction, touching only the unit bucket — unlike
-// [DB.PutUnitsBatch], this never writes name/method/SymbolID-string index
+// [DB.PutUnitsBatch], this never writes method or SymbolID-string index
 // entries. Use this to refresh a package's stat snapshot alone (its BlobKey
 // and ContentHash unchanged, confirmed via the content-hash fallback after a
 // stat mismatch — see internal/index), since its blob's index entries are
@@ -873,22 +874,12 @@ func (db *DB) BuildFingerprint() (string, error) {
 	return fp, err
 }
 
-// nameKey is bucketName's key for one (name, idHash) entry: the lowercased
-// name, a 0x00 separator no Go identifier can contain, then idHash. One key
-// per entry makes a duplicate write an idempotent Put, instead of decoding
-// and rewriting a whole per-name list for every entry — which was quadratic
-// in the number of packages sharing a common name such as New or String.
-func nameKey(name string, idHash uint64) []byte {
-	lower := strings.ToLower(name)
-	k := make([]byte, 0, len(lower)+1+8)
-	k = append(k, lower...)
-	k = append(k, 0)
-	return binary.BigEndian.AppendUint64(k, idHash)
-}
-
 // methodKey is bucketMethod's key for one (methodName, entry) pair: the
-// name, a 0x00 separator, then e's fixed 40-byte encoding (see nameKey for
-// why one key per entry).
+// name, a 0x00 separator no Go identifier can contain, then e's fixed 40-byte
+// encoding. One key per entry makes a duplicate write an idempotent Put,
+// instead of decoding and rewriting a whole per-name list for every entry,
+// which is quadratic in the number of packages sharing a common name such as
+// String.
 func methodKey(methodName string, e MethodEntry) []byte {
 	k := make([]byte, 0, len(methodName)+1+methodEntrySize)
 	k = append(k, methodName...)
@@ -897,38 +888,10 @@ func methodKey(methodName string, e MethodEntry) []byte {
 }
 
 // symStrKey is bucketSymStr's key for one (idHash, symbolID) pair: the
-// fixed 8-byte idHash, then the string (see nameKey for why one key per
+// fixed 8-byte idHash, then the string (see methodKey for why one key per
 // entry).
 func symStrKey(idHash uint64, symbolID string) []byte {
 	return append(hashKey(idHash), symbolID...)
-}
-
-// LookupNamePrefix returns, for every stored name with the given prefix
-// (matched case-insensitively), the list of symbolIDHash values recorded
-// under it (see [NameEntry]). ctx is checked before the scan starts
-// (see [DB.GetUnit]'s doc).
-func (db *DB) LookupNamePrefix(ctx context.Context, prefix string) (map[string][]uint64, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	lower := []byte(strings.ToLower(prefix))
-	result := make(map[string][]uint64)
-	err := db.bolt.View(func(tx *bbolt.Tx) error {
-		c := tx.Bucket(bucketName).Cursor()
-		for k, _ := c.Seek(lower); k != nil && bytes.HasPrefix(k, lower); k, _ = c.Next() {
-			sep := len(k) - 9
-			if sep < 0 || k[sep] != 0 {
-				return fmt.Errorf("store: malformed name index key %q", k)
-			}
-			name := string(k[:sep])
-			result[name] = append(result[name], binary.BigEndian.Uint64(k[sep+1:]))
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return result, nil
 }
 
 // MethodEntry identifies one method: its receiver type's defining package
@@ -1007,14 +970,6 @@ func (db *DB) SymbolIDStrings(ctx context.Context, idHash uint64) ([]string, err
 	return out, nil
 }
 
-// NameEntry records that IDHash is a symbol named Name, for workspace/symbol and
-// unimported completion's prefix lookups (see [DB.LookupNamePrefix]), which
-// match Name case-insensitively. It is batched via a [UnitEntry]'s Index field.
-type NameEntry struct {
-	Name   string
-	IDHash uint64
-}
-
 // MethodSymbolEntry records that a method named Name has the receiver and
 // signature Entry describes: the first-pass filter of implementation queries. It
 // is batched via a [UnitEntry]'s Index field.
@@ -1032,40 +987,31 @@ type SymStrEntry struct {
 	SymbolID string
 }
 
-// PackageIndexEntries collects the name-index, method-index, and symbol-ID
-// string entries produced while extracting one package's facts. It is
+// PackageIndexEntries collects the method-index, symbol-ID string and
+// reference posting entries produced while extracting one package's facts. It is
 // stored inside that package's [UnitBlob] (see the CAS key's doc) so that
 // re-pointing a package at an already-known blob — the CAS-hit fast path,
 // e.g. switching back to a previously-seen branch — can repopulate this
 // database's indices without re-type-checking anything.
 type PackageIndexEntries struct {
-	Names    []NameEntry
 	Methods  []MethodSymbolEntry
 	SymStrs  []SymStrEntry
 	Postings []PostingEntry
 }
 
-// applyIndexEntries writes entries' name-index, method-index, and
-// SymbolID-string entries into tx's buckets, one key per entry, so a duplicate
-// is an idempotent Put. Entries are never
-// removed when a package's blob changes: a stale entry pointing at a since-
-// overwritten symbol is harmless (see internal/xref's symbolByHash, which
-// silently skips a lookup that no longer resolves) and self-heals the next
-// time that name is genuinely looked up, so there is nothing to reconcile
-// here beyond appending this blob's own contribution.
+// applyIndexEntries writes entries' method-index and SymbolID-string entries
+// into tx's buckets, one key per entry, so a duplicate is an idempotent Put.
+// Entries are never removed when a package's blob changes: a stale entry
+// pointing at a since-overwritten symbol is harmless (see internal/xref's
+// symbolByHash, which silently skips a lookup that no longer resolves) and
+// self-heals the next time that name is genuinely looked up, so there is
+// nothing to reconcile here beyond appending this blob's own contribution.
 //
 // entries.Postings is different: References must never see a stale
 // location a source file no longer actually contains, so applyPostings
 // replaces srcPkgHash's ENTIRE prior contribution to the postings index
 // exactly, rather than appending alongside it — see its own doc.
 func applyIndexEntries(tx *bbolt.Tx, srcPkgHash uint64, entries *PackageIndexEntries) error {
-	nameB := tx.Bucket(bucketName)
-	for _, n := range entries.Names {
-		if err := nameB.Put(nameKey(n.Name, n.IDHash), nil); err != nil {
-			return err
-		}
-	}
-
 	methodB := tx.Bucket(bucketMethod)
 	for _, m := range entries.Methods {
 		if err := methodB.Put(methodKey(m.Name, m.Entry), nil); err != nil {

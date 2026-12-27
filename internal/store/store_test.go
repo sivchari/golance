@@ -66,7 +66,6 @@ func TestDBPutUnitAppliesIndexEntries(t *testing.T) {
 		PkgHash: 1,
 		Pointer: UnitPointer{BlobKey: 7, ContentHash: 9},
 		Index: PackageIndexEntries{
-			Names:   []NameEntry{{Name: "Foo", IDHash: 100}},
 			Methods: []MethodSymbolEntry{{Name: "String", Entry: MethodEntry{PkgHash: 1, TypeSymbolIDHash: 100}}},
 			SymStrs: []SymStrEntry{{IDHash: 100, SymbolID: "pkg#Foo"}},
 		},
@@ -75,10 +74,6 @@ func TestDBPutUnitAppliesIndexEntries(t *testing.T) {
 		t.Fatalf("PutUnit() error = %v", err)
 	}
 
-	names, err := db.LookupNamePrefix(context.Background(), "foo")
-	if err != nil || len(names["foo"]) != 1 || names["foo"][0] != 100 {
-		t.Errorf("LookupNamePrefix(foo) = %v, %v, want [100], nil", names, err)
-	}
 	methods, err := db.LookupMethod(context.Background(), "String")
 	if err != nil || len(methods) != 1 {
 		t.Errorf("LookupMethod(String) = %v, %v, want 1 entry", methods, err)
@@ -95,7 +90,7 @@ func TestDBPutUnitPointersBatchLeavesIndexUntouched(t *testing.T) {
 		PkgHash: 1,
 		Pointer: UnitPointer{BlobKey: 10, ContentHash: 1},
 		Index: PackageIndexEntries{
-			Names:    []NameEntry{{Name: "Foo", IDHash: 100}},
+			SymStrs:  []SymStrEntry{{IDHash: 100, SymbolID: "pkg#Foo"}},
 			Postings: []PostingEntry{{TargetPkgHash: 100, TargetIDHash: 200, File: "a.go", Line: 1, Col: 1, EndCol: 2}},
 		},
 	}); err != nil {
@@ -111,9 +106,9 @@ func TestDBPutUnitPointersBatchLeavesIndexUntouched(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, refreshed) {
 		t.Errorf("GetUnit() after PutUnitPointersBatch = %+v, %v, want %+v", got, err, refreshed)
 	}
-	names, err := db.LookupNamePrefix(context.Background(), "foo")
-	if err != nil || len(names["foo"]) != 1 {
-		t.Errorf("LookupNamePrefix(foo) after PutUnitPointersBatch = %v, %v, want the original index entry untouched", names, err)
+	strs, err := db.SymbolIDStrings(context.Background(), 100)
+	if err != nil || len(strs) != 1 {
+		t.Errorf("SymbolIDStrings(100) after PutUnitPointersBatch = %v, %v, want the original index entry untouched", strs, err)
 	}
 	recs, err := db.PostingsFor(context.Background(), 100, 200)
 	if err != nil || len(recs) != 1 {
@@ -121,35 +116,10 @@ func TestDBPutUnitPointersBatchLeavesIndexUntouched(t *testing.T) {
 	}
 }
 
-func TestDBNameIndexPrefixScan(t *testing.T) {
-	db := openTestDB(t)
-	names := []NameEntry{{Name: "Foo", IDHash: 1}, {Name: "Foo", IDHash: 2}, {Name: "FooBar", IDHash: 3}, {Name: "Baz", IDHash: 4}}
-	if err := db.PutUnitsBatch([]UnitEntry{{PkgHash: 1, Index: PackageIndexEntries{Names: names}}}); err != nil {
-		t.Fatalf("PutUnitsBatch() error = %v", err)
-	}
-
-	got, err := db.LookupNamePrefix(context.Background(), "foo")
-	if err != nil {
-		t.Fatalf("LookupNamePrefix(foo) error = %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("LookupNamePrefix(foo) returned %d names, want 2: %v", len(got), got)
-	}
-	if ids := got["foo"]; len(ids) != 2 || ids[0] != 1 || ids[1] != 2 {
-		t.Errorf("LookupNamePrefix(foo)[\"foo\"] = %v, want [1 2]", ids)
-	}
-	if ids := got["foobar"]; len(ids) != 1 || ids[0] != 3 {
-		t.Errorf("LookupNamePrefix(foo)[\"foobar\"] = %v, want [3]", ids)
-	}
-	if _, ok := got["baz"]; ok {
-		t.Errorf("LookupNamePrefix(foo) unexpectedly contains baz")
-	}
-}
-
 // TestPutUnitsBatch_IndexEntriesDedupeAcrossPackages covers the shape the
-// per-entry key layout exists for: many packages contributing the same
-// name, methods, and SymbolID string in one batch must each appear exactly
-// once, with every field of a method entry intact.
+// per-entry key layout exists for: many packages contributing the same methods
+// and SymbolID string in one batch must each appear exactly once, with every
+// field of a method entry intact.
 func TestPutUnitsBatch_IndexEntriesDedupeAcrossPackages(t *testing.T) {
 	db := openTestDB(t)
 	method := MethodEntry{PkgHash: 1, TypeSymbolIDHash: 2, MethodPkgHash: 3, MethodIDHash: 4, Fingerprint: 5}
@@ -159,7 +129,6 @@ func TestPutUnitsBatch_IndexEntriesDedupeAcrossPackages(t *testing.T) {
 		entries = append(entries, UnitEntry{
 			PkgHash: i + 1,
 			Index: PackageIndexEntries{
-				Names:   []NameEntry{{Name: "New", IDHash: i%10 + 1}, {Name: "NewThing", IDHash: 99}},
 				Methods: []MethodSymbolEntry{{Name: "String", Entry: method}, {Name: "String", Entry: other}},
 				SymStrs: []SymStrEntry{{IDHash: 7, SymbolID: "p#New"}, {IDHash: 7, SymbolID: "q#New"}},
 			},
@@ -167,17 +136,6 @@ func TestPutUnitsBatch_IndexEntriesDedupeAcrossPackages(t *testing.T) {
 	}
 	if err := db.PutUnitsBatch(entries); err != nil {
 		t.Fatalf("PutUnitsBatch() error = %v", err)
-	}
-
-	names, err := db.LookupNamePrefix(context.Background(), "new")
-	if err != nil {
-		t.Fatalf("LookupNamePrefix(new) error = %v", err)
-	}
-	if want := []uint64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}; !slices.Equal(names["new"], want) {
-		t.Errorf("LookupNamePrefix(new)[new] = %v, want %v", names["new"], want)
-	}
-	if want := []uint64{99}; !slices.Equal(names["newthing"], want) {
-		t.Errorf("LookupNamePrefix(new)[newthing] = %v, want %v", names["newthing"], want)
 	}
 
 	methods, err := db.LookupMethod(context.Background(), "String")
@@ -574,7 +532,7 @@ func TestCompact_ShrinksFileAndPreservesData(t *testing.T) {
 				PkgHash: uint64(i),
 				Pointer: UnitPointer{BlobKey: uint64(i), ContentHash: uint64(round)},
 				Index: PackageIndexEntries{
-					Names: []NameEntry{{Name: fmt.Sprintf("Symbol%d", i), IDHash: uint64(i)}},
+					SymStrs: []SymStrEntry{{IDHash: uint64(i), SymbolID: fmt.Sprintf("pkg#Symbol%d", i)}},
 				},
 			}
 		}

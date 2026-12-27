@@ -17,8 +17,25 @@ import (
 	"github.com/sivchari/golance/internal/index"
 	"github.com/sivchari/golance/internal/rpc"
 	"github.com/sivchari/golance/internal/store"
+	"github.com/sivchari/golance/internal/xref"
 	"go.lsp.dev/protocol"
 )
+
+// declarationIndexed reports whether resolver's index holds the declaration
+// named name in the file at path, as it is on disk.
+func declarationIndexed(t *testing.T, resolver *xref.Resolver, path, name string) bool {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pos := identPositionIn(t, path, data, name, 1)
+	locs, err := resolver.References(t.Context(), path, int(pos.Line)+1, int(pos.Character)+1, true)
+	if err != nil && !errors.Is(err, xref.ErrNoSymbolAt) {
+		t.Fatalf("References(%s): %v", name, err)
+	}
+	return len(locs) > 0
+}
 
 // newWorkspaceOnlyServer builds a Server with its workspace populated (so
 // s.workspace() is non-nil, as it is by the time handleInitialize calls
@@ -266,12 +283,8 @@ func TestTryWarmOpen_LockedSharedIndexClonesIntoPrivateIndex(t *testing.T) {
 		t.Fatalf("cloned private index file missing: %v", err)
 	}
 
-	infos, err := idx.resolver.WorkspaceSymbol(context.Background(), "Hello")
-	if err != nil {
-		t.Fatalf("WorkspaceSymbol: %v", err)
-	}
-	if len(infos) == 0 {
-		t.Fatal(`WorkspaceSymbol("Hello") returned nothing from the cloned index, want it to resolve exactly as the shared index would`)
+	if !declarationIndexed(t, idx.resolver, filepath.Join(root, "greet", "greet.go"), "Hello") {
+		t.Fatal("the cloned index lacks Hello, want it to resolve exactly as the shared index would")
 	}
 }
 
@@ -418,12 +431,8 @@ func TestTryWarmOpen_ColdStartSeedsFromSiblingCheckout(t *testing.T) {
 	if _, err := os.Stat(indexDBFile(root)); err != nil {
 		t.Fatalf("no index at the checkout's own path: %v", err)
 	}
-	infos, err := idx.resolver.WorkspaceSymbol(context.Background(), "Hello")
-	if err != nil {
-		t.Fatalf("WorkspaceSymbol: %v", err)
-	}
-	if len(infos) == 0 {
-		t.Fatal(`WorkspaceSymbol("Hello") finds nothing in the seeded index`)
+	if !declarationIndexed(t, idx.resolver, filepath.Join(root, "greet", "greet.go"), "Hello") {
+		t.Fatal("the seeded index lacks Hello, want it to resolve exactly as the sibling's own index would")
 	}
 }
 
@@ -889,12 +898,8 @@ func TestRevalidateIndex_TargetedRepairFixesMissingPackageWithoutFullRebuild(t *
 	if _, err := got.db.GetUnit(context.Background(), store.Hash("example.com/repairtest/pkgb")); err != nil {
 		t.Fatalf("GetUnit(pkgb) after revalidateIndex: %v (want its facts repaired in place)", err)
 	}
-	infos, err := idx.resolver.WorkspaceSymbol(context.Background(), "W")
-	if err != nil {
-		t.Fatalf("WorkspaceSymbol(W): %v", err)
-	}
-	if len(infos) == 0 {
-		t.Fatal(`WorkspaceSymbol("W") returned nothing for pkgb after the repair, want its facts queryable exactly like a normally-built package`)
+	if !declarationIndexed(t, idx.resolver, filepath.Join(dir, "pkgb", "pkgb.go"), "W") {
+		t.Fatal("pkgb's W is not indexed after the repair, want its facts queryable exactly like a normally-built package")
 	}
 }
 
@@ -1069,12 +1074,8 @@ func TestOpenIndexAfterBuild_LockedSharedIndexFallsBackToPrivateIndex(t *testing
 	}
 	t.Cleanup(func() { _ = idx.db.Close() })
 
-	infos, err := idx.resolver.WorkspaceSymbol(context.Background(), "Hello")
-	if err != nil {
-		t.Fatalf("WorkspaceSymbol: %v", err)
-	}
-	if len(infos) == 0 {
-		t.Fatal(`WorkspaceSymbol("Hello") returned nothing from the session-private index, want it to resolve exactly as the shared index would`)
+	if !declarationIndexed(t, idx.resolver, filepath.Join(root, "greet", "greet.go"), "Hello") {
+		t.Fatal("the session-private index lacks Hello, want it to resolve exactly as the shared index would")
 	}
 }
 

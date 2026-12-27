@@ -88,11 +88,10 @@ func TestIndexUnavailable_ReturnsDistinctErrorNotEmptyResult(t *testing.T) {
 	greeting := span(identPositionIn(t, file, mustReadFile(t, file), "Greeting", 1))
 
 	for name, request := range map[string]serverRequest{
-		"references":      requestOf(t, s.handleReferences, &protocol.ReferenceParams{TextDocumentPositionParams: at}),
-		"implementation":  requestOf(t, s.handleImplementation, &protocol.ImplementationParams{TextDocumentPositionParams: at}),
-		"workspaceSymbol": requestOf(t, s.handleWorkspaceSymbol, &protocol.WorkspaceSymbolParams{Query: "Hello"}),
-		"rename":          requestOf(t, s.handleRename, &protocol.RenameParams{TextDocumentPositionParams: at, NewName: "Greeting2"}),
-		"prepareRename":   requestOf(t, s.handlePrepareRename, &protocol.PrepareRenameParams{TextDocumentPositionParams: at}),
+		"references":     requestOf(t, s.handleReferences, &protocol.ReferenceParams{TextDocumentPositionParams: at}),
+		"implementation": requestOf(t, s.handleImplementation, &protocol.ImplementationParams{TextDocumentPositionParams: at}),
+		"rename":         requestOf(t, s.handleRename, &protocol.RenameParams{TextDocumentPositionParams: at, NewName: "Greeting2"}),
+		"prepareRename":  requestOf(t, s.handlePrepareRename, &protocol.PrepareRenameParams{TextDocumentPositionParams: at}),
 		"incomingCalls": requestOf(t, s.handleIncomingCalls, &protocol.CallHierarchyIncomingCallsParams{
 			Item: protocol.CallHierarchyItem{Name: "Hello", URI: doc.URI, Range: span(decl)},
 		}),

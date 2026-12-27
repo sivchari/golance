@@ -31,8 +31,8 @@ const (
 const FlagExported uint8 = 1 << 0
 
 // extractFacts walks tpkg's type-check result, populating b with its symbol
-// definitions and outgoing references, and returning the name index, method
-// index, and SymbolID string entries produced along the way. files must be
+// definitions and outgoing references, and returning the method index and
+// SymbolID string entries produced along the way. files must be
 // the parsed *ast.File values for pkgPath, in the same order as fileList
 // (used to build the FileIdx each symbol/ref record points into). When
 // relative is set, the file table b.SetFiles writes stores each path
@@ -111,8 +111,8 @@ func addDefs(fset *token.FileSet, pkgHash uint64, tpkg *types.Package, info *typ
 	}
 }
 
-// addDef records one symbol definition, its name/method indexing, and (for
-// a non-interface named type) its method set.
+// addDef records one symbol definition and (for a non-interface named type)
+// its method set.
 func addDef(fset *token.FileSet, pkgHash uint64, tpkg *types.Package, fileIdx map[string]uint32, docs map[*ast.Ident]string, enc *typecheck.PathEncoder, b *store.Builder, idx *store.PackageIndexEntries, ident *ast.Ident, obj types.Object) {
 	pos := fset.Position(ident.Pos())
 	fi, ok := fileIdx[pos.Filename]
@@ -137,18 +137,6 @@ func addDef(fset *token.FileSet, pkgHash uint64, tpkg *types.Package, fileIdx ma
 	})
 
 	idx.SymStrs = append(idx.SymStrs, store.SymStrEntry{IDHash: idHash, SymbolID: sid})
-	// Every definition is indexed by name, exported or not: workspace/symbol
-	// (internal/xref's WorkspaceSymbol, via store.LookupNamePrefix) matches
-	// gopls's own behavior of ranking every name by fuzzy score alone, with
-	// no visibility filter — an unexported func/const is exactly as
-	// findable there as an exported one already is via findReferences.
-	// Gating this on obj.Exported() used to silently drop every unexported
-	// symbol from workspace/symbol results even though the facts index
-	// otherwise knows about it (see findReferences, which never applied
-	// this filter). See factsSchemaVersion's doc for why this change alone
-	// forces a one-time rebuild instead of relying on already-indexed
-	// packages to somehow gain the data retroactively.
-	idx.Names = append(idx.Names, store.NameEntry{Name: obj.Name(), IDHash: idHash})
 
 	tn, ok := obj.(*types.TypeName)
 	if !ok {

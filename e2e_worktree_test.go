@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,18 @@ import (
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 )
+
+// e2eCallerSrc is a package no session opens, so that only the index knows what
+// it uses.
+const e2eCallerSrc = `package caller
+
+import "example.com/e2e/lib/util"
+
+// Total calls util.Sum.
+func Total() int {
+	return util.Sum(3, 4)
+}
+`
 
 // gitWorktreeModule writes a synthetic single-module workspace, commits it
 // to a fresh git repository, and adds a second worktree of it on its own
@@ -20,6 +33,7 @@ import (
 func gitWorktreeModule(t *testing.T) (mainRoot, otherRoot string, locs e2eLocs) {
 	t.Helper()
 	mainRoot, locs = writeE2EModule(t)
+	writeE2EFile(t, mainRoot, "caller/caller.go", e2eCallerSrc)
 
 	gitInit(t, mainRoot)
 	gitAddAll(t, mainRoot)
@@ -84,6 +98,44 @@ func definitionAt(t *testing.T, c *lspClient, file string, pos protocol.Position
 			Position:     pos,
 		},
 	}, e2eRequestBudget)
+}
+
+// mustRange is mustPos for the whole of token, which ends its range.
+func mustRange(t *testing.T, content, lineSubstr, token string) protocol.Range {
+	t.Helper()
+	start := mustPos(t, content, lineSubstr, token)
+	end := start.Character + uint32(len(token)) //nolint:gosec // a token of a test's own source
+	return protocol.Range{Start: start, End: protocol.Position{Line: start.Line, Character: end}}
+}
+
+// waitForReference polls textDocument/references on the declaration at decl in
+// declFile until the answer holds the use at use in useFile, and returns that
+// answer. The use is matched as a whole: an index that is behind reads decl as
+// whatever was declared there before, whose use may start where use does.
+func waitForReference(t *testing.T, c *lspClient, declFile string, decl protocol.Position, useFile string, use protocol.Range) protocol.LocationSlice {
+	t.Helper()
+	params := &protocol.ReferenceParams{
+		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(declFile)},
+			Position:     decl,
+		},
+	}
+	var got protocol.LocationSlice
+	if !eventually(e2eIndexBudget, func() bool {
+		resp := c.callRetryIndexUnavailable(t, protocol.MethodTextDocumentReferences, params, e2eRequestBudget)
+		if len(resp.Error) > 0 {
+			t.Fatalf("references on %s failed: %s", declFile, resp.Error)
+		}
+		if err := protocol.Unmarshal(resp.Result, &got); err != nil {
+			t.Fatalf("unmarshal references result: %v", err)
+		}
+		return slices.ContainsFunc(got, func(l protocol.Location) bool {
+			return l.URI.FsPath() == useFile && l.Range == use
+		})
+	}) {
+		t.Fatalf("references on %s never held the use at %s:%+v; last answer: %+v", declFile, useFile, use, got)
+	}
+	return got
 }
 
 // startAndAwaitIndex starts a golance session for root (sharing fakeHome),
@@ -171,12 +223,12 @@ func TestE2E_WorktreeSharesIndex(t *testing.T) {
 		t.Errorf("worktree B's log does not show the sibling-seed path was taken:\n%s", log)
 	}
 
-	// Editing worktree B alone must incrementally reindex just that change
-	// into its own per-root index (and the shared CAS): a brand-new
-	// exported symbol becomes findable via workspace/symbol without ever
-	// touching worktree A.
+	// Editing worktree B alone must reindex that change into B's own index:
+	// its caller package now calls a function only B declares.
 	otherUtilSrc := strings.Replace(locs.utilSrc, "func Sum(a, b int) int {\n\treturn a + b\n}\n",
 		"func Sum(a, b int) int {\n\treturn a + b\n}\n\n// Product multiplies two ints.\nfunc Product(a, b int) int {\n\treturn a * b\n}\n", 1)
+	otherCallerSrc := strings.Replace(e2eCallerSrc, "util.Sum(3, 4)", "util.Product(3, 4)", 1)
+	otherCallerFile := writeE2EFile(t, otherRoot, "caller/caller.go", otherCallerSrc)
 	b.openFile(t, otherUtilFile)
 	b.changeFile(t, otherUtilFile, 2, otherUtilSrc)
 	if err := os.WriteFile(otherUtilFile, []byte(otherUtilSrc), 0o600); err != nil {
@@ -186,22 +238,21 @@ func TestE2E_WorktreeSharesIndex(t *testing.T) {
 		TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(otherUtilFile)},
 	})
 
-	if !eventually(e2eRequestBudget, func() bool {
-		resp := b.call(t, protocol.MethodWorkspaceSymbol, &protocol.WorkspaceSymbolParams{Query: "Product"}, e2eRequestBudget)
-		var syms protocol.SymbolInformationSlice
-		return len(resp.Error) == 0 && protocol.Unmarshal(resp.Result, &syms) == nil && len(syms) > 0
-	}) {
-		t.Fatalf("worktree B: incremental reindex did not surface the new Product symbol within %s", e2eRequestBudget)
-	}
+	waitForReference(t, b, otherUtilFile, mustPos(t, otherUtilSrc, "func Product", "Product"),
+		otherCallerFile, mustRange(t, otherCallerSrc, "util.Product(", "Product"))
+	b.stop(t)
 
-	// The original worktree A file on disk is untouched: worktree A's own
-	// database entry for lib/util must still be the pre-edit content.
-	mainUtilSrc, err := os.ReadFile(filepath.Clean(locs.utilFile))
-	if err != nil {
-		t.Fatalf("read worktree A util.go: %v", err)
-	}
-	if strings.Contains(string(mainUtilSrc), "Product") {
-		t.Fatal("worktree A's on-disk util.go was mutated by worktree B's edit")
+	// Worktree A's index still says what A's files say: its own caller uses
+	// Sum, and nothing of B's is in the answer.
+	again := startClientIn(t, mainRoot, fakeHome)
+	again.initialize(t, mainRoot)
+	again.openFile(t, locs.appFile)
+	refs := waitForReference(t, again, locs.utilFile, locs.sumDecl,
+		filepath.Join(mainRoot, "caller", "caller.go"), mustRange(t, e2eCallerSrc, "util.Sum(", "Sum"))
+	for _, l := range refs {
+		if strings.HasPrefix(l.URI.FsPath(), otherRoot+string(filepath.Separator)) {
+			t.Errorf("worktree A: references on Sum hold a file of worktree B: %+v", l)
+		}
 	}
 }
 
@@ -293,10 +344,10 @@ func TestE2E_WorktreeSimultaneousStartup(t *testing.T) {
 // revalidateIndex's targeted repair (repairIndexPackagesLocked) now fixes it
 // in-process rather than falling back to a full indexer-subprocess rebuild
 // (see indexRepairThreshold's own doc), so no $/progress notification is
-// ever sent for either session. Correctness is instead observed directly
-// through workspace/symbol on an exported marker function the edit adds
-// (HeavyEdited): its presence/absence reflects whether the facts index's
-// own view of heavy actually caught up with what changed on disk. This
+// ever sent for either session. Correctness is instead observed through
+// references: the edit adds a marker function (HeavyEdited) and has a package
+// no session opens call it, so finding that call, and then the reverted one,
+// shows the facts index caught up with what changed on disk. This
 // intentionally no longer distinguishes a CAS hit from a genuine
 // retypecheck the way the original version of this test (subprocess STATS)
 // did — internal/index's own Build/ReindexPackages tests already cover that
@@ -310,9 +361,19 @@ func TestE2E_BranchSwitchSelfHealsWithoutFullRebuild(t *testing.T) {
 	heavyFile, originalHeavySrc := writeHeavyPackage(t, root, "heavy", 500)
 	fakeHome := t.TempDir()
 
-	const heavyEditedMarker = "HeavyEdited"
 	editedHeavySrc := strings.Replace(originalHeavySrc, "package heavy",
-		"package heavy\n\n// HeavyEdited marks a real content change, added only by this test.\nfunc HeavyEdited() bool { return true }", 1)
+		"package heavy\n\n// HeavyEdited marks a real content change, added only by this test.\nfunc HeavyEdited(x int) int { return x }", 1)
+	const callerSrc = `package caller
+
+import "example.com/e2e/heavy"
+
+// Total calls into heavy.
+func Total() int {
+	return heavy.F0_0(1)
+}
+`
+	editedCallerSrc := strings.Replace(callerSrc, "heavy.F0_0(1)", "heavy.HeavyEdited(1)", 1)
+	callerFile := writeE2EFile(t, root, "caller/caller.go", callerSrc)
 
 	// Session A: original content, a genuine first-ever cold build (no
 	// per-root facts index exists yet, so tryWarmOpen cannot succeed and
@@ -325,7 +386,6 @@ func TestE2E_BranchSwitchSelfHealsWithoutFullRebuild(t *testing.T) {
 	if got := definitionAt(t, a, locs.appFile, locs.sumCallInApp); len(got) != 1 {
 		t.Fatalf("session A: want exactly 1 definition location, got %d: %+v", len(got), got)
 	}
-	waitForWorkspaceSymbolCount(t, a, heavyEditedMarker, 0, e2eRequestBudget)
 	a.stop(t)
 
 	// Session B: a genuine edit to the heavy package, then a warm reopen of
@@ -335,55 +395,34 @@ func TestE2E_BranchSwitchSelfHealsWithoutFullRebuild(t *testing.T) {
 	if err := os.WriteFile(heavyFile, []byte(editedHeavySrc), 0o600); err != nil {
 		t.Fatalf("edit %s: %v", heavyFile, err)
 	}
+	writeE2EFile(t, root, "caller/caller.go", editedCallerSrc)
 	b := startClientIn(t, root, fakeHome)
 	b.initialize(t, root)
 	b.openFile(t, locs.appFile)
 	if got := definitionAt(t, b, locs.appFile, locs.sumCallInApp); len(got) != 1 {
 		t.Fatalf("session B: want exactly 1 definition location, got %d: %+v", len(got), got)
 	}
-	waitForWorkspaceSymbolCount(t, b, heavyEditedMarker, 1, e2eRequestBudget)
+	waitForReference(t, b, heavyFile, mustPos(t, editedHeavySrc, "func HeavyEdited", "HeavyEdited"),
+		callerFile, mustRange(t, editedCallerSrc, "heavy.HeavyEdited(", "HeavyEdited"))
 	b.stop(t)
 
-	// Session A again: revert the heavy package to the exact original
-	// content, then another warm reopen — the marker function must
-	// disappear from the facts index again, proving the repair genuinely
-	// reflects heavy's current on-disk content each time, not merely a
-	// one-way "something changed" flag.
+	// Session A again: revert to the exact original content, then another
+	// warm reopen — the index must say again that the caller uses F0_0,
+	// proving the repair reflects the files each time, not merely a one-way
+	// "something changed" flag.
 	if err := os.WriteFile(heavyFile, []byte(originalHeavySrc), 0o600); err != nil {
 		t.Fatalf("revert %s: %v", heavyFile, err)
 	}
+	writeE2EFile(t, root, "caller/caller.go", callerSrc)
 	c := startClientIn(t, root, fakeHome)
 	c.initialize(t, root)
 	c.openFile(t, locs.appFile)
 	if got := definitionAt(t, c, locs.appFile, locs.sumCallInApp); len(got) != 1 {
 		t.Fatalf("session A (reverted): want exactly 1 definition location, got %d: %+v", len(got), got)
 	}
-	waitForWorkspaceSymbolCount(t, c, heavyEditedMarker, 0, e2eRequestBudget)
+	waitForReference(t, c, heavyFile, mustPos(t, originalHeavySrc, "func F0_0", "F0_0"),
+		callerFile, mustRange(t, callerSrc, "heavy.F0_0(", "F0_0"))
 	c.stop(t)
-}
-
-// waitForWorkspaceSymbolCount polls workspace/symbol for query until it
-// returns exactly wantCount results, or timeout elapses — for asserting a
-// symbol has become visible (wantCount > 0) or, symmetrically, has
-// disappeared again (wantCount == 0) once a background self-heal is
-// expected to have settled.
-func waitForWorkspaceSymbolCount(t *testing.T, c *lspClient, query string, wantCount int, timeout time.Duration) {
-	t.Helper()
-	var got int
-	if !eventually(timeout, func() bool {
-		resp := c.callRetryIndexUnavailable(t, protocol.MethodWorkspaceSymbol, &protocol.WorkspaceSymbolParams{Query: query}, timeout)
-		if len(resp.Error) > 0 {
-			t.Fatalf("workspace/symbol(%q) failed: %s", query, resp.Error)
-		}
-		var syms protocol.SymbolInformationSlice
-		if err := protocol.Unmarshal(resp.Result, &syms); err != nil {
-			t.Fatalf("unmarshal workspace/symbol(%q) result: %v", query, err)
-		}
-		got = len(syms)
-		return got == wantCount
-	}) {
-		t.Fatalf("workspace/symbol(%q) returned %d result(s) after %s, want %d", query, got, timeout, wantCount)
-	}
 }
 
 // TestE2E_WorktreeSelfHealsMissingPackageFacts is a regression test for the

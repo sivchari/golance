@@ -29,14 +29,6 @@ type Location struct {
 	EndCol uint32
 }
 
-// SymbolInfo describes one workspace/symbol result.
-type SymbolInfo struct {
-	Name      string
-	Kind      uint8  // one of the index.Kind* constants recorded in the facts blob
-	Container string // defining package's import path
-	Location  Location
-}
-
 // Resolver answers cross-reference queries over db's per-root index, cas's
 // content-addressed blobs, and snap's import graph. A Resolver decodes
 // export data through one shared internal/typecheck.Cache and

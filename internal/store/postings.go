@@ -18,7 +18,7 @@ import (
 // file path (RefInput only carries a FileIdx into the source package's own
 // facts blob, which a posting — stored independently of any one facts blob —
 // cannot dereference). Entries are batched via a [PackageIndexEntries]'
-// Postings field, alongside Names/Methods/SymStrs, exactly as one package's
+// Postings field, alongside Methods/SymStrs, exactly as one package's
 // contribution to [DB]'s reverse reference index.
 type PostingEntry struct {
 	TargetPkgHash uint64

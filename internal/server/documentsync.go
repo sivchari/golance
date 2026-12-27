@@ -47,6 +47,7 @@ func (s *Server) handleDidOpen(_ context.Context, params json.RawMessage) error 
 	}
 	s.overlay.DidOpen(&p)
 	path := p.TextDocument.URI.FsPath()
+	s.symbolsChanged(path)
 	s.scheduleModuleDiagnostics()
 	if s.kindOf(path) != kindGo {
 		// Syntax errors show at once, without a workspace.
@@ -131,6 +132,7 @@ func (s *Server) handleDidChange(_ context.Context, params json.RawMessage) erro
 		return err
 	}
 	path := p.TextDocument.URI.FsPath()
+	s.symbolsChanged(path)
 	s.scheduleModuleDiagnostics()
 	if s.kindOf(path) != kindGo {
 		s.republishDiagnostics(path)
@@ -210,6 +212,7 @@ func (s *Server) handleDidSave(ctx context.Context, params json.RawMessage) erro
 	}
 	s.imports.stale()
 	path := p.TextDocument.URI.FsPath()
+	s.symbolsChanged(path)
 	if s.kindOf(path) != kindGo {
 		s.scheduleModuleDiagnostics()
 		s.republishDiagnostics(path)
@@ -340,6 +343,7 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	path := p.TextDocument.URI.FsPath()
 	unsavedContent := s.differsFromDisk(path)
 	s.overlay.DidClose(&p)
+	s.symbolsChanged(path)
 	s.answers.drop(path)
 	if unsavedContent {
 		// The index may have been built from what is being discarded.

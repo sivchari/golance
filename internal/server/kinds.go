@@ -3,7 +3,6 @@ package server
 import (
 	"go.lsp.dev/protocol"
 
-	"github.com/sivchari/golance/internal/index"
 	"github.com/sivchari/golance/internal/langfeat"
 )
 
@@ -33,12 +32,7 @@ func completionItemKind(k langfeat.CompletionKind) protocol.CompletionItemKind {
 	}
 }
 
-// documentSymbolKind maps a langfeat.SymbolKind to its LSP equivalent, at
-// the same struct-vs-interface granularity workspaceSymbolKind below
-// carries for the facts index's index.KindType/index.KindInterface -- kept
-// consistent so the same declaration does not render with a different
-// outline icon depending on whether a client asked textDocument/
-// documentSymbol or workspace/symbol.
+// documentSymbolKind maps a langfeat.SymbolKind to its LSP equivalent.
 func documentSymbolKind(k langfeat.SymbolKind) protocol.SymbolKind {
 	switch k {
 	case langfeat.SymbolFunc:
@@ -57,29 +51,6 @@ func documentSymbolKind(k langfeat.SymbolKind) protocol.SymbolKind {
 		return protocol.SymbolKindField
 	case langfeat.SymbolClass:
 		return protocol.SymbolKindClass
-	default:
-		return protocol.SymbolKindVariable
-	}
-}
-
-// workspaceSymbolKind maps one of the index.Kind* constants recorded in the
-// facts blob (see xref.SymbolInfo.Kind) to its LSP equivalent.
-func workspaceSymbolKind(k uint8) protocol.SymbolKind {
-	switch k {
-	case index.KindFunc:
-		return protocol.SymbolKindFunction
-	case index.KindMethod:
-		return protocol.SymbolKindMethod
-	case index.KindType:
-		return protocol.SymbolKindStruct
-	case index.KindInterface:
-		return protocol.SymbolKindInterface
-	case index.KindVar:
-		return protocol.SymbolKindVariable
-	case index.KindConst:
-		return protocol.SymbolKindConstant
-	case index.KindField:
-		return protocol.SymbolKindField
 	default:
 		return protocol.SymbolKindVariable
 	}

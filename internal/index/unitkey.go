@@ -41,6 +41,8 @@ type depExportEntry struct {
 // store.unitVersion/store.schemaVersion whenever the facts extraction pass
 // or the UnitBlob/index-entry encoding it produces changes.
 //
+// Bumped to 11 for the UnitBlob encoding without name index entries.
+//
 // Bumped to 10 for the SymbolIDs of fields and interface methods reached
 // through a defined type: an older blob reused by key would keep naming them
 // apart from their declaration.
@@ -71,16 +73,7 @@ type depExportEntry struct {
 // exactly one real rebuild per package instead, the same "wrong, not
 // merely missing" failure mode every bump here exists to force past.
 //
-// Bumped to 3 for addDef's own-content change (not a wire-encoding change:
-// [store.NameEntry]'s byte layout is untouched, and store.schemaVersion is
-// deliberately NOT bumped alongside this — see its own doc's "same byte
-// layout" note): addDef now records every definition's name/IDHash pair,
-// not just exported ones (see its doc), so an already-built package's CAS
-// blob still carries the old, exported-only Names section. Without this
-// bump, an unchanged package's computeUnitKey would resolve to the exact
-// key it already has a CAS hit for, and workspace/symbol would keep
-// silently missing that package's unexported symbols forever — this forces
-// exactly one real rebuild per package instead.
+// Bumped to 3 when the index entries began to cover unexported definitions.
 //
 // This is the CAS key side of a two-constant bump discipline: a change to
 // the UnitBlob/index-entry encoding, or to what goes into a key at all,
@@ -90,7 +83,7 @@ type depExportEntry struct {
 // records) instead bumps factsRebuildEpoch in index.go, which invalidates
 // through DefaultToolchainFingerprint's whole-database check rather than
 // per-package CAS keys — see its own doc for why that split exists.
-const factsSchemaVersion uint16 = 10
+const factsSchemaVersion uint16 = 11
 
 // computeUnitKey returns the CAS blob key for a package whose own source
 // content hashes to ownContentHash and whose direct workspace dependencies'
