@@ -14,11 +14,6 @@ import (
 
 var goplsActionRE = regexp.MustCompile(`(?m)^(?:command|edit)\t".*" \[(.+)\]$`)
 
-// inlineStdlib marks a place inside a call to the standard library, which
-// golance does not inline: the body it would copy is not the user's to
-// keep in step with.
-var inlineStdlib = []string{"refactor.inline.call"}
-
 // offeredKinds keeps the sorted, distinct kinds golance knows how to offer.
 func offeredKinds(kinds []string) []string {
 	var out []string
@@ -67,18 +62,18 @@ func kindCases() []kindCase {
 		{name: "expression", src: head + "func Show(a int) {\n\ttotal := «a * 2»\n\tfmt.Println(total)\n}\n"},
 		{name: "statements", src: head + "func Show(a int) {\n\t«total := a * 2\n\tfmt.Println(total)»\n}\n"},
 		{name: "method statements", src: head + "func (t T) Show() {\n\t«fmt.Println(t.A)\n\tfmt.Println(t.B)»\n}\n"},
-		{name: "literal", src: head + "func Show() {\n\tfmt.Println(«\"hello\"», 1)\n}\n", lacks: inlineStdlib},
+		{name: "literal", src: head + "func Show() {\n\tfmt.Println(«\"hello\"», 1)\n}\n"},
 		{name: "if with else", src: head + "func Show(a int) {\n\t‸if a > 1 {\n\t\tfmt.Println()\n\t} else {\n\t\tfmt.Println(a)\n\t}\n}\n"},
 		{name: "call", src: head + "func twice(a int) int { return a * 2 }\n\nfunc Show() {\n\tfmt.Println(tw‸ice(3))\n}\n"},
-		{name: "local variable use", src: head + "func Show(a int) {\n\tb := a\n\tfmt.Println(‸b, b)\n}\n", lacks: inlineStdlib},
+		{name: "local variable use", src: head + "func Show(a int) {\n\tb := a\n\tfmt.Println(‸b, b)\n}\n"},
 		{name: "unused parameter", src: head + "func Show(a int, unu‸sed string) {\n\tfmt.Println(a)\n}\n"},
 		{name: "function name", src: head + "func Sh‸ow() {\n\tfmt.Println()\n}\n"},
-		{name: "struct literal", src: head + "func Show() {\n\tfmt.Println(T{‸})\n}\n", lacks: inlineStdlib},
+		{name: "struct literal", src: head + "func Show() {\n\tfmt.Println(T{‸})\n}\n"},
 		{name: "type switch", src: head + "func Show(v any) {\n\tswitch v.(type) {\n\t‸}\n}\n"},
 		{name: "struct type", src: "package p\n\ntype U struct {\n\tName‸ string\n}\n"},
 		{name: "raw string", src: "package p\n\nvar S = `a‸b`\n"},
 		{name: "composite elements", src: "package p\n\nvar S = []int{1, ‸2, 3}\n"},
-		{name: "undeclared name", src: head + "func Show() {\n\tfmt.Println(coun‸t)\n}\n", lacks: inlineStdlib},
+		{name: "undeclared name", src: head + "func Show() {\n\tfmt.Println(coun‸t)\n}\n"},
 		{name: "missing results", src: head + "func Show() (int, error) {\n\treturn‸\n}\n"},
 		{name: "unused variable", src: head + "func Show() {\n\tx‸ := 1\n}\n"},
 	}

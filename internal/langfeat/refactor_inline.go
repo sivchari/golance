@@ -27,10 +27,14 @@ func (c *actionContext) inlineCall() {
 		return
 	}
 	cp, ok := c.calleePackage(fn)
+	var dep *Dependency
 	if !ok {
-		return
+		if dep, ok = c.dependencyCallee(fn); !ok || !c.admits(dep, fn) {
+			return
+		}
+		cp = dep.Package
 	}
-	in, err := c.planInline(cp, call, fn)
+	in, err := c.planInline(cp, dep, call, fn)
 	if err != nil {
 		return
 	}
@@ -38,11 +42,14 @@ func (c *actionContext) inlineCall() {
 	if out, err := splice(c.text, edits); err != nil || hasSyntaxErrors(c.q.File, out) {
 		return
 	}
+	if dep != nil && !c.stillCompiles(edits) {
+		return
+	}
 	c.add(KindInlineCall, "Inline call to "+fn.Name(), func(context.Context) ([]FileChange, error) { return c.change(edits...) })
 }
 
-// calleePackage returns the checked package declaring fn, if it is one the
-// user may be expected to copy code from.
+// calleePackage returns the checked package declaring fn, if it is the
+// queried one or another of the workspace.
 func (c *actionContext) calleePackage(fn *types.Func) (*check.CheckedPackage, bool) {
 	if fn.Pkg() == c.pkg {
 		return c.cp, true
@@ -51,11 +58,7 @@ func (c *actionContext) calleePackage(fn *types.Func) (*check.CheckedPackage, bo
 	if ws == nil || !ws.Contains(fn.Pkg().Path()) {
 		return nil, false
 	}
-	ctx := c.q.Context
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	cp, err := ws.Package(ctx, fn.Pkg().Path())
+	cp, err := ws.Package(c.context(), fn.Pkg().Path())
 	return cp, err == nil
 }
 
@@ -105,6 +108,8 @@ func (c *actionContext) inlineEdits(call *ast.CallExpr, in *inlined) []Edit {
 type inliner struct {
 	c    *actionContext
 	call *ast.CallExpr
+	// dep is the callee's package if it is outside the workspace.
+	dep *Dependency
 	// info, file, tf and text describe the callee's file; fn is the callee
 	// as its own package sees it.
 	info *types.Info
@@ -167,12 +172,12 @@ func recvTypeName(fn *types.Func) string {
 	return t.String()
 }
 
-func (c *actionContext) planInline(cp *check.CheckedPackage, call *ast.CallExpr, fn *types.Func) (*inlined, error) {
+func (c *actionContext) planInline(cp *check.CheckedPackage, dep *Dependency, call *ast.CallExpr, fn *types.Func) (*inlined, error) {
 	in, err := c.loadCallee(cp, fn)
 	if err != nil {
 		return nil, err
 	}
-	in.call = call
+	in.call, in.dep = call, dep
 	if err := in.resolveNames(); err != nil {
 		return nil, err
 	}
@@ -329,7 +334,7 @@ func (in *inliner) sameAtCall(id *ast.Ident, obj types.Object) error {
 // of its members, refer to it from the call site.
 func (in *inliner) qualify(id *ast.Ident, path, pkgName string, member bool) error {
 	c := in.c
-	if !importable(c.pkg.Path(), path) {
+	if !importable(c.pkg.Path(), path) || in.dep != nil && !in.dep.copyable(path) {
 		return unsafef("%s cannot be imported here", path)
 	}
 	name := in.imports.local(path, pkgName)
