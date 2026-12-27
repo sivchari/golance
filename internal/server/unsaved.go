@@ -37,10 +37,11 @@ type unsavedIndex struct {
 
 // unsavedUnit is what one check built.
 type unsavedUnit struct {
-	saved   uint64            // the blob renames compare the check with
-	renames map[string]string // see index.MemberRenames
-	renamed map[string]string // what facts were written with
-	facts   store.UnitBlob
+	saved    uint64            // the blob renames compare the check with
+	compared bool              // renames were looked for
+	renames  map[string]string // see index.MemberRenames
+	renamed  map[string]string // what facts were written with
+	facts    store.UnitBlob
 }
 
 // openRecord is what was last found of an open file's content, which holds
@@ -112,13 +113,13 @@ func (s *Server) addUnsaved(ctx context.Context, units map[uint64]*unsavedUnit) 
 	if ws == nil || idx == nil {
 		return
 	}
-	files := s.unrecordedUnits(ctx, ws, idx)
+	files, own := s.unrecordedUnits(ctx, ws, idx)
 	s.unsavedIdx.mu.Lock()
 	last := s.unsavedIdx.built
 	s.unsavedIdx.mu.Unlock()
 	// Every package is checked before any facts are written: each refers to
 	// the others' members by the names their renames give.
-	checks, renamed := s.checkUnsaved(ctx, ws, idx, files, last, units)
+	checks, renamed := s.checkUnsaved(ctx, ws, idx, files, own, last, units)
 	built := s.writeUnsaved(ctx, ws, checks, renamed, units)
 	s.unsavedIdx.mu.Lock()
 	s.unsavedIdx.built = built
@@ -127,8 +128,9 @@ func (s *Server) addUnsaved(ctx context.Context, units map[uint64]*unsavedUnit) 
 
 // checkUnsaved returns the check of each of files, a file to check by package,
 // with what last built from it, and the renames of them all. A package that
-// cannot be checked gets noFacts in units.
-func (s *Server) checkUnsaved(ctx context.Context, ws *workspace, idx *indexState, files map[string]string, last map[weak.Pointer[check.CheckedPackage]]*unsavedUnit, units map[uint64]*unsavedUnit) (checks map[*check.CheckedPackage]*unsavedUnit, renamed map[string]string) {
+// cannot be checked gets noFacts in units. Member names are compared with the
+// record only for the packages in own: the others declare what was recorded.
+func (s *Server) checkUnsaved(ctx context.Context, ws *workspace, idx *indexState, files, own map[string]string, last map[weak.Pointer[check.CheckedPackage]]*unsavedUnit, units map[uint64]*unsavedUnit) (checks map[*check.CheckedPackage]*unsavedUnit, renamed map[string]string) {
 	checks, renamed = make(map[*check.CheckedPackage]*unsavedUnit, len(files)), make(map[string]string)
 	for unit, file := range files {
 		cp, err := ws.engine.Get(ctx, file)
@@ -147,12 +149,13 @@ func (s *Server) checkUnsaved(ctx context.Context, ws *workspace, idx *indexStat
 		}
 		// An unrecorded package has no blob, and nothing to rename.
 		pointer, _ := idx.db.GetUnit(ctx, store.Hash(unit))
+		_, edited := own[unit]
 		u := last[weak.Make(cp)]
-		if u == nil || u.saved != pointer.BlobKey {
-			u = &unsavedUnit{saved: pointer.BlobKey, renames: make(map[string]string)}
+		if u == nil || u.saved != pointer.BlobKey || edited && !u.compared {
+			u = &unsavedUnit{saved: pointer.BlobKey, compared: edited, renames: make(map[string]string)}
 			// An external test package is checked under a path of its own, and
 			// nothing imports it.
-			if pointer.BlobKey != 0 && cp.PkgPath() == unit {
+			if edited && pointer.BlobKey != 0 && cp.PkgPath() == unit {
 				if err := memberRenames(ctx, idx, u, cp); err != nil {
 					s.logUnsaved(ctx, unit, err)
 				}
@@ -184,7 +187,7 @@ func (s *Server) writeUnsaved(ctx context.Context, ws *workspace, checks map[*ch
 				units[hash] = noFacts()
 				continue
 			}
-			u = &unsavedUnit{saved: u.saved, renames: u.renames, renamed: renamed, facts: facts}
+			u = &unsavedUnit{saved: u.saved, compared: u.compared, renames: u.renames, renamed: renamed, facts: facts}
 		}
 		built[weak.Make(cp)], units[hash] = u, u
 	}
@@ -226,11 +229,13 @@ func memberRenames(ctx context.Context, idx *indexState, u *unsavedUnit, cp *che
 // recorded with type errors. An importer that is neither is taken to still mean
 // what it did, although its types may satisfy an interface they did not before.
 // Files written in more packages than markCheckLimit at once are left to the
-// index.
-func (s *Server) unrecordedUnits(ctx context.Context, ws *workspace, idx *indexState) map[string]string {
+// index. own holds those of files whose own content differs from the record;
+// the others are only importers.
+func (s *Server) unrecordedUnits(ctx context.Context, ws *workspace, idx *indexState) (files, own map[string]string) {
 	files, open := s.unrecordedOpen(ctx, ws, idx)
 	written := s.unrecordedWritten(ctx, ws, idx)
 	maps.Copy(files, written)
+	own = maps.Clone(files)
 
 	var declaring []string // packages declaring other than what was recorded
 	changed, _ := s.unsaved.changed()
@@ -256,7 +261,7 @@ func (s *Server) unrecordedUnits(ctx context.Context, ws *workspace, idx *indexS
 			}
 		}
 	}
-	return files
+	return files, own
 }
 
 // unrecordedOpen returns, by package, an open file of each package of the
