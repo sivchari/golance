@@ -45,7 +45,7 @@ func newSyntaxView(text []byte, identStart, identEnd int) *syntaxView {
 	if bytes.HasPrefix(text[start:], []byte("package ")) {
 		header = ""
 	}
-	insert := placeholderName + repairAt(text, identStart, identEnd)
+	insert := placeholderName + repairAt(text[start:end], identStart-start, identEnd-start)
 
 	var src bytes.Buffer
 	src.Grow(len(header) + end - start + len(insert))
@@ -164,7 +164,7 @@ func declBounds(text []byte, identStart, identEnd int) (start, end int) {
 // repairAt returns the text to add after the placeholder so that the
 // cursor's line parses: the brackets it leaves open, the colon of a case
 // clause, the body of a block statement, or the parentheses go and defer
-// require.
+// require. text is the declaration around the cursor.
 func repairAt(text []byte, identStart, identEnd int) string {
 	lineStart := bytes.LastIndexByte(text[:identStart], '\n') + 1
 	lineEnd := len(text)
@@ -174,7 +174,12 @@ func repairAt(text []byte, identStart, identEnd int) string {
 	before := strings.TrimSpace(string(text[lineStart:identStart]))
 	after := strings.TrimSpace(string(text[identEnd:lineEnd]))
 
+	// Of what the line leaves open, later lines close all but what the
+	// declaration as a whole is short of.
 	open := openBrackets(before, after)
+	if open != "" {
+		open = open[:min(len(open), len(openBrackets(string(text))))]
+	}
 	word, _, _ := strings.Cut(before, " ")
 	switch {
 	case word == "case":
@@ -187,8 +192,6 @@ func repairAt(text []byte, identStart, identEnd int) string {
 		if !strings.Contains(after, "(") {
 			return "()" + open
 		}
-	case word != token.FUNC.String() && strings.HasSuffix(after, "{"):
-		return "" // a literal goes on in later lines, which close the brackets
 	}
 	return open
 }
@@ -237,42 +240,29 @@ func lacksCondition(header string) bool {
 	}
 }
 
-// openBrackets returns the closers for the parentheses and square brackets
-// opened in before and closed neither there nor in after. It returns none if
-// after leaves one of its own open: the statement goes on in later lines,
-// which close them.
-func openBrackets(before, after string) string {
-	// own holds what after opens, open what before did.
-	var open, own []byte
-	for i, s := range [2]string{before, after} {
+// openBrackets returns the closers, innermost first, for the parentheses and
+// square brackets opened in the parts, taken in turn, and closed by none.
+func openBrackets(parts ...string) string {
+	var stack []byte
+	for _, s := range parts {
 		var sc scanner.Scanner
 		fset := token.NewFileSet()
 		sc.Init(fset.AddFile("", fset.Base(), len(s)), []byte(s), nil, 0)
-		stack := &open
-		if i == 1 {
-			stack = &own
-		}
 		for _, tok, _ := sc.Scan(); tok != token.EOF; _, tok, _ = sc.Scan() {
 			switch tok {
 			case token.LPAREN:
-				*stack = append(*stack, ')')
+				stack = append(stack, ')')
 			case token.LBRACK:
-				*stack = append(*stack, ']')
+				stack = append(stack, ']')
 			case token.RPAREN, token.RBRACK:
-				switch {
-				case len(*stack) > 0:
-					*stack = (*stack)[:len(*stack)-1]
-				case len(open) > 0:
-					open = open[:len(open)-1]
+				if len(stack) > 0 {
+					stack = stack[:len(stack)-1]
 				}
 			}
 		}
 	}
-	if len(own) > 0 {
-		return ""
-	}
-	slices.Reverse(open)
-	return string(open)
+	slices.Reverse(stack)
+	return string(stack)
 }
 
 // tokenAt returns the kind of the token of text containing the byte at
