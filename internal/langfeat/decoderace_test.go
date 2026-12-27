@@ -87,7 +87,7 @@ func askHover(t *testing.T, cp *check.CheckedPackage, _ []byte, file string, off
 }
 
 func askFields(t *testing.T, cp *check.CheckedPackage, text []byte, file string, offset int) error {
-	items, err := langfeat.Completion(cp, text, file, offset)
+	items, err := complete(cp, text, file, offset)
 	if err == nil && !slices.ContainsFunc(items, func(i langfeat.CompletionItem) bool { return i.Label == "Name" }) {
 		t.Errorf("Completion = %v, want the field Name", items)
 	}
@@ -95,7 +95,7 @@ func askFields(t *testing.T, cp *check.CheckedPackage, text []byte, file string,
 }
 
 func askConstants(_ *testing.T, cp *check.CheckedPackage, text []byte, file string, offset int) error {
-	_, err := langfeat.Completion(cp, text, file, offset)
+	_, err := complete(cp, text, file, offset)
 	return err
 }
 

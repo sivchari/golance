@@ -100,18 +100,6 @@ type CompletionList struct {
 	Unimported bool
 }
 
-// Completion returns completion candidates for the cursor at offset (a
-// byte offset from the start of file) against text, which must be the same
-// content cp was checked against (see check.CheckedPackage.FileText), as
-// plain-text items.
-func Completion(cp *check.CheckedPackage, text []byte, file string, offset int) ([]CompletionItem, error) {
-	list, err := CompletionWithOptions(context.Background(), cp, text, file, offset, CompletionOptions{})
-	if err != nil {
-		return nil, err
-	}
-	return list.Items, nil
-}
-
 // ErrNeedsWholePackage is returned by CompletionWithOptions for a file check
 // (see check.CheckedPackage.FileOnly) that cannot rank the candidates as the
 // check of the whole package would.
