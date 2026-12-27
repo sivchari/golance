@@ -101,7 +101,7 @@ func (*T) M() {}
 func definitionAt(t *testing.T, s *Server, path, text string, offset int) string {
 	t.Helper()
 	at := positionIn(text, offset)
-	result, err := s.handleDefinition(context.Background(), mustMarshal(t, &protocol.DefinitionParams{
+	result, err := overUnsaved((*Server).handleDefinition)(s, context.Background(), mustMarshal(t, &protocol.DefinitionParams{
 		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
 			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(path)},
 			Position:     at,

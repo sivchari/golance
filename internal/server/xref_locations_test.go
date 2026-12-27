@@ -68,8 +68,8 @@ func TestOffsetForLineCol_MatchesByteOffsetForLineCol(t *testing.T) {
 }
 
 // TestXrefFileEntryRangeFor_MatchesXrefRangeToLSP checks, for every (line,
-// col, endCol) combination in and around each fixture's bounds, that a
-// clean (no dirty-buffer correction) xrefFileEntry's rangeFor returns
+// col, endCol) combination in and around each fixture's bounds, that an
+// xrefFileEntry's rangeFor returns
 // exactly what xrefRangeToLSP (the oracle it replaces per-location) returns.
 func TestXrefFileEntryRangeFor_MatchesXrefRangeToLSP(t *testing.T) {
 	for name, text := range equivalenceFixtures {
@@ -94,13 +94,12 @@ func TestXrefFileEntryRangeFor_MatchesXrefRangeToLSP(t *testing.T) {
 	}
 }
 
-// TestToLSPLocations_MatchesCorrectResultLocationOracle checks that
-// toLSPLocations' per-file cache produces exactly the same result, in the
-// same order, as calling the untouched single-shot correctResultLocation
-// once per location -- across a closed disk-only file, an open clean file,
-// an open dirty file (line correction must still apply), and a file that
-// cannot be read at all (its locations must be dropped).
-func TestToLSPLocations_MatchesCorrectResultLocationOracle(t *testing.T) {
+// TestToLSPLocations_MatchesLSPLocationOracle checks that toLSPLocations'
+// per-file cache produces exactly the same result, in the same order, as
+// calling the single-shot lspLocation once per location -- across a closed
+// disk-only file, an open clean file, an open changed one (read as held), and a
+// file that cannot be read at all (its locations must be dropped).
+func TestToLSPLocations_MatchesLSPLocationOracle(t *testing.T) {
 	dir := t.TempDir()
 	s := &Server{overlay: newTestOverlay()}
 
@@ -119,17 +118,17 @@ func TestToLSPLocations_MatchesCorrectResultLocationOracle(t *testing.T) {
 
 	locs := []xref.Location{
 		{File: pathA, Line: 3, Col: 6, EndCol: 10},      // "main"
-		{File: pathB, Line: 5, Col: 1, EndCol: 5},       // "func" of B, below the edit -> line shifts
+		{File: pathB, Line: 7, Col: 1, EndCol: 5},       // "func" of B, only in the buffer
 		{File: pathC, Line: 1, Col: 1, EndCol: 8},       // "package"
 		{File: pathMissing, Line: 1, Col: 1, EndCol: 2}, // unreadable -> dropped
-		{File: pathB, Line: 1, Col: 1, EndCol: 8},       // "package", above the edit -> unchanged
+		{File: pathB, Line: 1, Col: 1, EndCol: 8},       // "package"
 		{File: pathA, Line: 99, Col: 1, EndCol: 2},      // out of range -> dropped
 		{File: pathC, Line: 3, Col: 6, EndCol: 10},
 	}
 
 	var want protocol.LocationSlice
 	for _, loc := range locs {
-		if pl, ok := s.correctResultLocation(loc); ok {
+		if pl, ok := s.lspLocation(loc); ok {
 			want = append(want, pl)
 		}
 	}
@@ -168,7 +167,7 @@ func TestToLSPLocations_CanceledContextReturnsNil(t *testing.T) {
 // toLSPLocations' file-partitioned concurrent conversion (see its own doc):
 // locations spread across many distinct files must still come back in
 // exactly the original input order, matching the sequential
-// correctResultLocation oracle location-for-location, and identically
+// lspLocation oracle location-for-location, and identically
 // across repeated calls despite unordered goroutine completion.
 func TestToLSPLocations_ManyFilesMatchesOracleAndIsDeterministic(t *testing.T) {
 	dir := t.TempDir()
@@ -187,7 +186,7 @@ func TestToLSPLocations_ManyFilesMatchesOracleAndIsDeterministic(t *testing.T) {
 
 	var want protocol.LocationSlice
 	for _, loc := range locs {
-		if pl, ok := s.correctResultLocation(loc); ok {
+		if pl, ok := s.lspLocation(loc); ok {
 			want = append(want, pl)
 		}
 	}

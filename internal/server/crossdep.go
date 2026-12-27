@@ -8,6 +8,7 @@ package server
 import (
 	"crypto/sha256"
 	"go/types"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -16,6 +17,15 @@ import (
 
 	"github.com/sivchari/golance/internal/graph"
 )
+
+// diskReadFile reads path's on-disk content directly, bypassing the overlay.
+// Documents in an LSP session are always addressed by a client-provided URI
+// naming a file the client itself is editing, the same trust boundary
+// os.ReadFile-based file reading elsewhere in this server (and in
+// overlay.Overlay.ReadFile) already relies on.
+func diskReadFile(path string) ([]byte, error) {
+	return os.ReadFile(filepath.Clean(path))
+}
 
 // differsFromDisk reports whether hash, an open buffer's, differs from path's
 // saved content.

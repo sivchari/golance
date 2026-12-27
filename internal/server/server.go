@@ -149,6 +149,9 @@ type Server struct {
 	// unsaved tracks the open files whose declarations the facts index does
 	// not hold, see unsavedAPI.
 	unsaved *unsavedAPI
+	// unsavedIdx serves index queries what content the index has not read
+	// declares and refers to, see withUnsaved.
+	unsavedIdx unsavedIndex
 
 	// set is the connection's sessions (see sessions.go), nil in a Server
 	// not built by New, which is then the only one.
@@ -287,6 +290,10 @@ type Server struct {
 
 	// pending is the packages changed since the index read them.
 	pending pendingPackages
+	// written is the packages with a file written on disk that no query has yet
+	// found the index to have recorded, see unrecordedUnits. pending leaves out
+	// those whose change the packages importing them cannot see.
+	written pendingPackages
 
 	// warmCompare is set from installing an index opened from disk until it
 	// is first compared with the files, see recheckAfterWarmComparison.
@@ -511,10 +518,10 @@ func (s *Server) wire() {
 	s.registerCodeActionHandlers()
 	s.registerSemanticHandlers()
 
-	s.rpc.Handle(protocol.MethodTextDocumentDefinition, rpc.Background, s.instrument(protocol.MethodTextDocumentDefinition, s.forDocument(protocol.MethodTextDocumentDefinition, (*Server).handleDefinition)))
-	s.rpc.Handle(protocol.MethodTextDocumentReferences, rpc.Background, s.instrument(protocol.MethodTextDocumentReferences, s.forDocument(protocol.MethodTextDocumentReferences, (*Server).handleReferences)))
-	s.rpc.Handle(protocol.MethodTextDocumentImplementation, rpc.Background, s.instrument(protocol.MethodTextDocumentImplementation, s.forDocument(protocol.MethodTextDocumentImplementation, (*Server).handleImplementation)))
-	s.rpc.Handle(protocol.MethodWorkspaceSymbol, rpc.Background, s.handleWorkspaceSymbol)
+	s.rpc.Handle(protocol.MethodTextDocumentDefinition, rpc.Background, s.instrument(protocol.MethodTextDocumentDefinition, s.forDocument(protocol.MethodTextDocumentDefinition, overUnsaved((*Server).handleDefinition))))
+	s.rpc.Handle(protocol.MethodTextDocumentReferences, rpc.Background, s.instrument(protocol.MethodTextDocumentReferences, s.forDocument(protocol.MethodTextDocumentReferences, overUnsaved((*Server).handleReferences))))
+	s.rpc.Handle(protocol.MethodTextDocumentImplementation, rpc.Background, s.instrument(protocol.MethodTextDocumentImplementation, s.forDocument(protocol.MethodTextDocumentImplementation, overUnsaved((*Server).handleImplementation))))
+	s.rpc.Handle(protocol.MethodWorkspaceSymbol, rpc.Background, s.routed(overUnsaved((*Server).handleWorkspaceSymbol)))
 	s.rpc.Handle(protocol.MethodTextDocumentRename, rpc.Background, s.forDocument(protocol.MethodTextDocumentRename, (*Server).handleRename))
 	s.registerNavHandlers()
 
@@ -523,17 +530,17 @@ func (s *Server) wire() {
 	// Interactive like those; incomingCalls instead answers from the
 	// persisted reverse reference index (like references), so it runs
 	// Background alongside it. See handlers_callhierarchy.go's doc.
-	s.rpc.Handle(protocol.MethodTextDocumentPrepareCallHierarchy, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentPrepareCallHierarchy, (*Server).handlePrepareCallHierarchy))
-	s.rpc.Handle(protocol.MethodCallHierarchyIncomingCalls, rpc.Background, s.routed((*Server).handleIncomingCalls))
-	s.rpc.Handle(protocol.MethodCallHierarchyOutgoingCalls, rpc.Interactive, s.routed((*Server).handleOutgoingCalls))
+	s.rpc.Handle(protocol.MethodTextDocumentPrepareCallHierarchy, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentPrepareCallHierarchy, overUnsaved((*Server).handlePrepareCallHierarchy)))
+	s.rpc.Handle(protocol.MethodCallHierarchyIncomingCalls, rpc.Background, s.routed(overUnsaved((*Server).handleIncomingCalls)))
+	s.rpc.Handle(protocol.MethodCallHierarchyOutgoingCalls, rpc.Interactive, s.routed(overUnsaved((*Server).handleOutgoingCalls)))
 
 	// prepareTypeHierarchy type-checks a single package like
 	// prepareCallHierarchy, so it runs Interactive; supertypes/subtypes
 	// answer from the persisted facts index (like implementation), so they
 	// run Background alongside it. See handlers_typehierarchy.go's doc.
 	s.rpc.Handle(protocol.MethodTextDocumentPrepareTypeHierarchy, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentPrepareTypeHierarchy, (*Server).handlePrepareTypeHierarchy))
-	s.rpc.Handle(protocol.MethodTypeHierarchySupertypes, rpc.Background, s.routed((*Server).handleTypeHierarchySupertypes))
-	s.rpc.Handle(protocol.MethodTypeHierarchySubtypes, rpc.Background, s.routed((*Server).handleTypeHierarchySubtypes))
+	s.rpc.Handle(protocol.MethodTypeHierarchySupertypes, rpc.Background, s.routed(overUnsaved((*Server).handleTypeHierarchySupertypes)))
+	s.rpc.Handle(protocol.MethodTypeHierarchySubtypes, rpc.Background, s.routed(overUnsaved((*Server).handleTypeHierarchySubtypes)))
 
 	// textDocument/codeLens type-checks a single package like
 	// prepareCallHierarchy/handleDocumentSymbol, needs no facts index, and

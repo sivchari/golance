@@ -133,7 +133,7 @@ func (s *Server) relatedTypeHierarchy(ctx context.Context, item *protocol.TypeHi
 	}
 	out := make([]protocol.TypeHierarchyItem, 0, len(infos))
 	for _, info := range infos {
-		loc, ok := s.correctResultLocation(info.Location)
+		loc, ok := s.lspLocation(info.Location)
 		if !ok {
 			continue
 		}

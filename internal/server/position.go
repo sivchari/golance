@@ -7,7 +7,6 @@ import (
 
 	"go.lsp.dev/protocol"
 
-	"github.com/sivchari/golance/internal/diff"
 	"github.com/sivchari/golance/internal/overlay"
 )
 
@@ -207,58 +206,44 @@ func offsetForLineCol(lineStarts []int, textLen int, line, col uint32) (int, boo
 	return offset, true
 }
 
-// xrefFileEntry is toLSPLocations' per-file cache entry: text (read once,
-// preferring dirtyLines' already-read overlay content over a second
-// overlay.ReadFile call), a line-start table and UTF16PositionConverter
-// built once from it, and the dirty-buffer line correction --
-// everything correctResultRange/xrefRangeToLSP otherwise recompute from
-// byte 0 on every single location. Mirrors chSourceFile's
-// (handlers_callhierarchy.go) lifecycle: built fresh for one
-// toLSPLocations call and discarded when it returns, never reused across
-// requests, which is what makes caching a read failure as a nil entry
-// below safe -- it only ever costs the one call it happened during.
+// xrefFileEntry is toLSPLocations' per-file cache entry: text (read once), and
+// a line-start table and UTF16PositionConverter built once from it --
+// everything xrefRangeToLSP otherwise recomputes from byte 0 on every single
+// location. Mirrors chSourceFile's (handlers_callhierarchy.go) lifecycle:
+// built fresh for one toLSPLocations call and discarded when it returns, never
+// reused across requests, which is what makes caching a read failure as a nil
+// entry below safe -- it only ever costs the one call it happened during.
 type xrefFileEntry struct {
 	text       []byte
 	lineStarts []int
 	conv       *overlay.UTF16PositionConverter
-	toBuffer   func(line uint32) uint32
 }
 
 // xrefFileEntryFor returns file's cached xrefFileEntry from cache, building
 // it on first use. A read failure caches a nil entry so every subsequent
-// location in file is dropped without retrying the read, matching
-// correctResultRange's existing per-location behavior for the same
-// failure.
+// location in file is dropped without retrying the read.
 func (s *Server) xrefFileEntryFor(file string, cache map[string]*xrefFileEntry) *xrefFileEntry {
 	if e, ok := cache[file]; ok {
 		return e
 	}
-	saved, dirty, dirtyOK := s.dirtyLines(file)
-	text := dirty
-	if !dirtyOK {
-		t, err := s.overlay.ReadFile(file)
-		if err != nil {
-			cache[file] = nil
-			return nil
-		}
-		text = t
+	text, err := s.overlay.ReadFile(file)
+	if err != nil {
+		cache[file] = nil
+		return nil
 	}
 	e := &xrefFileEntry{
 		text:       text,
 		lineStarts: buildLineStarts(text),
 		conv:       overlay.NewUTF16PositionConverter(text),
-		toBuffer:   diff.LineMap(saved, dirty),
 	}
 	cache[file] = e
 	return e
 }
 
 // rangeFor converts a facts-index span (line, [col, endCol) 1-based byte
-// columns) on e's file into an LSP Range, applying e's dirty-buffer line
-// correction first -- e's own cached counterpart to
-// correctResultRange/xrefRangeToLSP.
+// columns) on e's file into an LSP Range -- e's own cached counterpart to
+// xrefRangeToLSP.
 func (e *xrefFileEntry) rangeFor(line, col, endCol uint32) (protocol.Range, bool) {
-	line = e.toBuffer(line)
 	startOff, ok := offsetForLineCol(e.lineStarts, len(e.text), line, col)
 	if !ok {
 		return protocol.Range{}, false

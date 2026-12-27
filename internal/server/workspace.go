@@ -1185,6 +1185,7 @@ func (s *Server) markChanged(changes []protocol.FileEvent) {
 			paths[pkgPath] = append(paths[pkgPath], path)
 		}
 	}
+	s.written.mark(slices.Collect(maps.Keys(paths))...)
 	if len(paths) > markCheckLimit {
 		s.pending.mark(slices.Collect(maps.Keys(paths))...)
 		return

@@ -1,5 +1,5 @@
 // Package diff computes the byte-range edits needed to turn one text into
-// another, and where its lines went, using Myers' shortest-edit-script
+// another, at line granularity, using Myers' shortest-edit-script
 // algorithm (E. Myers, "An O(ND) Difference Algorithm and Its Variations",
 // 1986) — the same algorithm gopls's own internal/diff package uses for
 // textDocument/formatting (gopls@v0.23.0's internal/golang/format.go,
@@ -14,7 +14,6 @@
 package diff
 
 import (
-	"math"
 	"slices"
 	"strings"
 )
@@ -40,35 +39,6 @@ func Lines(before, after []byte) []Edit {
 		edits = append(edits, Edit{Start: offsets[h.aStart], End: offsets[h.aEnd], New: strings.Join(b[h.bStart:h.bEnd], "")})
 	}
 	return edits
-}
-
-// LineMap returns where the lines of before are in after, both numbered from 1.
-// A replaced line is at the same place among what replaces it, and a line with
-// no counterpart keeps its number.
-func LineMap(before, after []byte) func(line uint32) uint32 {
-	a, _ := splitLines(before)
-	b, _ := splitLines(after)
-	hs := hunks(a, b)
-	return func(line uint32) uint32 {
-		i, shift := int(line)-1, 0
-		for _, h := range hs {
-			if i < h.aStart {
-				break
-			}
-			if i < h.aEnd {
-				if i-h.aStart >= h.bEnd-h.bStart {
-					return line
-				}
-				shift = h.bStart - h.aStart
-				break
-			}
-			shift = h.bEnd - h.aEnd
-		}
-		if mapped := i + shift; mapped >= 0 && mapped < len(b) && mapped < math.MaxUint32 {
-			return uint32(mapped) + 1
-		}
-		return line
-	}
 }
 
 // splitLines splits text into lines, each retaining its own trailing '\n'

@@ -2,8 +2,8 @@ package server
 
 // This file regression-tests a fix to a high-severity finding
 // (audit-silent-failures.md's H4): handleRename used to skip an individual
-// edit with a bare `continue` when correctResultRange could not resolve its
-// range, then returned the remaining edits as a successful WorkspaceEdit --
+// edit with a bare `continue` when it could not resolve that edit's range,
+// then returned the remaining edits as a successful WorkspaceEdit --
 // applying the rename to some references and silently leaving others under
 // the old name, with no indication anything went wrong. A rename must be
 // all-or-nothing: if any reference's range cannot be resolved, handleRename
@@ -29,11 +29,11 @@ import (
 // H4's exact mechanism without an open/dirty overlay (that path is already
 // refused earlier, by dirtyRenameFiles): a reference file the facts index
 // has an occurrence recorded for is modified on disk directly -- never
-// opened through didOpen/didChange, so dirtyLines reports it as not open,
+// opened through didOpen/didChange, so it counts as not open,
 // and handleRename proceeds past the dirty-buffer guard -- in a way that
 // shifts the recorded call-site occurrence off its old column entirely
 // (the new line is far shorter than the old occurrence's column), so
-// correctResultRange's byteOffsetForLineCol fails for that one edit while
+// converting that one edit's range fails while
 // the declaration's own edit, on an untouched line, still resolves fine.
 // Before the fix, handleRename would have returned a WorkspaceEdit
 // containing only the declaration's edit, silently omitting the call

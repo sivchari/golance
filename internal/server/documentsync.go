@@ -237,6 +237,7 @@ func (s *Server) handleDidSave(ctx context.Context, params json.RawMessage) erro
 	if !ok {
 		return nil
 	}
+	s.written.mark(pkgPath)
 	// Until the reindex below, or a later one, has read it, unless the save
 	// changed nothing its importers see.
 	s.markOutdated(ctx, pkgPath, path)
@@ -499,9 +500,9 @@ func reindexDBClosedUnderfoot(err error) bool {
 
 // reindex re-type-checks pkgPath (and, if its export data changed, its
 // reverse-dependency closure) and persists the result to idx.db. It reads
-// the files on disk, never the editor's buffers: queries map the index's
-// positions from the saved file to the buffer (see dirtyLines), and importers
-// read its export data long after an unsaved buffer is gone. On success, it
+// the files on disk, never the editor's buffers: queries read unsaved content
+// from its check instead (see withUnsaved), and importers read the export data
+// long after an unsaved buffer is gone. On success, it
 // also drops pkgPath and every reverse-dependency-closure hop
 // Reindex actually reprocessed (Stats.Changed) from the check engine's
 // persistent dependency cache, from ws.engine's own per-unit cache, and from

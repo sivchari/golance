@@ -33,7 +33,6 @@ import (
 	"golang.org/x/tools/go/ast/astutil"
 
 	"github.com/sivchari/golance/internal/check"
-	"github.com/sivchari/golance/internal/diff"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/xref"
@@ -139,7 +138,7 @@ func (s *Server) crossPackageFuncLocation(ctx context.Context, pkgPath, objPath 
 	resolver, resolverOK := s.declaringResolver(ctx, pkgPath)
 	if resolverOK {
 		if loc, ok := resolver.TypeDeclaration(ctx, pkgPath, objPath); ok {
-			if pl, ok := s.correctResultLocation(loc); ok {
+			if pl, ok := s.lspLocation(loc); ok {
 				return pl, true, false
 			}
 		}
@@ -185,7 +184,7 @@ func (s *Server) dependencyFuncDeclaration(ctx context.Context, pkgPath, objPath
 		return protocol.Location{}, false
 	}
 	loc := xref.Location{File: start.Filename, Line: uint32(start.Line), Col: uint32(start.Column), EndCol: uint32(end.Column)}
-	return s.correctResultLocation(loc)
+	return s.lspLocation(loc)
 }
 
 // handlePrepareCallHierarchy answers textDocument/prepareCallHierarchy: the
@@ -225,7 +224,7 @@ func (s *Server) builtinCallHierarchy(cf checkedFileResult) []protocol.CallHiera
 	if !ok {
 		return nil
 	}
-	loc, ok := s.correctResultLocation(declared)
+	loc, ok := s.lspLocation(declared)
 	if !ok {
 		return nil
 	}
@@ -321,11 +320,10 @@ func (s *Server) handleIncomingCalls(ctx context.Context, params json.RawMessage
 // parsed AST (current overlay content if open, disk otherwise -- see
 // s.overlay.ReadFile), a line-start table and UTF16PositionConverter built
 // once from it (mirroring xrefFileEntry's identical pair for the plain
-// references path, see position.go), plus the dirty-buffer line correction --
-// all computed once and reused for every reference the file contributes,
-// rather than once per reference the way rangeAndOffset's own predecessor
-// (xrefRangeToLSP + byteOffsetForPosition) otherwise recomputes from byte 0
-// every time.
+// references path, see position.go) -- all computed once and reused for every
+// reference the file contributes, rather than once per reference the way
+// rangeAndOffset's own predecessor (xrefRangeToLSP + byteOffsetForPosition)
+// otherwise recomputes from byte 0 every time.
 type chSourceFile struct {
 	text       []byte
 	fset       *token.FileSet
@@ -333,20 +331,17 @@ type chSourceFile struct {
 	pkgPath    string
 	lineStarts []int
 	conv       *overlay.UTF16PositionConverter
-	toBuffer   func(line uint32) uint32
 }
 
 // rangeAndOffset converts a facts-index span (line, [col, endCol) 1-based
-// byte columns) on sf's file into an LSP Range plus its start byte offset,
-// applying sf's dirty-buffer line correction first -- sf's own cached
-// counterpart to xrefRangeToLSP followed by byteOffsetForPosition on its
-// Start, the pair foldIncomingCallsForFile used to rescan text from byte 0
+// byte columns) on sf's file into an LSP Range plus its start byte offset --
+// sf's own cached counterpart to xrefRangeToLSP followed by
+// byteOffsetForPosition on its Start, the pair foldIncomingCallsForFile used to rescan text from byte 0
 // per location before this cache existed. Mirrors xrefFileEntry.rangeFor's
 // identical mechanism for the plain references path (position.go), also
 // returning the start offset since enclosingCallItem needs it directly
 // rather than re-deriving it from the Range just computed.
 func (sf *chSourceFile) rangeAndOffset(line, col, endCol uint32) (protocol.Range, int, bool) {
-	line = sf.toBuffer(line)
 	startOff, ok := offsetForLineCol(sf.lineStarts, len(sf.text), line, col)
 	if !ok {
 		return protocol.Range{}, 0, false
@@ -492,16 +487,11 @@ func (s *Server) chSourceFileFor(path string, cache map[string]*chSourceFile) *c
 	if sf, ok := cache[path]; ok {
 		return sf
 	}
-	saved, dirty, dirtyOK := s.dirtyLines(path)
-	text := dirty
-	if !dirtyOK {
-		t, err := s.overlay.ReadFile(path)
-		if err != nil {
-			s.logger.Printf("server: call hierarchy incoming calls: read %s: %v (every reference in this file is dropped from the result)", path, err)
-			cache[path] = nil
-			return nil
-		}
-		text = t
+	text, err := s.overlay.ReadFile(path)
+	if err != nil {
+		s.logger.Printf("server: call hierarchy incoming calls: read %s: %v (every reference in this file is dropped from the result)", path, err)
+		cache[path] = nil
+		return nil
 	}
 	fset := token.NewFileSet()
 	astFile, err := parser.ParseFile(fset, path, text, 0)
@@ -516,7 +506,6 @@ func (s *Server) chSourceFileFor(path string, cache map[string]*chSourceFile) *c
 		pkgPath:    pkgPath,
 		lineStarts: buildLineStarts(text),
 		conv:       overlay.NewUTF16PositionConverter(text),
-		toBuffer:   diff.LineMap(saved, dirty),
 	}
 	cache[path] = sf
 	return sf

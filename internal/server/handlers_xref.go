@@ -90,8 +90,8 @@ func (s *Server) indexUnavailableError(ctx context.Context, feature string) erro
 
 // xrefPosition converts an LSP Position for path's current editor buffer
 // into the 1-based line/byte-column coordinates internal/xref queries
-// take, correcting for any unsaved edits (see dirty.go) since xref answers
-// from the on-disk facts index.
+// take. The queries need the context withUnsaved returns to read them against
+// that content.
 //
 // ok is also false, silently, when pos falls outside text's current bounds
 // (positionToXref): a narrow race between the client's query and a
@@ -110,7 +110,7 @@ func (s *Server) xrefPosition(path string, pos protocol.Position) (line, col int
 		return 0, 0, false
 	}
 	l, c := lineColForByteOffset(text, ontoWord(text, offset))
-	return int(s.correctQueryLine(path, l)), int(c), true
+	return int(l), int(c), true
 }
 
 // xrefCancelCheckInterval bounds how often toLSPLocations checks ctx.Err()
@@ -130,12 +130,12 @@ func xrefConcurrencyLimit() int {
 	return 8
 }
 
-// toLSPLocations converts xref Locations to LSP Locations, applying dirty
-// correction per result file and dropping any that cannot be resolved.
+// toLSPLocations converts xref Locations to LSP Locations, dropping any that
+// cannot be resolved.
 // Locations are grouped by file and each file's group converted in its own
 // goroutine (bounded by xrefConcurrencyLimit), since a large references
 // result can span thousands of distinct files on a big monorepo; each
-// file's own xrefFileEntry (read and dirty-corrected once, see its doc) is
+// file's own xrefFileEntry (read once, see its doc) is
 // built and used by exactly one goroutine, so no cache map is ever mutated
 // concurrently. Results are written into a slice pre-sized by locs' own
 // index and reassembled in that same order afterward, so the returned
@@ -218,8 +218,14 @@ func (s *Server) toLSPLocationsForFile(ctx context.Context, file string, idxs []
 	return nil
 }
 
-func (s *Server) correctResultLocation(loc xref.Location) (protocol.Location, bool) {
-	rng, ok := s.correctResultRange(loc.File, loc.Line, loc.Col, loc.EndCol)
+// lspLocation converts loc into an LSP Location against its file's content as
+// held.
+func (s *Server) lspLocation(loc xref.Location) (protocol.Location, bool) {
+	text, err := s.overlay.ReadFile(loc.File)
+	if err != nil {
+		return protocol.Location{}, false
+	}
+	rng, ok := xrefRangeToLSP(text, loc.Line, loc.Col, loc.EndCol)
 	if !ok {
 		return protocol.Location{}, false
 	}
@@ -240,14 +246,6 @@ func (s *Server) handleDefinition(ctx context.Context, params json.RawMessage) (
 // searchDefinition is handleDefinition for what the last check of the package
 // does not tell.
 func (s *Server) searchDefinition(ctx context.Context, p *protocol.DefinitionParams) (any, error) {
-	// The index is built from what is saved, and a position in anything else
-	// is only roughly mapped onto it: there the types of the content held
-	// answer first, and the index what they leave open.
-	if _, _, unsaved := s.dirtyLines(p.TextDocument.URI.FsPath()); unsaved {
-		if locs := s.definitionFallback(ctx, p.TextDocument.URI, p.Position); len(locs) > 0 {
-			return locs, nil
-		}
-	}
 	var (
 		resolver *xref.Resolver
 		ok       bool
@@ -818,39 +816,14 @@ func (s *Server) implementationWithoutSymbol(ctx context.Context, p *protocol.Im
 	if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
 		return nil, cause
 	}
-	cf := s.identifierAt(ctx, p.TextDocument.URI, p.Position)
-	if method, ok := universeErrorAt(cf); ok {
+	if method, ok := universeErrorAt(s.identifierAt(ctx, p.TextDocument.URI, p.Position)); ok {
 		return s.errorImplementations(ctx, method)
 	}
-	if !errors.Is(cause, xref.ErrNoSymbolAt) {
-		s.logger.Printf("server: implementation at %s:%d:%d: %v", p.TextDocument.URI.FsPath(), line, col, cause)
-		return nil, cause
+	if errors.Is(cause, xref.ErrNoSymbolAt) {
+		return protocol.LocationSlice(nil), nil
 	}
-	// The index has no position for what is unsaved, but what the check says is
-	// named there still has implementations.
-	if cf.ok {
-		switch obj := objectAt(cf.cp, cf.path, cf.offset).(type) {
-		case *types.TypeName, *types.Func:
-			return s.objectImplementations(ctx, obj, cf.cp.FileSet())
-		}
-	}
-	return protocol.LocationSlice(nil), nil
-}
-
-// objectImplementations answers textDocument/implementation for obj, declared
-// by the queried file's own check, whose positions are in fset.
-func (s *Server) objectImplementations(ctx context.Context, obj types.Object, fset *token.FileSet) (protocol.LocationSlice, error) {
-	found, err := s.onceRecorded(ctx, func() ([]xref.Location, error) {
-		resolver, ok := s.repairedResolver(ctx)
-		if !ok {
-			return nil, nil
-		}
-		return resolver.ImplementationsOf(ctx, obj, fset)
-	})
-	if err != nil {
-		return nil, err
-	}
-	return s.toLSPLocations(ctx, found), nil
+	s.logger.Printf("server: implementation at %s:%d:%d: %v", p.TextDocument.URI.FsPath(), line, col, cause)
+	return nil, cause
 }
 
 // universeErrorAt reports whether the identifier at cf is the predeclared
@@ -938,7 +911,7 @@ func (s *Server) handleWorkspaceSymbol(ctx context.Context, params json.RawMessa
 	}
 	out := make(protocol.SymbolInformationSlice, 0, len(infos))
 	for _, info := range infos {
-		loc, ok := s.correctResultLocation(info.Location)
+		loc, ok := s.lspLocation(info.Location)
 		if !ok {
 			continue
 		}

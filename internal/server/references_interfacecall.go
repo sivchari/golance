@@ -31,15 +31,12 @@ func (s *Server) withInterfaceCalls(ctx context.Context, resolver *xref.Resolver
 	return locs
 }
 
-// withInterfaceCallSites is withInterfaceCalls for locations of the saved
-// content, which leave out the calls in a file with unsaved changes.
+// withInterfaceCallSites is withInterfaceCalls for locations as the index has
+// them.
 func (s *Server) withInterfaceCallSites(ctx context.Context, resolver *xref.Resolver, path string, line, col int, locs []xref.Location) []xref.Location {
 	cp, calls := s.interfaceCallsAt(ctx, resolver, path, line, col)
 	for _, id := range calls {
 		p := cp.FileSet().Position(id.Pos())
-		if _, _, unsaved := s.dirtyLines(p.Filename); unsaved {
-			continue
-		}
 		locs = append(locs, xref.Location{File: p.Filename, Line: uint32(p.Line), Col: uint32(p.Column), EndCol: uint32(p.Column + len(id.Name))}) //nolint:gosec // bounded by the file
 	}
 	return sortedLocations(locs)
