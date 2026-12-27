@@ -3,9 +3,12 @@
 package golance_test
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,7 +19,13 @@ import (
 	"time"
 
 	"go.lsp.dev/protocol"
+	"go.lsp.dev/uri"
 )
+
+// clientDeathInitializeID is the JSON-RPC id of the held session's initialize
+// request, so drainClientDeathStdout can recognize its response among
+// golance's other stdout traffic.
+const clientDeathInitializeID = `"1"`
 
 // shutdownExitBudget bounds how long golance may take to exit once its
 // session is over. It should take under a second; the rest is margin for CI,
@@ -35,12 +44,14 @@ type shutdownSession struct {
 	stdin  io.WriteCloser
 	stdout io.ReadCloser
 	client *exec.Cmd // the process initialize names as the client, if any
+	home   string    // golance's HOME, which also holds its log
 }
 
 // TestE2E_ShutdownLeavesNoProcess ends golance, in each way a session ends,
 // while a go command with a child of its own hangs under it, and checks that
 // golance exits promptly and leaves none of them running: a process left over
-// goes on writing after the client has ended.
+// goes on writing after the client has ended. stdin stays open when the client
+// process is gone, as it does while a child of a dead editor holds its end.
 func TestE2E_ShutdownLeavesNoProcess(t *testing.T) {
 	if testing.Short() {
 		t.Skip("-short set; skipping e2e")
@@ -86,6 +97,15 @@ func TestE2E_ShutdownLeavesNoProcess(t *testing.T) {
 				ending.end(t, s)
 				awaitExit(t, s.cmd)
 				awaitGone(t, pids)
+				if !ending.ownClient {
+					return
+				}
+				// cmd/golance's forced exit fires within awaitExit's budget too,
+				// so only the log tells it from a shutdown.
+				log := stderrLogContent(t, s.home)
+				if !strings.Contains(log, "is gone; shutting down") || strings.Contains(log, "forcing exit") {
+					t.Errorf("golance did not shut down on its own once its client was gone:\n%s", log)
+				}
 			})
 		}
 	}
@@ -122,7 +142,8 @@ func startHeldSession(t *testing.T, bin, hold string, ownClient bool) (*shutdown
 		t.Fatalf("resolve the fake go directory: %v", err)
 	}
 
-	s := &shutdownSession{}
+	fakeHome := t.TempDir()
+	s := &shutdownSession{home: fakeHome}
 	clientPID := os.Getpid()
 	if ownClient {
 		s.client = exec.Command("sleep", "300")
@@ -133,7 +154,6 @@ func startHeldSession(t *testing.T, bin, hold string, ownClient bool) (*shutdown
 		clientPID = s.client.Process.Pid
 	}
 
-	fakeHome := t.TempDir()
 	pidFile := filepath.Join(fakeHome, "held")
 	stderrPath := filepath.Join(fakeHome, "golance.stderr")
 	stderrFile, err := os.Create(filepath.Clean(stderrPath))
@@ -178,6 +198,90 @@ func startHeldSession(t *testing.T, bin, hold string, ownClient bool) (*shutdown
 		}
 	})
 	return s, pids
+}
+
+// clientDeathPID converts pid (an OS process id, always non-negative) to
+// the int32 initialize's processId field requires. The bound check is the
+// in-range edge gosec's G115 needs to see for the int -> int32 narrowing.
+func clientDeathPID(t *testing.T, pid int) int32 {
+	t.Helper()
+	if pid >= 0 && pid <= math.MaxInt32 {
+		return int32(pid)
+	}
+	t.Fatalf("pid %d out of int32 range", pid)
+	return 0
+}
+
+// performClientDeathInitialize builds and sends an initialize request
+// naming pid as initialize's processId, then blocks until golance answers
+// it (or e2eRequestBudget elapses). handleInitialize starts
+// watchClientProcess synchronously before that response is sent (see its
+// own doc), so once this returns, golance is guaranteed to already be
+// watching pid.
+func performClientDeathInitialize(t *testing.T, stdin io.Writer, stdout io.Reader, root string, pid int32) {
+	t.Helper()
+
+	initDone := make(chan error, 1)
+	go drainClientDeathStdout(bufio.NewReaderSize(stdout, 1<<20), initDone)
+
+	params := &protocol.InitializeParams{
+		ProcessID: &pid,
+		WorkspaceFoldersInitializeParams: protocol.WorkspaceFoldersInitializeParams{
+			WorkspaceFolders: protocol.NewNullable([]protocol.WorkspaceFolder{
+				{URI: uri.File(root), Name: filepath.Base(root)},
+			}),
+		},
+	}
+	b, err := protocol.Marshal(params)
+	if err != nil {
+		t.Fatalf("marshal initialize params: %v", err)
+	}
+	raw, err := json.Marshal(message{JSONRPC: jsonrpcVersion, ID: json.RawMessage(clientDeathInitializeID), Method: protocol.MethodInitialize, Params: b})
+	if err != nil {
+		t.Fatalf("marshal initialize request: %v", err)
+	}
+	if err := newFrameWriter(stdin).write(raw); err != nil {
+		t.Fatalf("write initialize request: %v", err)
+	}
+
+	select {
+	case err := <-initDone:
+		if err != nil {
+			t.Fatalf("initialize: %v", err)
+		}
+	case <-time.After(e2eRequestBudget):
+		t.Fatalf("golance did not respond to initialize within %s", e2eRequestBudget)
+	}
+}
+
+// drainClientDeathStdout reads and discards every frame from r (golance's
+// stdout) for the life of the process, reporting on done exactly once: the
+// initialize response's error (nil on success) once clientDeathInitializeID
+// arrives, or the read error if golance exits before ever answering it.
+func drainClientDeathStdout(r *bufio.Reader, done chan<- error) {
+	reported := false
+	for {
+		raw, err := readFrame(r)
+		if err != nil {
+			if !reported {
+				done <- err
+			}
+			return
+		}
+		if reported {
+			continue
+		}
+		var m message
+		if json.Unmarshal(raw, &m) != nil || string(m.ID) != clientDeathInitializeID {
+			continue
+		}
+		reported = true
+		if len(m.Error) > 0 {
+			done <- fmt.Errorf("initialize error: %s", m.Error)
+			continue
+		}
+		done <- nil
+	}
 }
 
 // awaitHeld waits for the fake go command to report that it hangs, and
