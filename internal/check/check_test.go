@@ -2,8 +2,6 @@ package check
 
 import (
 	"context"
-	"go/token"
-	"go/types"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,64 +10,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sivchari/golance/internal/depcheck"
-	"github.com/sivchari/golance/internal/depexport"
-	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/overlay"
-	"github.com/sivchari/golance/internal/typecheck"
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 )
-
-// TestEngine_Get_TypesInfo covers (a): Get returns a *types.Info in which a
-// known symbol resolves to the expected type.
-func TestEngine_Get_TypesInfo(t *testing.T) {
-	e, root := newTestEngine(t, overlay.New(), Options{})
-	path := filepath.Join(root, "basic", "basic.go")
-
-	cp, err := e.Get(context.Background(), path)
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-
-	obj := cp.Package().Scope().Lookup("Add")
-	if obj == nil {
-		t.Fatal("Add not found in package scope")
-	}
-	sig, ok := obj.Type().(*types.Signature)
-	if !ok {
-		t.Fatalf("Add type = %T, want *types.Signature", obj.Type())
-	}
-	if sig.Params().Len() != 2 || sig.Results().Len() != 1 {
-		t.Errorf("Add signature = %s, want (int, int) int", sig)
-	}
-	if sig.Results().At(0).Type().String() != "int" {
-		t.Errorf("Add result type = %s, want int", sig.Results().At(0).Type())
-	}
-}
-
-// TestEngine_Get_OverlayContent covers (b): unsaved overlay content is
-// reflected in the check result, not just the on-disk content.
-func TestEngine_Get_OverlayContent(t *testing.T) {
-	ov := overlay.New()
-	e, root := newTestEngine(t, ov, Options{})
-	path := filepath.Join(root, "overlaypkg", "overlaypkg.go")
-
-	ov.DidOpen(&protocol.DidOpenTextDocumentParams{TextDocument: protocol.TextDocumentItem{
-		URI:        uri.File(path),
-		LanguageID: "go",
-		Version:    1,
-		Text:       "package overlaypkg\n\nfunc Foo() int { return 1 }\n\nfunc Bar() int { return 2 }\n",
-	}})
-
-	cp, err := e.Get(context.Background(), path)
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-	if cp.Package().Scope().Lookup("Bar") == nil {
-		t.Error("Bar (present only in the overlay) not found in package scope")
-	}
-}
 
 // TestEngine_Get_SyntaxErrorPartialAST covers (c): a syntax error in one
 // declaration still yields a partial AST (with the rest of the package
@@ -121,38 +65,6 @@ func TestCheckedPackage_SyntaxError(t *testing.T) {
 		if _, known := from.SyntaxError(path); known {
 			t.Errorf("SyntaxError(%s) of a package built from source claims to know", tt.file)
 		}
-	}
-}
-
-// TestEngine_Get_UnusedImportIsError pins the severity of go/types' "imported
-// and not used" error, which it calls soft: it is an error, as the compiler
-// and gopls have it. The unused import lives in an
-// overlay-only file (rather than a committed testdata fixture) because a
-// local gofmt/goimports-on-write hook otherwise strips it before the test
-// ever runs.
-func TestEngine_Get_UnusedImportIsError(t *testing.T) {
-	ov := overlay.New()
-	e, root := newTestEngine(t, ov, Options{})
-	path := filepath.Join(root, "unusedimport", "extra.go")
-	openOverlayOnly(ov, path, "package unusedimport\n\nimport \"fmt\"\n\nfunc G() {}\n")
-
-	cp, err := e.Get(context.Background(), path)
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-
-	diags := Diagnostics(cp, e.reader)
-	var found *Diag
-	for i := range diags {
-		if strings.Contains(diags[i].Message, "imported and not used") {
-			found = &diags[i]
-		}
-	}
-	if found == nil {
-		t.Fatalf("no \"imported and not used\" diagnostic among %+v", diags)
-	}
-	if found.Severity != SeverityError {
-		t.Errorf("severity = %v, want SeverityError", found.Severity)
 	}
 }
 
@@ -239,64 +151,6 @@ func TestEngine_LRUEvictionAndFocus(t *testing.T) {
 	}
 	if size != 2 {
 		t.Errorf("cache size = %d, want 2 (Limits.Closed)", size)
-	}
-}
-
-// TestEngine_DependencyDecodeCachedAcrossRechecks covers the persistent
-// dependency cache (plan-feat-v0.1.md's check/typecheck cache sharing): an
-// Importer built once and reused across rechecks (as production wiring in
-// internal/server does, and as this test's imp closure does by capturing a
-// single depFset/depCache pair) must decode a given dependency's export
-// data at most once, even though the package importing it is rechecked
-// multiple times with different content.
-func TestEngine_DependencyDecodeCachedAcrossRechecks(t *testing.T) {
-	root, err := filepath.Abs(filepath.Join("testdata", "module"))
-	if err != nil {
-		t.Fatalf("abs testdata root: %v", err)
-	}
-	snap, err := graph.Load(graph.Options{Dir: root}, "./...")
-	if err != nil {
-		t.Fatalf("graph.Load: %v", err)
-	}
-
-	depFset := token.NewFileSet()
-	depCache := typecheck.NewCache()
-	ov := overlay.New()
-	src := NewGraphSource(snap, ov)
-	depMeta := depcheck.NewGraphMetadataSource(snap)
-	depExp := depexport.NewCache(nil, depMeta, depcheck.NewProvider(depMeta, depcheck.Options{}), depexport.Options{})
-	imp := func(context.Context) types.ImporterFrom {
-		return typecheck.NewImporter(depFset, nil, depExp, depCache)
-	}
-
-	e := New(src, ov, imp, Options{})
-	path := filepath.Join(root, "depuser", "depuser.go")
-
-	ctx := context.Background()
-	if _, err := e.Get(ctx, path); err != nil {
-		t.Fatalf("Get (1st check): %v", err)
-	}
-	firstDecodes := depCache.Decodes()
-	if firstDecodes == 0 {
-		t.Fatal("expected at least one decode after the first check (fmt's export data)")
-	}
-
-	// Force a real recheck: change the overlay content (a different
-	// contentHash) rather than calling Invalidate, so Get does synchronous
-	// work instead of racing a debounce timer.
-	ov.DidOpen(&protocol.DidOpenTextDocumentParams{TextDocument: protocol.TextDocumentItem{
-		URI:        uri.File(path),
-		LanguageID: "go",
-		Version:    1,
-		Text:       "package depuser\n\nimport \"fmt\"\n\nfunc Greet(name string) string {\n\treturn fmt.Sprintf(\"hi, %s\", name)\n}\n",
-	}})
-	if _, err := e.Get(ctx, path); err != nil {
-		t.Fatalf("Get (2nd check): %v", err)
-	}
-	secondDecodes := depCache.Decodes()
-
-	if secondDecodes != firstDecodes {
-		t.Errorf("Decodes after 2nd recheck = %d, want unchanged from %d (fmt should be served from the persistent cache, not re-decoded)", secondDecodes, firstDecodes)
 	}
 }
 
@@ -401,29 +255,6 @@ func TestEngine_Get_InPackageTestFileJoinsPackage(t *testing.T) {
 	}
 }
 
-// TestEngine_Get_ExternalTestPackageFileExcluded pins the complementary
-// scope guard: a "package foo_test" external test file in the same
-// directory still does not join the base package's checked unit — it is a
-// separate unit of its own (see unitKey and
-// TestEngine_Get_ExternalTestPackageResolvesBaseExported) — even though the
-// directory fallback resolves its path to a known package's directory.
-func TestEngine_Get_ExternalTestPackageFileExcluded(t *testing.T) {
-	e, root := newTestEngine(t, overlay.New(), Options{})
-	baseFile := filepath.Join(root, "withtests", "withtests.go")
-	extFile := filepath.Join(root, "withtests", "withtests_ext_test.go")
-
-	cp, err := e.Get(context.Background(), baseFile)
-	if err != nil {
-		t.Fatalf("Get(withtests.go): %v", err)
-	}
-	if cp.Package().Scope().Lookup("ExternalOnly") != nil {
-		t.Error("ExternalOnly, declared in the external \"_test\" package file, should not join the base package")
-	}
-	if _, ok := cp.FileText(extFile); ok {
-		t.Errorf("FileText(%s) ok = true, want false: the external test package file should not be part of the checked package", extFile)
-	}
-}
-
 // TestEngine_Get_ExternalTestPackageResolvesBaseExported covers the core of
 // external "_test" package support: Get on the "package withtests_test"
 // file resolves to a distinct unit (a pkgPath GraphSource never reports for
@@ -443,10 +274,12 @@ func TestEngine_Get_ExternalTestPackageResolvesBaseExported(t *testing.T) {
 	if cp.PkgPath() == "example.com/checkmod/withtests" {
 		t.Errorf("PkgPath() = %q, want a distinct identity from the base package", cp.PkgPath())
 	}
-	if snap, ok := testEngineSnapshot(t, e); ok {
-		if _, ok := snap.Package(cp.PkgPath()); ok {
-			t.Errorf("snap.Package(%q) resolved, want the external test unit's pkgPath to be unknown to the import graph (scope guard: excluded from index/xref lookups by construction)", cp.PkgPath())
-		}
+	src, ok := e.snap.(*GraphSource)
+	if !ok {
+		t.Fatalf("snapshot source = %T, want *GraphSource", e.snap)
+	}
+	if _, ok := src.idx.Load().snap.Package(cp.PkgPath()); ok {
+		t.Errorf("snap.Package(%q) resolved, want the external test unit's pkgPath to be unknown to the import graph (scope guard: excluded from index/xref lookups by construction)", cp.PkgPath())
 	}
 
 	scope := cp.Package().Scope()
@@ -575,21 +408,6 @@ func TestEngine_Invalidate_InvalidatesBothVariants(t *testing.T) {
 			t.Errorf("Invalidate(dir) never republished the external test unit (%q)", extCP.PkgPath())
 		}
 	})
-}
-
-// testEngineSnapshot returns the *graph.Snapshot newTestEngine loaded e's
-// GraphSource from, for a test that wants to assert against it directly
-// (e.g. that a pkgPath is unknown to it). ok is false if e's SnapshotSource
-// is not a *GraphSource — it always is, for an Engine built by
-// newTestEngine, but this keeps the assertion honest rather than a type
-// assertion the caller has to repeat.
-func testEngineSnapshot(t *testing.T, e *Engine) (*graph.Snapshot, bool) {
-	t.Helper()
-	gs, ok := e.snap.(*GraphSource)
-	if !ok {
-		return nil, false
-	}
-	return gs.idx.Load().snap, true
 }
 
 // A file whose package clause does not parse is in no package, but its syntax

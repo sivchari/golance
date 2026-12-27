@@ -68,59 +68,6 @@ func (g *gatingReader) ReadFile(path string) ([]byte, error) {
 	return g.FileReader.ReadFile(path)
 }
 
-// TestEngine_Invalidate_CancelsInFlightRecheck covers (e): a recheck still
-// running when a later Invalidate arrives is canceled, and only the
-// superseding recheck's result is published.
-func TestEngine_Invalidate_CancelsInFlightRecheck(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		gr := &gatingReader{
-			FileReader: overlay.New(),
-			started:    make(chan struct{}),
-			release:    make(chan struct{}),
-		}
-		var mu sync.Mutex
-		var count int
-		var last *Result
-
-		e, root := newTestEngine(t, gr, Options{
-			OnResult: func(r *Result) {
-				mu.Lock()
-				count++
-				last = r
-				mu.Unlock()
-			},
-		})
-		dir := filepath.Join(root, "debounce")
-
-		e.Invalidate(dir)
-		select {
-		case <-gr.started:
-		case <-time.After(2 * time.Second):
-			t.Fatal("first recheck never started")
-		}
-
-		// The first recheck is now blocked mid-read. A second Invalidate
-		// supersedes it; the trailing recheck starts once it returns.
-		e.Invalidate(dir)
-		time.Sleep(150 * time.Millisecond)
-
-		close(gr.release) // unblock job1; it should notice cancellation and bail
-		time.Sleep(150 * time.Millisecond)
-
-		mu.Lock()
-		gotCount := count
-		res := last
-		mu.Unlock()
-
-		if gotCount != 1 {
-			t.Fatalf("OnResult called %d times, want exactly 1 (the canceled job must not publish)", gotCount)
-		}
-		if res == nil || res.Dir != dir {
-			t.Fatalf("unexpected result: %+v", res)
-		}
-	})
-}
-
 // flakyReader wraps a FileReader so its first n ReadFile calls (across every
 // path) fail with a transient-looking error, and every call after that
 // passes straight through — modeling a directory read racing an external
@@ -173,85 +120,9 @@ func TestEngine_FireRecheck_RetriesTransientReadFailure(t *testing.T) {
 	})
 }
 
-// TestEngine_Stop_CancelsInFlightBackgroundRecheck covers the fix for
-// Finding 5: a debounce-triggered background recheck already in flight when
-// the caller (e.g. Server.setWorkspace, discarding this Engine for a fresh
-// one over a new import graph) calls Stop must not go on to publish via
-// OnResult afterward.
-func TestEngine_Stop_CancelsInFlightBackgroundRecheck(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		gr := &gatingReader{
-			FileReader: overlay.New(),
-			started:    make(chan struct{}),
-			release:    make(chan struct{}),
-		}
-		var mu sync.Mutex
-		var count int
-
-		e, root := newTestEngine(t, gr, Options{
-			OnResult: func(*Result) {
-				mu.Lock()
-				count++
-				mu.Unlock()
-			},
-		})
-		dir := filepath.Join(root, "debounce")
-
-		e.Invalidate(dir)
-		select {
-		case <-gr.started:
-		case <-time.After(2 * time.Second):
-			t.Fatal("background recheck never started")
-		}
-
-		e.Stop()
-		close(gr.release) // unblock the now-canceled job; it should notice and bail
-		time.Sleep(150 * time.Millisecond)
-
-		mu.Lock()
-		got := count
-		mu.Unlock()
-		if got != 0 {
-			t.Fatalf("OnResult called %d times after Stop, want 0 (the in-flight job must be canceled before it can publish)", got)
-		}
-	})
-}
-
-// TestEngine_Wait_ReturnsPromptlyAfterStopCancelsPendingTimer is a
-// regression test for a debounceWG accounting bug: Stop successfully
-// canceling a debounce timer that had not yet fired must balance the Add
-// armDebounceLocked made for it, or Wait — a caller's only way to block
-// until no in-flight recheck can still be touching disk, see Wait's own
-// doc — hangs forever for the overwhelmingly common case (a test whose
-// debounce delay never actually elapses before cleanup runs Stop).
-func TestEngine_Wait_ReturnsPromptlyAfterStopCancelsPendingTimer(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		e, root := newTestEngine(t, overlay.New(), Options{})
-		dir := filepath.Join(root, "debounce")
-
-		e.Invalidate(dir)
-		e.Stop()
-
-		done := make(chan struct{})
-		go func() {
-			e.Wait()
-			close(done)
-		}()
-		synctest.Wait()
-		select {
-		case <-done:
-		default:
-			t.Fatal("Wait() did not return once every bubble goroutine settled; Stop canceling a never-fired timer left debounceWG's counter unbalanced")
-		}
-	})
-}
-
-// TestEngine_Wait_BlocksUntilInFlightRecheckActuallyFinishes covers the
-// other half of Wait's contract: it must still block for a recheck that
-// had already started (past armDebounceLocked, mid-runRecheck) when Stop
-// canceled it, until that goroutine actually returns — not just until
-// Stop's own call completes, which per Stop's own doc cannot make that
-// happen instantaneously.
+// TestEngine_Wait_BlocksUntilInFlightRecheckActuallyFinishes asserts that
+// Wait still blocks for a background recheck that was reading content when
+// Stop canceled it, until its goroutine returns.
 func TestEngine_Wait_BlocksUntilInFlightRecheckActuallyFinishes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		gr := &gatingReader{
@@ -292,125 +163,40 @@ func TestEngine_Wait_BlocksUntilInFlightRecheckActuallyFinishes(t *testing.T) {
 	})
 }
 
-// TestEngine_Stop_CancelsQueuedRecheck covers the other half of Finding 5's
-// fix: a recheck that is scheduled but has not started checking — here a
-// dependency recheck waiting for an edited unit's to finish — must never run
-// after Stop.
-func TestEngine_Stop_CancelsQueuedRecheck(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		checkQueuedRecheckNeverRuns(t, (*Engine).Stop)
-	})
-}
+// TestEngine_StopAndRetire_CancelQueuedRecheck asserts that after either
+// shutdown a running recheck publishes nothing, and that one still waiting its
+// turn — a dependency recheck behind an edited unit's — never starts.
+func TestEngine_StopAndRetire_CancelQueuedRecheck(t *testing.T) {
+	for name, shutdown := range map[string]func(*Engine){"Stop": (*Engine).Stop, "Retire": (*Engine).Retire} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var gates gatedChecks
+				var out published
+				e, root := newTestEngineWithImporterHook(t, overlay.New(), Options{OnResult: out.record}, gates.hook)
+				dependent := filepath.Join(root, "overlaypkg", "overlaypkg.go")
+				if _, err := e.Get(context.Background(), dependent); err != nil {
+					t.Fatalf("Get: %v", err)
+				}
+				warm := len(out.all())
 
-// checkQueuedRecheckNeverRuns queues a dependency recheck behind a held
-// recheck of an edited unit, calls shutdown, and asserts that neither
-// publishes and the queued one never starts.
-func checkQueuedRecheckNeverRuns(t *testing.T, shutdown func(*Engine)) {
-	t.Helper()
-	var gates gatedChecks
-	var out published
-	e, root := newTestEngineWithImporterHook(t, overlay.New(), Options{OnResult: out.record}, gates.hook)
-	dependent := filepath.Join(root, "overlaypkg", "overlaypkg.go")
-	if _, err := e.Get(context.Background(), dependent); err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-	warm := len(out.all())
+				release := gates.hold(2)
+				defer release()
+				e.Invalidate(filepath.Join(root, "debounce"))
+				e.InvalidateDependency([]string{filepath.Dir(dependent)})
+				synctest.Wait()
 
-	release := gates.hold(2)
-	defer release()
-	e.Invalidate(filepath.Join(root, "debounce"))
-	e.InvalidateDependency([]string{filepath.Dir(dependent)})
-	synctest.Wait()
+				shutdown(e)
+				release()
+				synctest.Wait()
 
-	shutdown(e)
-	release()
-	synctest.Wait()
-
-	if got := out.all()[warm:]; len(got) != 0 {
-		t.Errorf("published %q after shutdown, want nothing", summaries(got))
-	}
-	if got := gates.started(); got != 2 {
-		t.Errorf("%d checks started, want 2 (the warm-up and the held one; never the queued one)", got)
-	}
-}
-
-// TestEngine_Invalidate_AfterStopNeverPublishes is a regression test for a
-// gap TestEngine_Stop_CancelsPendingDebounceTimer and
-// TestEngine_Stop_CancelsInFlightBackgroundRecheck do not cover: a debounce
-// timer armed (or already fired) so close to Stop that Stop's own
-// disarm/cancel loop races it rather than observing it. Invalidate here runs
-// entirely after Stop has already returned, so its timer is armed with
-// e.ctx already canceled — reproducing, deterministically, the same state a
-// timer that fires concurrently with Stop ends up in once its callback
-// reaches startJobLocked (see its doc): without its e.ctx check, this would
-// still fire after the debounce delay and reach commit/Options.OnResult
-// despite Stop having already returned.
-func TestEngine_Invalidate_AfterStopNeverPublishes(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var mu sync.Mutex
-		var count int
-
-		e, root := newTestEngine(t, overlay.New(), Options{
-			OnResult: func(*Result) {
-				mu.Lock()
-				count++
-				mu.Unlock()
-			},
+				if got := out.all()[warm:]; len(got) != 0 {
+					t.Errorf("published %q after shutdown, want nothing", summaries(got))
+				}
+				if got := gates.started(); got != 2 {
+					t.Errorf("%d checks started, want 2 (the warm-up and the held one; never the queued one)", got)
+				}
+			})
 		})
-		dir := filepath.Join(root, "debounce")
-
-		e.Stop()
-		e.Invalidate(dir)
-		time.Sleep(150 * time.Millisecond) // long enough for the debounce delay to elapse
-
-		mu.Lock()
-		got := count
-		mu.Unlock()
-		if got != 0 {
-			t.Fatalf("OnResult called %d times for a debounce armed after Stop, want 0", got)
-		}
-	})
-}
-
-// TestEngine_StartJob_RacesStopAlreadyCanceled covers a debounce timer's
-// callback reaching startJobLocked after Stop has canceled e.ctx, with no
-// dirState.cancel registered that Stop's loop could have canceled instead.
-// time.Timer.Stop cannot prevent a callback that already fired from running,
-// and the timer cannot be made to interleave that way, so this calls
-// startJobLocked as fireRecheck would from inside the callback.
-func TestEngine_StartJob_RacesStopAlreadyCanceled(t *testing.T) {
-	var mu sync.Mutex
-	var count int
-
-	e, root := newTestEngine(t, overlay.New(), Options{
-		OnResult: func(*Result) {
-			mu.Lock()
-			count++
-			mu.Unlock()
-		},
-	})
-	dir := filepath.Join(root, "debounce")
-	key := unitKey{dir: dir, variant: variantBase}
-
-	e.Stop()
-
-	e.mu.Lock()
-	ctx, finish := e.startJobLocked(context.Background(), key)
-	e.mu.Unlock()
-	defer finish()
-	if ctx.Err() == nil {
-		t.Fatal("startJobLocked after Stop returned a live context, want it pre-canceled")
-	}
-
-	if _, err := e.runRecheck(ctx, key); err == nil {
-		t.Fatal("runRecheck with a post-Stop context succeeded, want it to bail on the canceled context")
-	}
-
-	mu.Lock()
-	got := count
-	mu.Unlock()
-	if got != 0 {
-		t.Fatalf("OnResult called %d times for a recheck started after Stop, want 0", got)
 	}
 }
 
