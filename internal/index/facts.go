@@ -176,6 +176,9 @@ func u32pos(n int) uint32 {
 // blob and so cannot resolve a bare FileIdx back to a path itself the way
 // [store.View.FileAt] does.
 func addRefs(fset *token.FileSet, info *types.Info, fileIdx map[string]uint32, storedFiles []string, enc *typecheck.PathEncoder, b *store.Builder, idx *store.PackageIndexEntries) {
+	// Each use adds one of each.
+	n := len(info.Uses) + len(info.Selections)
+	idx.SymStrs, idx.Postings = slices.Grow(idx.SymStrs, n), slices.Grow(idx.Postings, n)
 	for id, obj := range info.Uses {
 		addRef(fset, fileIdx, storedFiles, enc, b, idx, fset.Position(id.Pos()), fset.Position(id.End()), obj)
 	}
