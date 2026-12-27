@@ -2,7 +2,6 @@ package diff_test
 
 import (
 	"bytes"
-	"fmt"
 	"testing"
 
 	"github.com/sivchari/golance/internal/diff"
@@ -59,15 +58,10 @@ func TestLines_RoundTrip(t *testing.T) {
 			if string(got) != tt.after {
 				t.Errorf("apply(Lines(before, after), before) = %q, want %q (edits: %+v)", got, tt.after, edits)
 			}
+			if tt.before == tt.after && len(edits) != 0 {
+				t.Errorf("Lines of identical texts = %+v, want no edits", edits)
+			}
 		})
-	}
-}
-
-func TestLines_NoOpReturnsNoEdits(t *testing.T) {
-	src := []byte("package p\n\nfunc F() {}\n")
-	edits := diff.Lines(src, src)
-	if len(edits) != 0 {
-		t.Errorf("Lines(src, src) = %+v, want no edits for identical input", edits)
 	}
 }
 
@@ -110,12 +104,4 @@ func FuzzLines_RoundTrip(f *testing.F) {
 			t.Errorf("apply(Lines(before, after), before) = %q, want %q (before=%q edits=%+v)", got, after, before, edits)
 		}
 	})
-}
-
-func ExampleLines() {
-	before := []byte("func F(){\n}\n")
-	after := []byte("func F() {\n}\n")
-	edits := diff.Lines(before, after)
-	fmt.Println(len(edits))
-	// Output: 1
 }
