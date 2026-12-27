@@ -117,12 +117,6 @@ func WithBackgroundWorkers(n int) Option {
 	return func(s *Server) { s.pools[Background] = newPool(n) }
 }
 
-// WithInteractiveWorkers bounds how many Interactive-priority requests run
-// concurrently. n <= 0 means unbounded, which is the default.
-func WithInteractiveWorkers(n int) Option {
-	return func(s *Server) { s.pools[Interactive] = newPool(n) }
-}
-
 // WithDrainTimeout bounds how long Serve waits, once the session has ended,
 // for handlers and background work before abandoning them. The default is
 // defaultDrainTimeout.
