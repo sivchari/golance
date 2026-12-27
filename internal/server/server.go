@@ -343,7 +343,6 @@ type Server struct {
 	workDoneProgress             atomic.Bool  // client declared window.workDoneProgress at initialize (see startProgress)
 	progressSeq                  atomic.Int64 // numbers the progress tokens
 
-	calleeWait   time.Duration                    // how long listing code actions waits for another package
 	browse       browseFiles                      // documents written for the editor to show, removed by Stop
 	actionClient atomic.Pointer[codeActionClient] // what the client takes back from a code action, set at initialize
 	// flatSymbols is set at initialize if the client takes no hierarchy of
@@ -468,7 +467,6 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 		wsReady:   make(chan struct{}),
 		config:    configState{ready: make(chan struct{})},
 
-		calleeWait: defaultCalleeWait,
 		repairWait: repairWaitLimit,
 
 		planRefactorings: langfeat.Refactorings,

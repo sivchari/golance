@@ -46,9 +46,6 @@ func newActionServer(t testing.TB, files map[string]string, client codeActionCli
 	s.setWorkspace(root, snap)
 	stopWorkspaceEngineOnCleanup(t, s)
 	s.actionClient.Store(&client)
-	// A listing waits for the packages it needs, however long that takes on
-	// the machine running the tests.
-	s.calleeWait = 0
 	indexActionServer(t, s, snap, root)
 	return s, root
 }

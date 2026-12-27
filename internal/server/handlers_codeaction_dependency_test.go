@@ -11,7 +11,6 @@ import (
 func TestHandleCodeAction_InlinesAStandardLibraryFunction(t *testing.T) {
 	const src = "package p\n\nimport \"strings\"\n\nfunc F(s string) bool { return strings.Contains(s, \"a\") }\n"
 	s, root := newActionServer(t, map[string]string{"p/p.go": src}, codeActionClient{resolve: true, documentChanges: true})
-	s.calleeWait = 0
 	path := filepath.Join(root, "p", "p.go")
 	openDoc(t, s, path, src)
 
