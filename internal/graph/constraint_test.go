@@ -23,6 +23,19 @@ func TestSnapshot_BuildContext(t *testing.T) {
 	}
 }
 
+// A file of a platform without the workspace's architecture is checked under
+// one that platform has.
+func TestPackage_SatisfyingContext_PortedArchitecture(t *testing.T) {
+	p := &Package{build: newBuildConfig(nil, []string{"GOOS=darwin", "GOARCH=arm64"}, time.Now())}
+
+	ctx, ok := p.SatisfyingContext("/p/a.go", func(string) ([]byte, error) {
+		return []byte("//go:build solaris\n\npackage p\n"), nil
+	})
+	if !ok || ctx.GOOS != "solaris" || ctx.GOARCH != "amd64" {
+		t.Fatalf("SatisfyingContext = %+v, %v, want solaris/amd64", ctx, ok)
+	}
+}
+
 // Cgo is off in a cross build unless it is asked for, as the go command has
 // it.
 func TestNewBuildConfig_CgoOfACrossBuild(t *testing.T) {
