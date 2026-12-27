@@ -12,6 +12,7 @@ import (
 	"go.lsp.dev/protocol"
 
 	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/langfeat"
 )
 
 func TestHandleCodeAction_BrowseNeedsShowDocument(t *testing.T) {
@@ -29,6 +30,39 @@ func TestHandleCodeAction_BrowseNeedsShowDocument(t *testing.T) {
 		}
 		if show && len(got) != 2 || !show && len(got) != 0 {
 			t.Errorf("showDocument=%v: offered %q", show, got)
+		}
+	}
+}
+
+// go build leaves test files out, so their code is listed from a test build.
+func TestBrowseAssembly_TestFiles(t *testing.T) {
+	const (
+		inPackage = "package p\n\nfunc inPackage() int { return F() }\n"
+		external  = "package p_test\n\nfunc external() int { return 2 }\n"
+	)
+	s, root := newActionServer(t, map[string]string{
+		"p/p.go":      "package p\n\nfunc F() int { return 1 }\n",
+		"p/p_test.go": inPackage,
+		"p/x_test.go": external,
+	}, codeActionClient{showDocument: true})
+	t.Cleanup(func() { _ = s.browse.close() })
+	for _, tc := range []struct{ file, src, name string }{
+		{"p_test.go", inPackage, "inPackage"},
+		{"x_test.go", external, "external"},
+	} {
+		path := filepath.Join(root, "p", tc.file)
+		openDoc(t, s, path, tc.src)
+		actions := codeActionsAt(t, s, path, spanOf(t, path, "return"), protocol.CodeActionContext{Only: []protocol.CodeActionKind{kindSourceAssembly}})
+		if want := "Browse " + s.goarch() + " assembly for " + tc.name; len(actions) != 1 || actions[0].Title != want {
+			t.Errorf("%s: offered %+v, want %q", tc.file, actions, want)
+		}
+		output, err := s.compileListing(t.Context(), path)
+		if err != nil {
+			t.Fatalf("%s: compileListing: %v", tc.file, err)
+		}
+		listing := langfeat.FilterAssembly(output, &langfeat.AssemblyTarget{File: path, From: 3, To: 3})
+		if !strings.Contains(string(listing), "."+tc.name+" STEXT") {
+			t.Errorf("%s: listing:\n%s", tc.file, listing)
 		}
 	}
 }
@@ -97,7 +131,7 @@ func TestCompileListing_FollowsBuildSettings(t *testing.T) {
 	if got := s.goarch(); got != "riscv64" {
 		t.Errorf("goarch() = %q, want riscv64", got)
 	}
-	listing, err := s.compileListing(t.Context(), filepath.Join(root, "p"))
+	listing, err := s.compileListing(t.Context(), filepath.Join(root, "p", "tagged.go"))
 	if err != nil {
 		t.Fatalf("compileListing: %v", err)
 	}
