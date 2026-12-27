@@ -4,17 +4,10 @@ import (
 	"testing"
 
 	"github.com/sivchari/golance/internal/langfeat"
-	"github.com/sivchari/golance/internal/overlay"
 )
 
 func TestSelectionRanges_InnermostFirst(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "selection", "selection.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "a + b")
+	cp, path, _, offset := openAt(t, "selection", "selection.go", "‸a + b")
 
 	got, err := langfeat.SelectionRanges(cp, path, offset)
 	if err != nil {
@@ -40,12 +33,7 @@ func TestSelectionRanges_InnermostFirst(t *testing.T) {
 }
 
 func TestSelectionRanges_NoNode(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "selection", "selection.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text := openFile(t, "selection", "selection.go")
 	offset := len(text)
 
 	got, err := langfeat.SelectionRanges(cp, path, offset)

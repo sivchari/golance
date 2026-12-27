@@ -5,7 +5,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"go/types"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,50 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sivchari/golance/internal/check"
-	"github.com/sivchari/golance/internal/depcheck"
-	"github.com/sivchari/golance/internal/depexport"
-	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
-	"github.com/sivchari/golance/internal/overlay"
-	"github.com/sivchari/golance/internal/typecheck"
 )
-
-// newCheckedPackageWithProvider is newCheckedPackage plus a depcheck.Provider
-// over the same import graph — the production equivalent of dp is
-// internal/server's workspace.depProvider, and dp is shared with cp's own
-// compilation importer (via depexport.Cache, wired here exactly as
-// internal/server.ensureDepProvider shares one Provider between navigation
-// and dependency compilation), matching production identity: a dependency
-// checked once, for either purpose, is reused for the other.
-func newCheckedPackageWithProvider(t *testing.T, reader overlay.FileReader, pkgDir, file string) (cp *check.CheckedPackage, path string, dp *depcheck.Provider) {
-	t.Helper()
-	root, err := filepath.Abs(filepath.Join("testdata", "module"))
-	if err != nil {
-		t.Fatalf("abs testdata root: %v", err)
-	}
-	snap, err := graph.Load(graph.Options{Dir: root}, "./...")
-	if err != nil {
-		t.Fatalf("graph.Load: %v", err)
-	}
-	src := check.NewGraphSource(snap, reader)
-	depFset := token.NewFileSet()
-	depCache := typecheck.NewCache()
-	depMeta := depcheck.NewGraphMetadataSource(snap)
-	dp = depcheck.NewProvider(depMeta, depcheck.Options{})
-	depExp := depexport.NewCache(testCAS, depMeta, dp, depexport.Options{})
-	imp := func(context.Context) types.ImporterFrom {
-		return typecheck.NewImporter(depFset, nil, depExp, depCache)
-	}
-	engine := check.New(src, reader, imp, check.Options{})
-
-	path = filepath.Join(root, pkgDir, file)
-	cp, err = engine.Get(context.Background(), path)
-	if err != nil {
-		t.Fatalf("Get(%s): %v", path, err)
-	}
-	return cp, path, dp
-}
 
 // wantDeclPosition returns the (line, column) of name's top-level
 // func/type declaring identifier in filename, parsed independently of any
@@ -96,12 +53,7 @@ func wantDeclPosition(t *testing.T, filename, name string) (line, col int) {
 }
 
 func TestDependencyDefinition_Stdlib(t *testing.T) {
-	reader := overlay.New()
-	cp, path, dp := newCheckedPackageWithProvider(t, reader, "depuse", "depuse.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text, dp := openWithProvider(t, "depuse", "depuse.go")
 
 	tests := []struct {
 		name        string
@@ -154,12 +106,7 @@ func TestDependencyDefinition_Stdlib(t *testing.T) {
 // the same wrong object to itself instead, per
 // TestSamePackageDefinition_EmbeddedField's doc.
 func TestDependencyDefinition_EmbeddedStdlibField(t *testing.T) {
-	reader := overlay.New()
-	cp, path, dp := newCheckedPackageWithProvider(t, reader, "embed", "embedstruct_stdlib.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text, dp := openWithProvider(t, "embed", "embedstruct_stdlib.go")
 	offset := mustIndex(t, text, "bytes.Buffer\n") + len("bytes.")
 
 	got, err := langfeat.DependencyDefinition(context.Background(), cp, dp, path, offset)
@@ -188,12 +135,7 @@ func TestDependencyDefinition_EmbeddedStdlibField(t *testing.T) {
 // to Uses[id] before embeddedFieldTarget existed -- this pins that this
 // case needed no fix and still passes through unaffected.
 func TestDependencyDefinition_EmbeddedStdlibInterface(t *testing.T) {
-	reader := overlay.New()
-	cp, path, dp := newCheckedPackageWithProvider(t, reader, "embed", "embediface.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text, dp := openWithProvider(t, "embed", "embediface.go")
 	offset := mustIndex(t, text, "io.Reader\n") + len("io.")
 
 	got, err := langfeat.DependencyDefinition(context.Background(), cp, dp, path, offset)
@@ -209,12 +151,7 @@ func TestDependencyDefinition_EmbeddedStdlibInterface(t *testing.T) {
 }
 
 func TestDependencyDefinition_SamePackageReturnsNil(t *testing.T) {
-	reader := overlay.New()
-	cp, path, dp := newCheckedPackageWithProvider(t, reader, "depuse", "depuse.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text, dp := openWithProvider(t, "depuse", "depuse.go")
 	// UseStdlib's own declaring identifier is in cp's own package: the
 	// workspace facts index already has a better answer for this case, so
 	// DependencyDefinition should decline rather than offer a
@@ -237,12 +174,7 @@ func TestDependencyDefinition_SamePackageReturnsNil(t *testing.T) {
 // index before ever calling DependencyDefinition's own, far slower
 // depcheck.Provider.Decl path.
 func TestDependencyDefinitionTarget_Stdlib(t *testing.T) {
-	reader := overlay.New()
-	cp, path, _ := newCheckedPackageWithProvider(t, reader, "depuse", "depuse.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text, _ := openWithProvider(t, "depuse", "depuse.go")
 	offset := mustIndex(t, text, "strings.Builder") + len("strings.")
 
 	pkgPath, objPath, ok := langfeat.DependencyDefinitionTarget(cp, path, offset)
@@ -263,12 +195,7 @@ func TestDependencyDefinitionTarget_Stdlib(t *testing.T) {
 // DependencyDefinitionTarget declines exactly like DependencyDefinition
 // does.
 func TestDependencyDefinitionTarget_SamePackageReturnsFalse(t *testing.T) {
-	reader := overlay.New()
-	cp, path, _ := newCheckedPackageWithProvider(t, reader, "depuse", "depuse.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text, _ := openWithProvider(t, "depuse", "depuse.go")
 	offset := mustIndex(t, text, "func UseStdlib") + len("func ")
 
 	if _, _, ok := langfeat.DependencyDefinitionTarget(cp, path, offset); ok {
@@ -282,15 +209,9 @@ func TestDependencyDefinitionTarget_SamePackageReturnsFalse(t *testing.T) {
 // own AST/types.Info/FileSet — the case DependencyDefinition declines (see
 // TestDependencyDefinition_SamePackageReturnsNil).
 func TestSamePackageDefinition_ResolvesLocalIdentifier(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "hover", "hover.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
 	// DefaultGreeting's initializer references Greeting, declared earlier
 	// in the same file.
-	offset := mustIndex(t, text, "= Greeting{") + len("= ")
+	cp, path, text, offset := openAt(t, "hover", "hover.go", "= ‸Greeting{")
 
 	got, err := langfeat.SamePackageDefinition(cp, path, offset)
 	if err != nil {
@@ -312,13 +233,7 @@ func TestSamePackageDefinition_ResolvesLocalIdentifier(t *testing.T) {
 // SamePackageDefinition declines an identifier declared outside cp's own
 // package, the mirror image of TestDependencyDefinition_SamePackageReturnsNil.
 func TestSamePackageDefinition_CrossPackageReturnsNil(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "depuse", "depuse.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "strings.Builder") + len("strings.")
+	cp, path, _, offset := openAt(t, "depuse", "depuse.go", "strings.‸Builder")
 
 	got, err := langfeat.SamePackageDefinition(cp, path, offset)
 	if err != nil {
@@ -337,13 +252,7 @@ func TestSamePackageDefinition_CrossPackageReturnsNil(t *testing.T) {
 // position as the identifier itself, so this resolved to itself instead of
 // leaving the cursor's current position -- see embeddedFieldTarget's doc.
 func TestSamePackageDefinition_EmbeddedField(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "embed", "embed.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "\tBase\n") + 1
+	cp, path, text, offset := openAt(t, "embed", "embed.go", "\t‸Base\n")
 
 	got, err := langfeat.SamePackageDefinition(cp, path, offset)
 	if err != nil {
@@ -359,13 +268,7 @@ func TestSamePackageDefinition_EmbeddedField(t *testing.T) {
 }
 
 func TestSamePackageDefinition_NoIdentifier(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "hover", "hover.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "\n\n// Greeting")
+	cp, path, _, offset := openAt(t, "hover", "hover.go", "‸\n\n// Greeting")
 
 	got, err := langfeat.SamePackageDefinition(cp, path, offset)
 	if err != nil {
@@ -377,12 +280,7 @@ func TestSamePackageDefinition_NoIdentifier(t *testing.T) {
 }
 
 func TestDependencyDefinition_NoIdentifier(t *testing.T) {
-	reader := overlay.New()
-	cp, path, dp := newCheckedPackageWithProvider(t, reader, "depuse", "depuse.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text, dp := openWithProvider(t, "depuse", "depuse.go")
 	offset := mustIndex(t, text, "\n\n// UseStdlib")
 
 	got, err := langfeat.DependencyDefinition(context.Background(), cp, dp, path, offset)
@@ -450,12 +348,7 @@ var genericDefinitionCases = []genericDefinitionCase{
 // TypeName/generic-function resolution) are included as no-regression
 // checks -- see genericDefinitionCases's doc.
 func TestDependencyDefinition_Generics(t *testing.T) {
-	reader := overlay.New()
-	cp, path, dp := newCheckedPackageWithProvider(t, reader, "genericuse", "genericuse.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text, dp := openWithProvider(t, "genericuse", "genericuse.go")
 
 	for _, tt := range genericDefinitionCases {
 		t.Run(tt.name, func(t *testing.T) {
@@ -546,12 +439,7 @@ func TestDependencyDefinition_Generics_GoplsParity(t *testing.T) {
 		t.Skip("gopls not on PATH")
 	}
 
-	reader := overlay.New()
-	cp, path, dp := newCheckedPackageWithProvider(t, reader, "genericuse", "genericuse.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text, dp := openWithProvider(t, "genericuse", "genericuse.go")
 	moduleRoot, err := filepath.Abs(filepath.Join("testdata", "module"))
 	if err != nil {
 		t.Fatalf("abs testdata root: %v", err)
@@ -598,12 +486,7 @@ func TestDependencyDefinition_Generics_GoplsParity(t *testing.T) {
 // the import's name, or its quoted path where it has none. The selector after
 // the dot is left to DependencyDefinition.
 func TestPackageNameDefinition(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "packagename", "packagename.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text := openFile(t, "packagename", "packagename.go")
 
 	tests := []struct {
 		name string
@@ -640,12 +523,7 @@ func TestPackageNameDefinition(t *testing.T) {
 // The facts index records no package name, so its references are those of its
 // own file.
 func TestPackageNameReferences(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "packagename", "packagename.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text := openFile(t, "packagename", "packagename.go")
 
 	tests := []struct {
 		name        string

@@ -121,12 +121,7 @@ func TestInlayHints_ResolveHints(t *testing.T) {
 }
 
 func TestInlayHints_RangeFiltersHints(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "inlay", "inlay.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text := openFile(t, "inlay", "inlay.go")
 
 	full, err := langfeat.InlayHints(cp, path, 0, wholeFile, langfeat.ResolveHints(nil))
 	if err != nil {

@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/sivchari/golance/internal/langfeat"
-	"github.com/sivchari/golance/internal/overlay"
 )
 
 // realBuiltinGo returns the path to the installed toolchain's
@@ -80,12 +79,7 @@ func wantErrorMethodPosition(t *testing.T) (line, col int) {
 }
 
 func TestBuiltinDefinition(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "builtinuse", "builtinuse.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text := openFile(t, "builtinuse", "builtinuse.go")
 
 	tests := []struct {
 		name        string
@@ -127,14 +121,8 @@ func TestBuiltinDefinition(t *testing.T) {
 }
 
 func TestBuiltinDefinition_NonBuiltinDeclines(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "builtinuse", "builtinuse.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
 	// UseNil is declared in cp's own package (Pkg() != nil): not a builtin.
-	offset := mustIndex(t, text, "func UseNil") + len("func ")
+	cp, path, _, offset := openAt(t, "builtinuse", "builtinuse.go", "func ‸UseNil")
 
 	got, err := langfeat.BuiltinDefinition(cp, path, offset)
 	if err != nil {
@@ -146,12 +134,7 @@ func TestBuiltinDefinition_NonBuiltinDeclines(t *testing.T) {
 }
 
 func TestHoverBuiltins(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "builtinuse", "builtinuse.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text := openFile(t, "builtinuse", "builtinuse.go")
 
 	tests := []struct {
 		name       string
@@ -203,13 +186,7 @@ func TestHoverBuiltins(t *testing.T) {
 // gopls@v0.23.0's internal/golang/hover.go, hoverBuiltin's "Error"
 // special case) — mirrored here rather than improved on, for parity.
 func TestHoverBuiltin_ErrorMethod(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "builtinuse", "builtinuse.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "err.Error") + len("err.")
+	cp, path, _, offset := openAt(t, "builtinuse", "builtinuse.go", "err.‸Error")
 
 	got, err := langfeat.Hover(cp, path, offset)
 	if err != nil {

@@ -4,17 +4,10 @@ import (
 	"testing"
 
 	"github.com/sivchari/golance/internal/langfeat"
-	"github.com/sivchari/golance/internal/overlay"
 )
 
 func TestDocumentHighlight_ReadAndWrite(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "highlight", "highlight.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "return total") + len("return ")
+	cp, path, text, offset := openAt(t, "highlight", "highlight.go", "return ‸total")
 
 	got, err := langfeat.DocumentHighlight(cp, path, offset)
 	if err != nil {
@@ -51,13 +44,7 @@ func TestDocumentHighlight_ReadAndWrite(t *testing.T) {
 }
 
 func TestDocumentHighlight_NoIdentifier(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "highlight", "highlight.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	offset := mustIndex(t, text, "\n\n// Accumulate")
+	cp, path, _, offset := openAt(t, "highlight", "highlight.go", "‸\n\n// Accumulate")
 
 	got, err := langfeat.DocumentHighlight(cp, path, offset)
 	if err != nil {

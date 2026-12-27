@@ -5,7 +5,6 @@ import (
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/langfeat"
-	"github.com/sivchari/golance/internal/overlay"
 )
 
 // TestTypeHierarchyPrepare exercises TypeHierarchyPrepare's cases via named
@@ -15,12 +14,7 @@ import (
 // if-statements inlined here would push this function well past the
 // project's complexity limit.
 func TestTypeHierarchyPrepare(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "typehierarchy", "typehierarchy.go")
-	text, err := reader.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
+	cp, path, text := openFile(t, "typehierarchy", "typehierarchy.go")
 
 	t.Run("interface declaration", func(t *testing.T) { checkPrepareInterfaceDecl(t, cp, path, text) })
 	t.Run("concrete type declaration", func(t *testing.T) { checkPrepareConcreteDecl(t, cp, path, text) })
