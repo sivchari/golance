@@ -52,6 +52,11 @@ func TestCompletion_OnlyWhatCompiles(t *testing.T) {
 			src:   scHeader + "func g(any) {}\n\nfunc f() {\n\tg(&dep.<>Config{\n\t\tName: \"\",\n\t})\n}\n",
 			label: "NewConfig",
 		},
+		{
+			name:  "only types are offered for the package of a type on a function literal's line",
+			src:   scHeader + "var depth int\n\nfunc g(func(*dep.Config)) {}\n\nfunc f() {\n\tg(func(c *de<>p.Config) {\n\t})\n}\n",
+			label: "depth",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
