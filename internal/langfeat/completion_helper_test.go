@@ -175,3 +175,12 @@ func runCompletionCases(t *testing.T, cases []completionCase) {
 		})
 	}
 }
+
+// complete returns the plain-text candidates at offset.
+func complete(cp *check.CheckedPackage, text []byte, file string, offset int) ([]langfeat.CompletionItem, error) {
+	list, err := langfeat.CompletionWithOptions(context.Background(), cp, text, file, offset, langfeat.CompletionOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return list.Items, nil
+}

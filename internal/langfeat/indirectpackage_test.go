@@ -54,7 +54,7 @@ func TestCompletion_ConstantsOfAPackageNotImported(t *testing.T) {
 	file := filepath.Join(root, "main.go")
 	cp := checkModuleFile(t, moduleEngine(t, root), file)
 
-	items, err := langfeat.Completion(cp, []byte(text), file, offset)
+	items, err := complete(cp, []byte(text), file, offset)
 	if err != nil {
 		t.Fatalf("Completion: %v", err)
 	}
