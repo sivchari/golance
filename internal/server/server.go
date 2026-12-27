@@ -145,6 +145,8 @@ type indexState struct {
 type Server struct {
 	// renames carries a prepareRename's work over to the rename following it.
 	renames rename.Cache
+	// requirements is the go.mod completion last parsed.
+	requirements requirementsMemo
 
 	opts    Options
 	logger  *log.Logger

@@ -52,3 +52,20 @@ func TestUnimportedLookup_TakenNames(t *testing.T) {
 		t.Errorf("packages = %+v, want logger alone", got)
 	}
 }
+
+// Parsing a go.mod costs more than the rest of a request, so one is parsed
+// again only once it has changed.
+func TestRequirementsMemo_Read(t *testing.T) {
+	var memo requirementsMemo
+	content := "module example.com/a\n"
+	gomod := func() []byte { return []byte(content) }
+
+	first := memo.read(gomod)
+	if again := memo.read(gomod); again != first {
+		t.Errorf("the same go.mod was parsed again")
+	}
+	content = "module example.com/b\n"
+	if changed := memo.read(gomod); changed.module != "example.com/b" {
+		t.Errorf("module = %q, want the changed one", changed.module)
+	}
+}

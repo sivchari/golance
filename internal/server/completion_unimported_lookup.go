@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"go/parser"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/mod/modfile"
@@ -34,6 +36,7 @@ type packageChoice struct {
 	name, path string
 	tier       int
 	inGraph    bool // its types can be loaded
+	relevance  float64
 }
 
 // unimportedLookup gathers, for one request, the packages of the workspace's
@@ -54,8 +57,9 @@ type unimportedLookup struct {
 	// taken, if set, reports the names to leave out of packagesStartingWith.
 	taken func(name string) bool
 
-	gomod        func() []byte // the go.mod above the file, nil if unknown
-	requirements *requirements // of gomod, nil until one is asked for
+	gomod        func() []byte     // the go.mod above the file, nil if unknown
+	requirements *requirements     // of gomod, nil until one is asked for
+	memo         *requirementsMemo // of the go.mod files parsed before, or nil
 }
 
 // graphLookup returns a lookup over the import graph of ws alone.
@@ -89,6 +93,7 @@ func (s *Server) newUnimportedLookup(ctx context.Context, ws *workspace, cf chec
 	l := graphLookup(ws, cf.cp)
 	l.s, l.ctx, l.cf = s, ctx, cf
 	l.gomod = func() []byte { return s.goModAbove(cf.cp.Dir()) }
+	l.memo = &s.requirements
 	if index, ok := s.stdIndexOf(ctx, ws, s.stdDeadline(stdIndexWait)); ok {
 		l.std = index
 	}
@@ -157,6 +162,9 @@ func (l *unimportedLookup) named(name string) []packageChoice {
 func (l *unimportedLookup) packagesStartingWith(prefix string) (candidates []langfeat.UnimportedPackageCandidate, more bool) {
 	choices := slices.DeleteFunc(l.startingWith(prefix), func(c packageChoice) bool { return l.taken != nil && l.taken(c.name) })
 	more = len(choices) > maxUnimportedPackages
+	for i := range choices {
+		choices[i].relevance = l.relevance(choices[i].path)
+	}
 	slices.SortStableFunc(choices, func(a, b packageChoice) int {
 		if a.inGraph != b.inGraph {
 			if a.inGraph {
@@ -164,10 +172,10 @@ func (l *unimportedLookup) packagesStartingWith(prefix string) (candidates []lan
 			}
 			return 1
 		}
-		return cmp.Or(cmp.Compare(l.relevance(b.path), l.relevance(a.path)), cmp.Compare(a.path, b.path))
+		return cmp.Or(cmp.Compare(b.relevance, a.relevance), cmp.Compare(a.path, b.path))
 	})
 	for _, c := range choices[:min(len(choices), maxUnimportedPackages)] {
-		candidates = append(candidates, langfeat.UnimportedPackageCandidate{Name: c.name, ImportPath: c.path, Relevance: l.relevance(c.path)})
+		candidates = append(candidates, langfeat.UnimportedPackageCandidate{Name: c.name, ImportPath: c.path, Relevance: c.relevance})
 	}
 	return candidates, more
 }
@@ -182,7 +190,7 @@ func (l *unimportedLookup) relevance(path string) float64 {
 		return standard
 	}
 	if l.requirements == nil {
-		l.requirements = readRequirements(l.gomod)
+		l.requirements = l.memo.read(l.gomod)
 	}
 	if l.ws.snap != nil {
 		if pkg := l.ws.snap.Packages[path]; pkg != nil && pkg.Root {
@@ -207,19 +215,41 @@ func (l *unimportedLookup) relevance(path string) float64 {
 	return indirect
 }
 
-// requirements is what relevance takes from a go.mod.
+// requirements is what relevance takes from a go.mod. It is not written to
+// once parsed, and so may be shared between requests.
 type requirements struct {
+	source   []byte // the go.mod
 	module   string
 	indirect map[string]bool // by required module path
 }
 
-// readRequirements parses the go.mod gomod returns, if it returns one.
-func readRequirements(gomod func() []byte) *requirements {
-	out := &requirements{indirect: map[string]bool{}}
-	if gomod == nil {
-		return out
+// requirementsMemo keeps the last go.mod parsed, which costs more than the
+// rest of a request. The nil memo keeps nothing.
+type requirementsMemo struct{ last atomic.Pointer[requirements] }
+
+// read returns what the go.mod gomod returns, if it returns one, requires.
+func (m *requirementsMemo) read(gomod func() []byte) *requirements {
+	var source []byte
+	if gomod != nil {
+		source = gomod()
 	}
-	f, err := modfile.ParseLax("go.mod", gomod(), nil)
+	if m != nil {
+		if last := m.last.Load(); last != nil && bytes.Equal(last.source, source) {
+			return last
+		}
+	}
+	out := parseRequirements(source)
+	if m != nil {
+		m.last.Store(out)
+	}
+	return out
+}
+
+// parseRequirements parses source, a go.mod; one that cannot be parsed
+// requires nothing.
+func parseRequirements(source []byte) *requirements {
+	out := &requirements{source: source, indirect: map[string]bool{}}
+	f, err := modfile.ParseLax("go.mod", source, nil)
 	if err != nil {
 		return out
 	}
