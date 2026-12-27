@@ -1011,7 +1011,7 @@ func (c *actionContext) applyExtract(plan *extractPlan) ([]FileChange, error) {
 		c.edit(sel.from, sel.to, replacement),
 		c.edit(sel.decl.End(), sel.decl.End(), decl.String()),
 	}
-	return c.change(append(edits, imports.edits(c.tf, c.text)...)...)
+	return c.changeImporting(imports, edits...)
 }
 
 // signature spells the parameters and results of the new function.

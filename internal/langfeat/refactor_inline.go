@@ -38,7 +38,10 @@ func (c *actionContext) inlineCall() {
 	if err != nil {
 		return
 	}
-	edits := c.inlineEdits(call, in)
+	edits, err := c.inlineEdits(call, in)
+	if err != nil {
+		return
+	}
 	if out, err := splice(c.text, edits); err != nil || hasSyntaxErrors(c.q.File, out) {
 		return
 	}
@@ -94,14 +97,14 @@ type inlined struct {
 
 // inlineEdits returns the edits to the queried file that put in in place of
 // call.
-func (c *actionContext) inlineEdits(call *ast.CallExpr, in *inlined) []Edit {
+func (c *actionContext) inlineEdits(call *ast.CallExpr, in *inlined) ([]Edit, error) {
 	from, to := call.Pos(), call.End()
 	if in.statement != nil {
 		from, to = in.statement.Pos(), in.statement.End()
 	}
 	edits := []Edit{c.edit(from, to, in.text)}
 	edits = append(edits, orphanedImports(c.info, c.file, c.tf, c.text, edits)...)
-	return append(edits, in.imports.edits(c.tf, c.text)...)
+	return in.imports.apply(c.q.File, c.text, edits)
 }
 
 // inliner carries what is needed to move one function body to a call site.
@@ -1160,7 +1163,7 @@ func (c *actionContext) applyInlineVariable(plan *inlineVarPlan) ([]FileChange, 
 	if plan.remove {
 		edits = append(edits, c.dropVariable(plan)...)
 	}
-	return c.change(append(edits, imports.edits(c.tf, c.text)...)...)
+	return c.changeImporting(imports, edits...)
 }
 
 // inlinedValue spells plan's value for its use, converted to the variable's

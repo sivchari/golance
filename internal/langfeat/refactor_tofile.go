@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/format"
 	"go/token"
 	"go/types"
 	"io/fs"
@@ -230,7 +229,7 @@ func (c *actionContext) newFileContent(imports []string, decls string) (string, 
 		b.WriteString("import (\n\t" + strings.Join(imports, "\n\t") + "\n)\n\n")
 	}
 	b.WriteString(decls + "\n")
-	content, err := format.Source([]byte(b.String()))
+	content, err := groupImports(c.q.File, []byte(b.String()))
 	if err != nil {
 		return "", unsafef("the new file would not parse")
 	}

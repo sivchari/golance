@@ -172,7 +172,7 @@ func (c *actionContext) fillReturns(site diagnosticSite) {
 			return nil, unsafef("return statement has values matching no result")
 		}
 		edits := []Edit{c.edit(ret.Pos(), ret.End(), "return "+strings.Join(values, ", "))}
-		return c.change(append(edits, imports.edits(c.tf, c.text)...)...)
+		return c.changeImporting(imports, edits...)
 	})
 }
 
@@ -498,7 +498,7 @@ func (c *actionContext) createVariable(site diagnosticSite, id *ast.Ident) {
 			return nil, err
 		}
 		edits := []Edit{c.edit(before.Pos(), before.Pos(), line+"\n"+c.lineIndent(before.Pos()))}
-		return c.change(append(edits, imports.edits(c.tf, c.text)...)...)
+		return c.changeImporting(imports, edits...)
 	})
 }
 
@@ -841,7 +841,7 @@ func (c *actionContext) createFunction(site diagnosticSite, id *ast.Ident, call 
 			return nil, err
 		}
 		edits := []Edit{c.edit(decl.End(), decl.End(), "\n\n"+text)}
-		return c.change(append(edits, imports.edits(c.tf, c.text)...)...)
+		return c.changeImporting(imports, edits...)
 	})
 }
 
@@ -884,7 +884,11 @@ func (c *actionContext) appendAfter(file *ast.File, decl ast.Decl, build func(*i
 	}
 	end := tf.Offset(decl.End())
 	edits := []Edit{{Range: Range{StartOffset: end, EndOffset: end}, NewText: "\n\n" + text}}
-	out, err := rewriteSource(tf.Name(), source, append(edits, imports.edits(tf, source)...))
+	edits, err = imports.apply(tf.Name(), source, edits)
+	if err != nil {
+		return nil, err
+	}
+	out, err := rewriteSource(tf.Name(), source, edits)
 	if err != nil {
 		return nil, err
 	}

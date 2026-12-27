@@ -354,11 +354,16 @@ func rewriteSource(file string, text []byte, edits []Edit) ([]Edit, error) {
 			out = formatted
 		}
 	}
+	return lineEdits(text, out), nil
+}
+
+// lineEdits returns the line-level edits that turn text into out.
+func lineEdits(text, out []byte) []Edit {
 	var res []Edit
 	for _, e := range diff.Lines(text, out) {
 		res = append(res, Edit{Range: Range{StartOffset: e.Start, EndOffset: e.End}, NewText: e.New})
 	}
-	return res, nil
+	return res
 }
 
 // scopeAt returns the innermost scope enclosing pos.
@@ -493,42 +498,30 @@ func qualifies(text, local string) bool {
 	}
 }
 
-// edits returns the edits adding the recorded imports to the file.
-func (s *importSet) edits(tf *token.File, text []byte) []Edit {
+// apply returns edits of text, the content of file, made to also import what
+// s recorded.
+func (s *importSet) apply(file string, text []byte, edits []Edit) ([]Edit, error) {
 	if len(s.added) == 0 {
-		return nil
+		return edits, nil
 	}
-	specs := make([]string, len(s.added))
-	for i, a := range s.added {
-		specs[i] = strings.TrimSpace(fmt.Sprintf("%s %q", a.name, a.path))
+	out, err := splice(text, edits)
+	if err != nil {
+		return nil, err
 	}
-	var last *ast.GenDecl
-	for _, d := range s.file.Decls {
-		if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.IMPORT {
-			last = gd
-		}
+	out, err = withImports(file, out, s.added...)
+	if err != nil {
+		return nil, err
 	}
-	at := func(pos token.Pos, end token.Pos, text string) []Edit {
-		return []Edit{{Range: rangeOf(tf, pos, end), NewText: text}}
+	return lineEdits(text, out), nil
+}
+
+// changeImporting is change that also imports what imports recorded.
+func (c *actionContext) changeImporting(imports *importSet, edits ...Edit) ([]FileChange, error) {
+	edits, err := imports.apply(c.q.File, c.text, edits)
+	if err != nil {
+		return nil, err
 	}
-	switch {
-	case last == nil:
-		block := "\n\nimport " + specs[0]
-		if len(specs) > 1 {
-			block = "\n\nimport (\n\t" + strings.Join(specs, "\n\t") + "\n)"
-		}
-		return at(s.file.Name.End(), s.file.Name.End(), block)
-	case last.Lparen.IsValid():
-		add := "\t" + strings.Join(specs, "\n\t") + "\n"
-		if tf.Line(last.Lparen) == tf.Line(last.Rparen) {
-			add = "\n" + add
-		}
-		return at(last.Rparen, last.Rparen, add)
-	default:
-		spec := last.Specs[0]
-		old := string(text[tf.Offset(spec.Pos()):tf.Offset(spec.End())])
-		return at(last.Pos(), last.End(), "import (\n\t"+old+"\n\t"+strings.Join(specs, "\n\t")+"\n)")
-	}
+	return c.change(edits...)
 }
 
 // typeString spells t as it can be written in the file, or fails if it

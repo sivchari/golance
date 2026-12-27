@@ -451,7 +451,7 @@ func (c *actionContext) applyExtractVariable(plan *extractVarPlan) ([]FileChange
 	for _, e := range append([]ast.Expr{plan.expr}, plan.also...) {
 		edits = append(edits, c.edit(e.Pos(), e.End(), lhs))
 	}
-	return c.change(append(edits, imports.edits(c.tf, c.text)...)...)
+	return c.changeImporting(imports, edits...)
 }
 
 // takesContextType reports whether e is untyped by itself, so that its type
