@@ -13,6 +13,7 @@ import (
 	"weak"
 
 	"github.com/sivchari/golance/internal/check"
+	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/index"
 	"github.com/sivchari/golance/internal/store"
 	"github.com/sivchari/golance/internal/typecheck"
@@ -42,10 +43,13 @@ type unsavedUnit struct {
 	facts   store.UnitBlob
 }
 
-// openRecord is an open file's content compared with a record of its package.
+// openRecord is what was last found of an open file's content, which holds
+// while the content and the graph do.
 type openRecord struct {
 	content  [sha256.Size]byte
-	record   uint64 // the content hash of the record
+	graph    *graph.Snapshot
+	unit     string // "" for a file of no package of the workspace
+	record   uint64 // the content hash of the record compared with content
 	recorded bool   // the record was built from content
 }
 
@@ -257,40 +261,48 @@ func (s *Server) unrecordedUnits(ctx context.Context, ws *workspace, idx *indexS
 
 // unrecordedOpen returns, by package, an open file of each package of the
 // workspace that has one, and of those among them the index did not read one of
-// as it is held. The disk is read for a file only when its content or the
-// record of its package is not what it was.
+// as it is held. A file is parsed or read from disk only when its content, the
+// graph or the record of its package is not what it was.
 func (s *Server) unrecordedOpen(ctx context.Context, ws *workspace, idx *indexState) (unrecorded, open map[string]string) {
 	unrecorded, open = make(map[string]string), make(map[string]string)
 	relative := RelativeIndexPaths(ws.root)
 	s.unsavedIdx.mu.Lock()
 	last := s.unsavedIdx.open
 	s.unsavedIdx.mu.Unlock()
+	snap := ws.graphSrc.Snapshot()
 	compared := make(map[string]openRecord)
 	for _, path := range s.overlay.OpenFiles() {
-		pkgPath, _, _, ok := ws.graphSrc.PackageForFile(path)
-		if !ok || !strings.HasSuffix(path, ".go") {
-			continue
-		}
-		unit := check.ImportPath(pkgPath)
-		if !ws.graphSrc.IsRoot(pkgPath) && !ws.graphSrc.IsRoot(strings.TrimSuffix(unit, "_test")) {
-			continue
-		}
-		open[unit] = path
-		pointer, err := idx.db.GetUnit(ctx, store.Hash(unit))
-		if err != nil {
-			unrecorded[unit] = path
+		if !strings.HasSuffix(path, ".go") {
 			continue
 		}
 		_, _, hash, _ := s.overlay.Get(uri.File(path))
 		r := last[path]
-		if r.content != hash || r.record != pointer.ContentHash {
-			r = openRecord{content: hash, record: pointer.ContentHash}
-			r.recorded = !differsFromDisk(path, hash) && index.Recorded(ws.snap, unit, &pointer, path, relative)
+		if r.content != hash || r.graph != snap {
+			r = openRecord{content: hash, graph: snap}
+			// Finding the package parses the file's build constraints.
+			if pkgPath, _, _, ok := ws.graphSrc.PackageForFile(path); ok {
+				unit := check.ImportPath(pkgPath)
+				if ws.graphSrc.IsRoot(pkgPath) || ws.graphSrc.IsRoot(strings.TrimSuffix(unit, "_test")) {
+					r.unit = unit
+				}
+			}
+		}
+		if r.unit != "" {
+			open[r.unit] = path
+			pointer, err := idx.db.GetUnit(ctx, store.Hash(r.unit))
+			if err != nil {
+				unrecorded[r.unit] = path
+				continue
+			}
+			if r.record != pointer.ContentHash {
+				r.record = pointer.ContentHash
+				r.recorded = !differsFromDisk(path, hash) && index.Recorded(ws.snap, r.unit, &pointer, path, relative)
+			}
+			if !r.recorded {
+				unrecorded[r.unit] = path
+			}
 		}
 		compared[path] = r
-		if !r.recorded {
-			unrecorded[unit] = path
-		}
 	}
 	s.unsavedIdx.mu.Lock()
 	s.unsavedIdx.open = compared
