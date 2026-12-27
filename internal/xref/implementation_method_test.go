@@ -2,6 +2,7 @@ package xref
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 )
 
@@ -41,32 +42,9 @@ func TestImplementation_InterfaceMethodNameListsImplementerMethods(t *testing.T)
 	if err != nil {
 		t.Fatalf("Implementation: %v", err)
 	}
-	if len(locs) != 2 {
-		t.Fatalf("Implementation returned %d locations, want 2: %+v", len(locs), locs)
-	}
-
 	implFile := goFile(t, snap, pkgSpeakerImpl, "speakerimpl.go")
-	wantLoc(t, locs, implFile, "Speak") // ValSpeaker.Speak (value receiver)
-	// The second "Speak" occurrence in speakerimpl.go is PtrSpeaker's.
-	wantSecondLoc(t, locs, implFile, "Speak")
-}
-
-// wantSecondLoc is wantLoc's counterpart for a name's second occurrence in
-// file, used when a single file declares the same method name twice (once
-// per receiver type in this fixture).
-func wantSecondLoc(t *testing.T, locs []Location, file, name string) {
-	t.Helper()
-	positions := identOccurrences(t, file, name)
-	if len(positions) < 2 {
-		t.Fatalf("%s: found %d occurrences of %q, want at least 2", file, len(positions), name)
-	}
-	wantLine, wantCol := positions[1].Line, positions[1].Column
-	for _, l := range locs {
-		if l.File == file && int(l.Line) == wantLine && int(l.Col) == wantCol {
-			return
-		}
-	}
-	t.Errorf("locations %+v missing second %s at %s:%d:%d", locs, name, file, wantLine, wantCol)
+	// ValSpeaker's (value receiver) and PtrSpeaker's (pointer receiver).
+	assertStrings(t, locationStrings(filepath.Dir(implFile), locs), []string{"speakerimpl.go:17", "speakerimpl.go:9"})
 }
 
 // TestImplementation_ConcreteMethodNameListsInterfaceMethod covers invoking

@@ -2,32 +2,24 @@ package xref
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"testing"
 )
 
-// writeTypePosFixture writes a small module reproducing the field-type
-// cross-reference shape these tests exercise: repo declares an interface
-// (Store) with a method (Get) and a concrete implementer (Impl); usecase
-// declares a struct field typed as the interface and calls the method
-// through it.
-func writeTypePosFixture(t *testing.T, dir, module string) {
-	t.Helper()
-	writeTypePosFile(t, dir, "go.mod", "module "+module+"\n\ngo 1.23\n")
-	writeTypePosFile(t, dir, "repo/repo.go", `package repo
+// TestDefinitionAndReferences_StructFieldType covers a cross-package interface
+// used as a struct field's type: its definition, the field among its
+// references, and the call through the field among its method's.
+func TestDefinitionAndReferences_StructFieldType(t *testing.T) {
+	root := writeFixture(t, map[string]string{
+		"go.mod": "module example.com/typepos\n\ngo 1.23\n",
+		"repo/repo.go": `package repo
 
 type Store interface {
 	Get(id int) string
 }
+`,
+		"usecase/usecase.go": `package usecase
 
-type Impl struct{}
-
-func (Impl) Get(id int) string { return "" }
-`)
-	writeTypePosFile(t, dir, "usecase/usecase.go", `package usecase
-
-import "`+module+`/repo"
+import "example.com/typepos/repo"
 
 type U struct {
 	s repo.Store
@@ -36,145 +28,66 @@ type U struct {
 func (u *U) Call() string {
 	return u.s.Get(1)
 }
-`)
-}
+`,
+	})
+	r, _ := newResolverForDir(t, root)
+	ctx := context.Background()
 
-func writeTypePosFile(t *testing.T, dir, rel, content string) {
-	t.Helper()
-	path := filepath.Join(dir, rel)
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
-}
-
-// TestDefinition_StructFieldTypeReference verifies Definition at a struct
-// field's interface type resolves through the facts index, and that
-// References on the interface's own declaration includes that field-type
-// use: internal/index/facts.go's addRefs records a ref for every
-// info.Uses/info.Selections entry with no filter on the enclosing AST node
-// kind, so a field's type identifier (recorded in info.Uses exactly like
-// any other qualified-identifier use) is indexed the same way a function
-// body's call site is.
-func TestDefinition_StructFieldTypeReference(t *testing.T) {
-	dir := t.TempDir()
-	writeTypePosFixture(t, dir, "example.com/typepos1")
-
-	r, snap := newResolverForDir(t, dir)
-	usecaseFile := goFile(t, snap, "example.com/typepos1/usecase", "usecase.go")
-	repoFile := goFile(t, snap, "example.com/typepos1/repo", "repo.go")
-
-	fieldTypeLine, fieldTypeCol := identOccurrence(t, usecaseFile, "Store")
-	locs, err := r.Definition(context.Background(), usecaseFile, fieldTypeLine, fieldTypeCol)
+	path, line, col := at(t, root, "usecase/usecase.go", "Store", 0)
+	locs, err := r.Definition(ctx, path, line, col)
 	if err != nil {
 		t.Fatalf("Definition(field type Store): %v", err)
 	}
-	if len(locs) != 1 || locs[0].File != repoFile {
-		t.Fatalf("Definition(field type Store) = %+v, want repo.go", locs)
-	}
+	assertStrings(t, locationStrings(root, locs), []string{"repo/repo.go:3"})
 
-	declLine, declCol := identOccurrence(t, repoFile, "Store")
-	refs, err := r.References(context.Background(), repoFile, declLine, declCol, true)
-	if err != nil {
-		t.Fatalf("References(Store): %v", err)
-	}
-	found := false
-	for _, l := range refs {
-		if l.File == usecaseFile && int(l.Line) == fieldTypeLine {
-			found = true
+	for name, want := range map[string]string{"Store": "usecase/usecase.go:6", "Get": "usecase/usecase.go:10"} {
+		path, line, col := at(t, root, "repo/repo.go", name, 0)
+		refs, err := r.References(ctx, path, line, col, false)
+		if err != nil {
+			t.Fatalf("References(%s): %v", name, err)
 		}
-	}
-	if !found {
-		t.Errorf("References(Store) = %+v, missing field-type use at %s:%d", refs, usecaseFile, fieldTypeLine)
+		assertStrings(t, locationStrings(root, refs), []string{want})
 	}
 }
 
-// TestReferences_InterfaceMethodCallSiteThroughField verifies References on
-// an interface method's own declaration includes a call site reached
-// through a struct field of that interface type (u.s.Get(1)).
-func TestReferences_InterfaceMethodCallSiteThroughField(t *testing.T) {
-	dir := t.TempDir()
-	writeTypePosFixture(t, dir, "example.com/typepos2")
-
-	r, snap := newResolverForDir(t, dir)
-	usecaseFile := goFile(t, snap, "example.com/typepos2/usecase", "usecase.go")
-	repoFile := goFile(t, snap, "example.com/typepos2/repo", "repo.go")
-
-	getLine, getCol := identOccurrence(t, repoFile, "Get")
-	refs, err := r.References(context.Background(), repoFile, getLine, getCol, false)
-	if err != nil {
-		t.Fatalf("References(Store.Get): %v", err)
-	}
-
-	callOcc := identOccurrences(t, usecaseFile, "Get")[0]
-	found := false
-	for _, l := range refs {
-		if l.File == usecaseFile && int(l.Line) == callOcc.Line && int(l.Col) == callOcc.Column {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("References(Store.Get) = %+v, missing call site at %s:%d:%d", refs, usecaseFile, callOcc.Line, callOcc.Column)
-	}
-}
-
-// TestDefinition_FieldTypeSameNameAsEnclosingType covers the exact shape a
-// production report traced golance's "no symbol at this position" miss to:
-// the struct being declared shares its base name with the field type it
-// references in another package (usecase.Contract has a field typed
-// repository.Contract). A name collision like this is exactly the kind of
-// thing a position- or name-based lookup could get wrong; Definition here
-// is keyed on the ref's exact byte-column span, not on the name, so it is
-// unaffected.
+// TestDefinition_FieldTypeSameNameAsEnclosingType pins a field type whose name
+// collides with the enclosing struct's own name.
 func TestDefinition_FieldTypeSameNameAsEnclosingType(t *testing.T) {
-	dir := t.TempDir()
-	writeTypePosFile(t, dir, "go.mod", "module example.com/typepos3\n\ngo 1.23\n")
-	writeTypePosFile(t, dir, "repository/repository.go", `package repository
+	root := writeFixture(t, map[string]string{
+		"go.mod": "module example.com/typepos3\n\ngo 1.23\n",
+		"repository/repository.go": `package repository
 
 type Contract struct {
 	ID string
 }
-`)
-	writeTypePosFile(t, dir, "usecase/usecase.go", `package usecase
+`,
+		"usecase/usecase.go": `package usecase
 
 import "example.com/typepos3/repository"
 
 type Contract struct {
 	contractRepo repository.Contract
 }
-`)
+`,
+	})
+	r, _ := newResolverForDir(t, root)
 
-	r, snap := newResolverForDir(t, dir)
-	usecaseFile := goFile(t, snap, "example.com/typepos3/usecase", "usecase.go")
-	repoFile := goFile(t, snap, "example.com/typepos3/repository", "repository.go")
-
-	occs := identOccurrences(t, usecaseFile, "Contract")
-	if len(occs) < 2 {
-		t.Fatalf("want at least 2 occurrences of Contract in usecase.go, got %d", len(occs))
-	}
-	fieldTypeOcc := occs[1] // occs[0] is the enclosing struct's own name.
-
-	locs, err := r.Definition(context.Background(), usecaseFile, fieldTypeOcc.Line, fieldTypeOcc.Column)
+	// The first occurrence is the enclosing struct's own name.
+	path, line, col := at(t, root, "usecase/usecase.go", "Contract", 1)
+	locs, err := r.Definition(context.Background(), path, line, col)
 	if err != nil {
-		t.Fatalf("Definition(field type Contract) at %d:%d: %v", fieldTypeOcc.Line, fieldTypeOcc.Column, err)
+		t.Fatalf("Definition(field type Contract) at %d:%d: %v", line, col, err)
 	}
-	if len(locs) != 1 || locs[0].File != repoFile {
-		t.Fatalf("Definition(field type Contract) = %+v, want repository.go", locs)
-	}
+	assertStrings(t, locationStrings(root, locs), []string{"repository/repository.go:3"})
 }
 
-// TestDefinition_VariousTypePositions covers Definition at a pointer field,
-// an embedded (anonymous) field, a function's parameter and result types, an
-// interface method's parameter and result types, and a generic
-// instantiation's own type argument -- every construct the facts index's
-// addRefs walks via info.Uses (a plain identifier use, regardless of AST
-// context) rather than any node-kind-specific traversal.
+// TestDefinition_VariousTypePositions pins type references in a pointer field,
+// embedded fields of the same and another package, parameters, results, an
+// interface's method signature and a generic instantiation.
 func TestDefinition_VariousTypePositions(t *testing.T) {
-	dir := t.TempDir()
-	writeTypePosFile(t, dir, "go.mod", "module example.com/typepos4\n\ngo 1.23\n")
-	writeTypePosFile(t, dir, "repo/repo.go", `package repo
+	root := writeFixture(t, map[string]string{
+		"go.mod": "module example.com/typepos4\n\ngo 1.23\n",
+		"repo/repo.go": `package repo
 
 type Store interface {
 	Get(id int) string
@@ -189,8 +102,8 @@ func (Impl) Get(id int) string { return "" }
 type Box[T any] struct {
 	V T
 }
-`)
-	writeTypePosFile(t, dir, "usecase/usecase.go", `package usecase
+`,
+		"usecase/usecase.go": `package usecase
 
 import "example.com/typepos4/repo"
 
@@ -198,7 +111,10 @@ type PtrField struct {
 	s *repo.Store
 }
 
+type Local struct{}
+
 type Embed struct {
+	Local
 	repo.Impl
 }
 
@@ -213,21 +129,24 @@ type IfaceParam interface {
 type GenericField struct {
 	B repo.Box[int]
 }
-`)
-
-	r, snap := newResolverForDir(t, dir)
+`,
+	})
+	r, snap := newResolverForDir(t, root)
 	usecaseFile := goFile(t, snap, "example.com/typepos4/usecase", "usecase.go")
 
-	for _, name := range []string{"Store", "Impl", "Box"} {
+	for name, decl := range map[string]string{
+		"Store": "repo/repo.go:3",
+		"Impl":  "repo/repo.go:7",
+		"Box":   "repo/repo.go:13",
+		"Local": "usecase/usecase.go:9",
+	} {
 		for _, occ := range identOccurrences(t, usecaseFile, name) {
 			locs, err := r.Definition(context.Background(), usecaseFile, occ.Line, occ.Column)
 			if err != nil {
 				t.Errorf("Definition(%s at %d:%d): %v", name, occ.Line, occ.Column, err)
 				continue
 			}
-			if len(locs) == 0 {
-				t.Errorf("Definition(%s at %d:%d): empty result", name, occ.Line, occ.Column)
-			}
+			assertStrings(t, locationStrings(root, locs), []string{decl})
 		}
 	}
 }
