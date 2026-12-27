@@ -39,15 +39,10 @@ type Edit struct {
 	NewText string
 }
 
-// OrganizeImportsAction returns the source.organizeImports CodeAction for
-// file's current content text, or ok=false if OrganizeImports makes no
-// change (already organized) or cannot process text (e.g. a syntax error).
-func OrganizeImportsAction(file string, text []byte) (CodeAction, bool, error) {
-	return OrganizeImportsActionChoosing(file, text, PackageChooser{})
-}
-
-// OrganizeImportsActionChoosing is OrganizeImportsAction with choose
-// deciding among packages, as in OrganizeImportsChoosing.
+// OrganizeImportsActionChoosing returns the source.organizeImports CodeAction
+// for file's current content text, with choose deciding among packages as in
+// OrganizeImportsChoosing. ok is false if it makes no change, and err is set
+// if text cannot be processed (e.g. a syntax error).
 func OrganizeImportsActionChoosing(file string, text []byte, choose PackageChooser) (CodeAction, bool, error) {
 	out, err := OrganizeImportsChoosing(file, text, choose)
 	if err != nil {

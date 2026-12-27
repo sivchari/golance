@@ -22,306 +22,192 @@ func applyEdits(src string, edits []langfeat.Edit) string {
 	return string(b)
 }
 
-func TestOrganizeImportsAction_AddsMissing(t *testing.T) {
-	file := t.TempDir() + "/foo.go"
-	src := "package foo\n\nfunc F() {\n\tfmt.Println(\"hi\")\n}\n"
-	action, ok, err := langfeat.OrganizeImportsAction(file, []byte(src))
-	if err != nil {
-		t.Fatalf("OrganizeImportsAction: %v", err)
-	}
-	if !ok {
-		t.Fatal("ok = false, want true")
-	}
-	if action.Kind != langfeat.ActionSourceOrganizeImports {
-		t.Errorf("Kind = %v, want ActionSourceOrganizeImports", action.Kind)
-	}
-	if len(action.Edits) != 1 {
-		t.Fatalf("len(Edits) = %d, want 1", len(action.Edits))
-	}
-	if !strings.Contains(action.Edits[0].NewText, `"fmt"`) {
-		t.Errorf("NewText = %q, want it to add the fmt import", action.Edits[0].NewText)
-	}
-}
-
-func TestOrganizeImportsAction_NoChange(t *testing.T) {
-	file := t.TempDir() + "/foo.go"
-	src := "package foo\n"
-	_, ok, err := langfeat.OrganizeImportsAction(file, []byte(src))
-	if err != nil {
-		t.Fatalf("OrganizeImportsAction: %v", err)
-	}
-	if ok {
-		t.Error("ok = true for already-organized source, want false")
-	}
-}
-
-// TestOrganizeImportsAction_MinimalEdit checks that the edit is confined to
-// the changed span rather than replacing the whole file, and that applying
-// it reproduces the same result OrganizeImports itself would produce.
-func TestOrganizeImportsAction_MinimalEdit(t *testing.T) {
+// TestOrganizeImportsActionChoosing checks that the one edit is confined to
+// the changed lines and that applying it gives what OrganizeImports does.
+func TestOrganizeImportsActionChoosing(t *testing.T) {
 	tests := []struct {
 		name string
 		src  string
+		adds string
+		kept bool // already organized: no action
 	}{
-		{
-			name: "no imports to import block insertion",
-			src:  "package foo\n\nfunc F() {\n\tfmt.Println(\"hi\")\n}\n",
-		},
-		{
-			name: "unsorted imports",
-			src:  "package foo\n\nimport (\n\t\"strconv\"\n\t\"fmt\"\n)\n\nfunc F() string {\n\treturn fmt.Sprintf(\"%s\", strconv.Itoa(1))\n}\n",
-		},
-		{
-			name: "unused import removal",
-			src:  "package foo\n\nimport (\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc F() {\n\tfmt.Println(\"hi\")\n}\n",
-		},
-		{
-			name: "no trailing newline (edit reaches EOF)",
-			src:  "package foo\n\nfunc F() {\n\tfmt.Println(\"hi\")\n}",
-		},
+		{name: "a missing import", src: "package foo\n\nfunc F() {\n\tfmt.Println(\"hi\")\n}\n", adds: `"fmt"`},
+		{name: "unsorted imports", src: "package foo\n\nimport (\n\t\"strconv\"\n\t\"fmt\"\n)\n\nfunc F() string {\n\treturn fmt.Sprintf(\"%s\", strconv.Itoa(1))\n}\n"},
+		{name: "an unused import", src: "package foo\n\nimport (\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc F() {\n\tfmt.Println(\"hi\")\n}\n"},
+		{name: "no trailing newline, so the edit reaches the end", src: "package foo\n\nfunc F() {\n\tfmt.Println(\"hi\")\n}"},
+		{name: "already organized", src: "package foo\n", kept: true},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			file := t.TempDir() + "/foo.go"
 			text := []byte(tt.src)
-			want, err := langfeat.OrganizeImports(file, text)
+			action, ok, err := langfeat.OrganizeImportsActionChoosing(file, text, langfeat.PackageChooser{})
 			if err != nil {
-				t.Fatalf("OrganizeImports: %v", err)
+				t.Fatalf("OrganizeImportsActionChoosing: %v", err)
 			}
-
-			action, ok, err := langfeat.OrganizeImportsAction(file, text)
-			if err != nil {
-				t.Fatalf("OrganizeImportsAction: %v", err)
+			if ok == tt.kept {
+				t.Fatalf("ok = %v, want %v", ok, !tt.kept)
 			}
-			if !ok {
-				t.Fatal("ok = false, want true")
+			if tt.kept {
+				return
+			}
+			if action.Kind != langfeat.ActionSourceOrganizeImports {
+				t.Errorf("Kind = %v, want ActionSourceOrganizeImports", action.Kind)
 			}
 			if len(action.Edits) != 1 {
 				t.Fatalf("len(Edits) = %d, want 1", len(action.Edits))
 			}
-			edit := action.Edits[0]
-
-			if got := applyEdits(tt.src, action.Edits); got != string(want) {
-				t.Errorf("applying the edit = %q, want %q", got, string(want))
-			}
-			if edit.Range.StartOffset == 0 && edit.Range.EndOffset == len(text) {
+			if edit := action.Edits[0]; edit.Range.StartOffset == 0 && edit.Range.EndOffset == len(text) {
 				t.Errorf("edit spans the whole file ([0, %d)), want it confined to the changed lines", len(text))
+			}
+			want, err := langfeat.OrganizeImports(file, text)
+			if err != nil {
+				t.Fatalf("OrganizeImports: %v", err)
+			}
+			got := applyEdits(tt.src, action.Edits)
+			if got != string(want) {
+				t.Errorf("applying the edit = %q, want %q", got, want)
+			}
+			if !strings.Contains(got, tt.adds) {
+				t.Errorf("applying the edit = %q, want it to import %s", got, tt.adds)
 			}
 		})
 	}
 }
 
-func TestUnusedImportFix_SoleImport(t *testing.T) {
-	file := t.TempDir() + "/foo.go"
-	src := "package foo\n\nimport \"fmt\"\n\nfunc F() int {\n\treturn 1\n}\n"
-	offset := strings.Index(src, `"fmt"`)
-
-	action, ok, err := langfeat.UnusedImportFix(file, []byte(src), offset)
-	if err != nil {
-		t.Fatalf("UnusedImportFix: %v", err)
+// TestUnusedImportFix pins the file the fix leaves. A //line directive, as
+// generated files have, does not move the lines it removes.
+func TestUnusedImportFix(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		at   string
+		want string // "" for no fix
+	}{
+		{
+			name: "the only import",
+			src:  "package foo\n\nimport \"fmt\"\n\nfunc F() int {\n\treturn 1\n}\n",
+			at:   `"fmt"`,
+			want: "package foo\n\nfunc F() int {\n\treturn 1\n}\n",
+		},
+		{
+			name: "one of several",
+			src:  "package foo\n\nimport (\n\t\"fmt\"\n\t\"strings\"\n)\n\nfunc F() {\n\tfmt.Println(\"hi\")\n}\n",
+			at:   `"strings"`,
+			want: "package foo\n\nimport (\n\t\"fmt\"\n)\n\nfunc F() {\n\tfmt.Println(\"hi\")\n}\n",
+		},
+		{
+			name: "after a //line past the end",
+			src:  "package foo\n\n//line gen.y:900\nimport \"fmt\"\n\nfunc F() int {\n\treturn 1\n}\n",
+			at:   `"fmt"`,
+			want: "package foo\n\n//line gen.y:900\nfunc F() int {\n\treturn 1\n}\n",
+		},
+		{
+			name: "after a //line before it",
+			src:  "package foo\n\n//line gen.y:1\nimport \"fmt\"\n\nfunc F() int {\n\treturn 1\n}\n",
+			at:   `"fmt"`,
+			want: "package foo\n\n//line gen.y:1\nfunc F() int {\n\treturn 1\n}\n",
+		},
+		{name: "not an import", src: "package foo\n\nfunc F() int {\n\treturn 1\n}\n", at: "return"},
 	}
-	if !ok {
-		t.Fatal("ok = false, want true")
-	}
-	got := applyEdits(src, action.Edits)
-	want := "package foo\n\nfunc F() int {\n\treturn 1\n}\n"
-	if got != want {
-		t.Errorf("result = %q, want %q", got, want)
-	}
-}
-
-func TestUnusedImportFix_OneOfMany(t *testing.T) {
-	file := t.TempDir() + "/foo.go"
-	src := "package foo\n\nimport (\n\t\"fmt\"\n\t\"strings\"\n)\n\nfunc F() {\n\tfmt.Println(\"hi\")\n}\n"
-	offset := strings.Index(src, `"strings"`)
-
-	action, ok, err := langfeat.UnusedImportFix(file, []byte(src), offset)
-	if err != nil {
-		t.Fatalf("UnusedImportFix: %v", err)
-	}
-	if !ok {
-		t.Fatal("ok = false, want true")
-	}
-	got := applyEdits(src, action.Edits)
-	want := "package foo\n\nimport (\n\t\"fmt\"\n)\n\nfunc F() {\n\tfmt.Println(\"hi\")\n}\n"
-	if got != want {
-		t.Errorf("result = %q, want %q", got, want)
-	}
-}
-
-func TestUnusedImportFix_NotAnImport(t *testing.T) {
-	file := t.TempDir() + "/foo.go"
-	src := "package foo\n\nfunc F() int {\n\treturn 1\n}\n"
-	offset := strings.Index(src, "return")
-
-	_, ok, err := langfeat.UnusedImportFix(file, []byte(src), offset)
-	if err != nil {
-		t.Fatalf("UnusedImportFix: %v", err)
-	}
-	if ok {
-		t.Error("ok = true for a non-import offset, want false")
-	}
-}
-
-func TestUnusedVarFix_ShortDeclSoleVar(t *testing.T) {
-	file := t.TempDir() + "/foo.go"
-	src := "package foo\n\nfunc F() {\n\tx := 1\n\t_ = 2\n}\n"
-	offset := strings.Index(src, "x := 1")
-
-	action, ok, err := langfeat.UnusedVarFix(file, []byte(src), offset)
-	if err != nil {
-		t.Fatalf("UnusedVarFix: %v", err)
-	}
-	if !ok {
-		t.Fatal("ok = false, want true")
-	}
-	got := applyEdits(src, action.Edits)
-	want := "package foo\n\nfunc F() {\n\t_ = 1\n\t_ = 2\n}\n"
-	if got != want {
-		t.Errorf("result = %q, want %q", got, want)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			action, ok, err := langfeat.UnusedImportFix(t.TempDir()+"/foo.go", []byte(tt.src), strings.Index(tt.src, tt.at))
+			if err != nil {
+				t.Fatalf("UnusedImportFix: %v", err)
+			}
+			if ok != (tt.want != "") {
+				t.Fatalf("ok = %v, want %v", ok, !ok)
+			}
+			if !ok {
+				return
+			}
+			if got := applyEdits(tt.src, action.Edits); got != tt.want {
+				t.Errorf("result = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
-func TestUnusedVarFix_ShortDeclMultiLHS(t *testing.T) {
-	file := t.TempDir() + "/foo.go"
-	src := "package foo\n\nfunc F() {\n\ta, err := foo()\n\t_ = err\n}\n\nfunc foo() (int, error) { return 0, nil }\n"
-	offset := strings.Index(src, "a, err")
-
-	action, ok, err := langfeat.UnusedVarFix(file, []byte(src), offset)
-	if err != nil {
-		t.Fatalf("UnusedVarFix: %v", err)
+func TestUnusedVarFix(t *testing.T) {
+	tests := []struct {
+		name    string
+		src     string
+		at      string
+		offered bool
+		want    string // checked if set
+	}{
+		{
+			name:    "the only variable of a short declaration",
+			src:     "package p\n\nfunc F() {\n\tx := 1\n\t_ = 2\n}\n",
+			at:      "x := 1",
+			offered: true,
+			want:    "package p\n\nfunc F() {\n\t_ = 1\n\t_ = 2\n}\n",
+		},
+		{
+			name:    "one of a short declaration's",
+			src:     "package p\n\nfunc F() {\n\ta, err := foo()\n\t_ = err\n}\n\nfunc foo() (int, error) { return 0, nil }\n",
+			at:      "a, err",
+			offered: true,
+			want:    "package p\n\nfunc F() {\n\t_, err := foo()\n\t_ = err\n}\n\nfunc foo() (int, error) { return 0, nil }\n",
+		},
+		{
+			name:    "a var declaration",
+			src:     "package p\n\nfunc F() {\n\tvar x int\n\t_ = 0\n}\n",
+			at:      "x int",
+			offered: true,
+			want:    "package p\n\nfunc F() {\n\tvar _ int\n\t_ = 0\n}\n",
+		},
+		{
+			// A field named like the variable is not another mention of it.
+			name:    "a field key of the same name",
+			src:     "package p\n\ntype T struct{ x int }\n\nfunc f() {\n\tx := g()\n\t_ = T{x: 1}\n}\n",
+			at:      "x :=",
+			offered: true,
+		},
+		{name: "assigned again: blanking would not compile", src: "package p\n\nfunc f() {\n\tx := 1\n\tx = 2\n}\n", at: "x :="},
+		{name: "a type switch guard: blanking would not compile", src: "package p\n\nfunc f(v any) {\n\tswitch x := v.(type) {\n\t}\n}\n", at: "x :="},
+		{name: "a range variable is not handled", src: "package p\n\nfunc F(m map[string]int) {\n\tfor k, v := range m {\n\t\t_ = k\n\t\t_ = v\n\t}\n}\n", at: "v := range"},
 	}
-	if !ok {
-		t.Fatal("ok = false, want true")
-	}
-	got := applyEdits(src, action.Edits)
-	want := "package foo\n\nfunc F() {\n\t_, err := foo()\n\t_ = err\n}\n\nfunc foo() (int, error) { return 0, nil }\n"
-	if got != want {
-		t.Errorf("result = %q, want %q", got, want)
-	}
-}
-
-func TestUnusedVarFix_VarDecl(t *testing.T) {
-	file := t.TempDir() + "/foo.go"
-	src := "package foo\n\nfunc F() {\n\tvar x int\n\t_ = 0\n}\n"
-	offset := strings.Index(src, "x int")
-
-	action, ok, err := langfeat.UnusedVarFix(file, []byte(src), offset)
-	if err != nil {
-		t.Fatalf("UnusedVarFix: %v", err)
-	}
-	if !ok {
-		t.Fatal("ok = false, want true")
-	}
-	got := applyEdits(src, action.Edits)
-	want := "package foo\n\nfunc F() {\n\tvar _ int\n\t_ = 0\n}\n"
-	if got != want {
-		t.Errorf("result = %q, want %q", got, want)
-	}
-}
-
-func TestUnusedVarFix_BlankingTheDeclarationWouldBreak(t *testing.T) {
-	for _, tc := range []struct{ name, src string }{
-		{"assigned again", "package p\n\nfunc f() {\n\tx := 1\n\tx = 2\n}\n"},
-		{"type switch guard", "package p\n\nfunc f(v any) {\n\tswitch x := v.(type) {\n\t}\n}\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, ok, err := langfeat.UnusedVarFix("p.go", []byte(tc.src), strings.Index(tc.src, "x :="))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			action, ok, err := langfeat.UnusedVarFix("p.go", []byte(tt.src), strings.Index(tt.src, tt.at))
 			if err != nil {
 				t.Fatalf("UnusedVarFix: %v", err)
 			}
-			if ok {
-				t.Error("offered a fix that does not compile")
+			if ok != tt.offered {
+				t.Fatalf("ok = %v, want %v", ok, tt.offered)
+			}
+			if tt.want == "" {
+				return
+			}
+			if got := applyEdits(tt.src, action.Edits); got != tt.want {
+				t.Errorf("result = %q, want %q", got, tt.want)
 			}
 		})
 	}
 }
 
-// A field named like the variable is not another mention of it.
-func TestUnusedVarFix_FieldKeyOfTheSameName(t *testing.T) {
-	src := "package p\n\ntype T struct{ x int }\n\nfunc f() {\n\tx := g()\n\t_ = T{x: 1}\n}\n"
-	_, ok, err := langfeat.UnusedVarFix("p.go", []byte(src), strings.Index(src, "x :="))
-	if err != nil || !ok {
-		t.Fatalf("UnusedVarFix = %v, %v, want a fix", ok, err)
-	}
-}
-
-func TestUnusedVarFix_RangeLoopVarNotHandled(t *testing.T) {
-	file := t.TempDir() + "/foo.go"
-	src := "package foo\n\nfunc F(m map[string]int) {\n\tfor k, v := range m {\n\t\t_ = k\n\t\t_ = v\n\t}\n}\n"
-	offset := strings.Index(src, "v := range")
-
-	_, ok, err := langfeat.UnusedVarFix(file, []byte(src), offset)
-	if err != nil {
-		t.Fatalf("UnusedVarFix: %v", err)
-	}
-	if ok {
-		t.Error("ok = true for a range-clause variable, want false (not handled)")
-	}
-}
-
-func TestAddImportFix_SingleCandidate(t *testing.T) {
-	file := t.TempDir() + "/foo.go"
-	src := "package foo\n\nfunc F() {\n\tFoo()\n}\n"
-	offset := strings.Index(src, "Foo()")
-
-	actions, err := langfeat.AddImportFix(file, []byte(src), offset, "Foo", []langfeat.ImportCandidate{
-		{PackageName: "bar", ImportPath: "example.com/bar"},
-	})
-	if err != nil {
-		t.Fatalf("AddImportFix: %v", err)
-	}
-	if len(actions) != 1 {
-		t.Fatalf("len(actions) = %d, want 1", len(actions))
-	}
-	got := actions[0].Edits[0].NewText
-	if !strings.Contains(got, `"example.com/bar"`) {
-		t.Errorf("result = %q, want it to import example.com/bar", got)
-	}
-	if !strings.Contains(got, "bar.Foo()") {
-		t.Errorf("result = %q, want it to qualify Foo as bar.Foo", got)
-	}
-}
-
+// Each candidate is its own action, which imports it and qualifies the name.
 func TestAddImportFix_MultipleCandidates(t *testing.T) {
 	file := t.TempDir() + "/foo.go"
 	src := "package foo\n\nfunc F() {\n\tFoo()\n}\n"
-	offset := strings.Index(src, "Foo()")
-
-	actions, err := langfeat.AddImportFix(file, []byte(src), offset, "Foo", []langfeat.ImportCandidate{
+	candidates := []langfeat.ImportCandidate{
 		{PackageName: "bar", ImportPath: "example.com/bar"},
 		{PackageName: "baz", ImportPath: "example.com/baz"},
-	})
+	}
+
+	actions, err := langfeat.AddImportFix(file, []byte(src), strings.Index(src, "Foo()"), "Foo", candidates)
 	if err != nil {
 		t.Fatalf("AddImportFix: %v", err)
 	}
-	if len(actions) != 2 {
-		t.Fatalf("len(actions) = %d, want 2", len(actions))
+	if len(actions) != len(candidates) {
+		t.Fatalf("len(actions) = %d, want %d", len(actions), len(candidates))
 	}
-	if !strings.Contains(actions[0].Edits[0].NewText, `"example.com/bar"`) {
-		t.Errorf("actions[0] = %q, want example.com/bar", actions[0].Edits[0].NewText)
-	}
-	if !strings.Contains(actions[1].Edits[0].NewText, `"example.com/baz"`) {
-		t.Errorf("actions[1] = %q, want example.com/baz", actions[1].Edits[0].NewText)
-	}
-}
-
-// A //line directive, as generated files have, does not move the lines the
-// fix removes.
-func TestUnusedImportFix_LineDirective(t *testing.T) {
-	file := t.TempDir() + "/foo.go"
-	for name, directive := range map[string]string{"past the end": "//line gen.y:900\n", "before": "//line gen.y:1\n"} {
-		t.Run(name, func(t *testing.T) {
-			src := "package foo\n\n" + directive + "import \"fmt\"\n\nfunc F() int {\n\treturn 1\n}\n"
-			action, ok, err := langfeat.UnusedImportFix(file, []byte(src), strings.Index(src, `"fmt"`))
-			if err != nil || !ok {
-				t.Fatalf("UnusedImportFix = %v, %v", ok, err)
-			}
-			want := "package foo\n\n" + directive + "func F() int {\n\treturn 1\n}\n"
-			if got := applyEdits(src, action.Edits); got != want {
-				t.Errorf("result = %q, want %q", got, want)
-			}
-		})
+	for i, c := range candidates {
+		got := applyEdits(src, actions[i].Edits)
+		if !strings.Contains(got, `"`+c.ImportPath+`"`) || !strings.Contains(got, c.PackageName+".Foo()") {
+			t.Errorf("result = %q, want it to import %s and call %s.Foo", got, c.ImportPath, c.PackageName)
+		}
 	}
 }
