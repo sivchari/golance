@@ -134,12 +134,6 @@ func (e *Engine) checkFiles(ctx context.Context, key unitKey, pi pkgInfo, src *u
 	return cp, nil
 }
 
-// Checks returns how many checks of whole units and of single files have run
-// to completion.
-func (e *Engine) Checks() (units, files int64) {
-	return e.unitChecks.Load(), e.fileChecks.Load()
-}
-
 // request is what GetFile and GetRanked know about the unit of the file asked
 // about.
 type request struct {

@@ -53,3 +53,9 @@ func newTestEngineWithImporterHook(t *testing.T, reader overlay.FileReader, opts
 
 	return e, root
 }
+
+// Checks returns how many checks of whole units and of single files have run
+// to completion.
+func (e *Engine) Checks() (units, files int64) {
+	return e.unitChecks.Load(), e.fileChecks.Load()
+}

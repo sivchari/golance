@@ -342,9 +342,9 @@ func checkQueuedRecheckNeverRuns(t *testing.T, shutdown func(*Engine)) {
 // entirely after Stop has already returned, so its timer is armed with
 // e.ctx already canceled — reproducing, deterministically, the same state a
 // timer that fires concurrently with Stop ends up in once its callback
-// reaches startJob (see startJob's doc): without startJob's e.ctx check,
-// this would still fire after the debounce delay and reach
-// commit/Options.OnResult despite Stop having already returned.
+// reaches startJobLocked (see its doc): without its e.ctx check, this would
+// still fire after the debounce delay and reach commit/Options.OnResult
+// despite Stop having already returned.
 func TestEngine_Invalidate_AfterStopNeverPublishes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var mu sync.Mutex
@@ -372,15 +372,12 @@ func TestEngine_Invalidate_AfterStopNeverPublishes(t *testing.T) {
 	})
 }
 
-// TestEngine_StartJob_RacesStopAlreadyCanceled directly exercises the race
-// startJob's doc describes: a debounce timer's callback reaching startJob
-// after Stop has already canceled e.ctx, but before (or without) ever having
-// registered a dirState.cancel Stop's own loop could have canceled instead.
-// time.Timer.Stop cannot prevent an already-fired callback from running, so
-// this interleaving cannot be forced deterministically through the real
-// timer; calling startJob directly, exactly as fireRecheck would from
-// inside that callback, exercises the same code path without depending on
-// goroutine scheduling.
+// TestEngine_StartJob_RacesStopAlreadyCanceled covers a debounce timer's
+// callback reaching startJobLocked after Stop has canceled e.ctx, with no
+// dirState.cancel registered that Stop's loop could have canceled instead.
+// time.Timer.Stop cannot prevent a callback that already fired from running,
+// and the timer cannot be made to interleave that way, so this calls
+// startJobLocked as fireRecheck would from inside the callback.
 func TestEngine_StartJob_RacesStopAlreadyCanceled(t *testing.T) {
 	var mu sync.Mutex
 	var count int
@@ -397,10 +394,12 @@ func TestEngine_StartJob_RacesStopAlreadyCanceled(t *testing.T) {
 
 	e.Stop()
 
-	ctx, finish := e.startJob(context.Background(), key)
+	e.mu.Lock()
+	ctx, finish := e.startJobLocked(context.Background(), key)
+	e.mu.Unlock()
 	defer finish()
 	if ctx.Err() == nil {
-		t.Fatal("startJob after Stop returned a live context, want it pre-canceled")
+		t.Fatal("startJobLocked after Stop returned a live context, want it pre-canceled")
 	}
 
 	if _, err := e.runRecheck(ctx, key); err == nil {
