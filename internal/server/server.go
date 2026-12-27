@@ -210,6 +210,7 @@ type Server struct {
 	completionClient atomic.Pointer[completionClient] // nil until "initialize"
 	completionPrefs  atomic.Pointer[completionPreferences]
 	completions      completionCache
+	goMods           atomic.Pointer[goModCache] // read since the workspace was last loaded
 
 	// depProviderMu guards depProviderKey/depProviderSrc/depProviderVal/
 	// depExportProviderVal/depExportsVal — the server-lifetime depcheck.

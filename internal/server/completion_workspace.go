@@ -9,10 +9,12 @@ import (
 	"hash/maphash"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/sivchari/golance/internal/depexport"
 	"github.com/sivchari/golance/internal/langfeat"
 )
 
@@ -31,7 +33,13 @@ type completionCache struct {
 type deprecatedFile struct {
 	version fileVersion
 	names   map[string]bool
+	// fixed marks what was read from a file that cannot change.
+	fixed bool
 }
+
+// immutableDir is depexport.Immutable, replaced by tests that stand in for
+// the module cache.
+var immutableDir = depexport.Immutable
 
 // fileVersion tells versions of a source file apart: by its content while
 // it is open in the editor, and by its metadata otherwise, which spares
@@ -143,16 +151,28 @@ func methodKey(fn *types.Func) (string, bool) {
 // deprecatedIn returns the keys (see declKey) of the deprecated declarations
 // of file, parsing it only if it mentions a deprecation at all.
 func (s *Server) deprecatedIn(file string) map[string]bool {
+	cc := &s.completions
+	// Most files asked about are of GOROOT or the module cache, so this
+	// saves a stat of each on every request.
+	if !s.overlay.IsOpen(file) {
+		cc.mu.Lock()
+		cached := cc.deprecated[file]
+		cc.mu.Unlock()
+		if cached.fixed {
+			return cached.names
+		}
+	}
 	version, src, ok := s.fileVersionOf(file)
 	if !ok {
 		return nil
 	}
-	cc := &s.completions
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
 	if cached, ok := cc.deprecated[file]; ok && cached.version == version {
 		return cached.names
 	}
+	// An open file has its content already, as the editor holds it.
+	fixed := src == nil && immutableDir(filepath.Dir(file))
 	if src == nil {
 		var err error
 		if src, err = s.overlay.ReadFile(file); err != nil {
@@ -171,7 +191,7 @@ func (s *Server) deprecatedIn(file string) map[string]bool {
 	if cc.deprecated == nil {
 		cc.deprecated = map[string]deprecatedFile{}
 	}
-	cc.deprecated[file] = deprecatedFile{version: version, names: names}
+	cc.deprecated[file] = deprecatedFile{version: version, names: names, fixed: fixed}
 	return names
 }
 

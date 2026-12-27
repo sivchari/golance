@@ -7,9 +7,11 @@ import (
 	"go/parser"
 	"go/token"
 	pathpkg "path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/langfeat"
+	"github.com/sivchari/golance/internal/overlay"
 )
 
 // Which packages of one name are offered first, as gopls orders them, except
@@ -92,7 +95,7 @@ func graphLookup(ws *workspace, cp *check.CheckedPackage) *unimportedLookup {
 func (s *Server) newUnimportedLookup(ctx context.Context, ws *workspace, cf checkedFileResult) *unimportedLookup {
 	l := graphLookup(ws, cf.cp)
 	l.s, l.ctx, l.cf = s, ctx, cf
-	l.gomod = func() []byte { return s.goModAbove(cf.cp.Dir()) }
+	l.gomod = func() []byte { return s.goMods.Load().above(s.overlay, cf.cp.Dir()) }
 	l.memo = &s.requirements
 	if index, ok := s.stdIndexOf(ctx, ws, s.stdDeadline(stdIndexWait)); ok {
 		l.std = index
@@ -221,6 +224,52 @@ type requirements struct {
 	source   []byte // the go.mod
 	module   string
 	indirect map[string]bool // by required module path
+}
+
+// goModCache keeps, per directory, the go.mod above it as first read since the
+// workspace was loaded: completion asks on every keystroke, and a change to a
+// go.mod on disk loads the workspace again. The nil cache keeps nothing.
+type goModCache struct{ dirs sync.Map } // directory to goModFound
+
+type goModFound struct {
+	path string
+	data []byte
+}
+
+// above returns the content of the go.mod of dir or the nearest directory
+// above it, as the editor holds it if it is open, or nil if none has one.
+func (c *goModCache) above(files *overlay.Overlay, dir string) []byte {
+	if found, ok := c.found(dir); ok {
+		if files.IsOpen(found.path) {
+			if data, err := files.ReadFile(found.path); err == nil {
+				return data
+			}
+		}
+		return found.data
+	}
+	for d := dir; ; d = filepath.Dir(d) {
+		path := filepath.Join(d, "go.mod")
+		if data, err := files.ReadFile(path); err == nil {
+			// What the editor holds may never reach the disk.
+			if c != nil && !files.IsOpen(path) {
+				c.dirs.Store(dir, goModFound{path: path, data: data})
+			}
+			return data
+		}
+		if filepath.Dir(d) == d {
+			return nil
+		}
+	}
+}
+
+// found returns what above has kept for dir.
+func (c *goModCache) found(dir string) (goModFound, bool) {
+	if c == nil {
+		return goModFound{}, false
+	}
+	v, _ := c.dirs.Load(dir)
+	found, ok := v.(goModFound)
+	return found, ok
 }
 
 // requirementsMemo keeps the last go.mod parsed, which costs more than the
