@@ -204,23 +204,16 @@ func dropArgument(info *types.Info, tf *token.File, call *ast.CallExpr, param re
 	if variadic {
 		last = len(call.Args) - 1
 	}
-	if err := checkDroppable(info, call.Args[i:last+1]); err != nil {
-		return Edit{}, err
+	for _, arg := range call.Args[i : last+1] {
+		if !sideEffectFree(info, arg) {
+			return Edit{}, unsafef("an argument may have effects")
+		}
+		if lastUseIn(info, arg) {
+			return Edit{}, unsafef("removing an argument would leave a variable unused")
+		}
 	}
 	from, to := argumentSpan(call, i, variadic)
 	return Edit{Range: rangeOf(tf, from, to)}, nil
-}
-
-func checkDroppable(info *types.Info, args []ast.Expr) error {
-	for _, arg := range args {
-		if !sideEffectFree(info, arg) {
-			return unsafef("an argument may have effects")
-		}
-		if lastUseIn(info, arg) {
-			return unsafef("removing an argument would leave a variable unused")
-		}
-	}
-	return nil
 }
 
 // argumentSpan returns the text to delete, with its comma, for the argument
