@@ -30,7 +30,7 @@ func runErrorsAsTypeShadow(pass *goanalysis.Pass) (any, error) {
 	for c := range in.Root().Preorder((*ast.IfStmt)(nil)) {
 		if stmt, ok := c.Node().(*ast.IfStmt); ok && stmt.Else != nil {
 			if result := failedResult(pass.TypesInfo, stmt); result != nil {
-				checkElse(pass, stmt.Else, result, reported)
+				reportZeroOperands(pass, stmt.Else, result, reported)
 			}
 		}
 	}
@@ -52,9 +52,9 @@ func failedResult(info *types.Info, stmt *ast.IfStmt) types.Object {
 	return assigned(info, assign.Lhs[0])
 }
 
-// checkElse reports the calls under branch that look for an error type in
-// result, unless branch gives result a value of its own.
-func checkElse(pass *goanalysis.Pass, branch ast.Stmt, result types.Object, reported map[*ast.Ident]bool) {
+// reportZeroOperands reports the calls under branch that look for an error type
+// in result, unless branch gives result a value of its own.
+func reportZeroOperands(pass *goanalysis.Pass, branch ast.Stmt, result types.Object, reported map[*ast.Ident]bool) {
 	var operands []*ast.Ident
 	reassigned := false
 	ast.Inspect(branch, func(n ast.Node) bool {
@@ -78,24 +78,21 @@ func checkElse(pass *goanalysis.Pass, branch ast.Stmt, result types.Object, repo
 		return
 	}
 	for _, arg := range operands {
-		if !reported[arg] {
-			reported[arg] = true
-			reportZeroOperand(pass, arg, result)
+		if reported[arg] {
+			continue
 		}
+		reported[arg] = true
+		pass.Report(goanalysis.Diagnostic{
+			Pos:     arg.Pos(),
+			End:     arg.End(),
+			Message: arg.Name + " passed to AsType is the zero value of " + types.TypeString(result.Type(), nil) + " from failed prior call to AsType",
+			Related: []goanalysis.RelatedInformation{{
+				Pos:     result.Pos(),
+				End:     result.Pos() + token.Pos(len(result.Name())),
+				Message: "var " + result.Name() + " declared here",
+			}},
+		})
 	}
-}
-
-func reportZeroOperand(pass *goanalysis.Pass, arg *ast.Ident, obj types.Object) {
-	pass.Report(goanalysis.Diagnostic{
-		Pos:     arg.Pos(),
-		End:     arg.End(),
-		Message: arg.Name + " passed to AsType is the zero value of " + types.TypeString(obj.Type(), nil) + " from failed prior call to AsType",
-		Related: []goanalysis.RelatedInformation{{
-			Pos:     obj.Pos(),
-			End:     obj.Pos() + token.Pos(len(obj.Name())),
-			Message: "var " + obj.Name() + " declared here",
-		}},
-	})
 }
 
 // asTypeCall returns e as a call of errors.AsType, nil if it is not one.
