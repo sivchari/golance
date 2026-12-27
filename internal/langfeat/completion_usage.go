@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"weak"
 )
 
 // Among candidates that fit equally well, what the code already names most is
@@ -27,8 +28,9 @@ const (
 	rootMargin = 0.001
 )
 
-// usageUnits is how many packages a UsageCache keeps the counts of.
-const usageUnits = 4
+// usageUnits is how many packages a UsageCache keeps the counts of: as many as
+// are moved between while working on one change.
+const usageUnits = 16
 
 // nameCounts is how often files refer to each name, declarations aside. It
 // goes by spelling alone, so that it needs no type information of the files.
@@ -163,11 +165,12 @@ type usageUnit struct {
 	pkg string
 	// current is the file last completed in and own its counts. The others
 	// stay as they are from one keystroke to the next: perFile holds their
-	// counts and total the sum of those.
-	current *ast.File
+	// counts and total the sum of those. The files are held weakly, for the
+	// checker to decide how long their syntax trees live.
+	current weak.Pointer[ast.File]
 	own     *nameCounts
-	others  []*ast.File
-	perFile map[*ast.File]*nameCounts
+	others  []weak.Pointer[ast.File]
+	perFile map[weak.Pointer[ast.File]]*nameCounts
 	total   *nameCounts
 }
 
@@ -198,27 +201,34 @@ func (u *UsageCache) counts(pkg string, current *ast.File, files []*ast.File) (o
 	defer u.mu.Unlock()
 	unit := u.unit(pkg)
 	kept := unit.perFile
-	count := func(f *ast.File) *nameCounts {
-		if f == unit.current {
+	count := func(f *ast.File, w weak.Pointer[ast.File]) *nameCounts {
+		if w == unit.current {
 			return unit.own
 		}
-		if n, ok := kept[f]; ok {
+		if n, ok := kept[w]; ok {
 			return n
 		}
 		return countNames(f)
 	}
-	own = count(current)
-	rest := slices.DeleteFunc(slices.Clone(files), func(f *ast.File) bool { return f == current })
-	if unit.total == nil || !slices.Equal(unit.others, rest) {
-		perFile := make(map[*ast.File]*nameCounts, len(rest))
-		total := newNameCounts()
-		for _, f := range rest {
-			perFile[f] = count(f)
-			total.add(perFile[f])
+	cur := weak.Make(current)
+	own = count(current, cur)
+	rest := make([]*ast.File, 0, len(files))
+	weakRest := make([]weak.Pointer[ast.File], 0, len(files))
+	for _, f := range files {
+		if f != current {
+			rest, weakRest = append(rest, f), append(weakRest, weak.Make(f))
 		}
-		unit.others, unit.perFile, unit.total = rest, perFile, total
 	}
-	unit.current, unit.own = current, own
+	if unit.total == nil || !slices.Equal(unit.others, weakRest) {
+		perFile := make(map[weak.Pointer[ast.File]]*nameCounts, len(rest))
+		total := newNameCounts()
+		for i, f := range rest {
+			perFile[weakRest[i]] = count(f, weakRest[i])
+			total.add(perFile[weakRest[i]])
+		}
+		unit.others, unit.perFile, unit.total = weakRest, perFile, total
+	}
+	unit.current, unit.own = cur, own
 	return unit.total, own
 }
 
