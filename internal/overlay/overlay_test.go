@@ -4,315 +4,133 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 )
 
-func TestDidOpenThenReadFileReturnsOverlayContent(t *testing.T) {
-	o := New()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "a.go")
-	if err := os.WriteFile(path, []byte("package disk\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
+func open(o *Overlay, u uri.URI, text string) {
 	o.DidOpen(&protocol.DidOpenTextDocumentParams{TextDocument: protocol.TextDocumentItem{
-		URI: uri.File(path), LanguageID: "go", Version: 1, Text: "package overlay\n",
+		URI: u, LanguageID: "go", Version: 1, Text: text,
 	}})
-
-	got, err := o.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile() error = %v", err)
-	}
-	if string(got) != "package overlay\n" {
-		t.Fatalf("ReadFile() = %q, want overlay content", got)
-	}
 }
 
-func TestReadFileFallsBackToDiskWhenNotOpen(t *testing.T) {
-	o := New()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "a.go")
-	if err := os.WriteFile(path, []byte("package disk\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := o.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile() error = %v", err)
-	}
-	if string(got) != "package disk\n" {
-		t.Fatalf("ReadFile() = %q, want disk content", got)
-	}
-}
-
-func TestReadFileMissingBothOverlayAndDiskReturnsError(t *testing.T) {
-	o := New()
-	if _, err := o.ReadFile(filepath.Join(t.TempDir(), "missing.go")); err == nil {
-		t.Fatal("ReadFile() error = nil, want error")
-	}
-}
-
-func TestDidChangeAppliesIncrementalEdit(t *testing.T) {
-	o := New()
-	u := uri.File("/virtual/a.go")
-	o.DidOpen(&protocol.DidOpenTextDocumentParams{TextDocument: protocol.TextDocumentItem{
-		URI: u, LanguageID: "go", Version: 1, Text: "hello world",
-	}})
-
-	err := o.DidChange(&protocol.DidChangeTextDocumentParams{
+func change(o *Overlay, u uri.URI, event protocol.TextDocumentContentChangeEvent) error {
+	return o.DidChange(&protocol.DidChangeTextDocumentParams{
 		TextDocument: protocol.VersionedTextDocumentIdentifier{
 			TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: u},
 			Version:                2,
 		},
-		ContentChanges: []protocol.TextDocumentContentChangeEvent{
-			&protocol.TextDocumentContentChangePartial{
-				Range: protocol.Range{
-					Start: protocol.Position{Line: 0, Character: 5},
-					End:   protocol.Position{Line: 0, Character: 11},
-				},
-				Text: ", Go",
-			},
-		},
+		ContentChanges: []protocol.TextDocumentContentChangeEvent{event},
 	})
-	if err != nil {
-		t.Fatalf("DidChange() error = %v", err)
-	}
-
-	text, version, _, ok := o.Get(u)
-	if !ok {
-		t.Fatal("Get() ok = false, want true")
-	}
-	if string(text) != "hello, Go" {
-		t.Fatalf("text = %q, want %q", text, "hello, Go")
-	}
-	if version != 2 {
-		t.Fatalf("version = %d, want 2", version)
-	}
 }
 
-func TestDidChangeWithoutDidOpenReturnsErrNotOpen(t *testing.T) {
+func TestReadFile_PrefersTheOpenDocument(t *testing.T) {
 	o := New()
-	u := uri.File("/virtual/never-opened.go")
-	err := o.DidChange(&protocol.DidChangeTextDocumentParams{
-		TextDocument: protocol.VersionedTextDocumentIdentifier{
-			TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: u},
-		},
-		ContentChanges: []protocol.TextDocumentContentChangeEvent{
-			&protocol.TextDocumentContentChangeWholeDocument{Text: "x"},
-		},
-	})
-	if !errors.Is(err, ErrNotOpen) {
-		t.Fatalf("DidChange() error = %v, want ErrNotOpen", err)
+	path := filepath.Join(t.TempDir(), "a.go")
+	u := uri.File(path)
+	read := func(want string) {
+		t.Helper()
+		if got, err := o.ReadFile(path); err != nil || string(got) != want {
+			t.Errorf("ReadFile() = %q, %v, want %q", got, err, want)
+		}
 	}
-}
-
-func TestDidChangeWithInvalidRangeReturnsError(t *testing.T) {
-	o := New()
-	u := uri.File("/virtual/a.go")
-	o.DidOpen(&protocol.DidOpenTextDocumentParams{TextDocument: protocol.TextDocumentItem{
-		URI: u, LanguageID: "go", Version: 1, Text: "short",
-	}})
-	err := o.DidChange(&protocol.DidChangeTextDocumentParams{
-		TextDocument: protocol.VersionedTextDocumentIdentifier{
-			TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: u},
-		},
-		ContentChanges: []protocol.TextDocumentContentChangeEvent{
-			&protocol.TextDocumentContentChangePartial{
-				Range: protocol.Range{
-					Start: protocol.Position{Line: 9, Character: 0},
-					End:   protocol.Position{Line: 9, Character: 0},
-				},
-				Text: "x",
-			},
-		},
-	})
-	if err == nil {
-		t.Fatal("DidChange() error = nil, want error")
+	// Closing a document that was never opened is ignored.
+	o.DidClose(&protocol.DidCloseTextDocumentParams{TextDocument: protocol.TextDocumentIdentifier{URI: u}})
+	if _, err := o.ReadFile(path); err == nil {
+		t.Error("ReadFile() of a file neither open nor on disk: error = nil")
 	}
-	// A failed change leaves the overlay with no trustworthy baseline to
-	// apply further incremental edits against, so the entry must be dropped
-	// rather than kept around with stale content Get would otherwise keep
-	// answering with forever.
-	if _, _, _, ok := o.Get(u); ok {
-		t.Fatal("Get() ok = true after a failed DidChange, want the overlay dropped")
-	}
-}
-
-// TestDidChangeWithInvalidRangeFallsBackToDiskContent verifies that once a
-// failed DidChange drops the overlay (see TestDidChangeWithInvalidRangeReturnsError),
-// ReadFile serves on-disk content instead of continuing to answer with the
-// stale pre-failure overlay text.
-func TestDidChangeWithInvalidRangeFallsBackToDiskContent(t *testing.T) {
-	o := New()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "a.go")
 	if err := os.WriteFile(path, []byte("package disk\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	u := uri.File(path)
-	o.DidOpen(&protocol.DidOpenTextDocumentParams{TextDocument: protocol.TextDocumentItem{
-		URI: u, LanguageID: "go", Version: 1, Text: "package overlay\n",
-	}})
-
-	err := o.DidChange(&protocol.DidChangeTextDocumentParams{
-		TextDocument: protocol.VersionedTextDocumentIdentifier{
-			TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: u},
-		},
-		ContentChanges: []protocol.TextDocumentContentChangeEvent{
-			&protocol.TextDocumentContentChangePartial{
-				Range: protocol.Range{
-					Start: protocol.Position{Line: 9, Character: 0},
-					End:   protocol.Position{Line: 9, Character: 0},
-				},
-				Text: "x",
-			},
-		},
-	})
-	if err == nil {
-		t.Fatal("DidChange() error = nil, want error")
-	}
-
-	got, err := o.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile() error = %v", err)
-	}
-	if string(got) != "package disk\n" {
-		t.Fatalf("ReadFile() after a failed DidChange = %q, want disk content %q", got, "package disk\n")
-	}
-}
-
-func TestDidSaveRefreshesTextWhenIncluded(t *testing.T) {
-	o := New()
-	u := uri.File("/virtual/a.go")
-	o.DidOpen(&protocol.DidOpenTextDocumentParams{TextDocument: protocol.TextDocumentItem{
-		URI: u, LanguageID: "go", Version: 1, Text: "before",
-	}})
-	saved := "after"
-	if err := o.DidSave(&protocol.DidSaveTextDocumentParams{
-		TextDocument: protocol.TextDocumentIdentifier{URI: u},
-		Text:         &saved,
-	}); err != nil {
-		t.Fatalf("DidSave() error = %v", err)
-	}
-	text, _, _, ok := o.Get(u)
-	if !ok {
-		t.Fatal("Get() ok = false, want true")
-	}
-	if string(text) != "after" {
-		t.Fatalf("text = %q, want %q", text, "after")
-	}
-}
-
-func TestDidSaveWithoutTextIsNoop(t *testing.T) {
-	o := New()
-	u := uri.File("/virtual/a.go")
-	o.DidOpen(&protocol.DidOpenTextDocumentParams{TextDocument: protocol.TextDocumentItem{
-		URI: u, LanguageID: "go", Version: 1, Text: "unchanged",
-	}})
-	if err := o.DidSave(&protocol.DidSaveTextDocumentParams{
-		TextDocument: protocol.TextDocumentIdentifier{URI: u},
-	}); err != nil {
-		t.Fatalf("DidSave() error = %v", err)
-	}
-	text, _, _, ok := o.Get(u)
-	if !ok {
-		t.Fatal("Get() ok = false, want true")
-	}
-	if string(text) != "unchanged" {
-		t.Fatalf("text = %q, want %q", text, "unchanged")
-	}
-}
-
-func TestDidCloseRemovesOverlay(t *testing.T) {
-	o := New()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "a.go")
-	if err := os.WriteFile(path, []byte("disk\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	u := uri.File(path)
-	o.DidOpen(&protocol.DidOpenTextDocumentParams{TextDocument: protocol.TextDocumentItem{
-		URI: u, LanguageID: "go", Version: 1, Text: "overlay\n",
-	}})
+	read("package disk\n")
+	open(o, u, "package overlay\n")
+	read("package overlay\n")
 	o.DidClose(&protocol.DidCloseTextDocumentParams{TextDocument: protocol.TextDocumentIdentifier{URI: u}})
-
 	if _, _, _, ok := o.Get(u); ok {
-		t.Fatal("Get() ok = true after DidClose, want false")
+		t.Error("Get() ok = true after DidClose, want false")
 	}
-	got, err := o.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile() error = %v", err)
-	}
-	if string(got) != "disk\n" {
-		t.Fatalf("ReadFile() after close = %q, want disk content", got)
-	}
+	read("package disk\n")
 }
 
-func TestDidCloseUntrackedDocumentIsNoop(_ *testing.T) {
-	o := New()
-	o.DidClose(&protocol.DidCloseTextDocumentParams{
-		TextDocument: protocol.TextDocumentIdentifier{URI: uri.File("/virtual/never-opened.go")},
-	})
-}
-
-func TestOpenFilesInDirReturnsOnlyFilesInThatDir(t *testing.T) {
-	o := New()
-	a := uri.File("/virtual/pkg/a.go")
-	b := uri.File("/virtual/pkg/b.go")
-	c := uri.File("/virtual/other/c.go")
-	for _, u := range []uri.URI{a, b, c} {
-		o.DidOpen(&protocol.DidOpenTextDocumentParams{TextDocument: protocol.TextDocumentItem{
-			URI: u, LanguageID: "go", Version: 1, Text: "package p\n",
-		}})
-	}
-
-	got := o.OpenFilesInDir("/virtual/pkg")
-	want := map[string]bool{"/virtual/pkg/a.go": true, "/virtual/pkg/b.go": true}
-	if len(got) != len(want) {
-		t.Fatalf("OpenFilesInDir() = %v, want %v", got, want)
-	}
-	for _, f := range got {
-		if !want[f] {
-			t.Errorf("OpenFilesInDir() returned unexpected file %q", f)
-		}
-	}
-}
-
-func TestOpenFilesInDirEmptyForUnopenedDir(t *testing.T) {
-	o := New()
-	if got := o.OpenFilesInDir("/virtual/nothing-open-here"); len(got) != 0 {
-		t.Errorf("OpenFilesInDir() = %v, want empty", got)
-	}
-}
-
-func TestHashChangesWithContent(t *testing.T) {
+func TestDidChange(t *testing.T) {
 	o := New()
 	u := uri.File("/virtual/a.go")
-	o.DidOpen(&protocol.DidOpenTextDocumentParams{TextDocument: protocol.TextDocumentItem{
-		URI: u, LanguageID: "go", Version: 1, Text: "one",
-	}})
-	_, _, hash1, ok := o.Get(u)
-	if !ok {
-		t.Fatal("Get() ok = false, want true")
-	}
+	open(o, u, "hello world")
+	_, _, before, _ := o.Get(u)
 
-	if err := o.DidChange(&protocol.DidChangeTextDocumentParams{
-		TextDocument: protocol.VersionedTextDocumentIdentifier{TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: u}, Version: 2},
-		ContentChanges: []protocol.TextDocumentContentChangeEvent{
-			&protocol.TextDocumentContentChangeWholeDocument{Text: "two"},
-		},
-	}); err != nil {
+	err := change(o, u, &protocol.TextDocumentContentChangePartial{
+		Range: protocol.Range{Start: protocol.Position{Character: 5}, End: protocol.Position{Character: 11}},
+		Text:  ", Go",
+	})
+	if err != nil {
 		t.Fatalf("DidChange() error = %v", err)
 	}
-	_, _, hash2, ok := o.Get(u)
-	if !ok {
-		t.Fatal("Get() ok = false, want true")
+	text, version, after, ok := o.Get(u)
+	if !ok || string(text) != "hello, Go" || version != 2 {
+		t.Errorf("Get() = %q, version %d, %v, want %q, version 2, true", text, version, ok, "hello, Go")
+	}
+	if after == before {
+		t.Error("hash unchanged after content changed")
 	}
 
-	if hash1 == hash2 {
-		t.Fatal("hash unchanged after content changed")
+	// A failed change leaves no baseline to apply further ones to, so the
+	// document is dropped rather than answering with stale content.
+	err = change(o, u, &protocol.TextDocumentContentChangePartial{
+		Range: protocol.Range{Start: protocol.Position{Line: 9}, End: protocol.Position{Line: 9}},
+		Text:  "x",
+	})
+	if err == nil {
+		t.Fatal("DidChange() of a line past the end: error = nil")
+	}
+	if _, _, _, ok := o.Get(u); ok {
+		t.Error("Get() ok = true after a failed DidChange, want the document dropped")
+	}
+
+	err = change(o, u, &protocol.TextDocumentContentChangeWholeDocument{Text: "x"})
+	if !errors.Is(err, ErrNotOpen) {
+		t.Errorf("DidChange() of a document that is not open: error = %v, want ErrNotOpen", err)
+	}
+}
+
+func TestDidSave(t *testing.T) {
+	saved := "after"
+	tests := []struct {
+		name string
+		text *string
+		want string
+	}{
+		{name: "with text", text: &saved, want: "after"},
+		{name: "without text", want: "before"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o := New()
+			u := uri.File("/virtual/a.go")
+			open(o, u, "before")
+			if err := o.DidSave(&protocol.DidSaveTextDocumentParams{TextDocument: protocol.TextDocumentIdentifier{URI: u}, Text: tt.text}); err != nil {
+				t.Fatalf("DidSave() error = %v", err)
+			}
+			if text, _, _, ok := o.Get(u); !ok || string(text) != tt.want {
+				t.Errorf("Get() = %q, %v, want %q", text, ok, tt.want)
+			}
+		})
+	}
+}
+
+func TestOpenFilesInDir(t *testing.T) {
+	o := New()
+	for _, path := range []string{"/virtual/pkg/a.go", "/virtual/pkg/b.go", "/virtual/other/c.go"} {
+		open(o, uri.File(path), "package p\n")
+	}
+	got := o.OpenFilesInDir("/virtual/pkg")
+	slices.Sort(got)
+	if want := []string{"/virtual/pkg/a.go", "/virtual/pkg/b.go"}; !slices.Equal(got, want) {
+		t.Errorf("OpenFilesInDir() = %v, want %v", got, want)
+	}
+	if got := o.OpenFilesInDir("/virtual/nothing-open-here"); len(got) != 0 {
+		t.Errorf("OpenFilesInDir() = %v, want empty", got)
 	}
 }
