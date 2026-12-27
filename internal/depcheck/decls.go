@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"os"
 	"slices"
 
 	"github.com/sivchari/golance/internal/typecheck"
@@ -33,7 +34,7 @@ func (p *Provider) CheckDecls(ctx context.Context, pkgPath string, fset *token.F
 	}
 	// Comments and ast.Object resolution are never encoded, so neither is
 	// worth paying for here.
-	_, files, err := p.parsePackage(pkgPath, fset, parser.SkipObjectResolution, readFile)
+	_, files, syntaxErr, err := p.parsePackage(pkgPath, fset, parser.SkipObjectResolution, readFile)
 	if err != nil {
 		return nil, "", err
 	}
@@ -60,38 +61,41 @@ func (p *Provider) CheckDecls(ctx context.Context, pkgPath string, fset *token.F
 	if usesCgo(files) {
 		firstErr = ""
 	}
+	if syntaxErr != nil {
+		firstErr = syntaxErr.Error()
+	}
 	return pkg, firstErr, nil
 }
 
 // parsePackage parses pkgPath's GoFiles into fset, reading each through
 // readFile when it is non-nil and from disk otherwise, and returns them with
-// the package's directory.
-func (p *Provider) parsePackage(pkgPath string, fset *token.FileSet, mode parser.Mode, readFile func(path string) ([]byte, error)) (string, []*ast.File, error) {
+// the package's directory. A file that does not parse is returned as far as
+// it was read, syntaxErr saying what the first such file failed on.
+func (p *Provider) parsePackage(pkgPath string, fset *token.FileSet, mode parser.Mode, readFile func(path string) ([]byte, error)) (dir string, files []*ast.File, syntaxErr, err error) {
 	dir, goFiles, _, ok := p.meta.Package(pkgPath)
 	if !ok {
-		return "", nil, fmt.Errorf("depcheck: %s is not known to the import graph", pkgPath)
+		return "", nil, nil, fmt.Errorf("depcheck: %s is not known to the import graph", pkgPath)
 	}
 	if len(goFiles) == 0 {
-		return "", nil, fmt.Errorf("depcheck: %s (%s) has no Go files", pkgPath, dir)
+		return "", nil, nil, fmt.Errorf("depcheck: %s (%s) has no Go files", pkgPath, dir)
+	}
+	if readFile == nil {
+		readFile = os.ReadFile
 	}
 
-	files := make([]*ast.File, 0, len(goFiles))
+	files = make([]*ast.File, 0, len(goFiles))
 	for _, path := range goFiles {
-		var src any
-		if readFile != nil {
-			data, err := readFile(path)
-			if err != nil {
-				return "", nil, fmt.Errorf("depcheck: read %s: %w", path, err)
-			}
-			src = data
-		}
-		f, err := parser.ParseFile(fset, path, src, mode)
+		src, err := readFile(path)
 		if err != nil {
-			return "", nil, fmt.Errorf("depcheck: parse %s: %w", path, err)
+			return "", nil, nil, fmt.Errorf("depcheck: read %s: %w", path, err)
+		}
+		f, err := typecheck.ParseDependency(fset, path, src, mode)
+		if err != nil && syntaxErr == nil {
+			syntaxErr = fmt.Errorf("depcheck: parse %s: %w", path, err)
 		}
 		files = append(files, f)
 	}
-	return dir, files, nil
+	return dir, files, syntaxErr, nil
 }
 
 // usesCgo reports whether any of files imports the pseudo-package "C".
