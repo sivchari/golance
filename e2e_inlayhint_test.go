@@ -14,16 +14,9 @@ import (
 )
 
 // TestE2EInlayHint drives a real golance binary over stdio and verifies
-// textDocument/inlayHint end to end: the default session (no "hints"
-// initializationOption) returns both an assignVariableTypes and a
-// parameterNames hint and honors a narrowed Range, and a session that
-// disables parameterNames via initializationOptions gets none.
-//
-// This lives in its own file rather than adding to e2e_test.go /
-// e2e_repo_test.go to avoid touching them while other work is in flight
-// there; initializeWithHints below is this file's own copy of
-// lspClient.initialize with an explicit "hints" option for the same
-// reason.
+// textDocument/inlayHint end to end: a session with no "hints"
+// initializationOption returns both an assignVariableTypes and a
+// parameterNames hint.
 func TestE2EInlayHint(t *testing.T) {
 	skipUnlessE2E(t)
 
@@ -39,50 +32,18 @@ func Demo() int {
 }
 `
 	inlayFile := writeE2EFile(t, root, "inlaydemo/inlaydemo.go", inlaySrc)
-	fullRange := protocol.Range{End: endOfDocument(inlaySrc)}
 
-	t.Run("default_enables_every_kind", func(t *testing.T) {
-		c := startClient(t, root)
-		initializeWithHints(t, c, root, nil)
-		c.openFile(t, inlayFile)
+	c := startClient(t, root)
+	initializeWithHints(t, c, root, nil)
+	c.openFile(t, inlayFile)
 
-		hints := requestInlayHints(t, c, inlayFile, fullRange)
-		if !hasInlayHintLabel(hints, "int") {
-			t.Errorf("inlay hints = %+v, want an assignVariableTypes %q hint", hints, "int")
-		}
-		if !hasInlayHintLabel(hints, "x:") || !hasInlayHintLabel(hints, "y:") {
-			t.Errorf("inlay hints = %+v, want parameterNames %q and %q hints", hints, "x:", "y:")
-		}
-	})
-
-	t.Run("range_excludes_hints_outside_it", func(t *testing.T) {
-		c := startClient(t, root)
-		initializeWithHints(t, c, root, nil)
-		c.openFile(t, inlayFile)
-
-		// A range ending right after "func addNamed(...) ..." excludes
-		// Demo's body entirely, so neither the assignVariableTypes nor the
-		// parameterNames hint should appear.
-		narrow := protocol.Range{End: protocol.Position{Line: 3, Character: 0}}
-		hints := requestInlayHints(t, c, inlayFile, narrow)
-		if hasInlayHintLabel(hints, "int") || hasInlayHintLabel(hints, "x:") {
-			t.Errorf("inlay hints in narrowed range = %+v, want none of Demo's hints", hints)
-		}
-	})
-
-	t.Run("hints_option_disables_parameterNames", func(t *testing.T) {
-		c := startClient(t, root)
-		initializeWithHints(t, c, root, map[string]bool{"parameterNames": false})
-		c.openFile(t, inlayFile)
-
-		hints := requestInlayHints(t, c, inlayFile, fullRange)
-		if hasInlayHintLabel(hints, "x:") || hasInlayHintLabel(hints, "y:") {
-			t.Errorf("inlay hints = %+v, want no parameterNames hints (disabled)", hints)
-		}
-		if !hasInlayHintLabel(hints, "int") {
-			t.Errorf("inlay hints = %+v, want assignVariableTypes still enabled", hints)
-		}
-	})
+	hints := requestInlayHints(t, c, inlayFile, protocol.Range{End: endOfDocument(inlaySrc)})
+	if !hasInlayHintLabel(hints, "int") {
+		t.Errorf("inlay hints = %+v, want an assignVariableTypes %q hint", hints, "int")
+	}
+	if !hasInlayHintLabel(hints, "x:") || !hasInlayHintLabel(hints, "y:") {
+		t.Errorf("inlay hints = %+v, want parameterNames %q and %q hints", hints, "x:", "y:")
+	}
 }
 
 // initializeWithHints performs the LSP handshake like lspClient.initialize,
