@@ -14,7 +14,15 @@ import (
 // ok is false if pkgPath's facts are not indexed, no symbol in them
 // matches, or ctx is canceled.
 func (r *Resolver) TypeDeclaration(ctx context.Context, pkgPath, objPath string) (Location, bool) {
-	idHash := store.Hash(store.BuildSymbolID(pkgPath, objPath))
+	id := store.BuildSymbolID(pkgPath, objPath)
+	// The caller's types may be of unsaved content, whose facts write some
+	// IDs as others.
+	if u := unsavedFrom(ctx); u != nil {
+		if renamed, ok := u.renamed[id]; ok {
+			id = renamed
+		}
+	}
+	idHash := store.Hash(id)
 	_, _, loc, err := r.symbolByHash(ctx, store.Hash(pkgPath), idHash)
 	return loc, err == nil
 }

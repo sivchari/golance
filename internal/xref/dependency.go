@@ -134,7 +134,7 @@ func (r *Resolver) resolveObject(ctx context.Context, obj types.Object) (resolve
 // dependencySymbol loads pkgPath and returns the object the facts index
 // identifies by idHash, which some workspace package refers to.
 func (r *Resolver) dependencySymbol(ctx context.Context, pkgPath string, idHash uint64) (*dependencySymbol, error) {
-	ids, err := r.db.SymbolIDStrings(ctx, idHash)
+	ids, err := r.symbolIDStrings(ctx, idHash)
 	if err != nil {
 		return nil, err
 	}
@@ -719,7 +719,7 @@ func (r *Resolver) declarationOfSymbol(ctx context.Context, sym resolvedSymbol) 
 	if !dep || r.methodSets == nil {
 		return Location{}, errSymbolNotFound
 	}
-	ids, err := r.db.SymbolIDStrings(ctx, sym.IDHash)
+	ids, err := r.symbolIDStrings(ctx, sym.IDHash)
 	if err != nil {
 		return Location{}, err
 	}

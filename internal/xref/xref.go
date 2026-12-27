@@ -231,7 +231,7 @@ func (r *Resolver) locationsForAll(ctx context.Context, wanted []resolvedSymbol)
 // counterpart of what scanUnitForWanted's predecessor reported per closure
 // unit, just at the new path's actual granularity.
 func (r *Resolver) postingsFor(ctx context.Context, targetPkgHash, targetIDHash uint64) ([]Location, error) {
-	recs, err := r.db.PostingsFor(ctx, targetPkgHash, targetIDHash)
+	recs, err := r.postingRecords(ctx, targetPkgHash, targetIDHash)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +251,7 @@ func (r *Resolver) postingsFor(ctx context.Context, targetPkgHash, targetIDHash 
 // canceled query stops before resolving the next name's matches instead of
 // running to completion regardless.
 func (r *Resolver) WorkspaceSymbol(ctx context.Context, query string) ([]SymbolInfo, error) {
-	matches, err := r.db.LookupNamePrefix(ctx, query)
+	matches, err := r.lookupNames(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -288,7 +288,7 @@ const defaultWorkspaceSymbolLimit = 100
 // symbolInfoFromIDHash resolves idHash to a SymbolInfo by recovering its
 // defining package from the strings recorded via [store.DB.PutSymbolIDString].
 func (r *Resolver) symbolInfoFromIDHash(ctx context.Context, idHash uint64) (SymbolInfo, bool, error) {
-	strs, err := r.db.SymbolIDStrings(ctx, idHash)
+	strs, err := r.symbolIDStrings(ctx, idHash)
 	if err != nil {
 		return SymbolInfo{}, false, err
 	}

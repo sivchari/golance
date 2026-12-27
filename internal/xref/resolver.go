@@ -9,6 +9,7 @@ import (
 	"log"
 	"math"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -251,6 +252,9 @@ func New(db *store.DB, cas *store.CAS, snap *graph.Snapshot, relative bool, opts
 // which is what r.units is keyed by (see its doc) — cheap relative to the
 // os.ReadFile plus decode a cache hit then goes on to skip.
 func (r *Resolver) unitBlob(ctx context.Context, pkgHash uint64) (store.UnitBlob, error) {
+	if u, ok := unsavedFrom(ctx).unit(pkgHash); ok {
+		return u, nil
+	}
 	pin, pinned := ctx.Value(exportCachePinKey{}).(exportCachePin)
 	if pinned && ctx.Err() == nil {
 		if u, ok := r.pinnedBlob(pin, pkgHash); ok {
@@ -614,6 +618,9 @@ func (r *Resolver) confirmRunCount() int64 {
 // (fset, cache) pair (see exportCacheFor) and looks up name in its package
 // scope.
 func (r *Resolver) resolveNamed(ctx context.Context, pkgPath, name string) (*types.Named, error) {
+	if _, ok := unsavedFrom(ctx).unit(store.Hash(pkgPath)); ok {
+		return nil, errUnsaved
+	}
 	u, err := r.unitBlob(ctx, store.Hash(pkgPath))
 	if err != nil {
 		return nil, fmt.Errorf("xref: read export data for %s: %w", pkgPath, err)
@@ -657,6 +664,11 @@ func (r *Resolver) resolveNamed(ctx context.Context, pkgPath, name string) (*typ
 // back with an empty Index here instead of an error, for the exact same
 // bytes a fresh decode would have shown Index populated in.
 func (r *Resolver) ownMethodEntries(ctx context.Context, pkgHash, typeIDHash uint64) ([]store.MethodSymbolEntry, error) {
+	if u, ok := unsavedFrom(ctx).unit(pkgHash); ok {
+		return slices.DeleteFunc(slices.Clone(u.Index.Methods), func(m store.MethodSymbolEntry) bool {
+			return m.Entry.TypeSymbolIDHash != typeIDHash
+		}), nil
+	}
 	ptr, err := r.db.GetUnit(ctx, pkgHash)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -833,7 +845,7 @@ func (r *Resolver) fileIndexOf(v *store.View, file string) (uint32, bool) {
 	}
 	for i := 0; i < v.FileCount(); i++ {
 		f, err := v.FileAt(i)
-		if err == nil && f == key {
+		if err == nil && (f == key || f == file) { // unsaved facts keep paths absolute
 			return uint32(i), true
 		}
 	}
