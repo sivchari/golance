@@ -134,6 +134,44 @@ func TestAnalyze_IncompleteTypes(t *testing.T) {
 	}
 }
 
+// A panic may be down to the code as it was, so the analyzer gets another
+// run once the package has been checked again.
+func TestAnalyze_PanickedAnalyzerRunsOnRecheck(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, map[string]string{"a.go": "package m\n\nfunc F() {}\n"})
+
+	runs := 0
+	boom := funcAnalyzer("boom", func(pass *goanalysis.Pass) (any, error) {
+		runs++
+		if runs == 1 {
+			panic("boom")
+		}
+		return reportDecls(pass)
+	})
+	d := newTestDriver(t, f)
+	first := f.check("")
+	steps := []struct {
+		name string
+		pkg  *Package
+		want []string
+		runs int
+	}{
+		{name: "first check", pkg: first, runs: 1},
+		{name: "same check", pkg: first, runs: 1},
+		{name: "checked again", pkg: f.check(""), want: []string{"3: boom: F"}, runs: 2},
+	}
+	for _, step := range steps {
+		diags, err := d.Analyze(context.Background(), step.pkg, []*Analyzer{boom})
+		if err != nil {
+			t.Fatalf("%s: Analyze: %v", step.name, err)
+		}
+		assertDiagnostics(t, diags, step.want)
+		if runs != step.runs {
+			t.Errorf("%s: the analyzer ran %d times, want %d", step.name, runs, step.runs)
+		}
+	}
+}
+
 func TestAnalyze_CancellationStopsRemainingAnalyzers(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, map[string]string{"a.go": "package m\n\nfunc F() {}\n"})

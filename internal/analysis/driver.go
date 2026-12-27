@@ -18,6 +18,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"sync"
+	"weak"
 
 	goanalysis "golang.org/x/tools/go/analysis"
 )
@@ -73,8 +74,9 @@ type Driver struct {
 	modules modules
 
 	mu sync.Mutex
-	// disabled holds, per package, the analyzers that panicked on it.
-	disabled map[string]map[*goanalysis.Analyzer]bool
+	// disabled holds, per package path, the analyzers that panicked on it, each
+	// with the check of the package it panicked on.
+	disabled map[string]map[*goanalysis.Analyzer]weak.Pointer[types.Package]
 	// facts is the latest fact set computed for each dependency.
 	facts map[string]depFacts
 }
@@ -159,7 +161,7 @@ func NewDriver(opts ...Option) (*Driver, error) {
 		readFile:    os.ReadFile,
 		sizes:       sizes,
 		factWorkers: max(1, min(maxFactWorkers, runtime.GOMAXPROCS(0)/4)),
-		disabled:    make(map[string]map[*goanalysis.Analyzer]bool),
+		disabled:    make(map[string]map[*goanalysis.Analyzer]weak.Pointer[types.Package]),
 		facts:       make(map[string]depFacts),
 	}
 	for _, opt := range opts {
@@ -340,7 +342,7 @@ func (d *Driver) run(ctx context.Context, r *passRun, order []*goanalysis.Analyz
 			continue
 		}
 		resultOf, ok := requiredResults(a, r.results, r.done)
-		if !ok || d.isDisabled(r.pkg.Path, a) {
+		if !ok || d.isDisabled(r.pkg.Types, a) {
 			continue
 		}
 		r.tried[a] = true
@@ -392,12 +394,17 @@ func requiredResults(a *goanalysis.Analyzer, results map[*goanalysis.Analyzer]an
 }
 
 // apply runs one pass, turning a panic into an error and disabling the
-// analyzer for that package.
+// analyzer for that check of the package.
 func (d *Driver) apply(pass *goanalysis.Pass) (result any, err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			d.disable(pass.Pkg.Path(), pass.Analyzer)
-			d.logger.Error("analysis: analyzer panicked, disabled for this package",
+			// A package using cgo panics the same analyzers on every check,
+			// so only the first panic is worth a stack in the log.
+			level := slog.LevelDebug
+			if d.disable(pass.Pkg, pass.Analyzer) {
+				level = slog.LevelError
+			}
+			d.logger.Log(context.Background(), level, "analysis: analyzer panicked, disabled until the package is checked again",
 				"analyzer", pass.Analyzer.Name, "package", pass.Pkg.Path(), "panic", p, "stack", string(debug.Stack()))
 			err = fmt.Errorf("analysis: %s panicked: %v", pass.Analyzer.Name, p)
 		}
@@ -409,19 +416,26 @@ func (d *Driver) apply(pass *goanalysis.Pass) (result any, err error) {
 	return result, err
 }
 
-func (d *Driver) isDisabled(pkgPath string, a *goanalysis.Analyzer) bool {
+func (d *Driver) isDisabled(pkg *types.Package, a *goanalysis.Analyzer) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.disabled[pkgPath][a]
+	checked, ok := d.disabled[pkg.Path()][a]
+	return ok && checked.Value() == pkg
 }
 
-func (d *Driver) disable(pkgPath string, a *goanalysis.Analyzer) {
+// disable keeps a from running on pkg again, and reports whether it is the
+// first time for pkg's path.
+func (d *Driver) disable(pkg *types.Package, a *goanalysis.Analyzer) (first bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.disabled[pkgPath] == nil {
-		d.disabled[pkgPath] = make(map[*goanalysis.Analyzer]bool)
+	disabled := d.disabled[pkg.Path()]
+	if disabled == nil {
+		disabled = make(map[*goanalysis.Analyzer]weak.Pointer[types.Package])
+		d.disabled[pkg.Path()] = disabled
 	}
-	d.disabled[pkgPath][a] = true
+	_, seen := disabled[a]
+	disabled[a] = weak.Make(pkg)
+	return !seen
 }
 
 // otherFiles returns the non-Go sources of dir, which some analyzers check
