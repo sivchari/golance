@@ -299,85 +299,6 @@ func TestImplementation_ConcreteTypeToInterface(t *testing.T) {
 	}
 }
 
-func TestWorkspaceSymbol_PrefixMatch(t *testing.T) {
-	r, snap := newTestResolver(t)
-
-	results, err := r.WorkspaceSymbol(context.Background(), "Per")
-	if err != nil {
-		t.Fatalf("WorkspaceSymbol: %v", err)
-	}
-
-	implFile := goFile(t, snap, pkgImpl, "impl.go")
-	wantLine, wantCol := identOccurrence(t, implFile, "Person")
-
-	found := false
-	for _, s := range results {
-		if s.Name != "Person" {
-			continue
-		}
-		found = true
-		if s.Container != pkgImpl {
-			t.Errorf("Person.Container = %q, want %q", s.Container, pkgImpl)
-		}
-		if s.Kind != index.KindType {
-			t.Errorf("Person.Kind = %d, want %d (KindType)", s.Kind, index.KindType)
-		}
-		if s.Location.File != implFile || int(s.Location.Line) != wantLine || int(s.Location.Col) != wantCol {
-			t.Errorf("Person.Location = %+v, want %s:%d:%d", s.Location, implFile, wantLine, wantCol)
-		}
-	}
-	if !found {
-		t.Errorf("WorkspaceSymbol(%q) did not return Person: %+v", "Per", results)
-	}
-}
-
-// TestWorkspaceSymbol_IncludesUnexported pins workspace/symbol's parity
-// with gopls: an unexported symbol must be findable too, not just an
-// exported one — see internal/index/facts.go's addDef, which used to gate
-// the name index behind obj.Exported() even though findReferences already
-// resolved the very same unexported symbol just fine (the facts index
-// itself always knew about it; only the name-lookup bucket excluded it).
-func TestWorkspaceSymbol_IncludesUnexported(t *testing.T) {
-	r, snap := newTestResolver(t)
-
-	results, err := r.WorkspaceSymbol(context.Background(), "unexportedHelper")
-	if err != nil {
-		t.Fatalf("WorkspaceSymbol: %v", err)
-	}
-
-	inpkgtestFile := goFile(t, snap, pkgInpkgtest, "inpkgtest.go")
-	wantLine, wantCol := identOccurrence(t, inpkgtestFile, "unexportedHelper")
-
-	found := false
-	for _, s := range results {
-		if s.Name != "unexportedHelper" {
-			continue
-		}
-		found = true
-		if s.Container != pkgInpkgtest {
-			t.Errorf("unexportedHelper.Container = %q, want %q", s.Container, pkgInpkgtest)
-		}
-		if s.Location.File != inpkgtestFile || int(s.Location.Line) != wantLine || int(s.Location.Col) != wantCol {
-			t.Errorf("unexportedHelper.Location = %+v, want %s:%d:%d", s.Location, inpkgtestFile, wantLine, wantCol)
-		}
-	}
-	if !found {
-		t.Errorf("WorkspaceSymbol(%q) did not return unexportedHelper: %+v", "unexportedHelper", results)
-	}
-}
-
-func TestWorkspaceSymbol_NoMatch(t *testing.T) {
-	r, _ := newTestResolver(t)
-
-	results, err := r.WorkspaceSymbol(context.Background(), "Zzz")
-	if err != nil {
-		t.Fatalf("WorkspaceSymbol: %v", err)
-	}
-	if len(results) != 0 {
-		t.Errorf("WorkspaceSymbol(%q) = %+v, want none", "Zzz", results)
-	}
-}
-
 // TestQueries_HonorCanceledContext verifies that every xref query entry
 // point (finding 11) checks ctx before doing any real work: called with an
 // already-canceled context, each must return promptly with an error
@@ -401,9 +322,6 @@ func TestQueries_HonorCanceledContext(t *testing.T) {
 	}
 	if _, err := r.Implementation(ctx, implFile, line, col); !errors.Is(err, context.Canceled) {
 		t.Errorf("Implementation with a canceled context: err = %v, want context.Canceled", err)
-	}
-	if _, err := r.WorkspaceSymbol(ctx, "Per"); !errors.Is(err, context.Canceled) {
-		t.Errorf("WorkspaceSymbol with a canceled context: err = %v, want context.Canceled", err)
 	}
 }
 

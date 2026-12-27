@@ -194,22 +194,23 @@ func BenchmarkRandomSymbolLookup(b *testing.B) {
 }
 
 // benchCommonNameCount is the number of packages BenchmarkPutUnitsBatch_
-// CommonName has share a single name, large enough to make a quadratic
-// per-name write cost (see applyIndexEntries' doc) show up clearly against
-// a linear one.
+// CommonName has share a single method name, large enough to make a quadratic
+// per-name write cost (see methodKey's doc) show up clearly against a linear
+// one.
 const benchCommonNameCount = 2000
 
 // BenchmarkPutUnitsBatch_CommonName measures PutUnitsBatch's cost when
-// benchCommonNameCount packages all contribute the same name ("New") to
-// the name index — the shape applyIndexEntries' per-key decode-and-copy
-// write turns quadratic in the number of packages sharing a name.
+// benchCommonNameCount packages all contribute the same method name
+// ("String") to the method index.
 func BenchmarkPutUnitsBatch_CommonName(b *testing.B) {
 	entries := make([]UnitEntry, benchCommonNameCount)
 	for i := range entries {
 		entries[i] = UnitEntry{
 			PkgHash: uint64(i) + 1,
 			Pointer: UnitPointer{BlobKey: uint64(i) + 1, ContentHash: uint64(i) + 1},
-			Index:   PackageIndexEntries{Names: []NameEntry{{Name: "New", IDHash: uint64(i) + 1}}},
+			Index: PackageIndexEntries{Methods: []MethodSymbolEntry{
+				{Name: "String", Entry: MethodEntry{PkgHash: uint64(i) + 1}},
+			}},
 		}
 	}
 

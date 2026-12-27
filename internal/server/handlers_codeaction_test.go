@@ -2,49 +2,45 @@ package server
 
 import (
 	"bytes"
-	"log"
+	"fmt"
 	"os"
-	"path/filepath"
-	"strings"
+	"slices"
 	"testing"
+
+	"github.com/sivchari/golance/internal/graph"
 )
 
-// TestAddImportFixes_ResolverErrorIsLogged pins the M9 fix: a genuine
-// facts-index read error from importCandidates (here, the underlying db
-// having gone away) used to be treated identically to "no import
-// candidates exist for this name," leaving addImportFixes' "undefined: X"
-// quickfix silently empty with no trace of what actually went wrong. It
-// must now be logged, so the difference between "genuinely nothing to
-// import" and "the index is broken" is not lost.
-func TestAddImportFixes_ResolverErrorIsLogged(t *testing.T) {
-	s, _, root := newTestServer(t)
-	var logBuf bytes.Buffer
-	s.logger = log.New(&logBuf, "", 0)
-
-	idx := s.idx.Load()
-	if idx == nil {
-		t.Fatal("s.idx.Load() = nil, want a populated indexState")
+// The import fix offers the packages of the workspace that can be imported and
+// declare the name at package level outside their tests, and needs no index to
+// know them.
+func TestAddImportFixes_OffersDeclaringPackages(t *testing.T) {
+	root := t.TempDir()
+	writeModuleFile(t, root, "go.mod", "module example.com/imp\n\ngo 1.26\n")
+	writeModuleFile(t, root, "dep/dep.go", "package dep\n\nfunc New() {}\n")
+	writeModuleFile(t, root, "near/near.go", "package near\n\ntype T struct{}\n\nfunc (T) New() {}\n\nfunc NewT() {}\n")
+	writeModuleFile(t, root, "near/near_test.go", "package near\n\nfunc New() {}\n")
+	writeModuleFile(t, root, "near/internal/hidden/hidden.go", "package hidden\n\nfunc New() {}\n")
+	// More commands than a symbol search returns, all sorting before dep, each
+	// declaring the name where it cannot be imported.
+	for i := range workspaceSymbolLimit {
+		writeModuleFile(t, root, fmt.Sprintf("cmd/c%03d/main.go", i), "package main\n\nfunc New() {}\n\nfunc main() {}\n")
 	}
-	if err := idx.db.Close(); err != nil {
-		t.Fatalf("db.Close: %v", err)
-	}
-
-	path := filepath.Join(root, "greet", "greet.go")
-	text, err := os.ReadFile(filepath.Clean(path))
+	path := writeModuleFile(t, root, "main.go", "package main\n\nfunc main() { New() }\n")
+	snap, err := graph.Load(graph.Options{Dir: root}, "./...")
 	if err != nil {
-		t.Fatalf("read fixture: %v", err)
+		t.Fatalf("graph.Load: %v", err)
+	}
+	s := newWorkspaceOnlyServerAt(t, root, snap)
+	text, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	actions := s.addImportFixes(path, text, 0, "SomeUndefinedName")
-	if actions != nil {
-		t.Errorf("addImportFixes = %+v, want nil (a closed index cannot produce real candidates)", actions)
+	var titles []string
+	for _, a := range s.addImportFixes(path, text, bytes.Index(text, []byte("New")), "New") {
+		titles = append(titles, a.Title)
 	}
-
-	logged := logBuf.String()
-	if !strings.Contains(logged, "import candidates") {
-		t.Errorf("log output = %q, want it to mention the import-candidates lookup failure", logged)
-	}
-	if !strings.Contains(logged, "SomeUndefinedName") {
-		t.Errorf("log output = %q, want it to name the undefined identifier being resolved", logged)
+	if want := []string{`Import "example.com/imp/dep" as dep`}; !slices.Equal(titles, want) {
+		t.Errorf("addImportFixes offers %v, want %v", titles, want)
 	}
 }

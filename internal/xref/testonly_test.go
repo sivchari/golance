@@ -139,14 +139,6 @@ func TestImplementation_TestOnlyDirectory(t *testing.T) {
 		t.Fatalf("Implementation: %v", err)
 	}
 	assertStrings(t, locationStrings(root, locs), []string{"inonly/a_test.go:9"})
-
-	infos, err := r.WorkspaceSymbol(context.Background(), "fake")
-	if err != nil {
-		t.Fatalf("WorkspaceSymbol: %v", err)
-	}
-	if len(infos) != 1 || infos[0].Container != "example.com/fx/inonly" {
-		t.Errorf("WorkspaceSymbol(fake) = %+v, want the type in inonly", infos)
-	}
 }
 
 func assertStrings(t *testing.T, got, want []string) {

@@ -139,6 +139,9 @@ type indexState struct {
 // server. Construct with New, which registers every handler on rpcServer;
 // call rpcServer.Serve to run it.
 type Server struct {
+	// symbols is what workspace/symbol searches, used on the primary only.
+	symbols symbolSearch
+
 	// renames carries a prepareRename's work over to the rename following it.
 	renames rename.Cache
 
@@ -521,7 +524,7 @@ func (s *Server) wire() {
 	s.rpc.Handle(protocol.MethodTextDocumentDefinition, rpc.Background, s.instrument(protocol.MethodTextDocumentDefinition, s.forDocument(protocol.MethodTextDocumentDefinition, overUnsaved((*Server).handleDefinition))))
 	s.rpc.Handle(protocol.MethodTextDocumentReferences, rpc.Background, s.instrument(protocol.MethodTextDocumentReferences, s.forDocument(protocol.MethodTextDocumentReferences, overUnsaved((*Server).handleReferences))))
 	s.rpc.Handle(protocol.MethodTextDocumentImplementation, rpc.Background, s.instrument(protocol.MethodTextDocumentImplementation, s.forDocument(protocol.MethodTextDocumentImplementation, overUnsaved((*Server).handleImplementation))))
-	s.rpc.Handle(protocol.MethodWorkspaceSymbol, rpc.Background, s.routed(overUnsaved((*Server).handleWorkspaceSymbol)))
+	s.rpc.Handle(protocol.MethodWorkspaceSymbol, rpc.Background, s.routed((*Server).handleWorkspaceSymbol))
 	s.rpc.Handle(protocol.MethodTextDocumentRename, rpc.Background, s.forDocument(protocol.MethodTextDocumentRename, (*Server).handleRename))
 	s.registerNavHandlers()
 
@@ -605,6 +608,7 @@ func (s *Server) Stop() {
 	s.watch.Stop()
 	s.stopModuleDiagnostics()
 	s.closePrivateIndex()
+	s.symbols.writes.Wait()
 }
 
 // closeDocumentsAndAnalyzers removes the documents written for the editor and

@@ -153,12 +153,8 @@ func TestHandleDidSave_TestFileReindexesNewSymbol(t *testing.T) {
 		// Blocks until the s.rpc.Go-launched background reindex goroutine
 		// exits (real type-checking runs at real speed inside the bubble).
 		synctest.Wait()
-		resp, err := s.handleWorkspaceSymbol(context.Background(), mustMarshal(t, &protocol.WorkspaceSymbolParams{Query: newSymbol}))
-		if err != nil {
-			t.Fatalf("handleWorkspaceSymbol: %v", err)
-		}
-		if syms, ok := resp.(protocol.SymbolInformationSlice); !ok || len(syms) == 0 {
-			t.Fatalf("%s not visible via workspace/symbol after saving the in-package test file; the didSave-triggered reindex may not have fired for it", newSymbol)
+		if !declarationIndexed(t, s.idx.Load().resolver, testFile, newSymbol) {
+			t.Fatalf("%s not indexed after saving the in-package test file; the didSave-triggered reindex may not have fired for it", newSymbol)
 		}
 	})
 }
@@ -588,12 +584,8 @@ func TestHandleDidSave_ReindexedOnceIndexBecomesAvailable(t *testing.T) {
 		// openIndexAfterBuild's drainDirty call above already reindexed greet
 		// synchronously; Wait settles any background work regardless.
 		synctest.Wait()
-		resp, err := s.handleWorkspaceSymbol(context.Background(), mustMarshal(t, &protocol.WorkspaceSymbolParams{Query: newSymbol}))
-		if err != nil {
-			t.Fatalf("handleWorkspaceSymbol: %v", err)
-		}
-		if syms, ok := resp.(protocol.SymbolInformationSlice); !ok || len(syms) == 0 {
-			t.Fatalf("%s not visible via workspace/symbol after the index became available; the save made while the index was unavailable appears to have been lost", newSymbol)
+		if !declarationIndexed(t, idx.resolver, file, newSymbol) {
+			t.Fatalf("%s not indexed after the index became available; the save made while the index was unavailable appears to have been lost", newSymbol)
 		}
 	})
 }

@@ -1,7 +1,6 @@
 // Package xref answers cross-reference queries (definition, references,
-// implementation, workspace/symbol) directly from the on-disk facts
-// index (internal/store) plus the import graph (internal/graph), without any
-// LSP protocol dependency.
+// implementation) directly from the on-disk facts index (internal/store) plus
+// the import graph (internal/graph), without any LSP protocol dependency.
 //
 // Positions in and out of this package are (file path, line, col) in the
 // same coordinate system internal/index writes into facts: 1-based line and

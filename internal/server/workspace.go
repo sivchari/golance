@@ -919,6 +919,9 @@ func (s *Server) refreshIndexResolver(root string, snap *graph.Snapshot, cur *in
 	s.idx.CompareAndSwap(cur, fresh)
 }
 
+// mainPackage is the name of a command's package, which nothing can import.
+const mainPackage = "main"
+
 // buildPkgNameIndex indexes every package in snap by its declared name, for
 // unimported-package completion (see workspace.pkgNameIndex's doc). A
 // package with no Name (a pre-Name-field on-disk cache — see
@@ -931,7 +934,7 @@ func (s *Server) refreshIndexResolver(root string, snap *graph.Snapshot, cur *in
 func buildPkgNameIndex(snap *graph.Snapshot) map[string][]string {
 	idx := make(map[string][]string)
 	for path, pkg := range snap.Packages {
-		if pkg.Name == "" || pkg.Name == "main" || pkg.ForTest != "" {
+		if pkg.Name == "" || pkg.Name == mainPackage || pkg.ForTest != "" {
 			continue
 		}
 		idx[pkg.Name] = append(idx[pkg.Name], path)
@@ -1116,6 +1119,9 @@ func (s *Server) handleDidChangeWatchedFiles(_ context.Context, params json.RawM
 // watchedFilesChanged applies the watched-file events that concern s (see
 // handleDidChangeWatchedFiles).
 func (s *Server) watchedFilesChanged(changes []protocol.FileEvent) {
+	for _, ch := range changes {
+		s.symbolsChanged(ch.URI.FsPath())
+	}
 	if slices.ContainsFunc(changes, func(ch protocol.FileEvent) bool { return s.hasTemplateExtension(ch.URI.FsPath()) }) {
 		s.forgetTemplates()
 	}

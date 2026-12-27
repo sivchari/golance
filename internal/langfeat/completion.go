@@ -132,10 +132,9 @@ func CompletionWithOptions(ctx context.Context, cp *check.CheckedPackage, text [
 	return c.list(), nil
 }
 
-// MergeUnimported concatenates candidates (typically resolved from the
-// xref symbol-name index by the server layer, for symbols not yet
-// imported) after items. It performs no deduplication or re-ranking: the
-// server layer owns how unimported candidates are sourced and ordered.
+// MergeUnimported concatenates candidates (symbols not yet imported) after
+// items. It performs no deduplication or re-ranking: the server layer owns
+// how unimported candidates are sourced and ordered.
 func MergeUnimported(items, candidates []CompletionItem) []CompletionItem {
 	return append(items, candidates...)
 }

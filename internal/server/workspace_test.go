@@ -146,12 +146,8 @@ func TestRevalidateGraph_RepairsIndexAfterSnapshotSelfHeals(t *testing.T) {
 	if _, err := got.db.GetUnit(context.Background(), store.Hash("example.com/selfheal/pkgb")); err != nil {
 		t.Fatalf("GetUnit(pkgb) after revalidateGraph: %v (want its facts repaired as part of the reload, without any save)", err)
 	}
-	infos, err := got.resolver.WorkspaceSymbol(context.Background(), "W")
-	if err != nil {
-		t.Fatalf("WorkspaceSymbol(W): %v", err)
-	}
-	if len(infos) == 0 {
-		t.Fatal(`WorkspaceSymbol("W") returned nothing for pkgb after revalidateGraph, want its facts queryable`)
+	if !declarationIndexed(t, got.resolver, filepath.Join(bDir, "pkgb.go"), "W") {
+		t.Fatal("pkgb's W is not indexed after revalidateGraph, want its facts queryable")
 	}
 }
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/sivchari/golance/internal/store"
@@ -19,7 +18,6 @@ type Unsaved struct {
 	methods  map[string][]store.MethodEntry
 	symbols  map[uint64][]string
 	renamed  map[string]string // see index.Unsaved
-	names    map[string][]uint64
 }
 
 // NewUnsaved indexes units, facts by package hash as [index.Unsaved] returns
@@ -31,7 +29,6 @@ func NewUnsaved(units map[uint64]store.UnitBlob, renamed map[string]string) *Uns
 		postings: make(map[[2]uint64][]store.PostingRecord),
 		methods:  make(map[string][]store.MethodEntry),
 		symbols:  make(map[uint64][]string),
-		names:    make(map[string][]uint64),
 		renamed:  renamed,
 	}
 	for pkgHash := range units {
@@ -49,10 +46,6 @@ func NewUnsaved(units map[uint64]store.UnitBlob, renamed map[string]string) *Uns
 		}
 		for _, s := range entries.SymStrs {
 			u.symbols[s.IDHash] = append(u.symbols[s.IDHash], s.SymbolID)
-		}
-		for _, n := range entries.Names {
-			name := strings.ToLower(n.Name)
-			u.names[name] = append(u.names[name], n.IDHash)
 		}
 	}
 	return u
@@ -127,26 +120,4 @@ func (r *Resolver) lookupMethod(ctx context.Context, name string) ([]store.Metho
 		return replaced
 	})
 	return append(entries, u.methods[name]...), nil
-}
-
-// lookupNames is store.DB.LookupNamePrefix as of ctx. A name the unsaved
-// content no longer declares is still listed, and resolves to nothing.
-func (r *Resolver) lookupNames(ctx context.Context, prefix string) (map[string][]uint64, error) {
-	found, err := r.db.LookupNamePrefix(ctx, prefix)
-	u := unsavedFrom(ctx)
-	if err != nil || u == nil {
-		return found, err
-	}
-	lower := strings.ToLower(prefix)
-	for name, ids := range u.names {
-		if !strings.HasPrefix(name, lower) {
-			continue
-		}
-		for _, id := range ids {
-			if !slices.Contains(found[name], id) {
-				found[name] = append(found[name], id)
-			}
-		}
-	}
-	return found, nil
 }

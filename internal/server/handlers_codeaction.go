@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"go/parser"
 	"go/token"
 	"reflect"
 	"slices"
@@ -12,10 +11,8 @@ import (
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 
-	"github.com/sivchari/golance/internal/index"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/rpc"
-	"github.com/sivchari/golance/internal/xref"
 )
 
 // registerCodeActionHandlers registers textDocument/codeAction and
@@ -74,9 +71,6 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 	}
 	refactored := s.refactorActions(ctx, &p, only, sites)
 	if kindRequested(only, protocol.CodeActionKindQuickFix) {
-		if err := s.awaitImportCandidates(ctx, p.Context.Diagnostics); err != nil {
-			return nil, err
-		}
 		out = append(out, unrepeated(s.quickFixActions(path, text, p.Context.Diagnostics), refactored)...)
 		out = append(out, unrepeated(s.analyzers.actions(path, text, p.Context.Diagnostics), refactored)...)
 		out = append(out, s.fixActions(path, text, p.Range, s.importDiagnostics(path, text))...)
@@ -176,13 +170,12 @@ func (s *Server) quickFixesForMessage(path string, text []byte, offset int, msg 
 	return nil
 }
 
-// addImportFixes returns one AddImportFix CodeAction per package the
-// workspace index knows an exported symbol named name in, or nil if the
-// index is not ready yet or knows of none.
+// addImportFixes returns one AddImportFix CodeAction per package of the
+// workspace declaring name at package level, or nil if none does.
 func (s *Server) addImportFixes(path string, text []byte, offset int, name string) []langfeat.CodeAction {
-	idx := s.idx.Load()
 	ws := s.workspace()
-	if idx == nil || ws == nil {
+	// Only an exported name can be qualified, and most undefined ones are not.
+	if ws == nil || !token.IsExported(name) {
 		return nil
 	}
 	// s.pkgPathForFile, not PackageOfFile directly: an in-package _test.go
@@ -193,11 +186,7 @@ func (s *Server) addImportFixes(path string, text []byte, offset int, name strin
 	if !ok {
 		return nil
 	}
-	candidates, err := importCandidates(idx.resolver, ws, pkgPath, name)
-	if err != nil {
-		s.logger.Printf("server: import candidates for %q in %s: %v", name, path, err)
-		return nil
-	}
+	candidates := s.importCandidates(ws, pkgPath, name)
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -209,58 +198,18 @@ func (s *Server) addImportFixes(path string, text []byte, offset int, name strin
 	return actions
 }
 
-// importCandidates returns one langfeat.ImportCandidate per package other
-// than pkgPath that exports a package-level symbol named exactly name,
-// resolved via resolver's name index.
-func importCandidates(resolver *xref.Resolver, ws *workspace, pkgPath, name string) ([]langfeat.ImportCandidate, error) {
-	// Not the request's ctx: this is a single bounded-size name index scan,
-	// not one of the cancellation-sensitive query paths.
-	matches, err := resolver.WorkspaceSymbol(context.Background(), name)
-	if err != nil {
-		return nil, err
-	}
-	seen := make(map[string]bool)
+// importCandidates returns one langfeat.ImportCandidate per package of ws
+// that pkgPath can import and that declares name at package level.
+func (s *Server) importCandidates(ws *workspace, pkgPath, name string) []langfeat.ImportCandidate {
+	// Only its context can fail the lookup.
+	paths, _ := s.symbolIndex().Declaring(context.Background(), name)
 	var out []langfeat.ImportCandidate
-	for _, m := range matches {
-		if m.Name != name || m.Container == pkgPath || seen[m.Container] || !isImportableKind(m.Kind) {
-			continue
+	for _, path := range paths {
+		if pkg, ok := ws.snap.Packages[path]; ok && path != pkgPath && pkg.Root && pkg.Name != mainPackage && importableFrom(pkgPath, path) {
+			out = append(out, langfeat.ImportCandidate{PackageName: pkg.Name, ImportPath: path})
 		}
-		pkgName, ok := packageNameOf(ws, m.Container)
-		if !ok {
-			continue
-		}
-		seen[m.Container] = true
-		out = append(out, langfeat.ImportCandidate{PackageName: pkgName, ImportPath: m.Container})
 	}
-	return out, nil
-}
-
-// isImportableKind reports whether kind is a package-level declaration an
-// import can bring into scope — excluding index.KindMethod and
-// index.KindField, which are only reachable through a receiver or
-// selector and can never be the target of "undefined: Name".
-func isImportableKind(kind uint8) bool {
-	switch kind {
-	case index.KindFunc, index.KindType, index.KindInterface, index.KindVar, index.KindConst:
-		return true
-	default:
-		return false
-	}
-}
-
-// packageNameOf returns pkgPath's actual declared package name (read from
-// its package clause), since that can differ from its import path's last
-// component.
-func packageNameOf(ws *workspace, pkgPath string) (string, bool) {
-	pkg, ok := ws.snap.Packages[pkgPath]
-	if !ok || len(pkg.GoFiles) == 0 {
-		return "", false
-	}
-	astFile, err := parser.ParseFile(token.NewFileSet(), pkg.GoFiles[0], nil, parser.PackageClauseOnly)
-	if err != nil {
-		return "", false
-	}
-	return astFile.Name.Name, true
+	return out
 }
 
 // toProtocolCodeAction converts a langfeat.CodeAction into a

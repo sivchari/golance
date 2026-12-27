@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -102,6 +103,33 @@ func TestCASConcurrentPutSameKeySameContent(t *testing.T) {
 			names[i] = e.Name()
 		}
 		t.Errorf("shard directory has %d entries, want 1 (no leftover temp files): %v", len(entries), names)
+	}
+}
+
+// A blob is replaced as a whole, never written over: whoever has it open, and
+// a write cut short, keeps all of the one that was there.
+func TestCASPut_ReplacesABlobAsAWhole(t *testing.T) {
+	cas := openTestCAS(t)
+	const key = 7
+	first := []byte("the first and longer blob")
+	if err := cas.Put(key, first); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	open, err := os.Open(cas.blobPath(key))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() {
+		if err := open.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}()
+
+	if err := cas.Put(key, []byte("the second")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if got, err := io.ReadAll(open); err != nil || !bytes.Equal(got, first) {
+		t.Errorf("the blob that was open = %q, %v, want %q", got, err, first)
 	}
 }
 

@@ -18,11 +18,12 @@ import (
 
 	"github.com/sivchari/golance/internal/index"
 	"github.com/sivchari/golance/internal/rpc"
+	"github.com/sivchari/golance/internal/symbols"
 	"github.com/sivchari/golance/internal/xref"
 )
 
-// workspaceSymbolLimit bounds a workspace/symbol answer merged from several
-// sessions, as each index bounds its own.
+// workspaceSymbolLimit bounds a workspace/symbol answer, as gopls bounds its
+// own.
 const workspaceSymbolLimit = 100
 
 // symbolSpan is where a symbol's package is loaded.
@@ -322,35 +323,19 @@ func sortedLocations(locs []xref.Location) []xref.Location {
 	return slices.Compact(locs)
 }
 
-// workspaceSymbols returns the symbols matching query of every session that
-// has an index, waiting for those being built, ok=false if none has one.
-func (s *Server) workspaceSymbols(ctx context.Context, query string) (infos []xref.SymbolInfo, ok bool, err error) {
-	if err := s.awaitIndexes(ctx); err != nil {
-		return nil, false, nil //nolint:nilerr // the handler reports what ended ctx
-	}
-	if s.set == nil || s.set.single() {
-		resolver, ok := s.resolverOrWarn(ctx)
-		if !ok {
-			return nil, false, nil
+// workspaceSymbols returns the declarations of the sessions' graphs that
+// best match query, waiting for the workspaces being loaded, ok=false if none
+// was. The search reads sources, so it needs no index.
+func (s *Server) workspaceSymbols(ctx context.Context, query string) (found []symbols.Symbol, ok bool, err error) {
+	for _, session := range s.sessions() {
+		if err := session.awaitWorkspace(ctx); err != nil {
+			return nil, false, nil //nolint:nilerr // the handler reports what ended ctx
 		}
-		infos, err = resolver.WorkspaceSymbol(ctx, query)
-		return infos, true, err
+		ok = ok || session.workspace() != nil
 	}
-	for _, sess := range s.sessions() {
-		resolver := sess.resolver()
-		if resolver == nil {
-			continue
-		}
-		ok = true
-		found, err := resolver.WorkspaceSymbol(ctx, query)
-		if err != nil {
-			return nil, true, err
-		}
-		infos = append(infos, found...)
+	if !ok {
+		return nil, false, nil
 	}
-	slices.SortStableFunc(infos, func(a, b xref.SymbolInfo) int {
-		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Location.File, b.Location.File), cmp.Compare(a.Location.Line, b.Location.Line))
-	})
-	infos = slices.CompactFunc(infos, func(a, b xref.SymbolInfo) bool { return a.Location == b.Location && a.Name == b.Name })
-	return infos[:min(len(infos), workspaceSymbolLimit)], ok, nil
+	found, err = s.symbolIndex().Search(ctx, query, workspaceSymbolLimit)
+	return found, true, err
 }

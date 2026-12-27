@@ -17,10 +17,6 @@ func TestUnitBlobRoundTrip(t *testing.T) {
 			{Path: "sub/b.go", Size: 20, ModTimeNanos: 222},
 		},
 		Index: PackageIndexEntries{
-			Names: []NameEntry{
-				{Name: "Foo", IDHash: 1},
-				{Name: "Bar", IDHash: 2},
-			},
 			Methods: []MethodSymbolEntry{
 				{Name: "String", Entry: MethodEntry{PkgHash: 10, TypeSymbolIDHash: 20, MethodPkgHash: 30, MethodIDHash: 40, Fingerprint: 50}},
 			},
