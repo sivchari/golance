@@ -103,7 +103,8 @@ func isPackageLevel(obj types.Object) bool {
 func (s *Server) filesNaming(ws *workspace, pkgPath, name string) (files []string, ok bool) {
 	dirs := make(map[string]bool)
 	for _, path := range append([]string{pkgPath}, ws.snap.Importers(pkgPath)...) {
-		if pkg, found := ws.snap.Package(path); found && pkg.Root {
+		// An external test package is no Root, though the workspace's.
+		if pkg, found := ws.snap.Package(path); found && (pkg.Root || isExternalTestOfRoot(ws.snap, pkg)) {
 			dirs[pkg.Dir] = true
 		}
 	}
