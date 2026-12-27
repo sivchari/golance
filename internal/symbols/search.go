@@ -140,7 +140,7 @@ func (x *Index) Search(ctx context.Context, q string, limit int) ([]Symbol, erro
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if err := x.refresh(ctx); err != nil {
+	if err := x.refresh(ctx, func(*entry) bool { return true }); err != nil {
 		return nil, err
 	}
 
@@ -196,13 +196,15 @@ func (x *Index) Search(ctx context.Context, q string, limit int) ([]Symbol, erro
 func (x *Index) Declaring(ctx context.Context, name string) ([]string, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if err := x.refresh(ctx); err != nil {
+	// The files whose declarations another package can import.
+	importable := func(e *entry) bool { return e.pkg.workspace && !strings.HasSuffix(e.path, "_test.go") }
+	if err := x.refresh(ctx, importable); err != nil {
 		return nil, err
 	}
 	var paths []string
 	for i := range x.entries {
 		e := &x.entries[i]
-		if !e.pkg.workspace || strings.HasSuffix(e.path, "_test.go") {
+		if !importable(e) {
 			continue
 		}
 		offset := 0

@@ -206,6 +206,42 @@ func TestSearch_Changes(t *testing.T) {
 	}
 }
 
+// Declaring reads only what it looks at, the workspace's files outside tests,
+// and leaves the rest to the next search.
+func TestDeclaring_ReadsOnlyWorkspaceSources(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		read []string
+	)
+	x := New(func(path string) ([]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		read = append(read, path)
+		return []byte(shapesFiles()[path]), nil
+	})
+	x.SetPackages([]Package{
+		{Path: "example.com/shapes", Name: "shapes", Workspace: true, Files: []string{"/w/shapes.go", "/w/shapes_test.go"}},
+		{Path: "gopkg.in/yaml.v3", Name: "yaml", Files: []string{"/d/yaml.go"}},
+	})
+
+	got, err := x.Declaring(context.Background(), "NewSquare")
+	if want := []string{"example.com/shapes"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("Declaring = %v, %v, want %v", got, err, want)
+	}
+	if want := []string{"/w/shapes.go"}; !slices.Equal(read, want) {
+		t.Errorf("Declaring read %v, want %v", read, want)
+	}
+
+	read = nil
+	if got, want := names(t, x, "'squarer", 10), []string{"Squarer", "squareRoot"}; !slices.Equal(got, want) {
+		t.Errorf("Search after it = %v, want %v", got, want)
+	}
+	slices.Sort(read)
+	if want := []string{"/d/yaml.go", "/w/shapes_test.go"}; !slices.Equal(read, want) {
+		t.Errorf("Search after it read %v, want %v", read, want)
+	}
+}
+
 // An editor reports changes as it is typed into, so no report may wait for a
 // search that is reading files.
 func TestIndex_ReportsDoNotWaitForASearch(t *testing.T) {
