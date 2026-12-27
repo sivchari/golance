@@ -35,7 +35,6 @@ import (
 	"golang.org/x/tools/go/ast/astutil"
 	"golang.org/x/tools/go/types/objectpath"
 
-	"github.com/sivchari/golance/internal/flight"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/typecheck"
 )
@@ -341,9 +340,10 @@ type Provider struct {
 	fset *token.FileSet
 
 	// decls runs the declarations-only checks, which wait for each other
-	// along import edges. Nothing checking a package waits on fullSF.
-	decls  flights
-	fullSF flight.Group[*CheckedPackage]
+	// along import edges, and full the full-body ones, which no check waits
+	// on.
+	decls flights
+	full  flights
 
 	mu          sync.Mutex
 	lru         *lruCache
@@ -537,7 +537,7 @@ func (p *Provider) packageWithBodiesScoped(ctx context.Context, pkgPath string, 
 	}
 
 	p.enterWaitFull(pkgPath)
-	cp, err := p.fullSF.Do(pkgPath, func() (*CheckedPackage, error) {
+	cp, err := p.full.do(ctx, pkgPath, scope, func() (*CheckedPackage, error) {
 		if cp, ok := p.getFull(pkgPath); ok {
 			return cp, nil
 		}
@@ -711,7 +711,7 @@ func (p *Provider) retireWaiterLocked(pkgPath string) {
 }
 
 // enterWaitFull, exitWaitFull, and exitWaitFullAndPin mirror enterWait/
-// exitWait/exitWaitAndPin for the full-body LRU/fullSF — see their docs.
+// exitWait/exitWaitAndPin for the full-body LRU/full — see their docs.
 func (p *Provider) enterWaitFull(pkgPath string) {
 	p.mu.Lock()
 	p.fullWaiters[pkgPath]++
@@ -870,15 +870,6 @@ func (p *Provider) check(ctx context.Context, pkgPath string, withBodies bool, s
 // import list, so checking ctx.Err() at the top of ImportFrom is a
 // checkpoint between each package the recursive descent is about to check
 // next, not just at the very start and end of the top-level call.
-//
-// Fairness caveat: a check already shared via singleflight (see
-// Package/PackageWithBodies) uses only the LEADER's ctx, so if the leader's
-// own request is canceled but a follower's is not, this can still fail the
-// follower's call too — the same tradeoff the pre-existing ctx.Err() checks
-// in check/Package already made (a canceled leader could already leave a
-// follower waiting on a check that keeps running to completion regardless);
-// this only makes that check happen sooner, so an abandoned closure check
-// stops burning CPU promptly instead of only at the very end.
 type ctxImporter struct {
 	p     *Provider
 	ctx   context.Context
