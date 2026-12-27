@@ -44,6 +44,12 @@ func TestInlayHints_Labels(t *testing.T) {
 			want: []string{"6:3 <[]*td.Remote"},
 		},
 		{
+			name: "its own package's types are unqualified, another's go by the package name",
+			kind: langfeat.AssignVariableTypes,
+			src:  "import \"example.com/langfeatmod/typedefdep\"\n\ntype rulesLocal struct{}\n\nfunc rules() {\n\tl, r := rulesLocal{}, typedefdep.Remote{}\n\t_, _ = l, r\n}\n",
+			want: []string{"8:3 <rulesLocal", "8:6 <typedefdep.Remote"},
+		},
+		{
 			name: "a dot import needs no qualifier",
 			kind: langfeat.AssignVariableTypes,
 			src:  "import . \"example.com/langfeatmod/typedefdep\"\n\nfunc rules() {\n\tr := Remote{}\n\t_ = r\n}\n",
@@ -77,8 +83,15 @@ func TestInlayHints_Labels(t *testing.T) {
 			if err != nil {
 				t.Fatalf("InlayHints: %v", err)
 			}
+			render := langfeat.RenderType
+			if tt.kind == langfeat.CompositeLiteralFields {
+				render = langfeat.RenderParameter
+			}
 			var got []string
 			for _, h := range hints {
+				if h.Render != render {
+					t.Errorf("hint %q renders as %v, want %v", h.Label, h.Render, render)
+				}
 				line, col := lineCol([]byte(src), h.Offset)
 				pad := func(on bool, s string) string {
 					if on {

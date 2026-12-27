@@ -25,151 +25,60 @@ func hintsOfKind(hints []langfeat.Hint, kind langfeat.HintKind) []langfeat.Hint 
 	return out
 }
 
-// labelsOf returns hints' Labels, in order.
-func labelsOf(hints []langfeat.Hint) []string {
-	labels := make([]string, len(hints))
-	for i, h := range hints {
-		labels[i] = h.Label
+// TestInlayHints_Fixtures pins the labels of one kind in a file of the inlay
+// fixture.
+func TestInlayHints_Fixtures(t *testing.T) {
+	tests := []struct {
+		name string
+		file string
+		kind langfeat.HintKind
+		want []string
+	}{
+		{
+			// addNamed(x, y) gets none: both arguments are named as their
+			// parameters.
+			name: "parameter names",
+			file: "params.go",
+			kind: langfeat.ParameterNames,
+			want: []string{"x:", "y:", "prefix:", "nums...:"},
+		},
+		{
+			// Point{1, 2} and the elided elements of a []Point and a []*Point.
+			name: "unkeyed struct fields",
+			file: "composite.go",
+			kind: langfeat.CompositeLiteralFields,
+			want: []string{"X:", "Y:", "X:", "Y:", "X:", "Y:", "X:", "Y:"},
+		},
+		{
+			// Only the elided types: Point{1, 2} names its own.
+			name: "elided composite literal types",
+			file: "composite.go",
+			kind: langfeat.CompositeLiteralTypes,
+			want: []string{"Point", "Point", "&Point"},
+		},
+		{
+			// A constant already written as a literal gets none.
+			name: "constant values",
+			file: "consts.go",
+			kind: langfeat.ConstantValues,
+			want: []string{"= 0", "= 1", "= 2"},
+		},
 	}
-	return labels
-}
-
-func TestInlayHints_AssignVariableTypes(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "inlay", "inlay.go")
-
-	hints, err := langfeat.InlayHints(cp, path, 0, wholeFile, langfeat.ResolveHints(nil))
-	if err != nil {
-		t.Fatalf("InlayHints: %v", err)
-	}
-	if len(hints) != 2 {
-		t.Fatalf("InlayHints = %+v, want 2 hints", hints)
-	}
-	if hints[0].Label != "int" || hints[0].Kind != langfeat.AssignVariableTypes || hints[0].Render != langfeat.RenderType {
-		t.Errorf("hints[0] = %+v, want label %q, kind AssignVariableTypes, render RenderType", hints[0], "int")
-	}
-	if hints[1].Label != "string" {
-		t.Errorf("hints[1].Label = %q, want %q", hints[1].Label, "string")
-	}
-	if hints[0].Offset >= hints[1].Offset {
-		t.Errorf("hints not in source order: %+v", hints)
-	}
-}
-
-func TestInlayHints_ParameterNames(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "inlay", "params.go")
-
-	hints, err := langfeat.InlayHints(cp, path, 0, wholeFile, langfeat.ResolveHints(nil))
-	if err != nil {
-		t.Fatalf("InlayHints: %v", err)
-	}
-
-	got := labelsOf(hintsOfKind(hints, langfeat.ParameterNames))
-	want := []string{"x:", "y:", "prefix:", "nums...:"}
-	if !slices.Equal(got, want) {
-		t.Errorf("parameterNames labels = %v, want %v (addNamed(x, y) suppressed because both args match their parameter names; addNamed(y, x) and sum3's variadic call are not)", got, want)
-	}
-}
-
-func TestInlayHints_RangeVariableTypes(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "inlay", "ranges.go")
-
-	hints, err := langfeat.InlayHints(cp, path, 0, wholeFile, langfeat.ResolveHints(nil))
-	if err != nil {
-		t.Fatalf("InlayHints: %v", err)
-	}
-
-	got := labelsOf(hintsOfKind(hints, langfeat.RangeVariableTypes))
-	want := []string{"string", "int"}
-	if !slices.Equal(got, want) {
-		t.Errorf("rangeVariableTypes labels = %v, want %v (k is string, v is int)", got, want)
-	}
-}
-
-func TestInlayHints_CompositeLiteralFields(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "inlay", "composite.go")
-
-	hints, err := langfeat.InlayHints(cp, path, 0, wholeFile, langfeat.ResolveHints(nil))
-	if err != nil {
-		t.Fatalf("InlayHints: %v", err)
-	}
-
-	got := labelsOf(hintsOfKind(hints, langfeat.CompositeLiteralFields))
-	// unkeyedPoint's Point{1, 2}, pointSlice's two elided-type {1, 2} and
-	// {3, 4} elements, and pointerSlice's elided-type {1, 2} element: each
-	// unkeyed struct literal contributes an "X:" / "Y:" pair.
-	want := []string{"X:", "Y:", "X:", "Y:", "X:", "Y:", "X:", "Y:"}
-	if !slices.Equal(got, want) {
-		t.Errorf("compositeLiteralFields labels = %v, want %v", got, want)
-	}
-}
-
-func TestInlayHints_CompositeLiteralTypes(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "inlay", "composite.go")
-
-	hints, err := langfeat.InlayHints(cp, path, 0, wholeFile, langfeat.ResolveHints(nil))
-	if err != nil {
-		t.Fatalf("InlayHints: %v", err)
-	}
-
-	got := labelsOf(hintsOfKind(hints, langfeat.CompositeLiteralTypes))
-	// unkeyedPoint's Point{1, 2} has an explicit type, so it gets no hint.
-	// pointSlice's two elided elements get "Point"; pointerSlice's elided
-	// element is implicitly a *Point, so it gets "&Point".
-	want := []string{"Point", "Point", "&Point"}
-	if !slices.Equal(got, want) {
-		t.Errorf("compositeLiteralTypes labels = %v, want %v", got, want)
-	}
-}
-
-func TestInlayHints_ConstantValues(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "inlay", "consts.go")
-
-	hints, err := langfeat.InlayHints(cp, path, 0, wholeFile, langfeat.ResolveHints(nil))
-	if err != nil {
-		t.Fatalf("InlayHints: %v", err)
-	}
-
-	got := labelsOf(hintsOfKind(hints, langfeat.ConstantValues))
-	want := []string{"= 0", "= 1", "= 2"}
-	if !slices.Equal(got, want) {
-		t.Errorf("constantValues labels = %v, want %v (iota values for Sunday, Monday, Tuesday; Greeting is already a literal and gets no hint)", got, want)
-	}
-}
-
-func TestInlayHints_FunctionTypeParameters(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "inlay", "generics.go")
-
-	hints, err := langfeat.InlayHints(cp, path, 0, wholeFile, langfeat.ResolveHints(nil))
-	if err != nil {
-		t.Fatalf("InlayHints: %v", err)
-	}
-
-	got := hintsOfKind(hints, langfeat.FunctionTypeParameters)
-	if len(got) != 1 || got[0].Label != "[int]" {
-		t.Errorf("functionTypeParameters hints = %+v, want a single %q hint for Identity(42)", got, "[int]")
-	}
-}
-
-func TestInlayHints_PackageQualifier(t *testing.T) {
-	reader := overlay.New()
-	cp, path := newCheckedPackage(t, reader, "inlay", "qualifier.go")
-
-	hints, err := langfeat.InlayHints(cp, path, 0, wholeFile, langfeat.ResolveHints(nil))
-	if err != nil {
-		t.Fatalf("InlayHints: %v", err)
-	}
-
-	got := labelsOf(hintsOfKind(hints, langfeat.AssignVariableTypes))
-	want := []string{"Local", "typedefdep.Remote"}
-	if !slices.Equal(got, want) {
-		t.Errorf("assignVariableTypes labels = %v, want %v (a same-package type renders unqualified, and a type from another package renders by its short package name only, never the full module path)", got, want)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cp, path := newCheckedPackage(t, overlay.New(), "inlay", tt.file)
+			hints, err := langfeat.InlayHints(cp, path, 0, wholeFile, langfeat.ResolveHints(nil))
+			if err != nil {
+				t.Fatalf("InlayHints: %v", err)
+			}
+			var got []string
+			for _, h := range hintsOfKind(hints, tt.kind) {
+				got = append(got, h.Label)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("labels = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
