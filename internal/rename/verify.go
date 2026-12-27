@@ -94,7 +94,11 @@ func (w *workspace) withContent(src *Source, edited map[string][]byte) *workspac
 }
 
 func (u *unit) id() string {
-	return fmt.Sprintf("%s\x00%d\x00%s", u.path, u.kind, u.files[0].path)
+	id := fmt.Sprintf("%s\x00%d\x00%s", u.path, u.kind, u.files[0].path)
+	if u.variant {
+		id += "\x00" + configKey(u.config)
+	}
+	return id
 }
 
 // apply returns data with edits, which are in order, applied.
@@ -130,6 +134,9 @@ func (a *Analysis) newError(edited *program) error {
 		}
 	}
 	for _, u := range edited.units {
+		if u.loadErr != nil {
+			return refusef("renaming %q to %q cannot be checked: %v", a.old, a.next, u.loadErr)
+		}
 		if u.parseErr != nil {
 			return refusef("renaming %q to %q would not parse: %v", a.old, a.next, u.parseErr)
 		}

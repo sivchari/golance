@@ -1,9 +1,11 @@
 package rename
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/token"
 	"go/types"
 	"runtime"
@@ -34,6 +36,12 @@ type unit struct {
 	// bodies reports whether function bodies are checked and the unit's
 	// identifiers examined; otherwise the unit only serves its importers.
 	bodies bool
+	// config is the configuration an excluded unit is built under, and target
+	// the same if the snapshot's cannot answer for its imports.
+	config, target *build.Context
+	// variant marks a unit of a package without an excluded file of its own,
+	// see addVariants.
+	variant bool
 
 	done     chan struct{}
 	asts     []*ast.File
@@ -41,6 +49,7 @@ type unit struct {
 	info     *types.Info
 	errs     []types.Error
 	parseErr error
+	loadErr  error // why the imports could not be resolved as target builds them
 }
 
 // excludedUnits returns a unit for every excluded file of p not already part
@@ -56,11 +65,15 @@ func excludedUnits(src *Source, p *dirPackage) []*unit {
 		if f.isTest() && f.clause == p.name+"_test" {
 			u.path = p.path + "_test"
 		}
-		if ctx, ok := p.meta.SatisfyingContext(f.path, src.ReadFile); ok {
-			for _, other := range p.files {
-				if other != f && other.clause == f.clause && graph.Matches(ctx, other.path, src.ReadFile) {
-					u.files = append(u.files, other)
-				}
+		if config, cross, ok := src.configFor(p, f.path); ok {
+			u.config = config
+			u.files = append(u.files, p.matching(func(other *sourceFile) bool {
+				return other != f && other.clause == f.clause && graph.Matches(config, other.path, src.ReadFile)
+			})...)
+			// Under other tags alone the snapshot's dependencies still hold,
+			// but for those it has none of.
+			if cross || slices.ContainsFunc(u.files, src.importsUnloaded) {
+				u.target = config
 			}
 		}
 		for _, file := range u.files {
@@ -69,6 +82,40 @@ func excludedUnits(src *Source, p *dirPackage) []*unit {
 		units = append(units, u)
 	}
 	return units
+}
+
+// configFor returns a configuration building the file at path of p, and
+// whether it is of another platform than the workspace's. It reports false if
+// none is known to build it.
+func (s *Source) configFor(p *dirPackage, path string) (config *build.Context, cross, ok bool) {
+	config, ok = p.meta.SatisfyingContext(path, s.ReadFile)
+	if !ok {
+		return nil, false, false
+	}
+	host := s.Snapshot.BuildContext()
+	cross = config.GOOS != host.GOOS || config.GOARCH != host.GOARCH
+	// The go command builds for another platform without cgo.
+	if pure := *config; cross {
+		pure.CgoEnabled = false
+		if graph.Matches(&pure, path, s.ReadFile) {
+			config = &pure
+		}
+	}
+	return config, cross, true
+}
+
+// importsUnloaded reports whether f imports a package the snapshot holds none
+// of.
+func (s *Source) importsUnloaded(f *sourceFile) bool {
+	return slices.ContainsFunc(f.imports, func(path string) bool {
+		_, ok := s.Snapshot.Package(path)
+		return !ok && !pseudoImport(path)
+	})
+}
+
+// pseudoImport reports whether importing path loads no package.
+func pseudoImport(path string) bool {
+	return path == "C" || path == types.Unsafe.Path()
 }
 
 // selection says which units a rename examines.
@@ -136,6 +183,9 @@ func load(ctx context.Context, src *Source, ws *workspace, paths map[string]bool
 	}
 	for _, path := range sortedKeys(paths) {
 		p.addUnits(ws.pkg(path), sel)
+	}
+	if src.Platform != nil {
+		p.addVariants(sel)
 	}
 	p.requireDeps()
 	key := p.key()
@@ -313,7 +363,7 @@ func (p *program) check(ctx context.Context) error {
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			if ctx.Err() == nil {
-				p.checkUnit(u, position, i)
+				p.checkUnit(ctx, u, position, i)
 			}
 		})
 	}
@@ -321,7 +371,7 @@ func (p *program) check(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (p *program) checkUnit(u *unit, position map[*unit]int, index int) {
+func (p *program) checkUnit(ctx context.Context, u *unit, position map[*unit]int, index int) {
 	for _, f := range u.files {
 		parsed := p.ws.parses.parse(f)
 		if parsed.err != nil && u.parseErr == nil {
@@ -351,18 +401,25 @@ func (p *program) checkUnit(u *unit, position map[*unit]int, index int) {
 		delete(imp.rebase, imp.under)
 		imp.copies = make(map[string]*types.Package)
 	}
+	if u.target != nil && p.src.Platform != nil {
+		u.loadErr = imp.retarget(ctx, u)
+	}
 	check := typecheck.CheckPackage
 	if !u.bodies {
 		check = typecheck.CheckDeclarations
 	}
-	u.types, u.info, u.errs = check(p.fset, u.asts, u.path, imp, p.goVersion(u.pkg.dir), p.arch())
+	u.types, u.info, u.errs = check(p.fset, u.asts, u.path, imp, p.goVersion(u.pkg.dir), p.arch(u.target))
 	p.record(u.types)
+	u.loadErr = cmp.Or(u.loadErr, imp.failed)
 }
 
-// arch returns the option sizing a package for the architecture the workspace
-// is built for.
-func (p *program) arch() typecheck.Option {
-	return typecheck.WithArch(p.src.Snapshot.BuildContext().GOARCH)
+// arch returns the option sizing a package for the architecture of target, or
+// for the one the workspace is built for if target is nil.
+func (p *program) arch(target *build.Context) typecheck.Option {
+	if target == nil {
+		return typecheck.WithArch(p.src.Snapshot.BuildContext().GOARCH)
+	}
+	return typecheck.WithArch(target.GOARCH)
 }
 
 // goVersion returns the option checking the package in dir with the Go
@@ -389,8 +446,14 @@ type unitImporter struct {
 	p        *program
 	resolved map[string]*types.Package
 	under    string                    // the package under test, if rebasing
-	rebase   map[string]bool           // the packages depending on it
+	rebase   map[string]bool           // the packages to check again
 	copies   map[string]*types.Package // those checked again; nil while checking
+
+	// The rest is set by retarget. Nothing checked against the snapshot's
+	// dependencies may be mixed with what platform resolves.
+	platform types.ImporterFrom
+	unit     *unit // whose configuration is built for
+	failed   error // why a package checked again does not type-check
 }
 
 // Import implements types.Importer.
@@ -411,12 +474,16 @@ func (i *unitImporter) ImportFrom(path, _ string, _ types.ImportMode) (*types.Pa
 			return u.types, nil
 		}
 	}
+	if i.platform != nil {
+		return i.platform.ImportFrom(path, "", 0)
+	}
 	i.p.impMu.Lock()
 	defer i.p.impMu.Unlock()
 	return i.p.src.Importer.ImportFrom(path, "", 0)
 }
 
-// rebased returns path's package checked against the variant under test.
+// rebased returns path's package checked against what i resolves: the variant
+// under test, or another configuration.
 func (i *unitImporter) rebased(path string) (*types.Package, error) {
 	if pkg, ok := i.copies[path]; ok {
 		if pkg == nil {
@@ -424,12 +491,34 @@ func (i *unitImporter) rebased(path string) (*types.Package, error) {
 		}
 		return pkg, nil
 	}
-	u := i.p.base[path]
-	if u == nil || u.types == nil {
-		return nil, fmt.Errorf("rename: package %s is not checked", path)
+	var asts []*ast.File
+	var dir string
+	var target *build.Context
+	if i.unit == nil {
+		u := i.p.base[path]
+		if u == nil || u.types == nil {
+			return nil, fmt.Errorf("rename: package %s is not checked", path)
+		}
+		asts, dir = u.asts, u.pkg.dir
+	} else {
+		dir, target = i.p.ws.pkg(path).dir, i.unit.target
+		for _, f := range i.p.targetFiles(path, i.unit) {
+			parsed := i.p.ws.parses.parse(f)
+			if i.failed == nil {
+				i.failed = parsed.err
+			}
+			if parsed.file != nil {
+				asts = append(asts, parsed.file)
+			}
+		}
 	}
 	i.copies[path] = nil
-	pkg, _, _ := typecheck.CheckDeclarations(i.p.fset, u.asts, path, i, i.p.goVersion(u.pkg.dir), i.p.arch())
+	pkg, _, errs := typecheck.CheckDeclarations(i.p.fset, asts, path, i, i.p.goVersion(dir), i.p.arch(target))
+	// The snapshot's configuration has its errors reported by the package's
+	// own unit; another one has no unit to.
+	if i.unit != nil && i.failed == nil {
+		i.failed = hardError(errs)
+	}
 	i.p.record(pkg)
 	i.copies[path] = pkg
 	return pkg, nil

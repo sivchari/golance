@@ -71,8 +71,9 @@ func find(key string) int { return shared.lookup(key) + shared.size() }
 	"asm/asm_amd64.s": "#include \"go_asm.h\"\n// frame_slot const_width\n",
 }
 
-// uncheckableModule has a package with a Windows file that another platform
-// cannot check: its syscall has no Handle.
+// uncheckableModule has a package with a file that no configuration can check:
+// no build of syscall has what it names. Its Windows file is checked as
+// Windows builds it.
 var uncheckableModule = map[string]string{
 	"go.mod": "module example.com/uncheckable\n\ngo 1.25\n",
 	"dev/dev.go": `package dev
@@ -103,6 +104,17 @@ func (failed) «error»Error() string { return "" }
 import "syscall"
 
 func (t T) Close(h syscall.Handle) int {
+	count := Named
+	return count
+}
+`,
+	"dev/dev_never.go": `//go:build never
+
+package dev
+
+import "syscall"
+
+func (t T) Stop(h syscall.NoSuchHandle) int {
 	count := Named
 	return count
 }

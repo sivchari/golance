@@ -1,6 +1,8 @@
 package rename
 
 import (
+	"context"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -28,6 +30,12 @@ type Source struct {
 	OpenFiles []string
 	// Importer resolves the packages a rename does not type-check from source.
 	Importer types.ImporterFrom
+	// Platform, if set, returns an importer of the packages at paths, and all
+	// they import, as built under target: what files target admits are checked
+	// against where Importer, which holds the snapshot's configuration, cannot
+	// answer for them. Without it they are checked against Importer all the
+	// same.
+	Platform func(ctx context.Context, target *build.Context, paths []string) (types.ImporterFrom, error)
 	// Owned reports whether the package at importPath belongs to the
 	// workspace, so that a rename may edit it. nil means the snapshot's root
 	// packages.

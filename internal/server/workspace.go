@@ -715,6 +715,8 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	s.setWorkspaceMu.Lock()
 	defer s.setWorkspaceMu.Unlock()
 
+	// The views are of the graph being replaced.
+	s.platforms.drop()
 	old := s.ws.Load()
 	snap = s.editor.apply(snap)
 	depProvider, depExportProvider, depExports := s.ensureDepProvider(snap)
