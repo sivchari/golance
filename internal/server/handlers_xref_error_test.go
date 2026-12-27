@@ -30,57 +30,61 @@ func wipeFacts(t *testing.T, s *Server) {
 	}
 }
 
-// A canceled request and a failure to read the facts reach the client as
-// errors, not as an empty answer, which a position naming no symbol does get.
-func TestXrefRequests_ErrorClassification(t *testing.T) {
-	for _, method := range []string{"references", "implementation"} {
-		for _, tt := range []struct {
-			name            string
-			canceled, wiped bool
-			noSymbol        bool
-		}{
-			{name: "canceled", canceled: true},
-			{name: "facts cannot be read", wiped: true},
-			{name: "no symbol here", noSymbol: true},
-		} {
-			t.Run(method+"/"+tt.name, func(t *testing.T) {
-				s, _, root := newTestServer(t)
-				file := callhFile(t, root)
-				at := protocol.TextDocumentPositionParams{
-					TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
-					Position:     callhPos(t, file, "Add", 1),
-				}
-				if tt.noSymbol {
-					// The file starts with a doc comment.
-					at.Position = protocol.Position{}
-				}
-				if tt.wiped {
-					wipeFacts(t, s)
-				}
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				if tt.canceled {
-					cancel()
-				}
-				request := requestOf(t, s.handleReferences, &protocol.ReferenceParams{TextDocumentPositionParams: at})
-				if method == "implementation" {
-					request = requestOf(t, s.handleImplementation, &protocol.ImplementationParams{TextDocumentPositionParams: at})
-				}
+// xrefRequestsAt are the references and implementation requests at a position.
+func xrefRequestsAt(t *testing.T, s *Server, at protocol.TextDocumentPositionParams) map[string]serverRequest {
+	t.Helper()
+	return map[string]serverRequest{
+		"references":     requestOf(t, s.handleReferences, &protocol.ReferenceParams{TextDocumentPositionParams: at}),
+		"implementation": requestOf(t, s.handleImplementation, &protocol.ImplementationParams{TextDocumentPositionParams: at}),
+	}
+}
 
+// A canceled request and a failure to read the facts reach the client as
+// errors, not as an empty answer.
+func TestXrefRequests_Errors(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// wiped loses the facts; the request is canceled otherwise.
+		wiped bool
+	}{
+		{"canceled", false},
+		{"facts cannot be read", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _, root := newTestServer(t)
+			file := callhFile(t, root)
+			at := protocol.TextDocumentPositionParams{
+				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
+				Position:     callhPos(t, file, "Add", 1),
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tt.wiped {
+				wipeFacts(t, s)
+			} else {
+				cancel()
+			}
+
+			for method, request := range xrefRequestsAt(t, s, at) {
 				result, err := request(ctx)
-				if tt.noSymbol {
-					if locs, ok := result.(protocol.LocationSlice); err != nil || !ok || len(locs) != 0 {
-						t.Errorf("result = %#v, %v, want an empty LocationSlice", result, err)
-					}
-					return
+				if result != nil || err == nil || errors.Is(err, context.Canceled) == tt.wiped || errors.Is(err, xref.ErrNoSymbolAt) {
+					t.Errorf("%s = %#v, %v, want no result and the error", method, result, err)
 				}
-				if result != nil || err == nil {
-					t.Fatalf("result = %#v, %v, want an error and no result", result, err)
-				}
-				if errors.Is(err, context.Canceled) != tt.canceled || errors.Is(err, xref.ErrNoSymbolAt) {
-					t.Errorf("error = %v", err)
-				}
-			})
+			}
+		})
+	}
+}
+
+// A position naming no symbol is answered with nothing, not with an error.
+func TestXrefRequests_NoSymbolHere(t *testing.T) {
+	s, _, root := newTestServer(t)
+	// The file starts with a doc comment.
+	at := protocol.TextDocumentPositionParams{TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(callhFile(t, root))}}
+
+	for method, request := range xrefRequestsAt(t, s, at) {
+		result, err := request(t.Context())
+		if locs, ok := result.(protocol.LocationSlice); err != nil || !ok || len(locs) != 0 {
+			t.Errorf("%s = %#v, %v, want an empty LocationSlice", method, result, err)
 		}
 	}
 }

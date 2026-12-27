@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -408,8 +409,32 @@ func TestRunCASGC_LockedOtherDatabaseDefersTheWholeSweep(t *testing.T) {
 // same CAS, leaves the mark set incomplete: nothing is swept, and the log says
 // which database it was.
 func TestRunCASGC_UndecodableRecordDefersTheSweep(t *testing.T) {
-	for _, name := range []string{"own", "other"} {
-		t.Run(name, func(t *testing.T) {
+	undecodable := []byte{0xff, 0xff}
+	for _, tt := range []struct {
+		name string
+		// leave puts such a record, the only one referring to blob 1, into a
+		// database of the CAS, and returns what the log calls that database.
+		leave func(t *testing.T, cacheDir, casPath string, own *store.DB) (culprit string)
+	}{
+		{"own", func(t *testing.T, _, _ string, own *store.DB) string {
+			if err := store.PutRawUnitRecord(own, 1, undecodable); err != nil {
+				t.Fatalf("PutRawUnitRecord: %v", err)
+			}
+			return "own"
+		}},
+		{"other", func(t *testing.T, cacheDir, casPath string, _ *store.DB) string {
+			path := filepath.Join(cacheDir, "index-other.db")
+			other, err := store.Open(path)
+			if err != nil {
+				t.Fatalf("store.Open(other): %v", err)
+			}
+			if err := errors.Join(other.PutCASDir(casPath), store.PutRawUnitRecord(other, 1, undecodable), other.Close()); err != nil {
+				t.Fatalf("write the other database: %v", err)
+			}
+			return path
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			casPath := filepath.Join(t.TempDir(), "cas")
 			cas, err := store.OpenCAS(casPath)
 			if err != nil {
@@ -422,25 +447,7 @@ func TestRunCASGC_UndecodableRecordDefersTheSweep(t *testing.T) {
 
 			cacheDir := casGCTestCache(t)
 			ownPath, own := openOwnCASGCTestDB(t, cacheDir)
-			bad, culprit := own, "own"
-			if name == "other" {
-				culprit = filepath.Join(cacheDir, "index-other.db")
-				if bad, err = store.Open(culprit); err != nil {
-					t.Fatalf("store.Open(other): %v", err)
-				}
-				if err := bad.PutCASDir(casPath); err != nil {
-					t.Fatalf("PutCASDir(other): %v", err)
-				}
-			}
-			// Blob 1 is referenced by this record alone.
-			if err := store.PutRawUnitRecord(bad, 1, []byte{0xff, 0xff}); err != nil {
-				t.Fatalf("PutRawUnitRecord: %v", err)
-			}
-			if name == "other" {
-				if err := bad.Close(); err != nil {
-					t.Fatalf("close other db: %v", err)
-				}
-			}
+			culprit := tt.leave(t, cacheDir, casPath, own)
 
 			logf, logged := captureLogf()
 			stats, ran := RunCASGC(logf, casPath, ownPath, own, true)
@@ -451,7 +458,7 @@ func TestRunCASGC_UndecodableRecordDefersTheSweep(t *testing.T) {
 				t.Error("blob 1 was swept though the mark set was incomplete")
 			}
 			if !loggedLineContains(*logged, culprit, "undecodable") {
-				t.Errorf("logged lines %v do not name the %s database's decode failure", *logged, name)
+				t.Errorf("logged lines %v do not name the %s database's decode failure", *logged, tt.name)
 			}
 		})
 	}
