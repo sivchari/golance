@@ -401,6 +401,9 @@ type Engine struct {
 	// previous is guarded by mu.
 	previous previousCheck
 
+	// compiled holds what CompilesWith has answered, under its own lock.
+	compiled compiledMemo
+
 	// fcMu guards fc, the per-file disk-content cache backing readFile, and
 	// meta, what is derived from each file's content (see fileMeta). A
 	// separate lock from mu: readFile is called from inside a recheck
