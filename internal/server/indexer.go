@@ -322,12 +322,6 @@ func (s *Server) switchToPrivateIndex() {
 	s.logMessage("golance: " + msg)
 }
 
-// lockedOpenLimit is how long coming by an existing index may take before
-// queries stop waiting for it. It takes milliseconds unless another session
-// holds the database, which store.Open outwaits for seconds before the index
-// is cloned instead, or a large index is cloned from a sibling checkout.
-const lockedOpenLimit = time.Second
-
 // tryWarmOpen opens root's existing per-root index database and CAS
 // directly, if the database exists, without waiting for any revalidation.
 // This lets cross-reference queries answer immediately on a second-or-later
@@ -336,8 +330,11 @@ const lockedOpenLimit = time.Second
 // nothing changed. It reports ok=false if no database exists yet, in which
 // case the caller should fall back to buildIndex.
 //
-// If the shared database exists but is currently locked by another live
-// session (store.IsLocked), this clones it into the session's own private
+// Only the open of a database nobody else holds keeps queries waiting: where
+// one has to be copied, built or waited for, they go on without an index.
+//
+// If the shared database exists but is currently held by another live session,
+// this does not wait for it: it clones it into the session's own private
 // index and opens that instead (cloneLockedSharedIndex) — reusing bytes
 // already on disk rather than paying a full indexer-subprocess rebuild for
 // them. Only if that clone-and-open itself fails does this report ok=false
@@ -369,13 +366,25 @@ func (s *Server) newResolver(db *store.DB, cas *store.CAS, snap *graph.Snapshot,
 }
 
 func (s *Server) tryWarmOpen(root string) (*indexState, bool) {
-	// Whichever way the index is come by, queries wait no longer than this.
-	defer time.AfterFunc(lockedOpenLimit, s.status.stopOpening).Stop()
 	dbPath := s.dbPath(root)
 	if _, err := os.Stat(dbPath); err != nil {
+		s.status.enter(indexBuilding)
 		return s.trySeedFromSibling(root, dbPath)
 	}
-	db, err := store.Open(dbPath)
+	db, err := store.TryOpen(dbPath)
+	if store.IsLocked(err) {
+		s.status.enter(indexBuilding)
+		// Another session keeps the database for as long as it runs, so it
+		// is copied. A sweep of the CAS only reads it, and soon lets go.
+		reader, readErr := store.OpenReadOnlyTimeout(dbPath, time.Nanosecond)
+		if store.IsLocked(readErr) {
+			return s.cloneLockedSharedIndex(root, dbPath)
+		}
+		if readErr == nil {
+			_ = reader.Close()
+		}
+		db, err = store.Open(dbPath)
+	}
 	if err != nil {
 		if store.IsLocked(err) {
 			return s.cloneLockedSharedIndex(root, dbPath)

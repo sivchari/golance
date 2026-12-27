@@ -171,15 +171,25 @@ type DB struct {
 // cover this one already-rare case) would add a second locking primitive
 // for a race narrower than the ordinary "two sessions open the same brand
 // new path at once" race every fresh Open already has to tolerate.
-func Open(path string) (*DB, error) {
-	bdb, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: openTimeout})
+func Open(path string) (*DB, error) { return open(path, openTimeout) }
+
+// TryOpen is Open that does not wait for the lock: where another process holds
+// it, it fails at once with an error IsLocked reports.
+func TryOpen(path string) (*DB, error) {
+	// bbolt tries once before it looks at how long it has waited.
+	return open(path, time.Nanosecond)
+}
+
+// open is Open waiting lockWait for the lock.
+func open(path string, lockWait time.Duration) (*DB, error) {
+	bdb, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: lockWait})
 	recreated := false
 	if err != nil && isCorrupt(err) {
 		recreated = true
 		if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
 			return nil, fmt.Errorf("store: remove corrupt %s: %w", path, rmErr)
 		}
-		bdb, err = bbolt.Open(path, 0o600, &bbolt.Options{Timeout: openTimeout})
+		bdb, err = bbolt.Open(path, 0o600, &bbolt.Options{Timeout: lockWait})
 	}
 	if err != nil {
 		return nil, wrapOpenErr(path, err)
@@ -289,7 +299,7 @@ func OpenReadOnlyTimeout(path string, timeout time.Duration) (*DB, error) {
 // happened instead of reading like an opaque file error.
 func wrapOpenErr(path string, err error) error {
 	if errors.Is(err, bolterrors.ErrTimeout) {
-		return fmt.Errorf("store: open %s: locked by another golance session for over %s: %w", path, openTimeout, err)
+		return fmt.Errorf("store: open %s: locked by another golance process: %w", path, err)
 	}
 	return fmt.Errorf("store: open %s: %w", path, err)
 }
