@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
 )
 
@@ -31,12 +32,25 @@ func (s *Server) importChooser(file string) langfeat.PackageChooser {
 			if pkg == nil || len(pkg.GoFiles) == 0 || path == own || !importableFrom(own, path) {
 				continue
 			}
-			if n := commonPrefixLen(file, pkg.GoFiles[0]); n > nearest && declaresAll(pkg.GoFiles, symbols) {
+			if n := commonPrefixLen(file, pkg.GoFiles[0]); n > nearest && s.declaresAll(s.editorFiles(ws, pkg), name, symbols) {
 				best, nearest = path, n
 			}
 		}
 		return best, name, best != ""
 	}
+}
+
+// editorFiles returns the Go files of pkg as the editor has them, which adds
+// those open and not yet saved.
+func (s *Server) editorFiles(ws *workspace, pkg *graph.Package) []string {
+	files := slices.Clone(pkg.GoFiles)
+	for _, path := range s.overlay.OpenFilesInDir(pkg.Dir) {
+		if strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") && !slices.Contains(files, path) &&
+			!ws.graphSrc.FileExcluded(path, s.overlay.ReadFile, true) {
+			files = append(files, path)
+		}
+	}
+	return files
 }
 
 func commonPrefixLen(a, b string) int {
@@ -47,15 +61,21 @@ func commonPrefixLen(a, b string) int {
 	return n
 }
 
-// declaresAll reports whether files declare each of names at package level.
-func declaresAll(files, names []string) bool {
+// declaresAll reports whether the files of package pkgName declare each of the
+// exported names at package level.
+func (s *Server) declaresAll(files []string, pkgName string, names []string) bool {
 	missing := slices.Clone(names)
 	for _, file := range files {
 		if len(missing) == 0 {
 			break
 		}
-		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
+		src, err := s.overlay.ReadFile(file)
 		if err != nil {
+			continue
+		}
+		// A file being typed into has syntax errors, and what parses counts.
+		parsed, _ := parser.ParseFile(token.NewFileSet(), file, src, parser.SkipObjectResolution)
+		if parsed.Name == nil || parsed.Name.Name != pkgName {
 			continue
 		}
 		declared := langfeat.PackageLevelNames(parsed)
