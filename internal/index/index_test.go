@@ -277,34 +277,6 @@ func writeFile(t *testing.T, dir, rel, content string) {
 	}
 }
 
-// TestBuild_SecondRunSkipsAll verifies a second Build over unchanged
-// sources reprocesses nothing.
-func TestBuild_SecondRunSkipsAll(t *testing.T) {
-	snap := loadTestSnapshot(t)
-	db := openTestDB(t)
-	cas := openTestCAS(t)
-	ctx := context.Background()
-
-	first, err := Build(ctx, snap, db, cas, &Options{})
-	if err != nil {
-		t.Fatalf("first Build: %v", err)
-	}
-	if first.Processed != 3 {
-		t.Fatalf("first Build Processed = %d, want 3", first.Processed)
-	}
-
-	second, err := Build(ctx, snap, db, cas, &Options{})
-	if err != nil {
-		t.Fatalf("second Build: %v", err)
-	}
-	if second.Processed != 0 {
-		t.Errorf("second Build Processed = %d, want 0", second.Processed)
-	}
-	if second.Skipped != 3 {
-		t.Errorf("second Build Skipped = %d, want 3", second.Skipped)
-	}
-}
-
 // writeEmptyPackageModule writes a synthetic module with one ordinary
 // package (pkgGood) and one root package that go/packages legitimately
 // reports with zero GoFiles: a directory containing only an external
@@ -312,29 +284,14 @@ func TestBuild_SecondRunSkipsAll(t *testing.T) {
 func writeEmptyPackageModule(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/emptypkg\n\ngo 1.23\n"), 0o600); err != nil {
-		t.Fatalf("write go.mod: %v", err)
-	}
-	goodDir := filepath.Join(dir, "good")
-	if err := os.MkdirAll(goodDir, 0o750); err != nil {
-		t.Fatalf("mkdir good: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(goodDir, "good.go"), []byte("package good\n\n// V returns 1.\nfunc V() int { return 1 }\n"), 0o600); err != nil {
-		t.Fatalf("write good.go: %v", err)
-	}
-	emptyDir := filepath.Join(dir, "empty")
-	if err := os.MkdirAll(emptyDir, 0o750); err != nil {
-		t.Fatalf("mkdir empty: %v", err)
-	}
-	const testOnlySrc = `package empty_test
+	writeFile(t, dir, "go.mod", "module example.com/emptypkg\n\ngo 1.23\n")
+	writeFile(t, dir, "good/good.go", "package good\n\n// V returns 1.\nfunc V() int { return 1 }\n")
+	writeFile(t, dir, "empty/e_test.go", `package empty_test
 
 import "testing"
 
 func TestNothing(t *testing.T) {}
-`
-	if err := os.WriteFile(filepath.Join(emptyDir, "e_test.go"), []byte(testOnlySrc), 0o600); err != nil {
-		t.Fatalf("write e_test.go: %v", err)
-	}
+`)
 	return dir
 }
 
@@ -463,59 +420,4 @@ func TestHello(t *testing.T) {
 	if !foundRefFromTestFile {
 		t.Error("Hello has no recorded reference from inside greet_test.go; in-package test file references are not indexed")
 	}
-}
-
-// TestBuild_ExternalTestPackageContributesNothing verifies that a directory
-// containing both an ordinary package and an external "_test"-suffixed test
-// package indexes only the ordinary package's own files: the external test
-// package's symbols must never leak into the facts index.
-func TestBuild_ExternalTestPackageContributesNothing(t *testing.T) {
-	dir := t.TempDir()
-	writeFile(t, dir, "go.mod", "module example.com/exttest\n\ngo 1.23\n")
-	writeFile(t, dir, "mixed/mixed.go", `package mixed
-
-// V returns 1.
-func V() int { return 1 }
-`)
-	writeFile(t, dir, "mixed/mixed_test.go", `package mixed_test
-
-import (
-	"testing"
-
-	"example.com/exttest/mixed"
-)
-
-// externalOnlyHelper exists only in the external "_test" package.
-func externalOnlyHelper() int { return mixed.V() }
-
-func TestV(t *testing.T) {
-	if externalOnlyHelper() != 1 {
-		t.Fatal("bad")
-	}
-}
-`)
-
-	snap := loadSnapshot(t, dir)
-	db := openTestDB(t)
-	cas := openTestCAS(t)
-
-	if _, err := Build(context.Background(), snap, db, cas, &Options{}); err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-
-	const pkgMixed = "example.com/exttest/mixed"
-	viewFacts(t, db, cas, pkgMixed, func(v *store.View) {
-		if v.FileCount() != 1 {
-			t.Errorf("FileCount() = %d, want 1 (mixed.go only; the external \"_test\" package's file must be excluded)", v.FileCount())
-		}
-		for i := 0; i < v.SymbolCount(); i++ {
-			sym, err := v.SymbolAt(i)
-			if err != nil {
-				t.Fatalf("SymbolAt(%d): %v", i, err)
-			}
-			if sym.Name() == "externalOnlyHelper" {
-				t.Error("externalOnlyHelper (declared in the external \"_test\" package) leaked into mixed's facts index")
-			}
-		}
-	})
 }

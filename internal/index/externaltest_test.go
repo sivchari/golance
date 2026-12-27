@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/sivchari/golance/internal/graph"
@@ -24,20 +25,10 @@ import (
 func writeExternalTestModule(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	mustWrite := func(rel, content string) {
-		t.Helper()
-		full := filepath.Join(dir, rel)
-		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
-			t.Fatalf("mkdir for %s: %v", rel, err)
-		}
-		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
-			t.Fatalf("write %s: %v", rel, err)
-		}
-	}
-	mustWrite("go.mod", "module example.com/exttestmod\n\ngo 1.23\n")
-	mustWrite("foo/foo.go", "package foo\n\n// Symbol returns a constant used by tests.\nfunc Symbol() int { return 42 }\n")
-	mustWrite("foo/foo_test.go", "package foo\n\nimport \"testing\"\n\nfunc TestInPackage(t *testing.T) {\n\tif Symbol() != 42 {\n\t\tt.Fatal(\"Symbol() != 42\")\n\t}\n}\n")
-	mustWrite("foo/foo_ext_test.go", "package foo_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/exttestmod/foo\"\n)\n\nfunc TestExternal(t *testing.T) {\n\tif foo.Symbol() != 42 {\n\t\tt.Fatal(\"foo.Symbol() != 42\")\n\t}\n}\n")
+	writeFile(t, dir, "go.mod", "module example.com/exttestmod\n\ngo 1.23\n")
+	writeFile(t, dir, "foo/foo.go", "package foo\n\n// Symbol returns a constant used by tests.\nfunc Symbol() int { return 42 }\n")
+	writeFile(t, dir, "foo/foo_test.go", "package foo\n\nimport \"testing\"\n\nfunc TestInPackage(t *testing.T) {\n\tif Symbol() != 42 {\n\t\tt.Fatal(\"Symbol() != 42\")\n\t}\n}\n")
+	writeFile(t, dir, "foo/foo_ext_test.go", "package foo_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/exttestmod/foo\"\n)\n\nfunc TestExternal(t *testing.T) {\n\tif foo.Symbol() != 42 {\n\t\tt.Fatal(\"foo.Symbol() != 42\")\n\t}\n}\n")
 	return dir
 }
 
@@ -54,6 +45,23 @@ func findExternalTestPkgPath(t *testing.T, snap *graph.Snapshot, basePkgPath str
 	}
 	t.Fatalf("no external test package of %s found in snapshot", basePkgPath)
 	return ""
+}
+
+// unitFiles returns the base names of the files in pkgPath's facts unit.
+func unitFiles(t *testing.T, db *store.DB, cas *store.CAS, pkgPath string) []string {
+	t.Helper()
+	var names []string
+	viewFacts(t, db, cas, pkgPath, func(v *store.View) {
+		for i := range v.FileCount() {
+			f, err := v.FileAt(i)
+			if err != nil {
+				t.Fatalf("FileAt(%d): %v", i, err)
+			}
+			names = append(names, filepath.Base(f))
+		}
+	})
+	slices.Sort(names)
+	return names
 }
 
 // TestBuild_ExternalTestPackageGetsOwnUnit verifies that Build type-checks
@@ -85,78 +93,24 @@ func TestBuild_ExternalTestPackageGetsOwnUnit(t *testing.T) {
 		t.Errorf("Processed = %d, want 2 (foo, foo_test)", stats.Processed)
 	}
 
-	checkExternalTestUnitFiles(t, db, cas, pkgFooTest)
-	checkBaseUnitFiles(t, db, cas, pkgFoo)
-	checkExternalTestPosting(t, db, cas, pkgFoo, pkgFooTest)
-}
+	for pkgPath, want := range map[string][]string{
+		pkgFooTest: {"foo_ext_test.go"},
+		pkgFoo:     {"foo.go", "foo_test.go"},
+	} {
+		if got := unitFiles(t, db, cas, pkgPath); !slices.Equal(got, want) {
+			t.Errorf("files of %s = %v, want %v", pkgPath, got, want)
+		}
+	}
 
-// checkExternalTestUnitFiles verifies pkgFooTest's own unit contains
-// exactly its own file, not foo.go or foo_test.go too (testFilesInPackage's
-// guard: no duplicate/foreign files folded in).
-func checkExternalTestUnitFiles(t *testing.T, db *store.DB, cas *store.CAS, pkgFooTest string) {
-	t.Helper()
-	viewFacts(t, db, cas, pkgFooTest, func(v *store.View) {
-		if v.FileCount() != 1 {
-			t.Fatalf("external test unit FileCount = %d, want 1", v.FileCount())
-		}
-		f, err := v.FileAt(0)
-		if err != nil {
-			t.Fatalf("FileAt(0): %v", err)
-		}
-		if filepath.Base(f) != "foo_ext_test.go" {
-			t.Errorf("external test unit's file = %s, want foo_ext_test.go", f)
-		}
-	})
-}
-
-// checkBaseUnitFiles verifies pkgFoo's own unit is unaffected by the
-// external test package's existence: its own file plus the in-package test
-// file, never the external test file.
-func checkBaseUnitFiles(t *testing.T, db *store.DB, cas *store.CAS, pkgFoo string) {
-	t.Helper()
-	viewFacts(t, db, cas, pkgFoo, func(v *store.View) {
-		var names []string
-		for i := 0; i < v.FileCount(); i++ {
-			f, err := v.FileAt(i)
-			if err != nil {
-				t.Fatalf("FileAt(%d): %v", i, err)
-			}
-			names = append(names, filepath.Base(f))
-		}
-		if len(names) != 2 {
-			t.Fatalf("base unit files = %v, want [foo.go foo_test.go]", names)
-		}
-		for _, n := range names {
-			if n == "foo_ext_test.go" {
-				t.Errorf("base unit incorrectly includes the external test file: %v", names)
-			}
-		}
-	})
-}
-
-// checkExternalTestPosting verifies the external test package's own
-// outbound reference to foo.Symbol is recorded in the reverse posting
-// index, keyed by foo's PkgHash and Symbol's IDHash — exactly what
-// internal/xref.Resolver.References and Rename read from to discover a use
-// in the external test file.
-func checkExternalTestPosting(t *testing.T, db *store.DB, cas *store.CAS, pkgFoo, pkgFooTest string) {
-	t.Helper()
-	symbolIDHash := findSymbolByName(t, db, cas, pkgFoo, "Symbol")
-	recs, err := db.PostingsFor(context.Background(), store.Hash(pkgFoo), symbolIDHash)
+	// References and rename find the use in the external test file through
+	// this posting.
+	recs, err := db.PostingsFor(context.Background(), store.Hash(pkgFoo), findSymbolByName(t, db, cas, pkgFoo, "Symbol"))
 	if err != nil {
 		t.Fatalf("PostingsFor: %v", err)
 	}
-	found := false
-	for _, rec := range recs {
-		if rec.SrcPkgHash == store.Hash(pkgFooTest) {
-			found = true
-			if len(rec.Locations) != 1 {
-				t.Errorf("external test package's posting has %d locations, want 1: %+v", len(rec.Locations), rec.Locations)
-			}
-		}
-	}
-	if !found {
-		t.Errorf("no posting recorded from the external test package (%s) referencing foo.Symbol; postings: %+v", pkgFooTest, recs)
+	i := slices.IndexFunc(recs, func(r store.PostingRecord) bool { return r.SrcPkgHash == store.Hash(pkgFooTest) })
+	if i < 0 || len(recs[i].Locations) != 1 {
+		t.Errorf("postings of foo.Symbol = %+v, want one location from %s", recs, pkgFooTest)
 	}
 }
 
@@ -199,12 +153,7 @@ func TestBuild_ExternalTestPackage_ReindexPropagatesFromBase(t *testing.T) {
 	if stats.Errors != 0 {
 		t.Fatalf("Reindex: %d errors", stats.Errors)
 	}
-
-	changed := map[string]bool{}
-	for _, p := range stats.Changed {
-		changed[p] = true
-	}
-	if !changed[pkgFooTest] {
+	if !slices.Contains(stats.Changed, pkgFooTest) {
 		t.Errorf("Reindex(%s).Changed = %v, want it to include the external test package %s", pkgFoo, stats.Changed, pkgFooTest)
 	}
 }
