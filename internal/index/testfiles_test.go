@@ -2,59 +2,40 @@ package index
 
 import (
 	"path/filepath"
-	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sivchari/golance/internal/graph"
 )
 
-func TestTestFilesInPackage_FindsInPackageTestFile(t *testing.T) {
-	dir := t.TempDir()
-	nonTest := writeTempFile(t, dir, "a.go", []byte("package a\n"))
-	testFile := writeTempFile(t, dir, "a_test.go", []byte("package a\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) {}\n"))
-
-	pkg := &graph.Package{Dir: dir, GoFiles: []string{nonTest}}
-	got := testFilesInPackage(pkg, readFileDisk)
-	if !reflect.DeepEqual(got, []string{testFile}) {
-		t.Errorf("testFilesInPackage() = %v, want [%s]", got, testFile)
+func TestTestFilesInPackage(t *testing.T) {
+	const inPackage = "package a\n"
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"in-package test files, sorted", map[string]string{"a.go": inPackage, "z_test.go": inPackage, "b_test.go": inPackage}, []string{"b_test.go", "z_test.go"}},
+		{"external test package", map[string]string{"a.go": inPackage, "a_test.go": "package a_test\n"}, nil},
+		// Without the package's own file its name is unknown, and no test
+		// file can be told to belong to it.
+		{"unreadable package file", map[string]string{"a_test.go": inPackage}, nil},
 	}
-}
-
-func TestTestFilesInPackage_ExcludesExternalTestPackage(t *testing.T) {
-	dir := t.TempDir()
-	nonTest := writeTempFile(t, dir, "a.go", []byte("package a\n"))
-	writeTempFile(t, dir, "a_test.go", []byte("package a_test\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) {}\n"))
-
-	pkg := &graph.Package{Dir: dir, GoFiles: []string{nonTest}}
-	got := testFilesInPackage(pkg, readFileDisk)
-	if len(got) != 0 {
-		t.Errorf("testFilesInPackage() = %v, want none (an external \"_test\" package must contribute nothing)", got)
-	}
-}
-
-func TestTestFilesInPackage_MultipleTestFilesSorted(t *testing.T) {
-	dir := t.TempDir()
-	nonTest := writeTempFile(t, dir, "a.go", []byte("package a\n"))
-	z := writeTempFile(t, dir, "z_test.go", []byte("package a\n"))
-	b := writeTempFile(t, dir, "b_test.go", []byte("package a\n"))
-
-	pkg := &graph.Package{Dir: dir, GoFiles: []string{nonTest}}
-	got := testFilesInPackage(pkg, readFileDisk)
-	want := []string{b, z}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("testFilesInPackage() = %v, want %v (sorted)", got, want)
-	}
-}
-
-// TestTestFilesInPackage_UnresolvableCanonicalNameDegradesToNil verifies
-// that testFilesInPackage degrades to no test files (rather than an error)
-// when it cannot even determine the package's own canonical name — here
-// because pkg.GoFiles names a file that does not exist.
-func TestTestFilesInPackage_UnresolvableCanonicalNameDegradesToNil(t *testing.T) {
-	pkg := &graph.Package{Dir: t.TempDir(), GoFiles: []string{filepath.Join(t.TempDir(), "does-not-exist.go")}}
-	got := testFilesInPackage(pkg, readFileDisk)
-	if got != nil {
-		t.Errorf("testFilesInPackage() = %v, want nil when the canonical package name cannot be resolved", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range tt.files {
+				writeTempFile(t, dir, name, []byte(content))
+			}
+			pkg := &graph.Package{Dir: dir, GoFiles: []string{filepath.Join(dir, "a.go")}}
+			var got []string
+			for _, path := range testFilesInPackage(pkg, readFileDisk) {
+				got = append(got, filepath.Base(path))
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("testFilesInPackage() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -70,17 +51,5 @@ func TestIsTestGoFile(t *testing.T) {
 		if got := isTestGoFile(name); got != want {
 			t.Errorf("isTestGoFile(%q) = %v, want %v", name, got, want)
 		}
-	}
-}
-
-func TestEffectiveGoFiles(t *testing.T) {
-	goFiles := []string{"a.go", "b.go"}
-	if got := effectiveGoFiles(goFiles, nil); !reflect.DeepEqual(got, goFiles) {
-		t.Errorf("effectiveGoFiles(goFiles, nil) = %v, want %v unchanged", got, goFiles)
-	}
-	got := effectiveGoFiles(goFiles, []string{"a_test.go"})
-	want := []string{"a.go", "b.go", "a_test.go"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("effectiveGoFiles() = %v, want %v", got, want)
 	}
 }

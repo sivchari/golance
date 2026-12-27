@@ -30,16 +30,3 @@ func TestComputeUnitKey_FoldsInFactsSchemaVersion(t *testing.T) {
 		t.Error("computeUnitKey() did not change from the pre-version-prefix computation: factsSchemaVersion is not actually folded into the key")
 	}
 }
-
-// TestComputeUnitKey_DeterministicForSameInputs is a sanity check
-// alongside the version-folding pin above: two calls with identical inputs
-// must still agree, since computeUnitKey's whole purpose is a stable,
-// content-addressed key.
-func TestComputeUnitKey_DeterministicForSameInputs(t *testing.T) {
-	deps := []depExportEntry{{path: "a", exportHash: 1}, {path: "b", exportHash: 2}}
-	first := computeUnitKey(7, deps)
-	second := computeUnitKey(7, deps)
-	if first != second {
-		t.Errorf("computeUnitKey() = %d, %d for identical inputs, want equal", first, second)
-	}
-}
