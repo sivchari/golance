@@ -1,7 +1,6 @@
 package rename
 
 import (
-	"bytes"
 	"go/ast"
 	"go/token"
 	"go/types"
@@ -105,37 +104,18 @@ func FromChecked(src *Source, cp *Checked, seed Position, newName string) (Direc
 // of one type's methods share a name. ok is false if files not checked may
 // declare more of them.
 func (d *direct) coupled(obj types.Object) ([]types.Object, bool) {
-	receivers := make(map[*types.TypeName][]types.Object)
+	byType := make(map[*types.TypeName][]types.Object)
 	var typ *types.TypeName
-	for _, f := range d.cp.Files {
-		for _, decl := range f.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv == nil || len(fn.Recv.List) == 0 || len(fn.Recv.List[0].Names) == 0 {
-				continue
-			}
-			id := fn.Recv.List[0].Names[0]
-			recv := d.cp.Info.Defs[id]
-			if id.Name != d.old || recv == nil {
-				continue
-			}
-			t := recv.Type()
-			if ptr, ok := t.(*types.Pointer); ok {
-				t = ptr.Elem()
-			}
-			named, ok := types.Unalias(t).(*types.Named)
-			if !ok {
-				continue
-			}
-			receivers[named.Origin().Obj()] = append(receivers[named.Origin().Obj()], recv)
-			if recv == obj {
-				typ = named.Origin().Obj()
-			}
+	receivers(d.cp.Files, d.cp.Info, d.old, func(t *types.TypeName, recv types.Object) {
+		byType[t] = append(byType[t], recv)
+		if recv == obj {
+			typ = t
 		}
-	}
+	})
 	if typ == nil {
 		return []types.Object{obj}, true
 	}
-	return receivers[typ], d.otherFilesSilent(typ.Name())
+	return byType[typ], d.otherFilesSilent(typ.Name())
 }
 
 func (cp *Checked) identAt(seed Position) (*ast.File, *ast.Ident) {
@@ -325,7 +305,7 @@ func (d *direct) otherFilesSilent(names ...string) bool {
 			continue
 		}
 		data, err := d.src.ReadFile(path)
-		if err != nil || slices.ContainsFunc(names, func(name string) bool { return bytes.Contains(data, []byte(name)) }) {
+		if err != nil || mentionsAny(data, names) {
 			return false
 		}
 	}

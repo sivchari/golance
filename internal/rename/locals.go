@@ -88,7 +88,7 @@ func outsideScopes(file *ast.File) map[*ast.Ident]bool {
 			out[t.Sel] = true
 		case *ast.FuncDecl:
 			if t.Recv != nil && len(t.Recv.List) > 0 {
-				if base := baseType(t.Recv.List[0].Type); base != nil {
+				if base, ok := unwrapped(t.Recv.List[0].Type).(*ast.Ident); ok {
 					out[base] = true
 				}
 			}
@@ -96,26 +96,6 @@ func outsideScopes(file *ast.File) map[*ast.Ident]bool {
 		return true
 	})
 	return out
-}
-
-// baseType returns the name of the type a receiver written as e is of.
-func baseType(e ast.Expr) *ast.Ident {
-	for {
-		switch t := e.(type) {
-		case *ast.Ident:
-			return t
-		case *ast.StarExpr:
-			e = t.X
-		case *ast.ParenExpr:
-			e = t.X
-		case *ast.IndexExpr:
-			e = t.X
-		case *ast.IndexListExpr:
-			e = t.X
-		default:
-			return nil
-		}
-	}
 }
 
 // visible reports whether obj's declaration has taken effect at pos.

@@ -244,30 +244,31 @@ func (x *index) coupleReceivers(l links, name string, seeds []ref) {
 	}
 	first := make(map[objectKey]objectKey) // receiver type to one of its receivers
 	for _, u := range x.p.units {
-		x.receivers(u, name, func(typ, recv objectKey) {
-			if known, ok := first[typ]; ok {
-				l.add(known, recv, nil)
+		if u.info == nil || !u.bodies {
+			continue
+		}
+		receivers(u.asts, u.info, name, func(typ *types.TypeName, recv types.Object) {
+			t, k := x.key(typ), x.key(recv)
+			if known, ok := first[t]; ok {
+				l.add(known, k, nil)
 			} else {
-				first[typ] = recv
+				first[t] = k
 			}
 		})
 	}
 }
 
-// receivers calls f for every method receiver named name of u, with its
-// type's key.
-func (x *index) receivers(u *unit, name string, f func(typ, recv objectKey)) {
-	if u.info == nil || !u.bodies {
-		return
-	}
-	for _, file := range u.asts {
+// receivers calls f for every method receiver of files named name, with the
+// type declaring its method.
+func receivers(files []*ast.File, info *types.Info, name string, f func(typ *types.TypeName, recv types.Object)) {
+	for _, file := range files {
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Recv == nil || len(fn.Recv.List) == 0 || len(fn.Recv.List[0].Names) == 0 {
 				continue
 			}
 			id := fn.Recv.List[0].Names[0]
-			obj := u.info.Defs[id]
+			obj := info.Defs[id]
 			if id.Name != name || obj == nil {
 				continue
 			}
@@ -276,7 +277,7 @@ func (x *index) receivers(u *unit, name string, f func(typ, recv objectKey)) {
 				t = ptr.Elem()
 			}
 			if named, ok := types.Unalias(t).(*types.Named); ok {
-				f(x.key(named.Origin().Obj()), x.key(obj))
+				f(named.Origin().Obj(), obj)
 			}
 		}
 	}
