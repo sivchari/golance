@@ -44,7 +44,7 @@ func (s *Server) appendUnimported(ctx context.Context, cf checkedFileResult, lis
 		items, incomplete = s.unimportedPackages(ctx, ws, cf, uctx)
 	} else {
 		// The import below waits for an index being opened.
-		if s.warmOpen.wait(ctx) != nil {
+		if _, _, err := s.view(ctx, needOpened); err != nil {
 			return
 		}
 		items, incomplete = s.unimportedMembers(ctx, ws, cf, uctx)

@@ -45,9 +45,7 @@ func TestHandleInitialize_AfterSessionEndReleasesWorkspaceWaiters(t *testing.T) 
 		t.Fatalf("handleInitialize: %v", err)
 	}
 
-	select {
-	case <-s.wsReady:
-	default:
+	if s.lacking(needWorkspace, new(arrival)) != nil {
 		t.Error("those waiting for the workspace are not released")
 	}
 }
@@ -77,7 +75,7 @@ func TestSpawn_AfterSessionEndLeavesNothingToWaitFor(t *testing.T) {
 
 func TestRestartFailedLoad_AfterSessionEndIsNotLeftRetrying(t *testing.T) {
 	s := endedServer(t)
-	s.wsLoadErr.Store(&workspaceLoadError{root: t.TempDir(), err: errIntentionalTestGraphLoadFailure})
+	s.status.failLoad(&workspaceLoadError{root: t.TempDir(), err: errIntentionalTestGraphLoadFailure})
 	s.restartFailedLoad()
 	if s.wsLoadRetrying.Load() {
 		t.Error("a retry that never started is recorded as under way")

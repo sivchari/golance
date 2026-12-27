@@ -92,9 +92,11 @@ func (s *Server) outdated(ctx context.Context, ws *workspace, idx *indexState, p
 // an index opened from disk left packages pending: they may have been checked
 // against what it records of those, and would be shown so until the repair.
 func (s *Server) recheckAfterWarmComparison() {
-	if !s.warmCompare.CompareAndSwap(true, false) {
+	if !s.status.isUncompared() {
 		return
 	}
+	// After the recheck is under way.
+	defer s.status.compare()
 	ws, pending := s.workspace(), s.status.stale()
 	if ws == nil || pending == nil {
 		return

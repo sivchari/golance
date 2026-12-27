@@ -91,7 +91,10 @@ func (s *Server) coldReferenceTarget(ctx context.Context, u uri.URI, pos protoco
 	// A request may arrive before the workspace is loaded, and an index about
 	// to be opened from disk answers soon enough.
 	ws := s.waitWorkspace(ctx)
-	if ws == nil || ws.depCache.cold == nil || s.warmOpen.wait(ctx) != nil || !s.answeringCold() || (s.set != nil && !s.set.single()) {
+	if ws == nil || ws.depCache.cold == nil {
+		return nil, nil, nil, false
+	}
+	if _, _, err := s.view(ctx, needOpened); err != nil || !s.answeringCold() || (s.set != nil && !s.set.single()) {
 		return nil, nil, nil, false
 	}
 	cf := s.identifierInFile(ctx, u, pos)

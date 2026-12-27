@@ -82,10 +82,11 @@ func (s *Server) handlePrepareRename(ctx context.Context, params json.RawMessage
 // awaitRenameIndex holds a rename until every module's uses can be told,
 // reporting why s's cannot.
 func (s *Server) awaitRenameIndex(ctx context.Context) error {
-	if err := s.awaitIndexes(ctx); err != nil {
+	// Current: an edit that misses a use breaks the code.
+	if err := s.awaitIndexes(ctx, needCurrent); err != nil {
 		return err
 	}
-	if _, ok := s.resolverOrWarn(ctx); !ok {
+	if _, ok := s.resolverFor(ctx, needOpened); !ok {
 		return s.indexUnavailableError(ctx, "rename")
 	}
 	return nil

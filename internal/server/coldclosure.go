@@ -51,7 +51,7 @@ func (c *coldImports) drop() {
 
 // answeringCold reports whether an index is being built where there was none.
 func (s *Server) answeringCold() bool {
-	return s.buildingCold.Load() && s.indexBuild.underWay()
+	return s.status.state() == indexBuilding && s.idx.Load() == nil
 }
 
 // buildOpenClosures checks what the open files' packages import, ahead of an
