@@ -256,12 +256,12 @@ type AssemblyTarget struct {
 }
 
 // AssemblyTargetAt returns the declaration around offset in file whose
-// compiled code can be listed; ok is false outside one, in a generic
-// function, or in a test file, which a plain build leaves out.
+// compiled code can be listed; ok is false outside one and in a generic
+// function.
 func AssemblyTargetAt(cp *check.CheckedPackage, file string, offset int) (AssemblyTarget, bool) {
 	none := AssemblyTarget{}
 	f, tf, err := astFileByName(cp, file)
-	if err != nil || isTestFile(file) {
+	if err != nil {
 		return none, false
 	}
 	pos, err := posForOffset(tf, offset)

@@ -231,7 +231,7 @@ func (s *Server) execBrowseAssembly(ctx context.Context, raw []protocol.LSPAny) 
 	if !ok {
 		return browseError("there is no code to list here")
 	}
-	output, err := s.compileListing(ctx, filepath.Dir(site.path))
+	output, err := s.compileListing(ctx, site.path)
 	if err != nil {
 		return err
 	}
@@ -247,9 +247,11 @@ func (s *Server) execBrowseAssembly(ctx context.Context, raw []protocol.LSPAny) 
 	return s.showDocument(ctx, path, 0)
 }
 
-// compileListing builds the package in dir, unsaved edits included, and
-// returns the compiler's assembly listing.
-func (s *Server) compileListing(ctx context.Context, dir string) ([]byte, error) {
+// compileListing builds the package of file, unsaved edits included, and
+// returns the compiler's assembly listing. A test file takes a test build:
+// a plain one leaves it out.
+func (s *Server) compileListing(ctx context.Context, file string) ([]byte, error) {
+	dir := filepath.Dir(file)
 	root, err := s.browse.directory()
 	if err != nil {
 		return nil, err
@@ -270,11 +272,14 @@ func (s *Server) compileListing(ctx context.Context, dir string) ([]byte, error)
 	// Only the literal "go" is passed to CommandContext; the arguments are
 	// golance's own paths.
 	cmd := exec.CommandContext(ctx, "go")
-	args := []string{"-gcflags=-S", "-o", os.DevNull}
+	subcommand, args := "build", []string{"-gcflags=-S", "-o", os.DevNull}
+	if strings.HasSuffix(file, "_test.go") {
+		subcommand, args = "test", append(args, "-c")
+	}
 	if overlay != "" {
 		args = append(args, "-overlay="+overlay)
 	}
-	s.configureGoCommand(cmd, "build", append(args, ".")...)
+	s.configureGoCommand(cmd, subcommand, append(args, ".")...)
 	cmd.Dir = dir
 	if s.opts.Offline || cmd.Env != nil {
 		// The go command resolves symlinked directories through PWD.
@@ -289,7 +294,7 @@ func (s *Server) compileListing(ctx context.Context, dir string) ([]byte, error)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, browseError("go build failed: %s", truncateOutput(output))
+		return nil, browseError("go %s failed: %s", subcommand, truncateOutput(output))
 	}
 	return output, nil
 }
