@@ -34,22 +34,23 @@ func NewUnsaved(units map[uint64]store.UnitBlob, renamed map[string]string) *Uns
 		names:    make(map[string][]uint64),
 		renamed:  renamed,
 	}
-	for pkgHash, unit := range units {
+	for pkgHash := range units {
+		entries := units[pkgHash].Index
 		locs := make(map[[2]uint64][]store.PostingLocation)
-		for _, p := range unit.Index.Postings {
+		for _, p := range entries.Postings {
 			target := [2]uint64{p.TargetPkgHash, p.TargetIDHash}
 			locs[target] = append(locs[target], store.PostingLocation{File: p.File, Line: p.Line, Col: p.Col, EndCol: p.EndCol})
 		}
 		for target, l := range locs {
 			u.postings[target] = append(u.postings[target], store.PostingRecord{SrcPkgHash: pkgHash, Locations: l})
 		}
-		for _, m := range unit.Index.Methods {
+		for _, m := range entries.Methods {
 			u.methods[m.Name] = append(u.methods[m.Name], m.Entry)
 		}
-		for _, s := range unit.Index.SymStrs {
+		for _, s := range entries.SymStrs {
 			u.symbols[s.IDHash] = append(u.symbols[s.IDHash], s.SymbolID)
 		}
-		for _, n := range unit.Index.Names {
+		for _, n := range entries.Names {
 			name := strings.ToLower(n.Name)
 			u.names[name] = append(u.names[name], n.IDHash)
 		}
