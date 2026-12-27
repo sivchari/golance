@@ -372,6 +372,8 @@ func (s *Server) handleExecuteCommand(ctx context.Context, params json.RawMessag
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
+	// Some commands write files.
+	defer s.files.Forget()
 	switch p.Command {
 	case commandGenerate:
 		return nil, s.execGenerate(ctx, p.Arguments)

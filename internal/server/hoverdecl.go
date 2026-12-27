@@ -90,7 +90,7 @@ func (s *Server) indexedDeclaration(ctx context.Context, obj types.Object, objPa
 // declarationAt returns the declaration of the identifier at site, as its file
 // is currently open.
 func (s *Server) declarationAt(site declSite, files map[string]parsedFile) (langfeat.Declaration, bool) {
-	text, err := s.overlay.ReadFile(site.file)
+	text, err := s.readUnchanged(site.file)
 	if err != nil {
 		return langfeat.Declaration{}, false
 	}
@@ -111,6 +111,15 @@ func (s *Server) declarationAt(site declSite, files map[string]parsedFile) (lang
 	decl := langfeat.Declaration{Fset: p.fset, File: p.file, Pos: pos}.Trimmed()
 	s.decls.put(site, sum, decl)
 	return decl, true
+}
+
+// readUnchanged is the overlay's ReadFile, answered without reading a file
+// again that the workspace's engine holds unchanged.
+func (s *Server) readUnchanged(path string) ([]byte, error) {
+	if ws := s.workspace(); ws != nil {
+		return ws.engine.ReadFile(path)
+	}
+	return s.overlay.ReadFile(path)
 }
 
 // parseSource parses path as it is currently open, nil if it cannot be read

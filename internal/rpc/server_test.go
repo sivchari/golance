@@ -470,6 +470,44 @@ func TestNotificationsForSameURIRunInOrder(t *testing.T) {
 	})
 }
 
+// A request for another document does not wait for a notification's handler,
+// so what has to be known by then is run as the notification arrives.
+func TestOnArrival_RunsBeforeTheNextRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newTestServer(t)
+		release := make(chan struct{})
+		var arrived atomic.Bool
+		var seen []bool
+		s.Handle("initialize", Interactive, func(context.Context, json.RawMessage) (any, error) { return nil, nil })
+		s.Handle("ask", Interactive, func(context.Context, json.RawMessage) (any, error) {
+			seen = append(seen, arrived.Load())
+			return nil, nil
+		})
+		s.HandleNotification("changed", func(context.Context, json.RawMessage) error {
+			<-release
+			return nil
+		})
+		s.OnArrival("changed", func() { arrived.Store(true) })
+
+		in := strings.NewReader(
+			frame(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`) +
+				frame(t, `{"jsonrpc":"2.0","method":"changed","params":{"textDocument":{"uri":"file:///a.go"}}}`) +
+				frame(t, `{"jsonrpc":"2.0","id":2,"method":"ask","params":{"textDocument":{"uri":"file:///b.go"}}}`),
+		)
+		done := make(chan error, 1)
+		go func() { done <- s.Serve(context.Background(), in, &bytes.Buffer{}) }()
+
+		synctest.Wait()
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatalf("Serve() error = %v", err)
+		}
+		if len(seen) != 1 || !seen[0] {
+			t.Fatalf("the request saw the arrival = %v, want [true]", seen)
+		}
+	})
+}
+
 func TestPlainErrorIsReportedAsInternalError(t *testing.T) {
 	s := newTestServer(t)
 	s.Handle("initialize", Interactive, func(context.Context, json.RawMessage) (any, error) {

@@ -805,6 +805,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 			Declaring:      graphSrc.DeclaringPath,
 		})
 		engine.SetTrace(s.debugLog())
+		engine.SetStat(s.files.Stat)
 		// rootFallback is a SEPARATE, small Engine dedicated to resolving a
 		// root import decodeRoot could not answer (no index yet for it, an
 		// open/dirty file, or a stale blob) — deliberately never engine
@@ -845,6 +846,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 			Imports:        s.importHooks(),
 			Declaring:      graphSrc.DeclaringPath,
 		})
+		rootFallback.SetStat(s.files.Stat)
 		ei.fallback = rootFallback
 		// What rootFallback checked holds types of the cache it was checked
 		// against, which a replaced one no longer agrees with.

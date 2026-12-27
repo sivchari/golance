@@ -342,6 +342,7 @@ func (set *sessionSet) sessionLocked(key sessionKey) *Server {
 		wsReady:   make(chan struct{}),
 
 		depExportCAS: p.depExportCAS,
+		files:        p.files,
 
 		calleeWait:       p.calleeWait,
 		repairWait:       p.repairWait,
@@ -352,6 +353,7 @@ func (set *sessionSet) sessionLocked(key sessionKey) *Server {
 		newerGo: p.newerGo,
 	}
 	s.unsaved = newUnsavedAPI(s.overlay)
+	s.moduleVersions.Stat = s.files.Stat
 	s.analyzers = newAnalyzerScheduler(s)
 	s.imports = newImportResolver(s)
 	// The limit on concurrent analyses is the server's, not each module's.
@@ -489,19 +491,29 @@ func (s *Server) handleSessionsWatchedFiles(ctx context.Context, params json.Raw
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return err
 	}
-	moduleFileChanged := slices.ContainsFunc(p.Changes, func(ch protocol.FileEvent) bool { return isModuleFile(ch.URI.FsPath()) })
+	s.routeWatchedFiles(p.Changes)
+	return nil
+}
+
+// routeWatchedFiles is handleSessionsWatchedFiles for events at hand.
+func (s *Server) routeWatchedFiles(events []protocol.FileEvent) {
+	if s.set == nil {
+		s.watchedFilesChanged(events)
+		return
+	}
+	moduleFileChanged := slices.ContainsFunc(events, func(ch protocol.FileEvent) bool { return isModuleFile(ch.URI.FsPath()) })
 	if moduleFileChanged {
 		// A go.mod or go.work may have appeared or gone, moving files
 		// between sessions.
 		s.set.rebalance()
 	}
-	owners := make([]*Server, len(p.Changes))
-	for i, ch := range p.Changes {
+	owners := make([]*Server, len(events))
+	for i, ch := range events {
 		owners[i] = s.set.sessionFor(ch.URI.FsPath())
 	}
 	for _, sess := range s.set.all() {
 		var changes []protocol.FileEvent
-		for i, ch := range p.Changes {
+		for i, ch := range events {
 			path := ch.URI.FsPath()
 			switch {
 			case isModuleFile(path) || owners[i] == sess:
@@ -514,7 +526,6 @@ func (s *Server) handleSessionsWatchedFiles(ctx context.Context, params json.Raw
 			sess.watchedFilesChanged(changes)
 		}
 	}
-	return nil
 }
 
 // changedDependency refreshes what s derived from a dependency that ch, a

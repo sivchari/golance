@@ -1,5 +1,7 @@
 package check
 
+import "io/fs"
+
 // How a request about one file was answered, as Options.Trace is told. Those
 // starting with "whole check" did not take a check of the file alone.
 const (
@@ -28,6 +30,16 @@ const NeedsWholePackage = "whole check, a generic instance is ranked"
 // SetTrace makes log the debug log: it is told how each request about one file
 // was answered. It must be called before e is used.
 func (e *Engine) SetTrace(log func(format string, args ...any)) { e.trace = log }
+
+// SetStat makes stat stand in for os.Stat for the files and directories of
+// packages, to answer from what is known to be unchanged. It must be called
+// before e is used.
+func (e *Engine) SetStat(stat func(path string) (fs.FileInfo, error)) { e.stat = stat }
+
+// ReadFile returns path's content as a check would read it: the open
+// document's, or what is on disk, read again only if Stat shows it changed.
+// The caller must not modify it.
+func (e *Engine) ReadFile(path string) ([]byte, error) { return e.readFile(path) }
 
 // CountAnswer tells the debug log that a request about path, of the kind
 // "file" or "ranked" (see GetFile, GetRanked) or "definition", was answered

@@ -86,7 +86,14 @@ func (s *Server) handleInitialize(_ context.Context, params json.RawMessage) (an
 	}
 	rootURI := uri.File(root)
 	s.config.rootURI.Store(&rootURI)
-	s.openRoot(root, workspaceFolderPaths(&p))
+	folders := workspaceFolderPaths(&p)
+	s.openRoot(root, folders)
+	if len(folders) == 0 {
+		folders = []string{root}
+	}
+	for _, folder := range folders {
+		s.files.AddRoot(folder)
+	}
 
 	// See watchClientProcess's own doc for why this is needed at all (a
 	// dead client's own EOF may never arrive). Bound to the session's own
@@ -428,7 +435,9 @@ func (s *Server) registerWatchedFiles(ctx context.Context) {
 	}
 	if _, err := s.rpc.Request(ctx, protocol.MethodClientRegisterCapability, params); err != nil {
 		s.logger.Printf("server: register workspace/didChangeWatchedFiles: %v", err)
+		return
 	}
+	s.files.Watch()
 }
 
 // rootFromInitializeParams resolves the workspace root directory from an

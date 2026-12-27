@@ -5,6 +5,7 @@ import (
 	"go/build"
 	"go/types"
 	"go/version"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,13 +46,20 @@ type moduleEntry struct {
 // ModuleVersions reports the Go version of the module enclosing a directory.
 // The zero value is ready to use, and safe for concurrent use.
 type ModuleVersions struct {
+	// Stat, if set before the first use, stands in for os.Stat.
+	Stat func(path string) (fs.FileInfo, error)
+
 	modules modules
 }
 
 // GoVersion returns the version, such as "go1.26", of the module dir belongs
 // to.
 func (v *ModuleVersions) GoVersion(dir string) string {
-	return v.modules.lookup(dir).GoVersion
+	stat := v.Stat
+	if stat == nil {
+		stat = os.Stat
+	}
+	return v.modules.lookupWith(dir, stat).GoVersion
 }
 
 // dependencyModule returns the module of an imported package. The standard
@@ -77,9 +85,14 @@ func goroot() string {
 // lookup returns the module dir belongs to. A directory outside any module
 // is treated as written for the toolchain's own version.
 func (m *modules) lookup(dir string) goanalysis.Module {
+	return m.lookupWith(dir, os.Stat)
+}
+
+// lookupWith is lookup finding go.mod files with stat.
+func (m *modules) lookupWith(dir string, stat func(string) (fs.FileInfo, error)) goanalysis.Module {
 	for d := dir; ; d = filepath.Dir(d) {
 		path := filepath.Join(d, "go.mod")
-		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+		if info, err := stat(path); err == nil && !info.IsDir() {
 			return m.read(path, info.ModTime())
 		}
 		if filepath.Dir(d) == d {

@@ -23,6 +23,7 @@ import (
 	"github.com/sivchari/golance/internal/depcheck"
 	"github.com/sivchari/golance/internal/depexport"
 	"github.com/sivchari/golance/internal/depindex"
+	"github.com/sivchari/golance/internal/filestat"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/overlay"
@@ -302,6 +303,9 @@ type Server struct {
 	// newerGo warns when the workspace's Go outruns this binary's.
 	newerGo *goVersionNotice
 
+	// files answers requests' stats of package files, shared by every
+	// session of a client. Nil passes them through.
+	files *filestat.Cache
 	// moduleVersions tells checked packages their module's Go version.
 	moduleVersions analysis.ModuleVersions
 
@@ -471,6 +475,8 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 	}
 	s.set = newSessionSet(s)
 	s.unsaved = newUnsavedAPI(s.overlay)
+	s.files = s.newFileCache()
+	s.moduleVersions.Stat = s.files.Stat
 	// depExportCAS is opened once, here, for this Server's entire lifetime
 	// (see its own doc): best-effort, since a failure here must not stop
 	// the server from starting — dependency navigation and checking still
@@ -506,6 +512,18 @@ func (s *Server) wire() {
 	s.rpc.HandleNotification(protocol.MethodWorkspaceDidChangeWatchedFiles, s.handleSessionsWatchedFiles)
 	s.rpc.HandleNotification(protocol.MethodWorkspaceDidChangeConfiguration, s.handleDidChangeConfiguration)
 	s.rpc.HandleNotification(protocol.MethodWorkspaceDidChangeWorkspaceFolders, s.handleDidChangeWorkspaceFolders)
+
+	// What says a file may have changed is heeded as it arrives: a request
+	// for another document does not wait for the notification's handler.
+	for _, method := range []string{
+		protocol.MethodTextDocumentDidOpen,
+		protocol.MethodTextDocumentDidSave,
+		protocol.MethodTextDocumentDidClose,
+		protocol.MethodWorkspaceDidChangeWatchedFiles,
+		protocol.MethodWorkspaceDidChangeWorkspaceFolders,
+	} {
+		s.rpc.OnArrival(method, func() { s.files.Forget() })
+	}
 
 	s.rpc.Handle(protocol.MethodTextDocumentHover, rpc.Interactive, s.instrument(protocol.MethodTextDocumentHover, s.forDocument(protocol.MethodTextDocumentHover, (*Server).handleHover)))
 	s.rpc.Handle(protocol.MethodTextDocumentSignatureHelp, rpc.Interactive, s.forDocument(protocol.MethodTextDocumentSignatureHelp, (*Server).handleSignatureHelp))

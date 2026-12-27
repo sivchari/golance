@@ -49,6 +49,7 @@ type Server struct {
 
 	requestHandlers      map[string]requestReg
 	notificationHandlers map[string]NotificationHandler
+	arrivals             map[string]func()
 
 	pools map[Priority]*pool
 
@@ -191,6 +192,7 @@ func NewServer(opts ...Option) *Server {
 		logger:               log.Default(),
 		requestHandlers:      make(map[string]requestReg),
 		notificationHandlers: make(map[string]NotificationHandler),
+		arrivals:             make(map[string]func()),
 		pools: map[Priority]*pool{
 			Interactive: newPool(0),
 			Background:  newPool(defaultBackgroundWorkers()),
@@ -219,6 +221,13 @@ func (s *Server) Handle(method string, priority Priority, h RequestHandler) {
 // without a document URI run serially against each other. Call before Serve.
 func (s *Server) HandleNotification(method string, h NotificationHandler) {
 	s.notificationHandlers[method] = h
+}
+
+// OnArrival registers f to run as a notification of method arrives, ahead of
+// its handler and of every request read after it, which need not wait for the
+// handler. f runs in the read loop and must not block. Call before Serve.
+func (s *Server) OnArrival(method string, f func()) {
+	s.arrivals[method] = f
 }
 
 // ExitError is returned by Serve when the client sends an "exit"
@@ -505,6 +514,9 @@ func (s *Server) dispatchNotification(ctx context.Context, m *message) {
 	switch lifecycleState(s.state.Load()) {
 	case stateUninitialized, stateShuttingDown, stateExited:
 		return // dropped per LSP lifecycle rules
+	}
+	if f, ok := s.arrivals[m.Method]; ok {
+		f()
 	}
 	handler, ok := s.notificationHandlers[m.Method]
 	if !ok {
