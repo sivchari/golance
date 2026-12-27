@@ -104,7 +104,10 @@ type workspace struct {
 	// being discarded and rebuilt cold every time (see ensureDepProvider's
 	// own doc for the production stall this fixes).
 	depProvider *depcheck.Provider
-	fileToPkg   map[string]string
+	// dependencies holds the dependency packages code actions read latest,
+	// shared with the copies of this workspace that only add packages.
+	dependencies *dependencyCache
+	fileToPkg    map[string]string
 	// dirToPkg maps a package's directory to its import path, the fallback
 	// pkgPathForFile uses for a file fileToPkg does not itself know about —
 	// in particular an in-package _test.go file, which graph.Package.GoFiles

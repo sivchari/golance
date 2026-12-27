@@ -878,7 +878,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	newWS := &workspace{
 		root: root, snap: snap, graphSrc: graphSrc, engine: engine, rootFallback: rootFallback, fileToPkg: fileToPkg, dirToPkg: dirToPkg,
 		depCache: depCache, depProvider: depProvider, pkgNameIndex: pkgNameIndex,
-		imports: imports,
+		imports: imports, dependencies: &dependencyCache{},
 	}
 	s.ws.Store(newWS)
 	// Any failure failWorkspaceLoad recorded is now moot: requests stop
