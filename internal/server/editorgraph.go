@@ -346,12 +346,22 @@ func (s *Server) installEditorGraph(dirs []string, deps map[string]*graph.Packag
 		return
 	}
 	next := s.editor.apply(loaded.With(deps))
+	// The index holds what is saved.
+	saved := next.Saved()
+	var unread []string
+	for _, dir := range dirs {
+		if _, ok := saved.Package(next.PackageOfDir(dir)); ok {
+			unread = append(unread, next.PackageOfDir(dir))
+		}
+	}
+	// Before the graph lists them, so that no query sees them and does not
+	// wait for them to be read.
+	s.status.mark(unread...)
 	s.putGraphLocked(old, next)
 	ws := s.ws.Load()
 	s.setWorkspaceMu.Unlock()
 
 	waiting := make(map[string]string)
-	var listed []string
 	for _, dir := range dirs {
 		// The engine keeps what a directory was last resolved as until one of
 		// its files is focused again.
@@ -370,7 +380,6 @@ func (s *Server) installEditorGraph(dirs []string, deps map[string]*graph.Packag
 				}
 			}
 		}
-		listed = append(listed, next.PackageOfDir(dir))
 	}
 	if len(waiting) == 0 {
 		return
@@ -381,12 +390,10 @@ func (s *Server) installEditorGraph(dirs []string, deps map[string]*graph.Packag
 
 	idx := s.idx.Load()
 	if idx == nil {
+		// Read once there is one, see openIndexAfterBuild.
 		return
 	}
-	saved := next.Saved()
-	for _, pkgPath := range listed {
-		if _, ok := saved.Package(pkgPath); ok {
-			s.spawn(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, s.workspace(), idx, pkgPath) })
-		}
+	for _, pkgPath := range unread {
+		s.spawn(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, s.workspace(), idx, pkgPath) })
 	}
 }
