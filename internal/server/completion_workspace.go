@@ -59,7 +59,9 @@ func (s *Server) importablePaths(ctx context.Context, ws *workspace) (paths []st
 		}
 	}
 	for path, pkg := range ws.snap.Packages {
-		if pkg.Name != mainPackage && pkg.ForTest == "" {
+		// The graph holds, without a name, the paths that are imported but
+		// have no package.
+		if pkg.Name != "" && pkg.Name != mainPackage && pkg.ForTest == "" {
 			add(path)
 		}
 	}
