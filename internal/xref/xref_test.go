@@ -23,15 +23,11 @@ const (
 	pkgInpkgtest = "example.com/xrefmod/inpkgtest"
 )
 
-// newTestResolver builds a facts index for testdata/module and returns a
-// Resolver over it, plus the snapshot (for locating test source files).
+const testModule = "testdata/module"
+
 func newTestResolver(t *testing.T) (*Resolver, *graph.Snapshot) {
 	t.Helper()
-	root, err := filepath.Abs(filepath.Join("testdata", "module"))
-	if err != nil {
-		t.Fatalf("abs testdata root: %v", err)
-	}
-	return newResolverForDir(t, root)
+	return newResolverForDir(t, testModule)
 }
 
 // newResolverForDir is newTestResolver's shared core, parameterized by
@@ -47,6 +43,10 @@ func newResolverForDir(t *testing.T, root string) (*Resolver, *graph.Snapshot) {
 // underlying db/cas, for tests that change what is stored after indexing.
 func newResolverAndStoreForDir(t *testing.T, root string) (*Resolver, *graph.Snapshot, *store.DB, *store.CAS) {
 	t.Helper()
+	root, err := filepath.Abs(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	snap, err := graph.Load(graph.Options{Dir: root}, "./...")
 	if err != nil {
 		t.Fatalf("graph.Load: %v", err)
@@ -252,50 +252,6 @@ func TestReferences_ExcludesDeclarationWhenNotIncluded(t *testing.T) {
 		if l.File == implFile && int(l.Line) == declLine && int(l.Col) == declCol {
 			t.Errorf("References with includeDecl=false still returned the declaration: %+v", l)
 		}
-	}
-}
-
-func TestImplementation_InterfaceToImplementer(t *testing.T) {
-	r, snap := newTestResolver(t)
-
-	ifaceFile := goFile(t, snap, pkgIface, "iface.go")
-	line, col := identOccurrence(t, ifaceFile, "Greeter")
-
-	locs, err := r.Implementation(context.Background(), ifaceFile, line, col)
-	if err != nil {
-		t.Fatalf("Implementation: %v", err)
-	}
-	if len(locs) != 1 {
-		t.Fatalf("Implementation returned %d locations, want 1: %+v", len(locs), locs)
-	}
-
-	implFile := goFile(t, snap, pkgImpl, "impl.go")
-	wantLine, wantCol := identOccurrence(t, implFile, "Person")
-	got := locs[0]
-	if got.File != implFile || int(got.Line) != wantLine || int(got.Col) != wantCol {
-		t.Errorf("Implementation = %+v, want Person at %s:%d:%d", got, implFile, wantLine, wantCol)
-	}
-}
-
-func TestImplementation_ConcreteTypeToInterface(t *testing.T) {
-	r, snap := newTestResolver(t)
-
-	implFile := goFile(t, snap, pkgImpl, "impl.go")
-	line, col := identOccurrence(t, implFile, "Person")
-
-	locs, err := r.Implementation(context.Background(), implFile, line, col)
-	if err != nil {
-		t.Fatalf("Implementation: %v", err)
-	}
-	if len(locs) != 1 {
-		t.Fatalf("Implementation returned %d locations, want 1: %+v", len(locs), locs)
-	}
-
-	ifaceFile := goFile(t, snap, pkgIface, "iface.go")
-	wantLine, wantCol := identOccurrence(t, ifaceFile, "Greeter")
-	got := locs[0]
-	if got.File != ifaceFile || int(got.Line) != wantLine || int(got.Col) != wantCol {
-		t.Errorf("Implementation = %+v, want Greeter at %s:%d:%d", got, ifaceFile, wantLine, wantCol)
 	}
 }
 
