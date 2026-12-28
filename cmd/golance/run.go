@@ -354,6 +354,7 @@ func buildIndex(stdout, stderr io.Writer, root, dbPath, casPath, depCASPath stri
 	schemaRebuild := db.WasRecreated()
 	if err := db.PutCASDir(casPath); err != nil {
 		_, _ = fmt.Fprintf(stderr, "golance: indexer: record CAS directory: %v\n", err)
+		return 1
 	}
 
 	cas, err := store.OpenCAS(casPath)

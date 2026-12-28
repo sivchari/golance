@@ -394,24 +394,19 @@ func (db *DB) WasRecreated() bool { return db.recreated }
 // database's UnitPointer.BlobKey values resolve against (see PutCASDir).
 var casDirKey = []byte("\x00golance:casdir")
 
-// PutCASDir records dir as this database's owning CAS directory, overwriting
-// any previous value, and records this database's own path as one of dir's
-// members (see recordCASMember/CASMembers) so a CAS GC pass can find it as
-// a candidate later without ever having to open or glob for it. internal/
-// server calls this once right after every successful Open, alongside the
-// CAS directory it always opens in lockstep (see internal/server's
-// casDir/tryWarmOpen/openIndexAfterBuild): unlike indexDBFile, which is
-// keyed by root and so never shared across worktrees, casDir is keyed by
-// repository identity and IS shared — there is no way to invert an index
-// database's own filename hash back to the CAS directory it was built
-// against, so the member marker this call also writes is the only record
-// of that association a GC pass over dir can read without opening this
-// database file itself.
+// PutCASDir records the database's CAS directory and registers its path
+// for garbage collection. A cloned database can already name dir without
+// having a membership marker of its own.
 func (db *DB) PutCASDir(dir string) error {
-	if err := db.bolt.Update(func(tx *bbolt.Tx) error {
-		return tx.Bucket(bucketMeta).Put(casDirKey, []byte(dir))
-	}); err != nil {
-		return err
+	if db.readOnly {
+		return bolterrors.ErrDatabaseReadOnly
+	}
+	if current, err := db.CASDir(); err != nil || current != dir {
+		if err := db.bolt.Update(func(tx *bbolt.Tx) error {
+			return tx.Bucket(bucketMeta).Put(casDirKey, []byte(dir))
+		}); err != nil {
+			return err
+		}
 	}
 	return recordCASMember(dir, db.path)
 }
