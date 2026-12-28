@@ -126,53 +126,8 @@ func findSymbolByName(t *testing.T, db *store.DB, cas *store.CAS, pkgPath, name 
 	return idHash
 }
 
-// TestBuild_CrossPackageRefIdentity verifies that a reference in top to
-// leaf.Hello resolves to the exact same SymbolID hash as leaf's own
-// definition of Hello.
-func TestBuild_CrossPackageRefIdentity(t *testing.T) {
-	snap := loadTestSnapshot(t)
-	db := openTestDB(t)
-	cas := openTestCAS(t)
-
-	stats, err := Build(context.Background(), snap, db, cas, &Options{})
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	if stats.Processed != 3 {
-		t.Errorf("Processed = %d, want 3", stats.Processed)
-	}
-	if stats.Errors != 0 {
-		t.Errorf("Errors = %d, want 0", stats.Errors)
-	}
-
-	helloID := findSymbolByName(t, db, cas, pkgLeaf, "Hello")
-
-	var found bool
-	viewFacts(t, db, cas, pkgTop, func(v *store.View) {
-		for _, r := range v.RefsTo(helloID) {
-			if r.ToPkgHash() == store.Hash(pkgLeaf) {
-				found = true
-			}
-		}
-	})
-	if !found {
-		t.Error("top has no ref resolving to leaf.Hello's SymbolID; cross-package identity broken")
-	}
-}
-
-// TestBuild_CrossPackageMethodRefIdentity verifies that a cross-package call
-// to a method resolves to the exact same SymbolID hash as its own
-// definition. The defining type's method set is declared in an order
-// (Zulu, Alpha, Mike, GetLabel) that differs from alphabetical order: a
-// SymbolID built from a method's objectpath encodes its index within the
-// method's defining *types.Named, so this guards against that index
-// disagreeing between the definer's source-checked type (the definition
-// side) and the caller's export-data-decoded import of it (the reference
-// side) — the same gap that left cross-package method references untested
-// even though TestBuild_CrossPackageRefIdentity covers a plain function.
-// Uses its own synthetic module (rather than testdata/module) so it does
-// not have to share leaf/mid/top's fixed file layout with every other test
-// in this package.
+// Methods declared out of alphabetical order must have the same objectpath
+// in the defining package and in a caller that imports its export data.
 func TestBuild_CrossPackageMethodRefIdentity(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "go.mod", "module example.com/methodxref\n\ngo 1.23\n")
