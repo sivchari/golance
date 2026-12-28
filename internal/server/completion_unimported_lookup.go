@@ -29,6 +29,8 @@ type packageChoice struct {
 	namedPackage
 	name string
 	tier int
+	// importers is how many packages of the workspace import it.
+	importers int
 }
 
 // unimportedLookup gathers, for one request, the packages of the workspace's
@@ -41,10 +43,13 @@ type unimportedLookup struct {
 	cp  *check.CheckedPackage
 	cf  checkedFileResult
 
+	own      string        // the import path of the file's package
 	trees    []*sourceTree // those listed
 	unlisted bool          // some are not yet
 	sibling  map[string]bool
-	used     map[string]bool
+	// used is, by import path, how many packages of the workspace import each
+	// package that is one of the workspace's or imported by it.
+	used     map[string]int
 	imported map[string]bool // by the file itself
 	// declared, if set, reports the names not to offer a package under (see
 	// langfeat.UnimportedContext).
@@ -53,12 +58,15 @@ type unimportedLookup struct {
 
 // graphLookup returns a lookup over the import graph of ws alone.
 func graphLookup(ws *workspace, cp *check.CheckedPackage) *unimportedLookup {
-	l := &unimportedLookup{
-		ws: ws, cp: cp,
-		sibling:  importedPackagePaths(cp),
-		used:     map[string]bool{},
-		imported: importedPackagePaths(cp),
-	}
+	l := rankingLookup(ws, cp.PkgPath(), importedPackagePaths(cp))
+	l.cp, l.imported = cp, importedPackagePaths(cp)
+	return l
+}
+
+// rankingLookup returns a lookup over the import graph of ws for a file of the
+// package own, whose files import sibling.
+func rankingLookup(ws *workspace, own string, sibling map[string]bool) *unimportedLookup {
+	l := &unimportedLookup{ws: ws, own: own, sibling: sibling, used: map[string]int{}}
 	if ws.snap == nil {
 		return l
 	}
@@ -66,11 +74,11 @@ func graphLookup(ws *workspace, cp *check.CheckedPackage) *unimportedLookup {
 		if !pkg.Root {
 			continue
 		}
-		l.used[path] = true
-		for _, imports := range [][]string{pkg.Imports, pkg.TestImports} {
-			for _, p := range imports {
-				l.used[p] = true
-			}
+		l.used[path] += 0 // the workspace's own, imported or not
+		imports := slices.Concat(pkg.Imports, pkg.TestImports)
+		slices.Sort(imports)
+		for _, p := range slices.Compact(imports) {
+			l.used[p]++
 		}
 	}
 	return l
@@ -86,30 +94,41 @@ func (s *Server) newUnimportedLookup(ctx context.Context, ws *workspace, cf chec
 	// Only the file's own imports need no offering: one of another file's is
 	// the likeliest to be wanted here. A file too broken to parse them keeps
 	// the package's.
-	if f, _ := parser.ParseFile(token.NewFileSet(), cf.path, cf.text, parser.ImportsOnly); f != nil {
-		l.imported = map[string]bool{}
-		for _, spec := range f.Imports {
-			if path, err := strconv.Unquote(spec.Path.Value); err == nil {
-				l.imported[path] = true
-			}
-		}
+	if imported := importsOf(cf.path, cf.text); imported != nil {
+		l.imported = imported
 	}
 	return l
 }
 
+// importsOf returns the paths that the file at path, whose text is src,
+// imports, or nil if it is too broken to tell.
+func importsOf(path string, src []byte) map[string]bool {
+	f, _ := parser.ParseFile(token.NewFileSet(), path, src, parser.ImportsOnly)
+	if f == nil {
+		return nil
+	}
+	imported := map[string]bool{}
+	for _, spec := range f.Imports {
+		if p, err := strconv.Unquote(spec.Path.Value); err == nil {
+			imported[p] = true
+		}
+	}
+	return imported
+}
+
 // named returns the importable packages called name, best first.
 func (l *unimportedLookup) named(name string) []packageChoice {
-	own := l.cp.PkgPath()
 	var out []packageChoice
 	for _, p := range packagesNamed(l.ws, name, l.trees) {
-		if p.path == own || l.imported[p.path] || !importableFrom(own, p.path) {
+		if p.path == l.own || l.imported[p.path] || !importableFrom(l.own, p.path) {
 			continue
 		}
-		c := packageChoice{namedPackage: p, name: name, tier: tierDependency}
+		importers, used := l.used[p.path]
+		c := packageChoice{namedPackage: p, name: name, tier: tierDependency, importers: importers}
 		switch {
 		case l.sibling[p.path]:
 			c.tier = tierSamePackage
-		case l.used[p.path]:
+		case used:
 			c.tier = tierWorkspace
 		case p.tree != nil && p.tree.key.module == "":
 			c.tier = tierStandard
@@ -158,9 +177,13 @@ func (l *unimportedLookup) startingWith(prefix string) []packageChoice {
 	return out
 }
 
+// sortChoices sorts choices by tier and name, and those of one name by how
+// much of the workspace imports them: of "sigs.k8s.io/yaml" and another
+// "yaml", a workspace that mostly writes the former means it.
 func sortChoices(choices []packageChoice) {
 	slices.SortFunc(choices, func(a, b packageChoice) int {
-		return cmp.Or(cmp.Compare(a.tier, b.tier), cmp.Compare(a.name, b.name), cmp.Compare(a.path, b.path))
+		return cmp.Or(cmp.Compare(a.tier, b.tier), cmp.Compare(a.name, b.name),
+			cmp.Compare(b.importers, a.importers), cmp.Compare(a.path, b.path))
 	})
 }
 

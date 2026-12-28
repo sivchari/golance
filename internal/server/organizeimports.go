@@ -12,12 +12,11 @@ import (
 	"github.com/sivchari/golance/internal/langfeat"
 )
 
-// importChooser answers for file's missing imports from the import graph, the
-// standard library and the required modules. It chooses as gopls does: of the
-// graph's packages declaring every name the file uses, the one whose
-// directory is nearest to it, and only then a module's. It knows nothing
-// until the workspace is loaded.
-func (s *Server) importChooser(ctx context.Context, file string) langfeat.PackageChooser {
+// importChooser answers for the missing imports of file, whose text is src,
+// from the import graph, the standard library and the required modules. Of the packages declaring every
+// name the file uses, it chooses the one completion would offer first. It
+// knows nothing until the workspace is loaded.
+func (s *Server) importChooser(ctx context.Context, file string, src []byte) langfeat.PackageChooser {
 	ws := s.workspace()
 	if ws == nil || ws.snap == nil {
 		return langfeat.PackageChooser{}
@@ -44,35 +43,33 @@ func (s *Server) importChooser(ctx context.Context, file string) langfeat.Packag
 			if !testFile && strings.HasSuffix(name, "_test") {
 				return "", "", false
 			}
-			best, nearest := "", -1
-			for _, p := range packagesNamed(ws, name, nil) {
-				pkg := ws.snap.Packages[p.path]
-				if pkg == nil || len(pkg.GoFiles) == 0 || p.path == own || !importableFrom(own, p.path) {
-					continue
-				}
-				if n := commonPrefixLen(file, pkg.GoFiles[0]); n > nearest && s.declaresAll(s.editorFiles(ws, pkg), name, symbols) {
-					best, nearest = p.path, n
-				}
-			}
+			// The siblings' imports of the name were looked at before this.
+			lookup := rankingLookup(ws, own, nil)
+			// As completion offers none of them: one the file imports, under
+			// whatever name, does not go by this one.
+			lookup.imported = importsOf(file, src)
+			best := s.firstDeclaring(ctx, ws, lookup.named(name), symbols)
 			if best == "" {
-				best = s.requiredDeclaring(ctx, ws, own, name, symbols)
+				// Listing the modules takes a while after opening, so only a
+				// name the graph has nothing for waits for it.
+				lookup.trees, _ = s.completionTrees(ctx, ws)
+				best = s.firstDeclaring(ctx, ws, lookup.named(name), symbols)
 			}
 			return best, name, best != ""
 		},
 	}
 }
 
-// requiredDeclaring returns the package called name of a required module
-// outside the import graph that own can import and that exports each of
-// symbols, the first by import path as gopls takes it, or "". It waits for
-// the modules to be listed, so it is for a name nothing nearer declares.
-func (s *Server) requiredDeclaring(ctx context.Context, ws *workspace, own, name string, symbols []string) string {
-	trees, _ := listed(ctx, s.moduleTrees(ws))
-	for _, p := range packagesNamed(ws, name, trees) {
-		if !p.inGraph && importableFrom(own, p.path) {
-			if declares, _ := s.sourceDeclares(ctx, p.tree, p.path, symbols); declares {
-				return p.path
+// firstDeclaring returns the first of choices that exports each of symbols,
+// or "".
+func (s *Server) firstDeclaring(ctx context.Context, ws *workspace, choices []packageChoice, symbols []string) string {
+	for _, c := range choices {
+		if !c.inGraph {
+			if declares, _ := s.sourceDeclares(ctx, c.tree, c.path, symbols); declares {
+				return c.path
 			}
+		} else if pkg := ws.snap.Packages[c.path]; len(pkg.GoFiles) > 0 && s.declaresAll(s.editorFiles(ws, pkg), c.name, symbols) {
+			return c.path
 		}
 	}
 	return ""
@@ -125,14 +122,6 @@ func (s *Server) editorFiles(ws *workspace, pkg *graph.Package) []string {
 		}
 	}
 	return files
-}
-
-func commonPrefixLen(a, b string) int {
-	n := 0
-	for n < len(a) && n < len(b) && a[n] == b[n] {
-		n++
-	}
-	return n
 }
 
 // declaresAll reports whether the files of package pkgName declare each of the

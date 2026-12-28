@@ -269,6 +269,46 @@ func TestHandleCodeAction_OrganizeImportsChoosesAmongPackagesOfOneName(t *testin
 			file: "cmd/run.go",
 			want: `import service "example.com/a/util/full"`,
 		},
+		{
+			name: "of two the workspace imports, the one more of it imports",
+			files: map[string]string{
+				"ext/yaml/y.go":    "package yaml\n\nfunc Marshal() {}\n",
+				"ext/zz/yaml/y.go": "package yaml\n\nfunc Marshal() {}\n",
+				"one/one.go":       "package one\n\nimport \"example.com/ext/yaml\"\n\nfunc O() { yaml.Marshal() }\n",
+				"two/two.go":       "package two\n\nimport \"example.com/ext/zz/yaml\"\n\nfunc T() { yaml.Marshal() }\n",
+				"three/three.go":   "package three\n\nimport \"example.com/ext/zz/yaml\"\n\nfunc T() { yaml.Marshal() }\n",
+				"cmd/run.go":       "package cmd\n\nfunc Run() { yaml.Marshal() }\n",
+			},
+			file: "cmd/run.go",
+			want: `import "example.com/ext/zz/yaml"`,
+		},
+		{
+			name: "a dependency the workspace imports over a nearer one it does not",
+			files: map[string]string{
+				"go.mod":               goMod + "\nrequire example.com/near v0.0.0\n\nreplace example.com/near => ./cmd/near\n",
+				"cmd/near/go.mod":      "module example.com/near\n\ngo 1.26\n",
+				"cmd/near/yaml/y.go":   "package yaml\n\nfunc Marshal() {}\n",
+				"cmd/near/helper/h.go": "package helper\n\nimport \"example.com/near/yaml\"\n\nfunc H() { yaml.Marshal() }\n",
+				"ext/yaml/y.go":        "package yaml\n\nfunc Marshal() {}\n",
+				"user/user.go":         "package user\n\nimport (\n\t\"example.com/ext/yaml\"\n\t\"example.com/near/helper\"\n)\n\nfunc U() {\n\tyaml.Marshal()\n\thelper.H()\n}\n",
+				"cmd/run.go":           "package cmd\n\nfunc Run() { yaml.Marshal() }\n",
+			},
+			file: "cmd/run.go",
+			want: `import "example.com/ext/yaml"`,
+		},
+		{
+			name: "not one the file already imports under another name",
+			files: map[string]string{
+				"ext/yaml/y.go":    "package yaml\n\nfunc Marshal() {}\n",
+				"ext/zz/yaml/y.go": "package yaml\n\nfunc Marshal() {}\n",
+				"one/one.go":       "package one\n\nimport \"example.com/ext/yaml\"\n\nfunc O() { yaml.Marshal() }\n",
+				"two/two.go":       "package two\n\nimport \"example.com/ext/yaml\"\n\nfunc T() { yaml.Marshal() }\n",
+				"three/three.go":   "package three\n\nimport \"example.com/ext/zz/yaml\"\n\nfunc T() { yaml.Marshal() }\n",
+				"cmd/run.go":       "package cmd\n\nimport extyaml \"example.com/ext/yaml\"\n\nfunc Run() {\n\textyaml.Marshal()\n\tyaml.Marshal()\n}\n",
+			},
+			file: "cmd/run.go",
+			want: `"example.com/ext/zz/yaml"`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
