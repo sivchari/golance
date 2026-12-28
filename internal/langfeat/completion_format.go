@@ -80,7 +80,7 @@ func (c *completer) format(cand *candidate) CompletionItem {
 // arguments where those are wanted.
 func (c *completer) writeUse(cand *candidate, item *CompletionItem) string {
 	text := cand.label
-	if cand.fit.call && c.opts.Snippets && !c.followedByParen() {
+	if cand.fit.call && c.opts.Snippets && !c.opts.BareCalls && !c.followedByParen() {
 		text, item.Snippet = c.callSnippet(cand, text), true
 	}
 	if c.exp.wantType && c.opts.Snippets && isGenericType(cand.obj) && !c.followedByBracket() {

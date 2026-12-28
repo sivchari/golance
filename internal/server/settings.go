@@ -58,8 +58,10 @@ type featureSettings struct {
 	linkTarget   *string
 	linksInHover *bool // "gopls" counts as true
 
-	usePlaceholders *bool
-	postfix         *bool // "experimentalPostfixCompletions"
+	usePlaceholders       *bool
+	postfix               *bool // "experimentalPostfixCompletions"
+	completeFunctionCalls *bool
+	local                 *string // prefixes of the imports grouped last
 
 	analyses    map[string]bool
 	staticcheck *bool
@@ -175,6 +177,10 @@ func (p *parsedSettings) readFeature(name string, raw json.RawMessage) bool {
 		f.usePlaceholders = p.boolean(name, raw)
 	case "experimentalPostfixCompletions":
 		f.postfix = p.boolean(name, raw)
+	case "completeFunctionCalls":
+		f.completeFunctionCalls = p.boolean(name, raw)
+	case "local":
+		f.local = p.text(name, raw)
 	case "staticcheck":
 		f.staticcheck = p.boolean(name, raw)
 	case "analyses":
@@ -358,6 +364,9 @@ func (base featureSettings) overlay(over featureSettings) featureSettings {
 		postfix:         cmp.Or(over.postfix, base.postfix),
 		staticcheck:     cmp.Or(over.staticcheck, base.staticcheck),
 		analyses:        base.analyses,
+		local:           cmp.Or(over.local, base.local),
+
+		completeFunctionCalls: cmp.Or(over.completeFunctionCalls, base.completeFunctionCalls),
 	}
 	if over.analyses != nil {
 		out.analyses = mergeMaps(base.analyses, over.analyses)

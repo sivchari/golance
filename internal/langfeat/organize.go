@@ -43,11 +43,11 @@ type PackageChooser struct {
 // x/tools scans the module cache for a name it cannot resolve, which takes
 // seconds and can find a package of a module the build does not require, so
 // what choose decides is imported before x/tools reads the file.
-func OrganizeImportsChoosing(filename string, src []byte, choose PackageChooser) ([]byte, error) {
+func OrganizeImportsChoosing(filename string, src []byte, local string, choose PackageChooser) ([]byte, error) {
 	if choose.Choose != nil {
 		src = importChosen(filename, src, choose)
 	}
-	return OrganizeImports(filename, src)
+	return OrganizeImports(filename, src, local)
 }
 
 // importChosen returns src with the imports choose decides added. It returns
@@ -90,7 +90,7 @@ func addChosen(fset *token.FileSet, file *ast.File, filename string, choose Pack
 // OrganizeImportsChoosing would add for name, which src, the content of
 // filename, qualifies with. ok is false if it would add none, or would have
 // to search the module cache for one. The title is the one gopls gives.
-func QualifierImportFix(filename string, src []byte, name string, choose PackageChooser) (CodeAction, bool, error) {
+func QualifierImportFix(filename string, src []byte, local, name string, choose PackageChooser) (CodeAction, bool, error) {
 	// What does not parse cannot be organized either.
 	file, _, err := parseSource(filename, src)
 	if err != nil || choose.Choose == nil {
@@ -108,7 +108,7 @@ func QualifierImportFix(filename string, src []byte, name string, choose Package
 	if !ok {
 		return CodeAction{}, false, nil
 	}
-	edit, err := importInsertEdit(filename, src, name, importPath)
+	edit, err := importInsertEdit(filename, src, local, name, importPath)
 	if err != nil {
 		return CodeAction{}, false, err
 	}
@@ -135,7 +135,7 @@ func standardImport(filename, pkgName, name string, symbols []string) (importPat
 	for _, symbol := range symbols {
 		src += "\nvar _ = " + name + "." + symbol + "\n"
 	}
-	out, err := OrganizeImports(filename, []byte(src))
+	out, err := OrganizeImports(filename, []byte(src), "")
 	if err != nil {
 		return "", "", false
 	}

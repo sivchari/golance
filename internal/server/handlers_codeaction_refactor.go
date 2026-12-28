@@ -126,7 +126,7 @@ func (l *siteLookup) in(ctx context.Context, ws *workspace) (actionSite, bool) {
 
 func (s *Server) refactorings(ctx context.Context, site *actionSite, q *langfeat.ActionQuery) []langfeat.Refactoring {
 	q.Package, q.File, q.Context = site.cp, site.path, ctx
-	q.Workspace = &actionWorkspace{s: s, ws: site.ws}
+	q.Workspace, q.Local = &actionWorkspace{s: s, ws: site.ws}, s.localPrefix()
 	// The check has just been found current, so what it holds of a file is
 	// that file's content.
 	q.ReadFile = func(path string) ([]byte, error) {
@@ -152,7 +152,7 @@ func (s *Server) refactorings(ctx context.Context, site *actionSite, q *langfeat
 // document could change them, assuming so when that cannot be told cheaply.
 func (s *Server) importsNeedOrganizing(ctx context.Context, sites *siteLookup) bool {
 	site, ok := sites.in(ctx, s.workspace())
-	return !ok || langfeat.ImportsNeedOrganizing(site.cp, sites.path)
+	return !ok || langfeat.ImportsNeedOrganizing(site.cp, sites.path, s.localPrefix())
 }
 
 // needsPlanning reports whether a request can be offered anything computed

@@ -434,7 +434,7 @@ func (c *completer) importEdits(p *types.Package) (edits []Edit, ok bool) {
 	if _, imported := c.imports[p.Path()]; imported {
 		return nil, true
 	}
-	edit, err := importInsertEdit(c.path, c.text, p.Name(), p.Path())
+	edit, err := importInsertEdit(c.path, c.text, c.opts.Local, p.Name(), p.Path())
 	if err != nil {
 		return nil, false
 	}

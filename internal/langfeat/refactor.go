@@ -121,6 +121,8 @@ type ActionQuery struct {
 	// ReadFile returns a file's content as the editor holds it, for files
 	// outside the package; nil reads the disk.
 	ReadFile func(filename string) ([]byte, error)
+	// Local is the local setting, for the imports an edit adds.
+	Local string
 }
 
 // Refactoring is one available code action whose edits are computed only
@@ -500,7 +502,7 @@ func qualifies(text, local string) bool {
 
 // apply returns edits of text, the content of file, made to also import what
 // s recorded.
-func (s *importSet) apply(file string, text []byte, edits []Edit) ([]Edit, error) {
+func (s *importSet) apply(file string, text []byte, local string, edits []Edit) ([]Edit, error) {
 	if len(s.added) == 0 {
 		return edits, nil
 	}
@@ -508,7 +510,7 @@ func (s *importSet) apply(file string, text []byte, edits []Edit) ([]Edit, error
 	if err != nil {
 		return nil, err
 	}
-	out, err = withImports(file, out, s.added...)
+	out, err = withImports(file, out, local, s.added...)
 	if err != nil {
 		return nil, err
 	}
@@ -517,7 +519,7 @@ func (s *importSet) apply(file string, text []byte, edits []Edit) ([]Edit, error
 
 // changeImporting is change that also imports what imports recorded.
 func (c *actionContext) changeImporting(imports *importSet, edits ...Edit) ([]FileChange, error) {
-	edits, err := imports.apply(c.q.File, c.text, edits)
+	edits, err := imports.apply(c.q.File, c.text, c.q.Local, edits)
 	if err != nil {
 		return nil, err
 	}

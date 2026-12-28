@@ -69,7 +69,7 @@ func TestUnimportedPackageItems_RanksBelowInScopeAndAddsImport(t *testing.T) {
 
 	inScope := []langfeat.CompletionItem{{Label: "fmtVar", SortText: "0fmtVar"}}
 	candidates := []langfeat.UnimportedPackageCandidate{{Name: "fmt", ImportPath: "fmt"}}
-	unimported := langfeat.UnimportedPackageItems(path, text, "fm", candidates)
+	unimported := langfeat.UnimportedPackageItems(path, text, "", "fm", candidates)
 	if len(unimported) != 1 {
 		t.Fatalf("UnimportedPackageItems() = %+v, want exactly one item", unimported)
 	}
@@ -93,7 +93,7 @@ func TestUnimportedPackageItems_ExistingImportBlock(t *testing.T) {
 	// exercises inserting a second import into an already-present block
 	// rather than creating one from scratch.
 	candidates := []langfeat.UnimportedPackageCandidate{{Name: "fmt", ImportPath: "fmt"}}
-	items := langfeat.UnimportedPackageItems(path, text, "fm", candidates)
+	items := langfeat.UnimportedPackageItems(path, text, "", "fm", candidates)
 	if len(items) != 1 || len(items[0].AdditionalTextEdits) != 1 {
 		t.Fatalf("UnimportedPackageItems() = %+v, want exactly one item with one edit", items)
 	}
@@ -117,7 +117,7 @@ func TestUnimportedMemberItems(t *testing.T) {
 
 	fmtPkg := loadFmtPackage(t)
 	candidate := langfeat.UnimportedPackageCandidate{Name: "fmt", ImportPath: "fmt"}
-	items := langfeat.UnimportedMemberItems(path, text, "Sp", candidate, fmtPkg)
+	items := langfeat.UnimportedMemberItems(path, text, "", "Sp", candidate, fmtPkg)
 	if !hasLabel(items, "Sprintf") {
 		t.Errorf("UnimportedMemberItems() = %+v, want to contain Sprintf", items)
 	}
@@ -169,7 +169,7 @@ func TestUnimportedPackageItems_ImportGroups(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			items := langfeat.UnimportedPackageItems("sc.go", []byte(tt.src), "", []langfeat.UnimportedPackageCandidate{{Name: tt.pkg, ImportPath: tt.path}})
+			items := langfeat.UnimportedPackageItems("sc.go", []byte(tt.src), "", "", []langfeat.UnimportedPackageCandidate{{Name: tt.pkg, ImportPath: tt.path}})
 			if len(items) != 1 || len(items[0].AdditionalTextEdits) != 1 {
 				t.Fatalf("items = %+v, want one with one edit", items)
 			}

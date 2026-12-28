@@ -148,8 +148,10 @@ func TestHandleCompletion_UsePlaceholdersSetting(t *testing.T) {
 		{"under gopls", `{"gopls": {"usePlaceholders": true}}`, named},
 		{"hierarchical name", `{"ui.completion.usePlaceholders": true}`, named},
 		{"gopls section wins", `{"usePlaceholders": true, "gopls": {"usePlaceholders": false}}`, empty},
+		{"no calls", `{"completeFunctionCalls": false}`, "scratchTake"},
 	}
 	s, _, root := newTestServer(t)
+	s.setCompletionClient(snippetClient())
 	path, pos := openScratch(t, s, root, scratchCall)
 	newText := func(t *testing.T) string {
 		t.Helper()
@@ -162,9 +164,7 @@ func TestHandleCompletion_UsePlaceholdersSetting(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			params := snippetClient()
-			params.InitializationOptions = protocol.LSPAny(tc.options)
-			s.setCompletionClient(params)
+			s.applyInitializationOptions(protocol.LSPAny(tc.options))
 			if got := newText(t); got != tc.want {
 				t.Errorf("NewText = %q, want %q", got, tc.want)
 			}
@@ -174,11 +174,11 @@ func TestHandleCompletion_UsePlaceholdersSetting(t *testing.T) {
 	// What a later configuration change applies.
 	t.Run("changed afterwards", func(t *testing.T) {
 		yes := true
-		s.setCompletionPreferences(&yes, nil)
+		s.setEditorPreferences(featureSettings{usePlaceholders: &yes})
 		if got := newText(t); got != named {
 			t.Errorf("after setting it: NewText = %q, want %q", got, named)
 		}
-		s.setCompletionPreferences(nil, nil)
+		s.setEditorPreferences(featureSettings{})
 		if got := newText(t); got != empty {
 			t.Errorf("after unsetting it: NewText = %q, want %q", got, empty)
 		}

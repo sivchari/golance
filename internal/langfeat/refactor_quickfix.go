@@ -884,7 +884,7 @@ func (c *actionContext) appendAfter(file *ast.File, decl ast.Decl, build func(*i
 	}
 	end := tf.Offset(decl.End())
 	edits := []Edit{{Range: Range{StartOffset: end, EndOffset: end}, NewText: "\n\n" + text}}
-	edits, err = imports.apply(tf.Name(), source, edits)
+	edits, err = imports.apply(tf.Name(), source, c.q.Local, edits)
 	if err != nil {
 		return nil, err
 	}

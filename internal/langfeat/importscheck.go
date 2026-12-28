@@ -17,7 +17,7 @@ import (
 // far cheaper than organizing them, which parses and prints the whole file:
 // an import can only be missing or unused if the type checker says so, and
 // otherwise only the declarations themselves can be out of order.
-func ImportsNeedOrganizing(cp *check.CheckedPackage, file string) bool {
+func ImportsNeedOrganizing(cp *check.CheckedPackage, file, local string) bool {
 	text, ok := cp.FileText(file)
 	if !ok {
 		return true
@@ -39,6 +39,6 @@ func ImportsNeedOrganizing(cp *check.CheckedPackage, file string) bool {
 	}
 	end := fset.Position(parsed.Decls[len(parsed.Decls)-1].End()).Offset
 	header := append(slices.Clip(text[:end]), '\n')
-	formatted, err := imports.Process(file, header, &imports.Options{FormatOnly: true, Comments: true, TabIndent: true, TabWidth: 8})
+	formatted, err := goimports(file, header, local, &imports.Options{FormatOnly: true, Comments: true, TabIndent: true, TabWidth: 8})
 	return err != nil || !bytes.Equal(header, formatted)
 }

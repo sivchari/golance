@@ -65,7 +65,7 @@ func (s *Server) unimportedPackages(ctx context.Context, ws *workspace, cf check
 	if len(candidates) == 0 {
 		return nil, incomplete
 	}
-	return langfeat.UnimportedPackageItems(cf.path, cf.text, uctx.Prefix, candidates), incomplete
+	return langfeat.UnimportedPackageItems(cf.path, cf.text, s.localPrefix(), uctx.Prefix, candidates), incomplete
 }
 
 // unimportedPackageCandidates returns the packages of ws's import graph to
@@ -143,7 +143,7 @@ func (l *unimportedLookup) members(c packageChoice, prefix string) (items []lang
 	if c.inGraph {
 		pkg, err := l.ws.depCache.importer().ImportFrom(c.path, "", 0)
 		if err == nil {
-			items = langfeat.UnimportedMemberItems(l.cf.path, l.cf.text, prefix, candidate, pkg)
+			items = langfeat.UnimportedMemberItems(l.cf.path, l.cf.text, opts.Local, prefix, candidate, pkg)
 			langfeat.SnippetUnimportedCalls(items, pkg, l.cf.text, l.cf.offset, opts)
 			return items, false, nil
 		}

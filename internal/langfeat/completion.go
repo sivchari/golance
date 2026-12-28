@@ -67,6 +67,11 @@ type CompletionOptions struct {
 	Snippets bool
 	// Placeholders names each call argument in a call snippet.
 	Placeholders bool
+	// BareCalls writes a function by its name alone: the user turned
+	// completeFunctionCalls off.
+	BareCalls bool
+	// Local is the local setting, for the imports an item adds.
+	Local string
 	// Postfix offers postfix snippets such as "xs.append!"; it has no
 	// effect without Snippets.
 	Postfix bool
@@ -217,10 +222,10 @@ type UnimportedPackageCandidate struct {
 // candidate's path into file's current content text. A candidate whose
 // import edit cannot be computed (e.g. text fails to parse) is silently
 // skipped rather than failing the whole completion request.
-func UnimportedPackageItems(file string, text []byte, prefix string, candidates []UnimportedPackageCandidate) []CompletionItem {
+func UnimportedPackageItems(file string, text []byte, local, prefix string, candidates []UnimportedPackageCandidate) []CompletionItem {
 	items := make([]CompletionItem, 0, len(candidates))
 	for _, c := range candidates {
-		edit, err := importInsertEdit(file, text, c.Name, c.ImportPath)
+		edit, err := importInsertEdit(file, text, local, c.Name, c.ImportPath)
 		if err != nil {
 			continue
 		}
@@ -242,8 +247,8 @@ func UnimportedPackageItems(file string, text []byte, prefix string, candidates 
 // already-decoded *types.Package (the caller resolves this from export
 // data — see internal/typecheck — since Unimported itself never reads the
 // graph).
-func UnimportedMemberItems(file string, text []byte, prefix string, candidate UnimportedPackageCandidate, pkg *types.Package) []CompletionItem {
-	edit, err := importInsertEdit(file, text, candidate.Name, candidate.ImportPath)
+func UnimportedMemberItems(file string, text []byte, local, prefix string, candidate UnimportedPackageCandidate, pkg *types.Package) []CompletionItem {
+	edit, err := importInsertEdit(file, text, local, candidate.Name, candidate.ImportPath)
 	if err != nil {
 		return nil
 	}
@@ -258,7 +263,7 @@ func UnimportedMemberItems(file string, text []byte, prefix string, candidate Un
 // for pkg into call snippets, the way an imported package's functions are
 // completed, where opts and the text after the cursor allow it.
 func SnippetUnimportedCalls(items []CompletionItem, pkg *types.Package, text []byte, offset int, opts CompletionOptions) {
-	if !opts.Snippets {
+	if !opts.Snippets || opts.BareCalls {
 		return
 	}
 	c := &completer{pkg: pkg, text: text, identEnd: scanIdentForward(text, offset), opts: opts}
