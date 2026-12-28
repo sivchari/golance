@@ -18,6 +18,7 @@ const (
 	answerDocumentSymbols
 	answerFoldingRanges
 	answerURLLinks
+	answerCodeLenses
 	answerKinds
 )
 
@@ -33,10 +34,12 @@ type answerSource struct {
 	// hints is the enabled inlay hint kinds, which a configuration change
 	// replaces as a whole.
 	hints *map[langfeat.HintKind]bool
+	// lenses is the enabled code lens sources, replaced as a whole like hints.
+	lenses *map[codeLensSource]bool
 }
 
 func (a *answerSource) same(b *answerSource) bool {
-	return a.check == b.check && a.start == b.start && a.end == b.end && a.hints == b.hints && bytes.Equal(a.text, b.text)
+	return a.check == b.check && a.start == b.start && a.end == b.end && a.hints == b.hints && a.lenses == b.lenses && bytes.Equal(a.text, b.text)
 }
 
 // keptAnswer is one answer. It is shared by every request it serves and must
