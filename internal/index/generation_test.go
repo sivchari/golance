@@ -1,6 +1,46 @@
 package index
 
-import "testing"
+import (
+	"testing"
+	"testing/synctest"
+
+	"github.com/sivchari/golance/internal/store"
+)
+
+// A superseded call reports its packages as read, so it must not be done with
+// one before the superseding write is in the database.
+func TestGenTable_Commit_SupersededReturnsAfterTheLaterWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gt := genTableFor(new(store.DB))
+		older, newer := gt.nextGen(), gt.nextGen()
+		const pkgHash = 42
+
+		writing := make(chan struct{})
+		go func() {
+			_ = gt.commit(pkgHash, newer, func() error {
+				<-writing
+				return nil
+			})
+		}()
+		synctest.Wait()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = gt.commit(pkgHash, older, func() error {
+				t.Error("the superseded write ran")
+				return nil
+			})
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Error("the superseded commit returned while the later write was under way")
+		default:
+		}
+		close(writing)
+		<-done
+	})
+}
 
 // TestGenTable_TryCommit_OlderGenerationDoesNotClobberNewer verifies the
 // ordering guard genTable exists to provide: once a higher generation has

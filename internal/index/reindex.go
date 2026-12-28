@@ -237,7 +237,7 @@ func inDependencyOrder(snap *graph.Snapshot, distance map[string]int) []string {
 //
 // gen is this ReindexPackages call's own write-ordering generation (see genTable's
 // doc, distinct from cacheGenerations' decode-cache generations gens itself
-// rotates through); gt gates both persist branches below against it, so a
+// rotates through); every write below goes through gt.commit with it, so a
 // write from an older, slower-to-complete ReindexPackages call for path never
 // clobbers one a newer call already committed.
 func reindexOne(ctx context.Context, gens *cacheGenerations, exp *casExportSource, db *store.DB, cas *store.CAS, keys *keyTable, snap *graph.Snapshot, opts *Options, path string, reader FileReader, trustStat bool, gt *genTable, gen uint64, stats *Stats) (fatal bool, err error) {
@@ -247,8 +247,8 @@ func reindexOne(ctx context.Context, gens *cacheGenerations, exp *casExportSourc
 		stats.Errors++
 		// What was recorded may no longer hold. A write that fails here fails
 		// again where the next package is persisted.
-		if ctx.Err() == nil && gt.tryCommit(store.Hash(path), gen) {
-			_ = db.DeleteReport(store.Hash(path))
+		if ctx.Err() == nil {
+			_ = gt.commit(store.Hash(path), gen, func() error { return db.DeleteReport(store.Hash(path)) })
 		}
 		return false, fmt.Errorf("index: reindex: %s: %w", path, err)
 	}
@@ -264,20 +264,20 @@ func reindexOne(ctx context.Context, gens *cacheGenerations, exp *casExportSourc
 	if outcome == nil {
 		return false, nil
 	}
-	if !gt.tryCommit(outcome.pkgHash, gen) {
-		// A later ReindexPackages call already committed a write for path; this
-		// call's own result is stale with respect to it and must not
-		// overwrite what that call wrote.
-		return false, nil
-	}
-	if outcome.entry != nil {
-		if err := db.PutUnit(outcome.entry); err != nil {
-			stats.Errors++
-			return true, fmt.Errorf("index: reindex: persist %s: %w", path, err)
+	err = gt.commit(outcome.pkgHash, gen, func() error {
+		if outcome.entry != nil {
+			if err := db.PutUnit(outcome.entry); err != nil {
+				return err
+			}
 		}
-	}
-	if outcome.ptrRefresh != nil {
-		_ = db.PutUnitPointersBatch(map[uint64]store.UnitPointer{outcome.pkgHash: *outcome.ptrRefresh})
+		if outcome.ptrRefresh != nil {
+			_ = db.PutUnitPointersBatch(map[uint64]store.UnitPointer{outcome.pkgHash: *outcome.ptrRefresh})
+		}
+		return nil
+	})
+	if err != nil {
+		stats.Errors++
+		return true, fmt.Errorf("index: reindex: persist %s: %w", path, err)
 	}
 	return false, nil
 }
