@@ -104,7 +104,7 @@ func QualifierImportFix(filename string, src []byte, local, name string, choose 
 	if siblings.declared[name] {
 		return CodeAction{}, false, nil
 	}
-	importPath, alias, ok := importFor(filename, file.Name.Name, name, slices.Sorted(maps.Keys(selected)), siblings.imports[name], choose)
+	importPath, alias, ok := importFor(filename, file.Name.Name, name, local, slices.Sorted(maps.Keys(selected)), siblings.imports[name], choose)
 	if !ok {
 		return CodeAction{}, false, nil
 	}
@@ -116,26 +116,30 @@ func QualifierImportFix(filename string, src []byte, local, name string, choose 
 }
 
 // importFor is importToAdd including what it leaves to x/tools.
-func importFor(filename, pkgName, name string, symbols []string, siblings []siblingImport, choose PackageChooser) (importPath, alias string, ok bool) {
+func importFor(filename, pkgName, name, local string, symbols []string, siblings []siblingImport, choose PackageChooser) (importPath, alias string, ok bool) {
 	if sibling, ok := takenUnread(siblings, symbols); ok {
 		return sibling.path, sibling.alias, true
 	}
 	if choose.StandardDeclares(name, symbols) {
-		return standardImport(filename, pkgName, name, symbols)
+		return standardImport(filename, pkgName, name, local, symbols)
 	}
 	return importToAdd(name, symbols, siblings, choose)
 }
 
 // standardImport returns the import of the standard library x/tools adds to a
 // file of package pkgName that selects symbols from name.
-func standardImport(filename, pkgName, name string, symbols []string) (importPath, alias string, ok bool) {
+//
+// local does not change which import that is. It is passed on because
+// organizing under another one takes the lock on x/tools' shared setting
+// exclusively.
+func standardImport(filename, pkgName, name, local string, symbols []string) (importPath, alias string, ok bool) {
 	// A file using nothing else, so that there is no other name x/tools
 	// would search the module cache for.
 	src := "package " + pkgName + "\n"
 	for _, symbol := range symbols {
 		src += "\nvar _ = " + name + "." + symbol + "\n"
 	}
-	out, err := OrganizeImports(filename, []byte(src), "")
+	out, err := OrganizeImports(filename, []byte(src), local)
 	if err != nil {
 		return "", "", false
 	}
