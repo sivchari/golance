@@ -9,7 +9,6 @@ import (
 	"go/types"
 	"sort"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -75,9 +74,6 @@ type CompletionOptions struct {
 	// Postfix offers postfix snippets such as "xs.append!"; it has no
 	// effect without Snippets.
 	Postfix bool
-	// DeepBudget bounds the search for "a.b.c" candidates. Zero selects
-	// the default and a negative value disables the search.
-	DeepBudget time.Duration
 	// MaxItems caps the number of items returned; zero selects the
 	// default.
 	MaxItems int

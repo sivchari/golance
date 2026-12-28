@@ -201,7 +201,7 @@ func answers(t *testing.T, ranked, file *check.CheckedPackage, path string) map[
 		highlights, err := langfeat.DocumentHighlight(file, path, offset)
 		out[fmt.Sprintf("highlight at %d", offset)] = render(highlights, err)
 		out[fmt.Sprintf("on identifier at %d", offset)] = fmt.Sprint(langfeat.OnIdentifier(file, path, offset))
-		list, err := langfeat.CompletionWithOptions(context.Background(), ranked, text, path, offset, langfeat.CompletionOptions{DeepBudget: time.Minute})
+		list, err := langfeat.CompletionWithOptions(context.Background(), ranked, text, path, offset, langfeat.CompletionOptions{})
 		if !errors.Is(err, langfeat.ErrNeedsWholePackage) {
 			out[fmt.Sprintf("completion at %d", offset)] = render(list, err)
 		}
