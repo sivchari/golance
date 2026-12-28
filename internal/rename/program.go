@@ -115,22 +115,16 @@ func (s *Source) siblings(p *dirPackage, f *sourceFile, config *build.Context) (
 }
 
 // configFor returns a configuration building the file at path of p, and
-// whether it is of another platform than the workspace's. It reports false if
-// none is known to build it.
+// whether it is of another platform or cgo setting than the workspace's, which
+// builds dependencies from other files. It reports false if none is known to
+// build it.
 func (s *Source) configFor(p *dirPackage, path string) (config *build.Context, cross, ok bool) {
 	config, ok = p.meta.SatisfyingContext(path, s.ReadFile)
 	if !ok {
 		return nil, false, false
 	}
 	host := s.Snapshot.BuildContext()
-	cross = config.GOOS != host.GOOS || config.GOARCH != host.GOARCH
-	// The go command builds for another platform without cgo.
-	if pure := *config; cross {
-		pure.CgoEnabled = false
-		if graph.Matches(&pure, path, s.ReadFile) {
-			config = &pure
-		}
-	}
+	cross = config.GOOS != host.GOOS || config.GOARCH != host.GOARCH || config.CgoEnabled != host.CgoEnabled
 	return config, cross, true
 }
 

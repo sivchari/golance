@@ -146,9 +146,9 @@ var ports = strings.Fields(`
 `)
 
 // SatisfyingContext returns a build context under which the excluded file at
-// path would be part of p, so a file written for another platform or tag can
-// still be checked against the files built alongside it. It prefers changing
-// as little as possible from p's own configuration. ok is false if no
+// path would be part of p, so a file written for another platform, tag or cgo
+// setting can still be checked against the files built alongside it. It prefers
+// changing as little as possible from p's own configuration. ok is false if no
 // combination tried admits the file (e.g. "//go:build ignore" combined with
 // an unsatisfiable expression).
 func (p *Package) SatisfyingContext(path string, read func(string) ([]byte, error)) (ctx *build.Context, ok bool) {
@@ -163,7 +163,8 @@ func (p *Package) SatisfyingContext(path string, read func(string) ([]byte, erro
 	goarch := candidates(base.GOARCH, path, tags, []string{"amd64", archARM64, "386", "arm", "riscv64", "ppc64le", "ppc64", "s390x", "mips64le", "mips64", "mipsle", "mips", "loong64", "wasm"})
 	var custom []string
 	for _, t := range tags {
-		if !slices.Contains(goos, t) && !slices.Contains(goarch, t) {
+		// cgo is a setting of the context: as a tag it would hold with cgo off.
+		if t != "cgo" && !slices.Contains(goos, t) && !slices.Contains(goarch, t) {
 			custom = append(custom, t)
 		}
 	}
@@ -172,13 +173,18 @@ func (p *Package) SatisfyingContext(path string, read func(string) ([]byte, erro
 		for _, arch := range goarch {
 			for _, target := range goos {
 				// The workspace's own pair stands, listed or not.
-				if (target != base.GOOS || arch != base.GOARCH) && !slices.Contains(ports, target+"/"+arch) {
+				own := target == base.GOOS && arch == base.GOARCH
+				if !own && !slices.Contains(ports, target+"/"+arch) {
 					continue
 				}
 				c := base
 				c.GOOS, c.GOARCH, c.BuildTags = target, arch, set
-				if match(&c, path, read) {
-					return &c, true
+				// The go command builds for another platform without cgo.
+				cgo := own && base.CgoEnabled
+				for _, c.CgoEnabled = range []bool{cgo, !cgo} {
+					if match(&c, path, read) {
+						return &c, true
+					}
 				}
 			}
 		}
