@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -148,6 +149,7 @@ func TestOpenIndexAfterBuild(t *testing.T) {
 			if idx == nil {
 				t.Fatal("no index was opened")
 			}
+			requireCASMember(t, casDir(s.workspace().root), dbPath)
 			t.Cleanup(func() {
 				if err := idx.db.Close(); err != nil {
 					t.Errorf("db.Close: %v", err)
@@ -169,9 +171,6 @@ func TestOpenIndexAfterBuild(t *testing.T) {
 	}
 }
 
-// TestTryWarmOpen_MatchingFingerprintOpensDirectly verifies that a
-// database already built with the running toolchain is opened directly,
-// without the caller needing to launch the indexer subprocess.
 func TestTryWarmOpen_MatchingFingerprintOpensDirectly(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	s := newWorkspaceOnlyServer(t)
@@ -192,10 +191,29 @@ func TestTryWarmOpen_MatchingFingerprintOpensDirectly(t *testing.T) {
 	}
 	buildTestIndexDB(t, snap, dbPath, cas)
 
+	// Registration must succeed before the database is served.
+	members := filepath.Join(casDir(root), ".members")
+	if err := os.WriteFile(members, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if idx, ok := s.tryWarmOpen(root); ok || idx != nil {
+		t.Fatal("tryWarmOpen served an index it could not register")
+	}
+	// A failed rebuild may leave the same database on disk.
+	s.openIndexAfterBuild(t.Context(), dbPath, errors.New("build failed"), "", 0)
+	if s.idx.Load() != nil {
+		t.Fatal("a failed rebuild exposed an unregistered index")
+	}
+	if err := os.Remove(members); err != nil {
+		t.Fatal(err)
+	}
+
 	idx, ok := s.tryWarmOpen(root)
 	if !ok || idx == nil {
 		t.Fatal("tryWarmOpen() after a matching-fingerprint build = not ok, want ok")
 	}
+	// A database left by an earlier session may have no membership marker.
+	requireCASMember(t, casDir(root), dbPath)
 	if err := idx.db.Close(); err != nil {
 		t.Errorf("db.Close: %v", err)
 	}
@@ -235,13 +253,6 @@ func TestTryWarmOpen_OpensRegardlessOfFingerprint(t *testing.T) {
 	}
 }
 
-// TestTryWarmOpen_LockedSharedIndexClonesIntoPrivateIndex verifies Phase A1
-// of the shared-index-locked fallback: instead of paying a full
-// indexer-subprocess rebuild for content that is already on disk, a second
-// session finding the shared database locked clones it into its own
-// session-private path and opens the clone directly — tryWarmOpen itself
-// reports ok=true, with no call into buildIndex/runIndexBuild at all (the
-// only path in this package that ever launches the indexer subprocess).
 func TestTryWarmOpen_LockedSharedIndexClonesIntoPrivateIndex(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	s := newWorkspaceOnlyServer(t)
@@ -257,9 +268,8 @@ func TestTryWarmOpen_LockedSharedIndexClonesIntoPrivateIndex(t *testing.T) {
 		t.Fatalf("store.OpenCAS: %v", err)
 	}
 	buildTestIndexDB(t, snap, sharedDBPath, cas)
+	registerCASMember(t, sharedDBPath, casDir(root))
 
-	// Simulate a first live session already holding the shared database's
-	// exclusive lock (see store.Open's doc).
 	held, err := store.Open(sharedDBPath)
 	if err != nil {
 		t.Fatalf("store.Open (simulated first session): %v", err)
@@ -282,6 +292,7 @@ func TestTryWarmOpen_LockedSharedIndexClonesIntoPrivateIndex(t *testing.T) {
 	if _, err := os.Stat(privatePath); err != nil {
 		t.Fatalf("cloned private index file missing: %v", err)
 	}
+	requireCASMember(t, casDir(root), privatePath)
 
 	if !declarationIndexed(t, idx.resolver, filepath.Join(root, "greet", "greet.go"), "Hello") {
 		t.Fatal("the cloned index lacks Hello, want it to resolve exactly as the shared index would")
@@ -367,12 +378,18 @@ func gitRepoWithModuleWorktree(t *testing.T) (mainRoot, otherRoot string) {
 	return mainRoot, otherRoot
 }
 
-// registerCASMember reopens the index database at dbPath and records
-// casDirPath as its own CAS directory (see (*store.DB).PutCASDir), so
-// store.CASMembers(casDirPath) reports dbPath as a candidate — the shape a
-// real indexer subprocess build already leaves behind (cmd/golance/run.go),
-// which buildTestIndexDB's own in-process build does not bother
-// replicating since most tests never need it.
+func requireCASMember(t *testing.T, dir, path string) {
+	t.Helper()
+	members, err := store.CASMembers(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(members, path) {
+		t.Errorf("CASMembers(%s) = %v, want it to include %s", dir, members, path)
+	}
+}
+
+// registerCASMember replicates the registration performed by the indexer.
 func registerCASMember(t *testing.T, dbPath, casDirPath string) {
 	t.Helper()
 	db, err := store.Open(dbPath)
@@ -431,6 +448,7 @@ func TestTryWarmOpen_ColdStartSeedsFromSiblingCheckout(t *testing.T) {
 	if _, err := os.Stat(indexDBFile(root)); err != nil {
 		t.Fatalf("no index at the checkout's own path: %v", err)
 	}
+	requireCASMember(t, casDir(root), indexDBFile(root))
 	if !declarationIndexed(t, idx.resolver, filepath.Join(root, "greet", "greet.go"), "Hello") {
 		t.Fatal("the seeded index lacks Hello, want it to resolve exactly as the sibling's own index would")
 	}

@@ -372,14 +372,8 @@ func (s *Server) tryWarmOpen(root string) (*indexState, bool) {
 // graphLoad uses for an analogous reason.
 var cloneSharedIndex = store.ClonePath
 
-// cloneLockedSharedIndex is tryWarmOpen's recovery when the shared per-root
-// database at sharedPath is currently locked by another live session:
-// rather than paying a full indexer-subprocess rebuild for content that is
-// already on disk, it clones sharedPath's bytes into this session's own
-// private path (switchToPrivateIndex) and opens the clone directly. Any
-// failure along the way is logged and reported as ok=false, falling back to
-// buildIndexLocked's ordinary private-build path exactly as before this
-// optimization existed.
+// cloneLockedSharedIndex copies a busy shared index into a session-private
+// database. On failure the next build uses the same private path.
 func (s *Server) cloneLockedSharedIndex(root, sharedPath string) (*indexState, bool) {
 	s.switchToPrivateIndex()
 	privatePath := s.dbPath(root)
@@ -400,28 +394,10 @@ func (s *Server) cloneLockedSharedIndex(root, sharedPath string) (*indexState, b
 	return idx, true
 }
 
-// openWarmIndexState builds the CAS-backed indexState both tryWarmOpen's
-// ordinary success path and cloneLockedSharedIndex's cloned one share:
-// opening root's CAS directory and wiring a resolver over db. Closes db and
-// reports ok=false if CAS fails to open or the workspace has vanished (e.g.
-// a concurrent Stop) since the caller's own db.Open returned.
+// openWarmIndexState prepares a reopened or cloned index and closes db on failure.
 func (s *Server) openWarmIndexState(root string, db *store.DB) (*indexState, bool) {
-	blobs := casDir(root) // runs git, so once
-	cas, err := store.OpenCAS(blobs)
-	if err != nil {
-		s.logger.Printf("golance: warm-open CAS: %v", err)
-		_ = db.Close()
-		return nil, false
-	}
 	ws := s.workspace()
 	if ws == nil {
-		_ = db.Close()
-		return nil, false
-	}
-	// A database whose blobs are in another directory, written by a version
-	// that keyed the directory by repository alone, is rebuilt.
-	if dir, err := db.CASDir(); err == nil && dir != blobs {
-		s.logger.Printf("golance: index refers to %s; rebuilding", dir)
 		_ = db.Close()
 		return nil, false
 	}
@@ -430,26 +406,35 @@ func (s *Server) openWarmIndexState(root string, db *store.DB) (*indexState, boo
 		_ = db.Close()
 		return nil, false
 	}
+	cas, err := openIndexCAS(root, db)
+	if err != nil {
+		s.logger.Printf("golance: warm-open CAS: %v; rebuilding", err)
+		_ = db.Close()
+		return nil, false
+	}
 	return &indexState{db: db, cas: cas, resolver: s.newResolver(db, cas, ws)}, true
 }
 
-// trySeedFromSibling is tryWarmOpen's cold-start recovery when root has no
-// index database of its own yet (dbPath does not exist): rather than
-// paying a full indexer-subprocess rebuild from scratch, it looks for a
-// sibling checkout of the same repository (a git worktree, or the main
-// checkout) that already has one, via the CAS members registry every
-// checkout sharing repoKey's identity already writes into (see
-// store.CASMembers/(*store.DB).PutCASDir) — the same registry internal/
-// server's CAS GC uses to find every database sharing a CAS directory
-// without opening any of them first. Only attempted when root's own index
-// would store relative paths (RelativeIndexPaths): a sibling's database
-// built with absolute paths would resolve every file to the WRONG
-// checkout's own filesystem location once cloned here. Any failure — no
-// eligible sibling, a clone failure, or a failed Open of the clone — is
-// logged (except the "no eligible sibling" case, which is the ordinary
-// first-ever build and not worth a log line of its own) and reported as
-// ok=false, falling through to today's cold full-build path exactly as
-// before this optimization existed.
+// openIndexCAS registers db before its blobs can be served. Clones inherit
+// the CAS directory but need their own marker, and a failed build can leave
+// a database from an earlier session without one.
+func openIndexCAS(root string, db *store.DB) (*store.CAS, error) {
+	dir := casDir(root)
+	current, err := db.CASDir()
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	if err == nil && current != dir {
+		return nil, fmt.Errorf("index refers to %s, want %s", current, dir)
+	}
+	if err := db.PutCASDir(dir); err != nil {
+		return nil, err
+	}
+	return store.OpenCAS(dir)
+}
+
+// trySeedFromSibling starts a new index from another checkout's database.
+// Only relative paths can resolve against the new checkout.
 func (s *Server) trySeedFromSibling(root, dbPath string) (*indexState, bool) {
 	if !RelativeIndexPaths(root) {
 		return nil, false
@@ -1025,42 +1010,9 @@ func shouldDiscardDepCache(rebuild, locked bool, idx *indexState) bool {
 	return rebuild && !locked && idx != nil
 }
 
-// openIndexAfterBuild opens dbPath and this session's CAS directory and
-// installs them as the server's facts index, once the indexer subprocess
-// that was building them has exited. On success, it also reindexes every
-// package still unread, so that a save made while no index was available is
-// not lost.
-//
-// waitErr is the subprocess's exit error (nil on success). If waitErr is
-// non-nil and dbPath does not exist at all, this reports the original
-// failure via window/showMessage and gives up: nothing was ever
-// successfully indexed for this root, so there is no database to fall
-// back to. Otherwise it attempts to open dbPath anyway — success, or a
-// failure with a database already on disk from an earlier run, stale or
-// incomplete being strictly better than unavailable. stderrText is the
-// subprocess's full captured stderr (never truncated — internal/server
-// buffers the whole thing via bytes.Buffer), included in the failure
-// report and, when non-empty on an otherwise clean exit, logged as its own
-// block (see below): per internal/index.Build's contract a non-zero exit
-// code is reserved for conditions that leave the whole build untrustworthy,
-// so a clean exit's stderr would otherwise never surface anywhere, hiding a
-// panic or unexpected diagnostic from an individual package that still
-// happened to leave the database usable overall. statsErrors is the
-// indexer's own "STATS ... errors=N" count (see indexStatsMessage), logged
-// as a visible warning whenever N > 0 regardless of exit code, since a
-// per-package parse/type-check failure never changes the exit code either
-// (see runIndexBuild) and the $/progress "end" notification's Message many
-// clients simply ignore.
-//
-// It reports locked=true when the only reason dbPath could not be opened
-// is that another live session currently holds its exclusive lock (see
-// store.IsLocked) — checked before the "stale index" warning below fires,
-// so that warning is never shown for a build this session is about to
-// discard and retry against a private path instead (see
-// buildIndexLocked). runIndexBuild's caller uses this to retry once
-// against a session-private path (see switchToPrivateIndex) instead of
-// leaving the facts index unavailable the way an ordinary open failure
-// does.
+// openIndexAfterBuild installs the built index and applies pending saves.
+// After a failed build it can still serve the previous database if its CAS
+// is available. Only a locked database warrants retrying with a private path.
 func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr error, stderrText string, statsErrors int) (locked bool) {
 	stderrText = strings.TrimSpace(stderrText)
 	if waitErr != nil {
@@ -1080,8 +1032,7 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 	}
 
 	if waitErr != nil {
-		s.logger.Printf("golance: indexer exited with an error (%v: %s); opening the existing index, which may be stale or incomplete", waitErr, stderrText)
-		s.showMessage(protocol.MessageTypeWarning, "golance: index build failed; opening the previous index, which may be stale or incomplete")
+		s.logger.Printf("golance: indexer exited with an error (%v: %s)", waitErr, stderrText)
 	} else if stderrText != "" {
 		s.logIndexerStderr(stderrText)
 	}
@@ -1094,11 +1045,14 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 		_ = db.Close()
 		return false
 	}
-	cas, err := store.OpenCAS(casDir(ws.root))
+	cas, err := openIndexCAS(ws.root, db)
 	if err != nil {
 		s.warnIndexUnavailable(fmt.Sprintf("open CAS: %v", err))
 		_ = db.Close()
 		return false
+	}
+	if waitErr != nil {
+		s.showMessage(protocol.MessageTypeWarning, "golance: index build failed; opening the previous index, which may be stale or incomplete")
 	}
 	s.idx.Store(&indexState{db: db, cas: cas, resolver: s.newResolver(db, cas, ws)})
 	s.logger.Printf("golance: workspace index is now ready")

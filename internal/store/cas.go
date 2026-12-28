@@ -52,23 +52,18 @@ const membersDirName = ".members"
 // memberTempPrefix names a marker still being written.
 const memberTempPrefix = "tmp-"
 
-// recordCASMember marks dbPath as an index database currently claiming dir
-// as its own CAS directory, called by DB.PutCASDir right after it records
-// the same fact inside dbPath's own database file. The marker file's name
-// is dbPath's hash (bounded-length, collision-safe as a filename); its
-// content is dbPath itself, so CASMembers can recover the original path
-// without needing that hash to be reversible. Idempotent: recording the
-// same (dir, dbPath) pair again just rewrites identical bytes. Marker files
-// are never removed — a worktree whose database is later deleted leaves a
-// harmless orphaned marker behind (see CASMembers' own doc for why that is
-// an accepted tradeoff, not a correctness problem).
+// recordCASMember makes dbPath discoverable by CASMembers. A deleted
+// database can leave a stale marker, which callers of CASMembers tolerate.
 func recordCASMember(dir, dbPath string) error {
 	membersDir := filepath.Join(dir, membersDirName)
+	h := sha256.Sum256([]byte(dbPath))
+	markerPath := filepath.Join(membersDir, fmt.Sprintf("%x", h[:16]))
+	if data, err := os.ReadFile(filepath.Clean(markerPath)); err == nil && string(data) == dbPath {
+		return nil
+	}
 	if err := os.MkdirAll(membersDir, 0o750); err != nil {
 		return fmt.Errorf("store: create CAS members directory %s: %w", membersDir, err)
 	}
-	h := sha256.Sum256([]byte(dbPath))
-	markerPath := filepath.Join(membersDir, fmt.Sprintf("%x", h[:16]))
 	if err := writeMember(membersDir, markerPath, dbPath); err != nil {
 		return fmt.Errorf("store: write CAS member marker %s: %w", markerPath, err)
 	}
