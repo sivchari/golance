@@ -40,6 +40,28 @@ func testReport(base, cand *Run) *Report {
 	}
 }
 
+func TestDiffMethod_OnlySuccessfulPairs(t *testing.T) {
+	base, cand := new(Run), new(Run)
+	for pos, pair := range [][2]outcome{
+		{outcomeOK, outcomeOK},
+		{outcomeError, outcomeError},
+		{outcomeError, outcomeOK},
+		{outcomeOK, outcomeError},
+		{outcomeTimeout, outcomeOK},
+	} {
+		base.Answers = append(base.Answers, Answer{Pos: pos, Method: mImplementation, Outcome: pair[0]})
+		cand.Answers = append(cand.Answers, Answer{Pos: pos, Method: mImplementation, Outcome: pair[1]})
+	}
+	cand.Answers = append(cand.Answers, Answer{Pos: 5, Method: mImplementation, Outcome: outcomeOK})
+	d := diffMethod(mImplementation, keyedAnswers(base), keyedAnswers(cand))
+	if d.Compared != 1 || d.Exact != 1 {
+		t.Errorf("got %d/%d equal, want 1/1", d.Exact, d.Compared)
+	}
+	if d.Errors != 3 || d.Timeouts != 1 || d.Unpaired != 1 {
+		t.Errorf("excluded positions: %+v, want 3 errors, 1 timeout, 1 unpaired", d)
+	}
+}
+
 func TestRegressions_Thresholds(t *testing.T) {
 	tests := []struct {
 		name        string

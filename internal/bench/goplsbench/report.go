@@ -186,8 +186,8 @@ func printAnswers(p *printer, report *Report, base, cand *Run, show int) {
 	for i := range diffs {
 		d := &diffs[i]
 		p.printf("  %-18s %d/%d positions equal, %d missing of %d, %d extra", d.Method, d.Exact, d.Compared, d.Missing, d.Total, d.Extra)
-		if d.Skipped > 0 {
-			p.printf(", %d not compared (timeout)", d.Skipped)
+		if skipped := d.Errors + d.Timeouts + d.Unpaired; skipped > 0 {
+			p.printf(", %d not compared (errors %d, timeouts %d, unpaired %d)", skipped, d.Errors, d.Timeouts, d.Unpaired)
 		}
 		p.printf("\n")
 		for _, m := range d.Mismatches[:min(show, len(d.Mismatches))] {
