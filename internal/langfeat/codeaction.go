@@ -43,8 +43,8 @@ type Edit struct {
 // for file's current content text, with choose deciding among packages as in
 // OrganizeImportsChoosing. ok is false if it makes no change, and err is set
 // if text cannot be processed (e.g. a syntax error).
-func OrganizeImportsActionChoosing(file string, text []byte, choose PackageChooser) (CodeAction, bool, error) {
-	out, err := OrganizeImportsChoosing(file, text, choose)
+func OrganizeImportsActionChoosing(file string, text []byte, local string, choose PackageChooser) (CodeAction, bool, error) {
+	out, err := OrganizeImportsChoosing(file, text, local, choose)
 	if err != nil {
 		return CodeAction{}, false, err
 	}
@@ -337,13 +337,13 @@ type ImportCandidate struct {
 // identifier spanning [offset, offset+len(name)) in file's current content
 // text with the candidate's package name and adding an import for its
 // import path, for an "undefined: Name" diagnostic at that position.
-func AddImportFix(file string, text []byte, offset int, name string, candidates []ImportCandidate) ([]CodeAction, error) {
+func AddImportFix(file string, text []byte, local string, offset int, name string, candidates []ImportCandidate) ([]CodeAction, error) {
 	if offset < 0 || offset+len(name) > len(text) {
 		return nil, fmt.Errorf("langfeat: offset %d out of range for %s", offset, file)
 	}
 	actions := make([]CodeAction, 0, len(candidates))
 	for _, c := range candidates {
-		imported, err := importInsertEdit(file, text, c.PackageName, c.ImportPath)
+		imported, err := importInsertEdit(file, text, local, c.PackageName, c.ImportPath)
 		if err != nil {
 			return nil, err
 		}
@@ -361,12 +361,12 @@ func AddImportFix(file string, text []byte, offset int, name string, candidates 
 // importPath to file's current content text, naming it pkgName only when
 // goimportsName does not tell that from the path. Unimported completion and
 // the add-import fix write what refers to the import as an edit of their own.
-func importInsertEdit(file string, text []byte, pkgName, importPath string) (Edit, error) {
+func importInsertEdit(file string, text []byte, local, pkgName, importPath string) (Edit, error) {
 	spec := importSpecText{path: importPath}
 	if goimportsName(importPath) != pkgName {
 		spec.name = pkgName
 	}
-	out, err := withImports(file, text, spec)
+	out, err := withImports(file, text, local, spec)
 	if err != nil {
 		return Edit{}, err
 	}
@@ -374,11 +374,11 @@ func importInsertEdit(file string, text []byte, pkgName, importPath string) (Edi
 }
 
 // withImports returns text, the content of file, with specs added to its
-// import declarations.
+// import declarations. local is the local setting.
 //
 // It does not go through OrganizeImports: text need not refer to the imports
 // yet, and goimports would delete them as unused.
-func withImports(file string, text []byte, specs ...importSpecText) ([]byte, error) {
+func withImports(file string, text []byte, local string, specs ...importSpecText) ([]byte, error) {
 	// Only the imports are read and written: the rest is not this edit's
 	// business, often does not parse while being typed, and is too much to
 	// print again for every package offered.
@@ -400,16 +400,17 @@ func withImports(file string, text []byte, specs ...importSpecText) ([]byte, err
 		return nil, fmt.Errorf("langfeat: print %s: %w", file, err)
 	}
 	grouped := buf.Bytes()
-	if formatted, err := groupImports(file, grouped); err == nil {
+	if formatted, err := groupImports(file, grouped, local); err == nil {
 		grouped = formatted
 	}
 	return append(slices.Clip(grouped), text[len(header):]...), nil
 }
 
 // groupImports formats src, the content of file, with the standard library's
-// imports set apart from the others, as goimports and gopls do.
-func groupImports(file string, src []byte) ([]byte, error) {
-	return imports.Process(file, src, &imports.Options{FormatOnly: true, Comments: true, TabIndent: true, TabWidth: 8})
+// imports and the local ones set apart from the others, as goimports and gopls
+// do.
+func groupImports(file string, src []byte, local string) ([]byte, error) {
+	return goimports(file, src, local, &imports.Options{FormatOnly: true, Comments: true, TabIndent: true, TabWidth: 8})
 }
 
 // parseImports parses text up to the end of the line closing its last

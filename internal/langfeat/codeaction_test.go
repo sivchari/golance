@@ -41,7 +41,7 @@ func TestOrganizeImportsActionChoosing(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			file := t.TempDir() + "/foo.go"
 			text := []byte(tt.src)
-			action, ok, err := langfeat.OrganizeImportsActionChoosing(file, text, langfeat.PackageChooser{})
+			action, ok, err := langfeat.OrganizeImportsActionChoosing(file, text, "", langfeat.PackageChooser{})
 			if err != nil {
 				t.Fatalf("OrganizeImportsActionChoosing: %v", err)
 			}
@@ -60,7 +60,7 @@ func TestOrganizeImportsActionChoosing(t *testing.T) {
 			if edit := action.Edits[0]; edit.Range.StartOffset == 0 && edit.Range.EndOffset == len(text) {
 				t.Errorf("edit spans the whole file ([0, %d)), want it confined to the changed lines", len(text))
 			}
-			want, err := langfeat.OrganizeImports(file, text)
+			want, err := langfeat.OrganizeImports(file, text, "")
 			if err != nil {
 				t.Fatalf("OrganizeImports: %v", err)
 			}
@@ -233,7 +233,7 @@ func TestAddImportFix_Result(t *testing.T) {
 	candidate := []langfeat.ImportCandidate{{PackageName: "dep", ImportPath: "example.com/dep"}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			actions, err := langfeat.AddImportFix(t.TempDir()+"/p.go", []byte(tt.src), strings.Index(tt.src, "New()"), "New", candidate)
+			actions, err := langfeat.AddImportFix(t.TempDir()+"/p.go", []byte(tt.src), "", strings.Index(tt.src, "New()"), "New", candidate)
 			if err != nil {
 				t.Fatalf("AddImportFix: %v", err)
 			}
@@ -261,18 +261,18 @@ func TestAddImportFix_ImportAsCompletionAndOrganizeImports(t *testing.T) {
 			file := t.TempDir() + "/p.go"
 			body := func(line string) string { return "package p\n\nfunc F() {\n\t" + line + "\n}\n" }
 
-			completed := langfeat.UnimportedPackageItems(file, []byte(body(tt.pkg)), tt.pkg,
+			completed := langfeat.UnimportedPackageItems(file, []byte(body(tt.pkg)), "", tt.pkg,
 				[]langfeat.UnimportedPackageCandidate{{Name: tt.pkg, ImportPath: tt.path}})
 			if len(completed) != 1 {
 				t.Fatalf("completion items = %v, want one", completed)
 			}
-			fixed, err := langfeat.AddImportFix(file, []byte(body("New()")), strings.Index(body("New()"), "New"), "New",
+			fixed, err := langfeat.AddImportFix(file, []byte(body("New()")), "", strings.Index(body("New()"), "New"), "New",
 				[]langfeat.ImportCandidate{{PackageName: tt.pkg, ImportPath: tt.path}})
 			if err != nil {
 				t.Fatalf("AddImportFix: %v", err)
 			}
 			used := body(tt.pkg + ".New()")
-			organized, err := langfeat.OrganizeImportsChoosing(file, []byte(used), langfeat.PackageChooser{
+			organized, err := langfeat.OrganizeImportsChoosing(file, []byte(used), "", langfeat.PackageChooser{
 				Name:             func(string) string { return "" },
 				Declares:         func(string, []string) bool { return false },
 				StandardDeclares: func(string, []string) bool { return false },
@@ -304,7 +304,7 @@ func TestAddImportFix_MultipleCandidates(t *testing.T) {
 		{PackageName: "baz", ImportPath: "example.com/baz"},
 	}
 
-	actions, err := langfeat.AddImportFix(file, []byte(src), strings.Index(src, "Foo()"), "Foo", candidates)
+	actions, err := langfeat.AddImportFix(file, []byte(src), "", strings.Index(src, "Foo()"), "Foo", candidates)
 	if err != nil {
 		t.Fatalf("AddImportFix: %v", err)
 	}

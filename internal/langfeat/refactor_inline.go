@@ -104,7 +104,7 @@ func (c *actionContext) inlineEdits(call *ast.CallExpr, in *inlined) ([]Edit, er
 	}
 	edits := []Edit{c.edit(from, to, in.text)}
 	edits = append(edits, orphanedImports(c.info, c.file, c.tf, c.text, edits)...)
-	return in.imports.apply(c.q.File, c.text, edits)
+	return in.imports.apply(c.q.File, c.text, c.q.Local, edits)
 }
 
 // inliner carries what is needed to move one function body to a call site.

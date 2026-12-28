@@ -128,7 +128,7 @@ func (s *Server) applySettingsLocked() (loadChanged bool) {
 	s.templateExts.Store(effective.templateExtensions)
 	features := effective.editorFeatures()
 	s.setHoverOptions(hoverOptions{kind: features.hoverKind, linkTarget: features.linkTarget, linksInHover: features.linksInHover})
-	s.setCompletionPreferences(features.usePlaceholders, features.postfix)
+	s.setEditorPreferences(features)
 	s.applyAnalyzerSettingsLocked(features)
 	next := effective.loadOptions()
 	previous := s.config.load.Swap(&next)

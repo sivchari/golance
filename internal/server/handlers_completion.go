@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 
 	"go.lsp.dev/protocol"
 
@@ -22,60 +21,30 @@ type completionClient struct {
 	preselect     bool
 }
 
-// completionPreferences is what the user's settings say about completion,
-// under gopls's names. A nil field is unset.
-type completionPreferences struct {
-	usePlaceholders *bool
-	postfix         *bool // "experimentalPostfixCompletions"
+// setEditorPreferences replaces the feature settings that requests read as
+// they come; an unset one restores its default. Whatever reads configuration,
+// at any time, applies it here.
+func (s *Server) setEditorPreferences(f featureSettings) { s.editorPrefs.Store(&f) }
+
+// editorPreferences returns the feature settings of the connection.
+func (s *Server) editorPreferences() featureSettings {
+	if f := s.primary().editorPrefs.Load(); f != nil {
+		return *f
+	}
+	return featureSettings{}
 }
 
-// setCompletionPreferences replaces the completion settings; nil restores a
-// setting's default. Whatever reads configuration, at any time, applies it
-// here.
-func (s *Server) setCompletionPreferences(usePlaceholders, postfix *bool) {
-	s.completionPrefs.Store(&completionPreferences{usePlaceholders: usePlaceholders, postfix: postfix})
-}
-
-// read takes the settings of one object of a configuration, leaving alone
-// what it does not mention.
-func (p *completionPreferences) read(section map[string]json.RawMessage) {
-	for key, raw := range section {
-		var value bool
-		if json.Unmarshal(raw, &value) != nil {
-			continue
-		}
-		// gopls also accepts hierarchical names such as "ui.completion.usePlaceholders".
-		switch key[strings.LastIndex(key, ".")+1:] {
-		case "usePlaceholders":
-			p.usePlaceholders = &value
-		case "experimentalPostfixCompletions":
-			p.postfix = &value
-		}
+// localPrefix returns the local setting.
+func (s *Server) localPrefix() string {
+	if local := s.editorPreferences().local; local != nil {
+		return *local
 	}
-}
-
-// initialCompletionPreferences reads initializationOptions, in either the
-// flat form or the {"gopls": {...}} one, whose keys win.
-func initialCompletionPreferences(options protocol.LSPAny) completionPreferences {
-	var prefs completionPreferences
-	var top, section map[string]json.RawMessage
-	// Anything but an object holds no setting.
-	if json.Unmarshal(options, &top) != nil {
-		return prefs
-	}
-	prefs.read(top)
-	if json.Unmarshal(top["gopls"], &section) == nil {
-		prefs.read(section)
-	}
-	return prefs
+	return ""
 }
 
 // setCompletionClient records from an initialize request how completion
 // items must be shaped for this client.
 func (s *Server) setCompletionClient(p *protocol.InitializeParams) {
-	prefs := initialCompletionPreferences(p.InitializationOptions)
-	s.setCompletionPreferences(prefs.usePlaceholders, prefs.postfix)
-
 	var client completionClient
 	if td := p.Capabilities.TextDocument; td != nil && td.Completion != nil && td.Completion.CompletionItem != nil {
 		item := td.Completion.CompletionItem
@@ -101,15 +70,17 @@ func (s *Server) completionClientOf() completionClient {
 }
 
 // completionSnippetOptions returns the options the client's capabilities
-// and the user's settings determine. Placeholders are off and postfix
-// snippets on by default, as in gopls.
+// and the user's settings determine. Placeholders are off, postfix snippets
+// and function calls on by default, as in gopls.
 func (s *Server) completionSnippetOptions() langfeat.CompletionOptions {
-	opts := langfeat.CompletionOptions{Snippets: s.completionClientOf().snippets, Postfix: true}
-	if prefs := s.primary().completionPrefs.Load(); prefs != nil {
-		opts.Placeholders = isTrue(prefs.usePlaceholders)
-		opts.Postfix = prefs.postfix == nil || *prefs.postfix
+	prefs := s.editorPreferences()
+	return langfeat.CompletionOptions{
+		Snippets:     s.completionClientOf().snippets,
+		Placeholders: isTrue(prefs.usePlaceholders),
+		Postfix:      prefs.postfix == nil || *prefs.postfix,
+		BareCalls:    prefs.completeFunctionCalls != nil && !*prefs.completeFunctionCalls,
+		Local:        s.localPrefix(),
 	}
-	return opts
 }
 
 // handleCompletion answers textDocument/completion with a bare item array,

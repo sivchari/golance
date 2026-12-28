@@ -16,12 +16,12 @@ type UnimportedSymbol struct {
 // its symbols: those matching prefix, each importing candidate's path, with
 // functions written as calls where opts and the text after offset allow it.
 func UnimportedSymbolItems(file string, text []byte, offset int, prefix string, candidate UnimportedPackageCandidate, symbols []UnimportedSymbol, opts CompletionOptions) []CompletionItem {
-	edit, err := importInsertEdit(file, text, candidate.Name, candidate.ImportPath)
+	edit, err := importInsertEdit(file, text, opts.Local, candidate.Name, candidate.ImportPath)
 	if err != nil {
 		return nil
 	}
 	after := &completer{text: text, identEnd: scanIdentForward(text, offset)}
-	calls := opts.Snippets && !after.followedByParen()
+	calls := opts.Snippets && !opts.BareCalls && !after.followedByParen()
 	items := make([]CompletionItem, 0, len(symbols))
 	for i := range symbols {
 		symbol := &symbols[i]

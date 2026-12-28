@@ -456,7 +456,7 @@ func (c *actionContext) writeTest(t *testTarget) ([]FileChange, error) {
 		sep = "\n\n"
 	}
 	end := len(t.text)
-	edits, err := (&importSet{added: w.imports.added}).apply(t.path, t.text, []Edit{{Range: Range{StartOffset: end, EndOffset: end}, NewText: sep + string(text)}})
+	edits, err := (&importSet{added: w.imports.added}).apply(t.path, t.text, c.q.Local, []Edit{{Range: Range{StartOffset: end, EndOffset: end}, NewText: sep + string(text)}})
 	if err != nil {
 		return nil, err
 	}
@@ -664,7 +664,7 @@ func (c *actionContext) newTestFile(t *testTarget, imports []importSpecText, fun
 		fmt.Fprintf(&b, "import (\n\t%s\n)\n\n", strings.Join(lines, "\n\t"))
 	}
 	b.Write(function)
-	out, err := groupImports(t.path, b.Bytes())
+	out, err := groupImports(t.path, b.Bytes(), c.q.Local)
 	if err != nil {
 		return nil, unsafef("the generated file does not parse: %v", err)
 	}

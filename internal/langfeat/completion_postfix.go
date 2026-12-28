@@ -45,7 +45,7 @@ func (p *postfix) add(name, detail, text string, imports ...string) {
 		if _, ok := c.imports[path]; ok {
 			continue
 		}
-		edit, err := importInsertEdit(c.path, c.text, path[strings.LastIndexByte(path, '/')+1:], path)
+		edit, err := importInsertEdit(c.path, c.text, c.opts.Local, path[strings.LastIndexByte(path, '/')+1:], path)
 		if err != nil {
 			return
 		}

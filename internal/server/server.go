@@ -206,7 +206,7 @@ type Server struct {
 	codeLenses atomic.Pointer[map[codeLensSource]bool]
 
 	completionClient atomic.Pointer[completionClient] // nil until "initialize"
-	completionPrefs  atomic.Pointer[completionPreferences]
+	editorPrefs      atomic.Pointer[featureSettings]
 	completions      completionCache
 
 	// depProviderMu guards depProviderKey/depProviderSrc/depProviderVal/
