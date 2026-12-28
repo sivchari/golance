@@ -175,9 +175,17 @@ func (s *Server) recheckChanged(ws *workspace, path string) {
 
 // recheckImporters drops the engine's checks of every package importing
 // path's package, directly or not, and schedules a recheck of those with
-// open files.
+// open files. It drops what was checked to answer ahead of an index as well.
 func (s *Server) recheckImporters(ws *workspace, path string) {
 	pkgPath, _, _, ok := ws.graphSrc.PackageForFile(path)
+	// Ahead of the return for a test file: the external test imports what
+	// those declare.
+	if ok {
+		ws.depCache.cold.changed(pkgPath)
+	}
+	if s.answeringCold() {
+		ws.rootFallback.ForgetAll()
+	}
 	// A test file declares nothing to importers. The path is not looked for
 	// among the package's files: one closed without ever being saved has left
 	// them.

@@ -119,9 +119,10 @@ func (s *Server) coldReferenceFiles(ws *workspace, file string, obj types.Object
 	if isLocal(obj) {
 		return []string{file}, true
 	}
-	// The build reads the files of a package once, so after a change a check of
-	// an importer may be against what is no longer there.
-	if changed, _ := s.unsaved.changed(); len(changed) > 0 || s.status.stale() != nil {
+	// The build reads the files of a package once, so after a change on disk a
+	// check of an importer may be against what is no longer there. An unsaved
+	// change drops what was checked before it, see recheckImporters.
+	if s.status.stale() != nil {
 		return nil, false
 	}
 	pkgPath := obj.Pkg().Path()

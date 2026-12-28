@@ -69,6 +69,15 @@ func (cl *Closure) Start(pkgPaths []string) (wait func(context.Context) error) {
 	}
 }
 
+// Read reports whether cl has read pkgPath's files, and so may hold what they
+// no longer declare.
+func (cl *Closure) Read(pkgPath string) bool {
+	cl.mu.Lock()
+	defer cl.mu.Unlock()
+	_, ok := cl.w.nodes[pkgPath]
+	return ok
+}
+
 func (cl *Closure) scheduleAll(pkgPaths []string) []*task {
 	tasks := make([]*task, 0, len(pkgPaths))
 	for _, path := range pkgPaths {
