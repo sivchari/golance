@@ -39,8 +39,9 @@ func OnIdentifier(cp *check.CheckedPackage, file string, offset int) bool {
 // CompletesMembers reports whether Completion at offset in text, the content
 // of file, offers the members of what a selector selects from.
 func CompletesMembers(cp *check.CheckedPackage, text []byte, file string, offset int) bool {
-	offset = min(max(offset, 0), len(text))
-	return enclosingSelector(enclosingNodes(cp, file, scanIdentBack(text, offset))) != nil
+	start := scanIdentBack(text, min(max(offset, 0), len(text)))
+	_, pos, _, err := locate(cp, file, start)
+	return err == nil && enclosingSelector(enclosingNodes(cp, file, start), pos) != nil
 }
 
 // CalleeUnknown reports whether the function SignatureHelp would describe at

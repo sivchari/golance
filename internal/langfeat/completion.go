@@ -181,7 +181,7 @@ func Unimported(cp *check.CheckedPackage, text []byte, file string, offset int) 
 	}
 	path, _ := astutil.PathEnclosingInterval(astFile, ctxPos, ctxPos)
 
-	if sel := enclosingSelector(path); sel != nil {
+	if sel := enclosingSelector(path, ctxPos); sel != nil {
 		if name, ok := unresolvedSelectorBase(cp, sel); ok {
 			return UnimportedContext{Selector: name, Prefix: prefix}, true
 		}
@@ -277,11 +277,15 @@ func SnippetUnimportedCalls(items []CompletionItem, pkg *types.Package, text []b
 	}
 }
 
-// enclosingSelector returns the nearest *ast.SelectorExpr in path, or nil
-// if path contains none.
-func enclosingSelector(path []ast.Node) *ast.SelectorExpr {
+// enclosingSelector returns the selector of path whose member the name at pos
+// is, or nil where it is not one: outside any selector, and in what the
+// nearest one selects from.
+func enclosingSelector(path []ast.Node, pos token.Pos) *ast.SelectorExpr {
 	for _, n := range path {
 		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if pos <= sel.X.End() {
+				return nil
+			}
 			return sel
 		}
 	}
