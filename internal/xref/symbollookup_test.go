@@ -1,73 +1,52 @@
 package xref
 
 import (
-	"context"
 	"testing"
 
 	"golang.org/x/tools/go/types/objectpath"
 )
 
-func TestTypeDeclaration_CrossPackage(t *testing.T) {
-	r, snap := newTestResolver(t)
-
-	named, err := r.resolveNamed(context.Background(), pkgImpl, "Person")
+func TestSymbolLookup(t *testing.T) {
+	r, snap, db, cas := newResolverAndStoreForDir(t, testModule)
+	named, err := r.resolveNamed(t.Context(), pkgImpl, "Person")
 	if err != nil {
-		t.Fatalf("resolveNamed: %v", err)
+		t.Fatal(err)
 	}
-	objPath, err := objectpath.For(named.Obj())
+	path, err := objectpath.For(named.Obj())
 	if err != nil {
-		t.Fatalf("objectpath.For: %v", err)
+		t.Fatal(err)
 	}
 
-	loc, ok := r.TypeDeclaration(context.Background(), pkgImpl, string(objPath))
-	if !ok {
-		t.Fatal("TypeDeclaration: not found")
-	}
-
-	implFile := goFile(t, snap, pkgImpl, "impl.go")
-	wantLine, wantCol := identOccurrence(t, implFile, "Person")
-	if loc.File != implFile || int(loc.Line) != wantLine || int(loc.Col) != wantCol {
-		t.Errorf("TypeDeclaration = %+v, want Person at %s:%d:%d", loc, implFile, wantLine, wantCol)
-	}
-}
-
-func TestTypeDeclaration_NotFound(t *testing.T) {
-	r, _ := newTestResolver(t)
-
-	if _, ok := r.TypeDeclaration(context.Background(), pkgImpl, "NoSuchObject"); ok {
-		t.Error("TypeDeclaration: want not found for a nonexistent objectpath")
-	}
-	if _, ok := r.TypeDeclaration(context.Background(), "example.com/xrefmod/nosuchpkg", "Foo"); ok {
-		t.Error("TypeDeclaration: want not found for an unindexed package")
-	}
-}
-
-func TestSymbolDoc_CrossPackage(t *testing.T) {
-	r, _ := newTestResolver(t)
-
-	named, err := r.resolveNamed(context.Background(), pkgImpl, "Person")
-	if err != nil {
-		t.Fatalf("resolveNamed: %v", err)
-	}
-	objPath, err := objectpath.For(named.Obj())
-	if err != nil {
-		t.Fatalf("objectpath.For: %v", err)
-	}
-
-	doc, ok := r.SymbolDoc(context.Background(), pkgImpl, string(objPath))
-	if !ok {
-		t.Fatal("SymbolDoc: not found")
-	}
-	const want = "Person implements Greeter via Greet.\n"
-	if doc != want {
-		t.Errorf("SymbolDoc = %q, want %q", doc, want)
-	}
-}
-
-func TestSymbolDoc_NotFound(t *testing.T) {
-	r, _ := newTestResolver(t)
-
-	if _, ok := r.SymbolDoc(context.Background(), pkgImpl, "NoSuchObject"); ok {
-		t.Error("SymbolDoc: want not found for a nonexistent objectpath")
-	}
+	t.Run("declaration", func(t *testing.T) {
+		r := New(db, cas, snap, false)
+		loc, ok := r.TypeDeclaration(t.Context(), pkgImpl, string(path))
+		file := goFile(t, snap, pkgImpl, "impl.go")
+		line, col := identOccurrence(t, file, "Person")
+		if !ok || loc.File != file || int(loc.Line) != line || int(loc.Col) != col {
+			t.Errorf("TypeDeclaration = %v, %v, want Person at %s:%d:%d", loc, ok, file, line, col)
+		}
+	})
+	t.Run("documentation", func(t *testing.T) {
+		r := New(db, cas, snap, false)
+		doc, ok := r.SymbolDoc(t.Context(), pkgImpl, string(path))
+		const want = "Person implements Greeter via Greet.\n"
+		if !ok || doc != want {
+			t.Errorf("SymbolDoc = %q, %v, want %q", doc, ok, want)
+		}
+	})
+	t.Run("missing declaration", func(t *testing.T) {
+		r := New(db, cas, snap, false)
+		if _, ok := r.TypeDeclaration(t.Context(), pkgImpl, "NoSuchObject"); ok {
+			t.Error("TypeDeclaration found a nonexistent object")
+		}
+		if _, ok := r.TypeDeclaration(t.Context(), "example.com/xrefmod/nosuchpkg", "Foo"); ok {
+			t.Error("TypeDeclaration found an unindexed package")
+		}
+	})
+	t.Run("missing documentation", func(t *testing.T) {
+		r := New(db, cas, snap, false)
+		if _, ok := r.SymbolDoc(t.Context(), pkgImpl, "NoSuchObject"); ok {
+			t.Error("SymbolDoc found a nonexistent object")
+		}
+	})
 }

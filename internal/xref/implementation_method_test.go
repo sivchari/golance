@@ -1,8 +1,7 @@
 package xref
 
 import (
-	"context"
-	"path/filepath"
+	"go/token"
 	"testing"
 )
 
@@ -13,8 +12,7 @@ const (
 	pkgGreeterUse  = "example.com/xrefmod/greeteruse"
 )
 
-// wantLoc asserts locs contains exactly one location matching (file, name)'s
-// first occurrence, failing with locs' full contents otherwise.
+// wantLoc checks for the first occurrence of name in file.
 func wantLoc(t *testing.T, locs []Location, file, name string) {
 	t.Helper()
 	wantLine, wantCol := identOccurrence(t, file, name)
@@ -26,97 +24,44 @@ func wantLoc(t *testing.T, locs []Location, file, name string) {
 	t.Errorf("locations %+v missing %s at %s:%d:%d", locs, name, file, wantLine, wantCol)
 }
 
-// TestImplementation_InterfaceMethodNameListsImplementerMethods covers
-// invoking "Go to Implementation" on an interface METHOD name at its
-// declaration inside the interface body (as opposed to the interface's own
-// name, which TestImplementation_InterfaceToImplementer already covers).
-// Speaker has two implementers, one via a value receiver and one via a
-// pointer receiver: both methods must be listed.
-func TestImplementation_InterfaceMethodNameListsImplementerMethods(t *testing.T) {
-	r, snap := newTestResolver(t)
-
-	speakerFile := goFile(t, snap, pkgSpeaker, "speaker.go")
-	line, col := identOccurrence(t, speakerFile, "Speak") // the method name inside the interface body
-
-	locs, err := r.Implementation(context.Background(), speakerFile, line, col)
-	if err != nil {
-		t.Fatalf("Implementation: %v", err)
-	}
-	implFile := goFile(t, snap, pkgSpeakerImpl, "speakerimpl.go")
-	// ValSpeaker's (value receiver) and PtrSpeaker's (pointer receiver).
-	assertStrings(t, locationStrings(filepath.Dir(implFile), locs), []string{"speakerimpl.go:17", "speakerimpl.go:9"})
-}
-
-// TestImplementation_ConcreteMethodNameListsInterfaceMethod covers invoking
-// "Go to Implementation" on a concrete type's own method name at its
-// declaration, the mirror of the interface-method-name case above: it must
-// resolve to the interface method it implements, not fail outright.
-func TestImplementation_ConcreteMethodNameListsInterfaceMethod(t *testing.T) {
-	r, snap := newTestResolver(t)
-
-	implFile := goFile(t, snap, pkgSpeakerImpl, "speakerimpl.go")
-	// ValSpeaker's Speak is the first "Speak" occurrence in this file.
-	positions := identOccurrences(t, implFile, "Speak")
-	line, col := positions[0].Line, positions[0].Column
-
-	locs, err := r.Implementation(context.Background(), implFile, line, col)
-	if err != nil {
-		t.Fatalf("Implementation: %v", err)
-	}
-	if len(locs) != 1 {
-		t.Fatalf("Implementation returned %d locations, want 1: %+v", len(locs), locs)
+func TestImplementation_Workspace(t *testing.T) {
+	_, snap, db, cas := newResolverAndStoreForDir(t, testModule)
+	greeter := identOccurrences(t, goFile(t, snap, pkgIface, "iface.go"), "Greeter")[0]
+	person := identOccurrences(t, goFile(t, snap, pkgImpl, "impl.go"), "Person")[0]
+	use := identOccurrences(t, goFile(t, snap, pkgGreeterUse, "greeteruse.go"), "Greeter")[0]
+	speak := identOccurrences(t, goFile(t, snap, pkgSpeaker, "speaker.go"), "Speak")[0]
+	methods := identOccurrences(t, goFile(t, snap, pkgSpeakerImpl, "speakerimpl.go"), "Speak")
+	calls := identOccurrences(t, goFile(t, snap, pkgSpeakerUse, "speakeruse.go"), "Speak")
+	if len(methods) != 2 || len(calls) < 2 {
+		t.Fatalf("Speak declarations = %v, calls = %v", methods, calls)
 	}
 
-	speakerFile := goFile(t, snap, pkgSpeaker, "speaker.go")
-	wantLoc(t, locs, speakerFile, "Speak")
-}
-
-// TestImplementation_ConcreteMethodCallListsInterfaceMethod covers invoking
-// "Go to Implementation" on a call site through a concretely-typed value
-// (as opposed to the method's own declaration above), confirming the fix
-// also applies to info.Uses-resolved method references, not just info.Defs.
-func TestImplementation_ConcreteMethodCallListsInterfaceMethod(t *testing.T) {
-	r, snap := newTestResolver(t)
-
-	useFile := goFile(t, snap, pkgSpeakerUse, "speakeruse.go")
-	positions := identOccurrences(t, useFile, "Speak")
-	if len(positions) < 2 {
-		t.Fatalf("%s: found %d occurrences of Speak, want at least 2 (CallInterface, CallConcrete)", useFile, len(positions))
+	for _, tt := range []struct {
+		name string
+		from token.Position
+		want []token.Position
+	}{
+		{"interface declaration", greeter, []token.Position{person}},
+		{"concrete type", person, []token.Position{greeter}},
+		{"interface use", use, []token.Position{person}},
+		{"interface method", speak, methods},
+		{"concrete method", methods[0], []token.Position{speak}},
+		{"concrete method call", calls[1], []token.Position{speak}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := New(db, cas, snap, false)
+			got, err := r.Implementation(t.Context(), tt.from.Filename, tt.from.Line, tt.from.Column)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != len(tt.want) {
+				t.Fatalf("Implementation(%v) = %v, want %v", tt.from, got, tt.want)
+			}
+			for i, want := range tt.want {
+				if got[i].File != want.Filename || int(got[i].Line) != want.Line || int(got[i].Col) != want.Column {
+					t.Errorf("Implementation(%v)[%d] = %v, want %v", tt.from, i, got[i], want)
+				}
+			}
+		})
 	}
-	// CallConcrete's "speakerimpl.ValSpeaker{}.Speak()" is the second call.
-	line, col := positions[1].Line, positions[1].Column
-
-	locs, err := r.Implementation(context.Background(), useFile, line, col)
-	if err != nil {
-		t.Fatalf("Implementation: %v", err)
-	}
-	if len(locs) != 1 {
-		t.Fatalf("Implementation returned %d locations, want 1: %+v", len(locs), locs)
-	}
-
-	speakerFile := goFile(t, snap, pkgSpeaker, "speaker.go")
-	wantLoc(t, locs, speakerFile, "Speak")
-}
-
-// TestImplementation_UseSiteOfInterfaceTypeListsImplementers covers invoking
-// "Go to Implementation" on a USE of the interface type elsewhere (a
-// var's type, resolved through a reference rather than the interface's own
-// declaration), the third cursor position gopls supports alongside the
-// interface name and an interface method name.
-func TestImplementation_UseSiteOfInterfaceTypeListsImplementers(t *testing.T) {
-	r, snap := newTestResolver(t)
-
-	useFile := goFile(t, snap, pkgGreeterUse, "greeteruse.go")
-	line, col := identOccurrence(t, useFile, "Greeter") // "iface.Greeter" in "var G iface.Greeter"
-
-	locs, err := r.Implementation(context.Background(), useFile, line, col)
-	if err != nil {
-		t.Fatalf("Implementation: %v", err)
-	}
-	if len(locs) != 1 {
-		t.Fatalf("Implementation returned %d locations, want 1: %+v", len(locs), locs)
-	}
-
-	implFile := goFile(t, snap, pkgImpl, "impl.go")
-	wantLoc(t, locs, implFile, "Person")
 }
