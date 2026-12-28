@@ -13,26 +13,39 @@ import (
 )
 
 // TestUnsavedDeclarations_ImportersAreCheckedWhenTheirRecordNoLongerStands
-// changes what a declares without saving, and asks about what its open importer
+// changes what a declares without saving, and asks about what its importer
 // b means by it. Each case has b, or a package b reads through, mean otherwise
 // than the index recorded, but for the last two, whose answers move in a alone.
 func TestUnsavedDeclarations_ImportersAreCheckedWhenTheirRecordNoLongerStands(t *testing.T) {
 	// S has a Foo two embeddings deep, which one of T's own shadows.
 	const shadowed = "type U struct{ Foo int }\n\ntype deeper struct{ U }\n\n"
+	const methods = "package a\n\ntype X struct{}\nfunc (X) M() {}\n\ntype Y struct{}\nfunc (Y) M() {}\n\n"
 	moved := [2]string{"package a\n\nfunc F() {}\n", "package a\n\n// one\nfunc G() {}\n\nfunc F() {}\n"}
 
 	tests := []struct {
-		name string
-		a    [2]string // a/a.go as indexed, then as held
-		b    string
-		also map[string]string // further files of the module
-		ask  func(*testing.T, *Server, protocol.TextDocumentPositionParams) protocol.LocationSlice
+		name   string
+		a      [2]string // a/a.go as indexed, then as held
+		b      string
+		closed bool              // leave b unopened
+		also   map[string]string // further files of the module
+		ask    func(*testing.T, *Server, protocol.TextDocumentPositionParams) protocol.LocationSlice
 		// The identifier asked about is the occurrence-th ident in file, "a"
 		// or "b".
 		file, ident string
 		occurrence  int
 		want        []string
 	}{
+		{
+			name: "a new return type changes a method call in an unopened importer",
+			a: [2]string{
+				methods + "func New() X { return X{} }\n",
+				methods + "func New() Y { return Y{} }\n",
+			},
+			b:      "package b\n\nimport \"example.com/m/a\"\n\nfunc use() { a.New().M() }\n",
+			closed: true,
+			ask:    askReferences, file: "a", ident: "M", occurrence: 2,
+			want: []string{"a/a.go:7: M() {}", "b/b.go:5: M() }"},
+		},
 		{
 			name: "an embedded type gains a field",
 			a:    [2]string{"package a\n\ntype T struct{}\n", "package a\n\ntype T struct{ Foo int }\n"},
@@ -105,12 +118,9 @@ func TestUnsavedDeclarations_ImportersAreCheckedWhenTheirRecordNoLongerStands(t 
 			maps.Copy(files, tt.also)
 			root := writeModule(t, files)
 			s := newTestServerAtRoot(t, root)
-			for _, name := range []string{"a/a.go", "b/b.go"} {
-				if err := s.handleDidOpen(context.Background(), mustMarshal(t, &protocol.DidOpenTextDocumentParams{
-					TextDocument: protocol.TextDocumentItem{URI: uri.File(filepath.Join(root, name)), Version: 1, Text: files[name]},
-				})); err != nil {
-					t.Fatal(err)
-				}
+			openFile(t, s, filepath.Join(root, "a", "a.go"))
+			if !tt.closed {
+				openFile(t, s, filepath.Join(root, "b", "b.go"))
 			}
 			if err := s.handleDidChange(context.Background(), mustMarshal(t, &protocol.DidChangeTextDocumentParams{
 				TextDocument: protocol.VersionedTextDocumentIdentifier{

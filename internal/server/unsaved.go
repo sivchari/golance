@@ -115,7 +115,7 @@ func (s *Server) addUnsaved(ctx context.Context, units map[uint64]func() *unsave
 	if ws == nil || idx == nil {
 		return
 	}
-	files, own, declaring := s.unrecordedUnits(ctx, ws, idx)
+	files, open, declaring := s.unrecordedUnits(ctx, ws, idx)
 	s.unsavedIdx.mu.Lock()
 	// Nothing is kept once the index has read everything.
 	maps.DeleteFunc(s.unsavedIdx.built, func(cp weak.Pointer[check.CheckedPackage], _ *unsavedUnit) bool {
@@ -123,7 +123,7 @@ func (s *Server) addUnsaved(ctx context.Context, units map[uint64]func() *unsave
 	})
 	s.unsavedIdx.mu.Unlock()
 
-	edited := slices.Collect(maps.Keys(own))
+	edited := slices.Collect(maps.Keys(files))
 	checks := make([]unsavedCheck, len(edited))
 	fanOut(ctx, len(edited), func(i int) { checks[i] = s.checkUnsaved(ctx, ws, idx, edited[i], files[edited[i]], true) })
 	mine := make(map[string]string)
@@ -137,24 +137,61 @@ func (s *Server) addUnsaved(ctx context.Context, units map[uint64]func() *unsave
 	for i, unit := range edited {
 		units[store.Hash(unit)] = sync.OnceValue(func() *unsavedUnit { return s.writeUnsaved(ctx, ws, checks[i], mine) })
 	}
-	records := s.standingRecords(ws, idx, declaring, edited, checks)
-	for unit, file := range files {
-		if _, ok := own[unit]; !ok && (records == nil || !records.Stand(ctx, unit)) {
-			units[store.Hash(unit)] = sync.OnceValue(func() *unsavedUnit {
+	reading := s.status.stale() != nil
+	var records *index.Records
+	if !reading {
+		records = standingRecords(ws, idx, declaring, edited, checks)
+	}
+	for unit, pkg := range unrecordedImporters(ctx, ws, idx, declaring, files, open, records, reading) {
+		units[store.Hash(unit)] = sync.OnceValue(func() *unsavedUnit {
+			if file, ok := open[unit]; ok {
 				return s.writeUnsaved(ctx, ws, s.checkUnsaved(ctx, ws, idx, unit, file, false), mine)
-			})
-		}
+			}
+			cp, err := ws.engine.CheckDetached(ctx, pkg.Dir, ws.snap.IsExternalTestOfRoot(pkg))
+			if err != nil {
+				s.logUnsaved(ctx, unit, err)
+				return noFacts()
+			}
+			if check.ImportPath(cp.PkgPath()) != unit {
+				return noFacts()
+			}
+			return s.writeUnsaved(ctx, ws, unsavedCheck{cp: cp, u: &unsavedUnit{}}, mine)
+		})
 	}
 }
 
-// standingRecords returns what tells which importers of the packages declaring
-// their records still answer for, nil if that cannot be told: a record is behind
-// what is saved, or what one of them declares now was not compared with what is
-// recorded of it. edited holds the units checked as checks.
-func (s *Server) standingRecords(ws *workspace, idx *indexState, declaring, edited []string, checks []unsavedCheck) *index.Records {
-	if s.status.stale() != nil {
-		return nil
+// unrecordedImporters selects unedited packages whose index records may no
+// longer describe the declarations they use.
+func unrecordedImporters(ctx context.Context, ws *workspace, idx *indexState, declaring []string, files, open map[string]string, records *index.Records, reading bool) map[string]*graph.Package {
+	importers := make(map[string]*graph.Package)
+	for _, path := range declaring {
+		for _, unit := range ws.snap.ClosureUnits(path) {
+			if ctx.Err() != nil {
+				return nil
+			}
+			pkg, ok := ws.snap.Package(unit)
+			if !ok || !pkg.Root && !ws.snap.IsExternalTestOfRoot(pkg) {
+				continue
+			}
+			if _, edited := files[unit]; edited || records != nil && records.Stand(ctx, unit) {
+				continue
+			}
+			// While a save is being indexed, queries wait for the new records
+			// unless a type error already made one incomplete.
+			if _, isOpen := open[unit]; reading && !isOpen {
+				if report, err := idx.db.Report(store.Hash(unit)); err != nil || report == nil {
+					continue
+				}
+			}
+			importers[unit] = pkg
+		}
 	}
+	return importers
+}
+
+// standingRecords returns what tells which importers of the packages declaring
+// their records still answer for, nil if any declaration could not be compared.
+func standingRecords(ws *workspace, idx *indexState, declaring, edited []string, checks []unsavedCheck) *index.Records {
 	var diffs []*index.DeclDiff
 	for _, pkgPath := range declaring {
 		i := slices.Index(edited, check.ImportPath(pkgPath))
@@ -308,20 +345,12 @@ func memberRenames(ctx context.Context, idx *indexState, u *unsavedUnit, cp *che
 	return nil
 }
 
-// unrecordedUnits returns a file to check of each package whose facts in the
-// index are not of the content held now, unsaved or written: one with an open
-// file, or a file written on disk, that the index did not read as it is and,
-// when what a package declares differs, each importer of it that is open or was
-// recorded with type errors. An importer that is neither is taken to still mean
-// what it did, although its types may satisfy an interface they did not before.
-// Files written in more packages than markCheckLimit at once are left to the
-// index. own holds those of files whose own content differs from the record;
-// the others are only importers, of the packages declaring returns.
-func (s *Server) unrecordedUnits(ctx context.Context, ws *workspace, idx *indexState) (files, own map[string]string, declaring []string) {
-	files, open := s.unrecordedOpen(ctx, ws, idx)
+// unrecordedUnits returns one file per changed package, one per open package,
+// and the packages whose declarations may affect their importers.
+func (s *Server) unrecordedUnits(ctx context.Context, ws *workspace, idx *indexState) (files, open map[string]string, declaring []string) {
+	files, open = s.unrecordedOpen(ctx, ws, idx)
 	written := s.unrecordedWritten(ctx, ws, idx)
 	maps.Copy(files, written)
-	own = maps.Clone(files)
 
 	changed, _ := s.unsaved.changed()
 	for _, path := range changed {
@@ -334,19 +363,7 @@ func (s *Server) unrecordedUnits(ctx context.Context, ws *workspace, idx *indexS
 			declaring = append(declaring, pkgPath)
 		}
 	}
-	for _, pkgPath := range declaring {
-		for _, importer := range ws.snap.ClosureUnits(pkgPath) {
-			if file, ok := open[importer]; ok {
-				files[importer] = file
-				continue
-			}
-			report, err := idx.db.Report(store.Hash(importer))
-			if pkg, ok := ws.snap.Package(importer); ok && err == nil && report != nil && len(pkg.GoFiles) > 0 {
-				files[importer] = pkg.GoFiles[0]
-			}
-		}
-	}
-	return files, own, declaring
+	return files, open, declaring
 }
 
 // unrecordedOpen returns, by package, an open file of each package of the
