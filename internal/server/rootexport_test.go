@@ -48,7 +48,7 @@ func newRootExportTestServerAt(t *testing.T, root string) (s *Server, casDir str
 // index's own already-persisted export data (rootExportSource, via
 // engineImporter.decodeRoot) rather than a full check.Engine.GetPackage
 // recheck of b's (and transitively c's) own source — proven two ways: (1)
-// s.depExportProviderVal.Checked() stays 0, exactly like the pre-existing
+// ws.depExportProvider.Checked() stays 0, exactly like the pre-existing
 // root-to-root regression test, since decodeRoot never touches depexport
 // either; (2) ws.depCache.cache.Decodes() — the decode-cache b's blob lands
 // in — goes above zero, which only ever happens via engineImporter.
@@ -70,8 +70,8 @@ func TestEngineImporter_RootToRootImport_DecodesViaFactsIndexExportData(t *testi
 		t.Errorf("unexpected diagnostic checking a: %v", d)
 	}
 
-	if got := s.depExportProviderVal.Checked(); got != 0 {
-		t.Errorf("depExportProviderVal.Checked() = %d, want 0 (a root-to-root import must never reach depexport.Cache's from-source check)", got)
+	if got := ws.depExportProvider.Checked(); got != 0 {
+		t.Errorf("depExportProvider.Checked() = %d, want 0 (a root-to-root import must never reach depexport.Cache's from-source check)", got)
 	}
 	if got := ws.depCache.cache.Decodes(); got == 0 {
 		t.Error("depCache.cache.Decodes() = 0, want > 0 (b's export data must have been decoded via the facts index fast path)")

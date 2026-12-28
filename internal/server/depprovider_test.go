@@ -34,15 +34,24 @@ func TestEnsureDepProvider_ReusedWhileDepsAreUnchanged(t *testing.T) {
 				return snap
 			}
 			s := &Server{}
-			navigation, exports, cache := s.ensureDepProvider(snapshot(root, fmtPkg))
-			if navigation == nil || exports == nil || cache == nil || navigation == exports {
-				t.Fatalf("ensureDepProvider = (%p, %p, %p), want a cache and two distinct providers", navigation, exports, cache)
+			before, after := snapshot(root, fmtPkg), snapshot(tt.next...)
+			first := s.ensureDepProvider(nil, before)
+			if first.depProvider == nil || first.depExportProvider == nil || first.depProvider == first.depExportProvider {
+				t.Fatal("want distinct navigation and export providers")
 			}
-			nextNavigation, nextExports, nextCache := s.ensureDepProvider(snapshot(tt.next...))
+			if first.depExports == nil || first.depMethodSets == nil {
+				t.Fatal("want an export cache and a method index")
+			}
+			old := &workspace{snap: before, dependencyProviders: first}
+			next := s.ensureDepProvider(old, after)
+			if next.depSource.snap.Load() != after || !tt.wantReused && old.depSource.snap.Load() != before {
+				t.Fatal("dependency provider points to the wrong graph")
+			}
 			for what, reused := range map[string]bool{
-				"navigation provider": nextNavigation == navigation,
-				"export provider":     nextExports == exports,
-				"cache":               nextCache == cache,
+				"navigation provider": next.depProvider == first.depProvider,
+				"export provider":     next.depExportProvider == first.depExportProvider,
+				"cache":               next.depExports == first.depExports,
+				"method sets":         next.depMethodSets == first.depMethodSets,
 			} {
 				if reused != tt.wantReused {
 					t.Errorf("%s reused = %v, want %v", what, reused, tt.wantReused)

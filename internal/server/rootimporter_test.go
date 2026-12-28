@@ -18,11 +18,11 @@ import (
 // through depCacheHolder -> depexport.Cache, which has no persistent CAS
 // entry for a root (workspace) directory and so always ran a full,
 // uncached, from-source check of b's own transitive closure
-// (depexport.Cache.checkAndPersist, via s.depExportProviderVal) on every
+// (depexport.Cache.checkAndPersist, via ws.depExportProvider) on every
 // single query. After the fix, a root import with no facts-index data yet
 // (as here — no index.Build ever ran) is resolved through rootAwareImporter's
 // getRoot tier, ws.rootFallback's own small, SEPARATE Get/commit cache (see
-// setWorkspace's own construction of it), so s.depExportProviderVal is never
+// setWorkspace's own construction of it), so ws.depExportProvider is never
 // asked to check anything. The facts index is marked ready (s.idx.Store)
 // because engineImporter only applies this routing once it is — see its own
 // doc: during a cold build, a root import stays unresolved instead, exactly
@@ -52,8 +52,8 @@ func TestEngine_RootToRootImport_DoesNotSourceCheckThroughDepexport(t *testing.T
 	if err != nil {
 		t.Fatalf("Get(a): %v", err)
 	}
-	if got := s.depExportProviderVal.Checked(); got != 0 {
-		t.Errorf("depExportProviderVal.Checked() = %d, want 0 (a root-to-root import must never reach depexport.Cache's from-source check)", got)
+	if got := ws.depExportProvider.Checked(); got != 0 {
+		t.Errorf("depExportProvider.Checked() = %d, want 0 (a root-to-root import must never reach depexport.Cache's from-source check)", got)
 	}
 
 	var bImport *types.Package
@@ -83,8 +83,8 @@ func TestEngine_RootToRootImport_DoesNotSourceCheckThroughDepexport(t *testing.T
 	if bCP.Package() != bImport {
 		t.Error("rootFallback.GetPackage(b) returned a *types.Package different from the one a's own import resolved to — identity broken within rootFallback's own cache")
 	}
-	if got := s.depExportProviderVal.Checked(); got != 0 {
-		t.Errorf("depExportProviderVal.Checked() = %d after GetPackage(b), want 0", got)
+	if got := ws.depExportProvider.Checked(); got != 0 {
+		t.Errorf("depExportProvider.Checked() = %d after GetPackage(b), want 0", got)
 	}
 }
 
@@ -129,7 +129,7 @@ func TestEngine_RootToRootImport_ColdBuildLeavesImportUnresolved(t *testing.T) {
 			t.Error("a's checked package fully resolved b (Value found) during a cold build, want it left unresolved")
 		}
 	}
-	if got := s.depExportProviderVal.Checked(); got != 0 {
-		t.Errorf("depExportProviderVal.Checked() = %d during a cold build, want 0", got)
+	if got := ws.depExportProvider.Checked(); got != 0 {
+		t.Errorf("depExportProvider.Checked() = %d during a cold build, want 0", got)
 	}
 }

@@ -12,13 +12,13 @@ import (
 // itself just Load()ed, it installs a new one wrapping the SAME db/cas
 // handles with a Resolver rebuilt against the new snapshot.
 func TestRefreshIndexResolver_InstallsFreshResolver(t *testing.T) {
-	s, snap, root := newTestServer(t)
+	s, _, _ := newTestServer(t)
 	cur := s.idx.Load()
 	if cur == nil {
 		t.Fatal("s.idx.Load() = nil, want the index newTestServer installed")
 	}
 
-	s.refreshIndexResolver(root, snap, cur)
+	s.refreshIndexResolver(s.workspace(), cur)
 
 	got := s.idx.Load()
 	if got == cur {
@@ -42,7 +42,7 @@ func TestRefreshIndexResolver_InstallsFreshResolver(t *testing.T) {
 // clobbering it with a Resolver wrapping a database the rebuild may have
 // already closed.
 func TestRefreshIndexResolver_SkipsWhenIndexAlreadySuperseded(t *testing.T) {
-	s, snap, root := newTestServer(t)
+	s, snap, _ := newTestServer(t)
 	cur := s.idx.Load()
 	if cur == nil {
 		t.Fatal("s.idx.Load() = nil, want the index newTestServer installed")
@@ -56,7 +56,7 @@ func TestRefreshIndexResolver_SkipsWhenIndexAlreadySuperseded(t *testing.T) {
 		t.Fatalf("store.Open(rebuilt): %v", err)
 	}
 	t.Cleanup(func() { _ = rebuiltDB.Close() })
-	rebuilt := &indexState{db: rebuiltDB, cas: rebuiltCAS, resolver: s.newResolver(rebuiltDB, rebuiltCAS, snap, RelativeIndexPaths(root))}
+	rebuilt := &indexState{db: rebuiltDB, cas: rebuiltCAS, resolver: s.newResolver(rebuiltDB, rebuiltCAS, s.workspace())}
 	s.idx.Store(rebuilt)
 
 	// cur's own db is now the "closed by a concurrent rebuild" stand-in:
@@ -66,7 +66,7 @@ func TestRefreshIndexResolver_SkipsWhenIndexAlreadySuperseded(t *testing.T) {
 		t.Fatalf("close cur.db (simulating the rebuild's own Close): %v", err)
 	}
 
-	s.refreshIndexResolver(root, snap, cur)
+	s.refreshIndexResolver(s.workspace(), cur)
 
 	if got := s.idx.Load(); got != rebuilt {
 		t.Error("refreshIndexResolver clobbered the concurrently installed indexState with a stale re-wrap of an already-closed db")

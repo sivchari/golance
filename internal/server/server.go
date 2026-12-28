@@ -21,9 +21,6 @@ import (
 	golance "github.com/sivchari/golance"
 	"github.com/sivchari/golance/internal/analysis"
 	"github.com/sivchari/golance/internal/check"
-	"github.com/sivchari/golance/internal/depcheck"
-	"github.com/sivchari/golance/internal/depexport"
-	"github.com/sivchari/golance/internal/depindex"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/index"
 	"github.com/sivchari/golance/internal/langfeat"
@@ -92,20 +89,7 @@ type workspace struct {
 	// which a rename resolves the packages it does not check with too.
 	imports  check.Importer
 	depCache *depCacheHolder
-	// depProvider resolves non-workspace (standard library, module
-	// dependency, test-only) packages by type-checking their own real
-	// source on demand (internal/depcheck), for navigation consumers that
-	// need an exact declaration position or unexported visibility into a
-	// dependency — currently only langfeat.DependencyDefinition (see
-	// dependencyDefinition in handlers_xref.go). Unlike depCache, this
-	// Provider is a server-lifetime value setWorkspace installs by pointer
-	// (see (*Server).ensureDepProvider): it is only rebuilt from scratch
-	// when the workspace's dependency set has actually changed, and simply
-	// retargeted at the new snapshot otherwise, so its type-check cache
-	// survives an ordinary workspace edit's setWorkspace call instead of
-	// being discarded and rebuilt cold every time (see ensureDepProvider's
-	// own doc for the production stall this fixes).
-	depProvider *depcheck.Provider
+	dependencyProviders
 	// dependencies holds the dependency packages code actions read latest,
 	// shared with the copies of this workspace that only add packages.
 	dependencies *dependencyCache
@@ -215,42 +199,7 @@ type Server struct {
 	editorPrefs      atomic.Pointer[featureSettings]
 	completions      completionCache
 
-	// depProviderMu guards depProviderKey/depProviderSrc/depProviderVal/
-	// depExportProviderVal/depExportsVal — the server-lifetime depcheck.
-	// Provider(s) and depexport.Cache pair setWorkspace installs into each
-	// new workspace's own depProvider field (see ensureDepProvider). Kept
-	// here, not per-workspace, precisely so they can OUTLIVE a workspace:
-	// their whole reason to exist is surviving a setWorkspace swap that
-	// leaves the dependency set (see depsKey) unchanged.
-	depProviderMu  sync.Mutex
-	depProviderKey string
-	depProviderSrc *depMetadataSource
-	depProviderVal *depcheck.Provider
-	// depExportProviderVal is a SEPARATE depcheck.Provider dedicated to
-	// depExportsVal's own checks — never given SetExportSource, unlike
-	// depProviderVal. See ensureDepProvider's doc for why export-data
-	// production must never resolve a transitive import via the decode fast
-	// path depProviderVal itself uses for navigation: doing so writes an
-	// export-data blob gcexportdata.Write accepts but a later
-	// gcexportdata.Read of the same bytes cannot reliably decode.
-	depExportProviderVal *depcheck.Provider
-	// depExportsVal is checked via depExportProviderVal (rebuilt alongside
-	// it, never independently — see ensureDepProvider), backed by
-	// depExportCAS below for cross-session persistence.
-	depExportsVal *depexport.Cache
-	// depMethodSetsVal indexes the method sets of the same dependency set,
-	// for implementation queries; built on the first one.
-	depMethodSetsVal *depindex.Lazy
-	// depExportCAS is the machine-global, content-addressed store
-	// internal/depexport persists checked non-root dependency export data
-	// into (see its own package doc): unlike depProviderVal, this is opened
-	// ONCE for this Server's entire lifetime in New, never rebuilt by
-	// ensureDepProvider — a dependency's checked export data is repository-
-	// independent, so this is shared across every workspace this session
-	// (or any other golance session on this machine) ever opens. nil if it
-	// could not be opened (logged in New); depexport.Cache tolerates a nil
-	// CAS by resolving every dependency correctly without ever persisting
-	// or reusing the result (see its own doc).
+	// depExportCAS persists export data across workspaces and sessions.
 	depExportCAS *store.CAS
 
 	// decls keeps declarations of other packages read for hovers and

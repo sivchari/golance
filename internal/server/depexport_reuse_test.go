@@ -47,7 +47,7 @@ func TestEnsureDepProvider_ReadsBlobsTheIndexerWrote(t *testing.T) {
 	}
 
 	s := &Server{depExportCAS: cas}
-	_, _, exports := s.ensureDepProvider(snap)
+	exports := s.ensureDepProvider(nil, snap).depExports
 	if _, ok, err := exports.ExportDataFromCache("errors"); err != nil || !ok {
 		t.Fatalf("server ExportDataFromCache(errors): ok=%v err=%v, want the indexer's blob", ok, err)
 	}
@@ -60,7 +60,7 @@ func TestEnsureDepProvider_StdVendoredImportIsComplete(t *testing.T) {
 		t.Fatalf("OpenCAS: %v", err)
 	}
 	s := &Server{depExportCAS: cas}
-	_, _, exports := s.ensureDepProvider(snap)
+	exports := s.ensureDepProvider(nil, snap).depExports
 
 	// net/http imports golang.org/x/... packages that the graph only knows
 	// under their GOROOT "vendor/" paths.

@@ -448,18 +448,14 @@ func (s *Server) extendWorkspace(configKey string, pkgs map[string]*graph.Packag
 // putGraphLocked puts snap in place of old's graph, keeping everything checked.
 // s.setWorkspaceMu must be held.
 func (s *Server) putGraphLocked(old *workspace, snap *graph.Snapshot) {
-	// The providers learn the new packages in place: their key is set so that
-	// the next reload, finding the same dependencies, keeps them too.
-	s.depProviderMu.Lock()
-	s.depProviderSrc.retarget(snap)
-	s.depProviderKey = depsKey(snap)
-	s.depMethodSetsVal = depindex.NewLazy(snap, os.ReadFile)
-	s.depProviderMu.Unlock()
-	old.graphSrc.Retarget(snap)
-
 	ws := *old
 	ws.snap = snap
+	ws.graphSrc.Retarget(snap)
+	ws.depSource.retarget(snap)
+	// Keep checked packages, but index the method sets of newly found imports.
+	ws.depKey = depsKey(snap)
+	ws.depMethodSets = depindex.NewLazy(snap, os.ReadFile)
 	ws.pkgNameIndex = buildPkgNameIndex(snap)
 	s.ws.Store(&ws)
-	s.refreshIndexResolver(ws.root, snap, s.idx.Load())
+	s.refreshIndexResolver(&ws, s.idx.Load())
 }

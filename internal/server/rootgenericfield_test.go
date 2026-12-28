@@ -64,7 +64,7 @@ func newRootGenericFieldServer(t *testing.T) (s *Server, consumerFile string, po
 		t.Errorf("unexpected diagnostic checking consumer: %v", d)
 	}
 	// Unlike the root-to-root regression tests (rootimporter_test.go,
-	// rootexport_test.go), depExportProviderVal.Checked() is not asserted
+	// rootexport_test.go), depExportProvider.Checked() is not asserted
 	// here: wrapper is a genuine non-root dependency, resolved through
 	// depCache's ordinary (non-root) path, which may legitimately produce
 	// wrapper's own export data on first sight — only payload's ROOT import
