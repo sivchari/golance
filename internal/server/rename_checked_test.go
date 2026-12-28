@@ -14,6 +14,7 @@ import (
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 
+	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/rename"
 )
@@ -237,7 +238,15 @@ func identifiers(t *testing.T, path, text string) []identifier {
 func agreesWithFull(t *testing.T, s *Server, path string, id identifier, next string) bool {
 	t.Helper()
 	ctx := context.Background()
-	got, ok := s.renameChecked(ctx, uri.File(path), id.pos, next)
+	cf := s.identifierAt(ctx, uri.File(path), id.pos)
+	if !cf.ok {
+		return false
+	}
+	obj, err := langfeat.ObjectAt(cf.cp, cf.path, cf.offset)
+	if err != nil {
+		return false
+	}
+	got, ok := s.renameChecked(ctx, cf, obj, next)
 	if !ok {
 		return false
 	}
