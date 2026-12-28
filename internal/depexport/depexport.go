@@ -94,8 +94,8 @@ import (
 const schemaVersion = 4
 
 // GC sizing for Cache's CAS directory, passed to (*store.CAS).MaybeGCAged
-// by a caller that owns the *store.CAS itself (internal/server and
-// cmd/golance — see their own wiring): unlike internal/store's per-repo
+// by a caller that owns the *store.CAS itself (internal/server — see its own
+// wiring): unlike internal/store's per-repo
 // GCInterval/GraceWindow, there is no UnitPointer-derived mark set this
 // cache's blobs could ever be checked against (see (*store.CAS).GCAged's
 // own doc) — GC here is age-only, and sized far more conservatively than a

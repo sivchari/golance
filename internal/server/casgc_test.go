@@ -547,4 +547,8 @@ func TestServer_RunStartupCASGC_WithIndexRunsGC(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(casDir(root), ".gc-stamp")); err != nil {
 		t.Errorf("runStartupCASGC did not leave a GC stamp file behind: %v", err)
 	}
+	// The indexer leaves the dependency export cache to the server.
+	if _, err := os.Stat(filepath.Join(depExportCASDir(), ".gc-stamp")); err != nil {
+		t.Errorf("runStartupCASGC did not sweep the dependency export cache: %v", err)
+	}
 }
