@@ -1,7 +1,6 @@
 package index
 
 import (
-	"context"
 	"maps"
 	"testing"
 
@@ -55,11 +54,7 @@ func postingsRefsFrom(t *testing.T, db *store.DB, srcPkgHash uint64, wantTargets
 		}
 		seenTargets[target] = true
 
-		recs, err := db.PostingsFor(context.Background(), k.toPkgHash, k.toIDHash)
-		if err != nil {
-			t.Fatalf("PostingsFor(%d, %d): %v", k.toPkgHash, k.toIDHash, err)
-		}
-		for _, rec := range recs {
+		for _, rec := range postingsFor(t, db, k.toPkgHash, k.toIDHash) {
 			if rec.SrcPkgHash != srcPkgHash {
 				continue
 			}
@@ -69,6 +64,15 @@ func postingsRefsFrom(t *testing.T, db *store.DB, srcPkgHash uint64, wantTargets
 		}
 	}
 	return out
+}
+
+func postingsFor(t *testing.T, db *store.DB, pkgHash, idHash uint64) []store.PostingRecord {
+	t.Helper()
+	recs, err := db.PostingsFor(t.Context(), pkgHash, idHash)
+	if err != nil {
+		t.Fatalf("PostingsFor(%d, %d): %v", pkgHash, idHash, err)
+	}
+	return recs
 }
 
 func TestBuild_Postings(t *testing.T) {
@@ -81,6 +85,19 @@ func TestBuild_Postings(t *testing.T) {
 	if stats.Errors != 0 {
 		t.Fatalf("Errors = %d, want 0", stats.Errors)
 	}
+	if stats.Processed != 3 {
+		t.Errorf("Processed = %d, want 3", stats.Processed)
+	}
+
+	helloID := findSymbolByName(t, db, cas, pkgLeaf, "Hello")
+	viewFacts(t, db, cas, pkgTop, func(v *store.View) {
+		for _, r := range v.RefsTo(helloID) {
+			if r.ToPkgHash() == store.Hash(pkgLeaf) {
+				return
+			}
+		}
+		t.Error("top has no reference to leaf.Hello's symbol ID")
+	})
 
 	t.Run("match facts including duplicate counts", func(t *testing.T) {
 		for _, path := range []string{pkgLeaf, pkgMid, pkgTop} {
@@ -92,7 +109,6 @@ func TestBuild_Postings(t *testing.T) {
 		}
 	})
 
-	helloID := findSymbolByName(t, db, cas, pkgLeaf, "Hello")
 	t.Run("fresh database reuses cached postings", func(t *testing.T) {
 		fresh := openTestDB(t)
 		stats, err := Build(t.Context(), snap, fresh, cas, &Options{})
@@ -102,21 +118,14 @@ func TestBuild_Postings(t *testing.T) {
 		if stats.TypeChecked != 0 {
 			t.Fatalf("warm CAS: TypeChecked = %d, want 0", stats.TypeChecked)
 		}
-		recs, err := fresh.PostingsFor(t.Context(), store.Hash(pkgLeaf), helloID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		recs := postingsFor(t, fresh, store.Hash(pkgLeaf), helloID)
 		if !hasSrc(recs, store.Hash(pkgTop)) || !hasSrc(recs, store.Hash(pkgMid)) {
 			t.Errorf("PostingsFor(leaf.Hello) = %+v, want entries from both top and mid", recs)
 		}
 	})
 
 	t.Run("reindex removes stale references", func(t *testing.T) {
-		ctx := t.Context()
-		before, err := db.PostingsFor(ctx, store.Hash(pkgLeaf), helloID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		before := postingsFor(t, db, store.Hash(pkgLeaf), helloID)
 		if !hasSrc(before, store.Hash(pkgMid)) {
 			t.Fatalf("PostingsFor(leaf.Hello) before reindex = %+v, want an entry from mid", before)
 		}
@@ -130,13 +139,10 @@ func Shout(name string) string {
 }
 `)
 		reader := overlayReader(t, midSrcPath, edited)
-		if _, err := ReindexPackages(ctx, snap, db, cas, []string{pkgMid}, reader, &Options{}); err != nil {
+		if _, err := ReindexPackages(t.Context(), snap, db, cas, []string{pkgMid}, reader, &Options{}); err != nil {
 			t.Fatal(err)
 		}
-		after, err := db.PostingsFor(ctx, store.Hash(pkgLeaf), helloID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		after := postingsFor(t, db, store.Hash(pkgLeaf), helloID)
 		if hasSrc(after, store.Hash(pkgMid)) {
 			t.Errorf("PostingsFor(leaf.Hello) after reindex = %+v, want mid's stale posting gone", after)
 		}
