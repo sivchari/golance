@@ -165,5 +165,22 @@ func TestRefactorings_StructTags(t *testing.T) {
 			files: one("package p\n\ntype T struct {\n\t‸A int `json:\"a\"`\n\tB int `json:\"b\"`\n}\n"),
 			want:  map[string]string{"p/p.go": "package p\n\ntype T struct {\n\tA int\n\tB int\n}\n"},
 		},
+		{
+			name:  "only the struct is formatted",
+			kind:  langfeat.KindAddTags,
+			files: one("package p\n\nfunc   f() {\n\tvar v struct‸ {\n\t\tUserID int\n\t\tHTTPPath string\n\t}\n\t_   = v\n}\n"),
+			want:  map[string]string{"p/p.go": "package p\n\nfunc   f() {\n\tvar v struct {\n\t\tUserID   int    `json:\"user_id\"`\n\t\tHTTPPath string `json:\"http_path\"`\n\t}\n\t_   = v\n}\n"},
+		},
+		{
+			name:     "a nested struct is covered",
+			kind:     langfeat.KindAddTags,
+			files:    one("package p\n\nvar tests []struct {\n\t‸name string\n\twant struct {\n\t\tCode int\n\t}\n}\n"),
+			contains: map[string][]string{"p/p.go": {"`json:\"name\"`", "`json:\"want\"`", "`json:\"code\"`"}},
+		},
+		{
+			name: "no removal from a cursor on a field without a tag",
+			kind: langfeat.KindRemoveTags, absent: true,
+			files: one("package p\n\ntype T struct {\n\tA int `json:\"a\"`\n\t‸B int\n}\n"),
+		},
 	})
 }
