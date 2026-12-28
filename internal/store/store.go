@@ -6,8 +6,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -32,13 +35,14 @@ var (
 	bucketUnit               = []byte("unit")            // pkgPathHash -> UnitPointer (see PutUnit)
 	bucketMeta               = []byte("meta")            // reserved keys, e.g. buildFingerprintKey
 	bucketMethod             = []byte("method")          // method name 0x00 MethodEntry -> nil (see methodKey)
+	bucketMethodManifest     = []byte("methodmanifest")  // srcPkgHash -> method names joined by 0x00 (see applyMethods)
 	bucketSymStr             = []byte("symstr")          // symbolIDHash original SymbolID string -> nil (see symStrKey)
 	bucketRefPostings        = []byte("refposting")      // (targetPkgHash, targetIDHash, srcPkgHash) -> []PostingLocation (see PostingsFor)
 	bucketRefPostingManifest = []byte("refpostmanifest") // srcPkgHash -> [](targetPkgHash, targetIDHash), for exact incremental delete (see applyPostings)
 	bucketReport             = []byte("report")          // pkgPathHash -> UnitEntry.Report, only for packages that have one
 )
 
-var allBuckets = [][]byte{bucketUnit, bucketMeta, bucketMethod, bucketSymStr, bucketRefPostings, bucketRefPostingManifest, bucketReport}
+var allBuckets = [][]byte{bucketUnit, bucketMeta, bucketMethod, bucketMethodManifest, bucketSymStr, bucketRefPostings, bucketRefPostingManifest, bucketReport}
 
 // buildFingerprintKey is a reserved bucketMeta key for the whole
 // database's build fingerprint (see PutBuildFingerprint).
@@ -57,6 +61,9 @@ var buildFingerprintKey = []byte("\x00golance:fingerprint")
 // the same build that wrote this database — see casDir's doc in
 // internal/server). A decode-error check alone cannot catch that; this
 // version marker can.
+//
+// Bumped to 7 for the method manifest: the method entries of a version-6
+// database are in none, so those already out of date would stay.
 //
 // Bumped to 6 for dropping the name bucket, which would otherwise keep its
 // space in the file.
@@ -87,7 +94,7 @@ var buildFingerprintKey = []byte("\x00golance:fingerprint")
 // internal/index's factsSchemaVersion for the matching CAS-side key bump
 // (this field alone does not force a rebuild of the [CAS] blobs a discarded
 // database's fresh Open would otherwise point right back at).
-const schemaVersion uint16 = 6
+const schemaVersion uint16 = 7
 
 // schemaVersionKey is a reserved bucketMeta key recording the schemaVersion
 // the database's buckets were last (re)written under.
@@ -1015,24 +1022,13 @@ type PackageIndexEntries struct {
 	Postings []PostingEntry
 }
 
-// applyIndexEntries writes entries' method-index and SymbolID-string entries
-// into tx's buckets, one key per entry, so a duplicate is an idempotent Put.
-// Entries are never removed when a package's blob changes: a stale entry
-// pointing at a since-overwritten symbol is harmless (see internal/xref's
-// symbolByHash, which silently skips a lookup that no longer resolves) and
-// self-heals the next time that name is genuinely looked up, so there is
-// nothing to reconcile here beyond appending this blob's own contribution.
-//
-// entries.Postings is different: References must never see a stale
-// location a source file no longer actually contains, so applyPostings
-// replaces srcPkgHash's ENTIRE prior contribution to the postings index
-// exactly, rather than appending alongside it — see its own doc.
+// applyIndexEntries replaces what srcPkgHash contributed to tx's method index
+// and postings with entries, and adds its SymbolID strings. Those are never
+// removed: each is stored under its own hash, so one no longer in use answers
+// nothing wrongly.
 func applyIndexEntries(tx *bbolt.Tx, srcPkgHash uint64, entries *PackageIndexEntries) error {
-	methodB := tx.Bucket(bucketMethod)
-	for _, m := range entries.Methods {
-		if err := methodB.Put(methodKey(m.Name, m.Entry), nil); err != nil {
-			return err
-		}
+	if err := applyMethods(tx, srcPkgHash, entries.Methods); err != nil {
+		return err
 	}
 
 	symB := tx.Bucket(bucketSymStr)
@@ -1043,6 +1039,52 @@ func applyIndexEntries(tx *bbolt.Tx, srcPkgHash uint64, entries *PackageIndexEnt
 	}
 
 	return applyPostings(tx, srcPkgHash, entries.Postings)
+}
+
+// applyMethods replaces the method-index entries of the types srcPkgHash
+// declares with methods, each of which must have it as its PkgHash: that hash
+// follows the name in a key, so the names the manifest records are enough to
+// find the old ones.
+func applyMethods(tx *bbolt.Tx, srcPkgHash uint64, methods []MethodSymbolEntry) error {
+	methodB := tx.Bucket(bucketMethod)
+	manifestB := tx.Bucket(bucketMethodManifest)
+	srcKey := hashKey(srcPkgHash)
+
+	keys := make(map[string]bool, len(methods))
+	names := make(map[string]bool, len(methods))
+	for _, m := range methods {
+		keys[string(methodKey(m.Name, m.Entry))] = true
+		names[m.Name] = true
+	}
+
+	var stale [][]byte
+	if old := manifestB.Get(srcKey); len(old) > 0 {
+		c := methodB.Cursor()
+		for name := range bytes.SplitSeq(old, []byte{0}) {
+			prefix := binary.LittleEndian.AppendUint64(append(bytes.Clone(name), 0), srcPkgHash)
+			for k, _ := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, _ = c.Next() {
+				if !keys[string(k)] {
+					stale = append(stale, bytes.Clone(k))
+				}
+			}
+		}
+	}
+	for _, k := range stale {
+		if err := methodB.Delete(k); err != nil {
+			return err
+		}
+	}
+
+	for key := range keys {
+		if err := methodB.Put([]byte(key), nil); err != nil {
+			return err
+		}
+	}
+
+	if len(names) == 0 {
+		return manifestB.Delete(srcKey)
+	}
+	return manifestB.Put(srcKey, []byte(strings.Join(slices.Sorted(maps.Keys(names)), "\x00")))
 }
 
 // methodEntrySize is the fixed encoded size of a MethodEntry: five uint64s.
