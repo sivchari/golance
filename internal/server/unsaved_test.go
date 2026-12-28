@@ -270,6 +270,55 @@ var _ = a.Third
 	}
 }
 
+// TestDefinition_AfterDeclarationEdit_ChecksOnlyWhatItReads asks for a
+// definition while open packages import an edited one: a query waits for no
+// check of those its answer does not read.
+func TestDefinition_AfterDeclarationEdit_ChecksOnlyWhatItReads(t *testing.T) {
+	const importer = "\n\nimport \"example.com/lazy/a\"\n\nvar _ = a.First\n"
+	files := map[string]string{
+		"go.mod": "module example.com/lazy\n\ngo 1.26\n",
+		"a/a.go": "package a\n\nfunc First() {}\n",
+		"b/b.go": "package b" + importer,
+		"c/c.go": "package c" + importer,
+	}
+	root := writeModule(t, files)
+	s := newTestServerAtRoot(t, root)
+	for _, name := range []string{"a/a.go", "b/b.go", "c/c.go"} {
+		if err := s.handleDidOpen(context.Background(), mustMarshal(t, &protocol.DidOpenTextDocumentParams{
+			TextDocument: protocol.TextDocumentItem{URI: uri.File(filepath.Join(root, name)), Version: 1, Text: files[name]},
+		})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.handleDidChange(context.Background(), mustMarshal(t, &protocol.DidChangeTextDocumentParams{
+		TextDocument: protocol.VersionedTextDocumentIdentifier{
+			TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: uri.File(filepath.Join(root, "a", "a.go"))},
+			Version:                2,
+		},
+		ContentChanges: []protocol.TextDocumentContentChangeEvent{&protocol.TextDocumentContentChangeWholeDocument{
+			Text: "package a\n\nfunc Second() {}\n\nfunc First() {}\n",
+		}},
+	})); err != nil {
+		t.Fatal(err)
+	}
+
+	asked := filepath.Join(root, "b", "b.go")
+	got := answerLines(t, s, root, askDefinition(t, s, protocol.TextDocumentPositionParams{
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(asked)},
+		Position:     identPositionIn(t, asked, []byte(files["b/b.go"]), "First", 1),
+	}))
+	if want := []string{"a/a.go:5: First() {}"}; !slices.Equal(got, want) {
+		t.Errorf("definition of a.First = %q, want %q", got, want)
+	}
+	s.unsavedIdx.mu.Lock()
+	defer s.unsavedIdx.mu.Unlock()
+	for built := range s.unsavedIdx.built {
+		if cp := built.Value(); cp != nil && cp.PkgPath() == "example.com/lazy/c" {
+			t.Error("definition asked from b had c checked, which it reads nothing of")
+		}
+	}
+}
+
 // answerOf returns what handle answers params from the content s holds.
 func answerOf[T any](t *testing.T, s *Server, handle sessionRequest, params any) T {
 	t.Helper()
