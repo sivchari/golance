@@ -43,7 +43,7 @@ func TestServer_AnswerCache_KeptUntilTheContentChanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
-	text := "// See https://go.dev.\n\n" + string(data)
+	text := "// See https://go.dev.\n//go:generate echo\n\n" + string(data)
 	didOpenFile(t, s, path, text)
 
 	document := protocol.TextDocumentIdentifier{URI: uri.File(path)}
@@ -63,6 +63,7 @@ func TestServer_AnswerCache_KeptUntilTheContentChanges(t *testing.T) {
 		// Of the document links only the URLs are kept: where an import leads
 		// depends on the workspace too.
 		{"URL links", askURLLinks(s, path), fixed(nil)},
+		{"code lenses", s.handleCodeLens, fixed(&protocol.CodeLensParams{TextDocument: document})},
 	}
 	ask := func() []any {
 		t.Helper()

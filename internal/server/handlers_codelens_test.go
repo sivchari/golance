@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -70,6 +71,25 @@ func TestHandleCodeLens_Generate(t *testing.T) {
 	second := unmarshalCommandArg[generateArgs](t, lenses[1].Command)
 	if second.Recursive {
 		t.Error("second lens Recursive = true, want false")
+	}
+}
+
+// The settings shape the lenses of an open document as much as its content
+// does.
+func TestHandleCodeLens_SettingsChange(t *testing.T) {
+	s, _, root := newTestServer(t)
+	path := codeLensFile(root, "codelens", "codelens.go")
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	didOpenFile(t, s, path, string(data))
+	requestCodeLens(t, s, path)
+
+	s.setCodeLensesEnabled(map[codeLensSource]bool{})
+
+	if lenses := requestCodeLens(t, s, path); len(lenses) != 0 {
+		t.Errorf("lenses with every source off = %+v, want none", lenses)
 	}
 }
 

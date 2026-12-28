@@ -41,6 +41,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"weak"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -116,9 +117,20 @@ func (s *Server) handleCodeLens(ctx context.Context, params json.RawMessage) (an
 		return nil, err
 	}
 	path := p.TextDocument.URI.FsPath()
+	// Loaded first: a change of the settings from here on finds the answer stale.
+	from := answerSource{lenses: s.primary().codeLenses.Load()}
 	cp, text, ok := s.codeLensPackage(ctx, path)
 	if !ok {
 		return []protocol.CodeLens(nil), nil
+	}
+	from.check, from.text = weak.Make(cp), text
+	if kept, ok := s.answers.load(path, answerCodeLenses, &from); ok {
+		return kept, nil
+	}
+	if cp == nil {
+		if cp, ok = parsedSource(path, text); !ok {
+			return []protocol.CodeLens(nil), nil
+		}
 	}
 	var out []protocol.CodeLens
 	if s.codeLensEnabled(codeLensGenerate) {
@@ -130,14 +142,19 @@ func (s *Server) handleCodeLens(ctx context.Context, params json.RawMessage) (an
 	if s.codeLensEnabled(codeLensTest) {
 		out = append(out, s.testCodeLenses(cp, path, text)...)
 	}
+	s.answers.store(path, answerCodeLenses, &keptAnswer{from: from, result: out, size: codeLensBytes * len(out)}, s.overlay.IsOpen)
 	return out, nil
 }
 
-// codeLensPackage returns what path's code lenses are read from, and its text.
-// Only the test lenses need types, so without them path is parsed alone.
+// codeLensBytes is about what one kept code lens holds.
+const codeLensBytes = 320
+
+// codeLensPackage returns path's text and, for the test lenses, which alone
+// need types, the check it belongs to; without them the check is nil.
 func (s *Server) codeLensPackage(ctx context.Context, path string) (*check.CheckedPackage, []byte, bool) {
 	if !s.codeLensEnabled(codeLensTest) {
-		return s.parsedPackage(path)
+		text, err := s.overlay.ReadFile(path)
+		return nil, text, err == nil
 	}
 	ws := s.waitWorkspace(ctx)
 	if ws == nil {
