@@ -25,6 +25,7 @@ import (
 	"github.com/sivchari/golance/internal/depexport"
 	"github.com/sivchari/golance/internal/depindex"
 	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/index"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/rename"
@@ -272,9 +273,16 @@ type Server struct {
 	// runs at a time.
 	idxMu sync.Mutex
 
+	// reindexes runs the reads of changed packages into the index one at a
+	// time.
+	reindexes reindexQueue
+	// reindexReader reads a saved file for such a run, diskReadFile if nil:
+	// tests hold a run at a read.
+	reindexReader index.FileReader
+
 	// reindexWG counts detached reindex attempts currently registered
 	// against the database s.idx.Load() pointed at when they registered
-	// (see documentsync.go's beginReindex/reindexIfStillCurrent).
+	// (see documentsync.go's beginReindex/reindexPending).
 	// revalidateIndex's rebuild branch (indexer.go) waits on this — while
 	// still holding idxMu, so no new registration can race the wait itself,
 	// since beginReindex also requires idxMu — before closing the database

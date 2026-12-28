@@ -30,6 +30,9 @@ type FileReader func(path string) ([]byte, error)
 //
 // What depends on a changed package that could not be processed keeps what is
 // recorded for it.
+//
+// Calls on one db must not overlap: one would record packages against what the
+// other had yet to write, and replace what it wrote with what was read before.
 func ReindexPackages(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.CAS, changed []string, reader FileReader, opts *Options) (Stats, error) {
 	// o is this call's own private, defaulted copy of *opts — see Build's
 	// identical comment for why (gocritic hugeParam: &o is threaded through
@@ -38,14 +41,6 @@ func ReindexPackages(ctx context.Context, snap *graph.Snapshot, db *store.DB, ca
 	o.BuildFlagsFingerprint = snap.WithToolchain(resolveBuildFlagsFingerprint(snap, o.BuildFlagsFingerprint))
 	o.ToolchainFingerprint = withToolchain(o.ToolchainFingerprint, snap)
 	start := time.Now()
-
-	// gen orders this call's writes against every other concurrent ReindexPackages
-	// call against db (see genTable's doc): assigned once, up front, and
-	// handed to every write this call attempts, exactly like
-	// check.Engine.nextGen assigns one generation per recheck attempt before
-	// it starts reading content.
-	gt := genTableFor(db)
-	gen := gt.nextGen()
 
 	keys := newKeyTable(ctx, db)
 	exp := newCASExportSource(ctx, cas, keys)
@@ -99,7 +94,7 @@ func ReindexPackages(ctx context.Context, snap *graph.Snapshot, db *store.DB, ca
 		if edited[path] {
 			read, trustStat = reader, false
 		}
-		fatal, err := reindexOne(ctx, gens, exp, db, cas, keys, snap, &o, path, read, trustStat, gt, gen, &stats)
+		fatal, err := reindexOne(ctx, gens, exp, db, cas, keys, snap, &o, path, read, trustStat, &stats)
 		if o.Checked != nil {
 			o.Checked(path, err)
 		}
@@ -234,13 +229,7 @@ func inDependencyOrder(snap *graph.Snapshot, distance map[string]int) []string {
 //
 // A persist failure for the pointer-only refresh path stays best-effort,
 // not fatal — see [buildResults.flushPtrsLocked]'s identical rationale.
-//
-// gen is this ReindexPackages call's own write-ordering generation (see genTable's
-// doc, distinct from cacheGenerations' decode-cache generations gens itself
-// rotates through); every write below goes through gt.commit with it, so a
-// write from an older, slower-to-complete ReindexPackages call for path never
-// clobbers one a newer call already committed.
-func reindexOne(ctx context.Context, gens *cacheGenerations, exp *casExportSource, db *store.DB, cas *store.CAS, keys *keyTable, snap *graph.Snapshot, opts *Options, path string, reader FileReader, trustStat bool, gt *genTable, gen uint64, stats *Stats) (fatal bool, err error) {
+func reindexOne(ctx context.Context, gens *cacheGenerations, exp *casExportSource, db *store.DB, cas *store.CAS, keys *keyTable, snap *graph.Snapshot, opts *Options, path string, reader FileReader, trustStat bool, stats *Stats) (fatal bool, err error) {
 	cg := gens.acquire()
 	outcome, skipped, typeChecked, err := processUnitRecovered(ctx, cg.fset, cg.imp, exp, snap, db, cas, keys, opts, path, reader, trustStat)
 	if err != nil {
@@ -248,7 +237,7 @@ func reindexOne(ctx context.Context, gens *cacheGenerations, exp *casExportSourc
 		// What was recorded may no longer hold. A write that fails here fails
 		// again where the next package is persisted.
 		if ctx.Err() == nil {
-			_ = gt.commit(store.Hash(path), gen, func() error { return db.DeleteReport(store.Hash(path)) })
+			_ = db.DeleteReport(store.Hash(path))
 		}
 		return false, fmt.Errorf("index: reindex: %s: %w", path, err)
 	}
@@ -264,20 +253,14 @@ func reindexOne(ctx context.Context, gens *cacheGenerations, exp *casExportSourc
 	if outcome == nil {
 		return false, nil
 	}
-	err = gt.commit(outcome.pkgHash, gen, func() error {
-		if outcome.entry != nil {
-			if err := db.PutUnit(outcome.entry); err != nil {
-				return err
-			}
+	if outcome.entry != nil {
+		if err := db.PutUnit(outcome.entry); err != nil {
+			stats.Errors++
+			return true, fmt.Errorf("index: reindex: persist %s: %w", path, err)
 		}
-		if outcome.ptrRefresh != nil {
-			_ = db.PutUnitPointersBatch(map[uint64]store.UnitPointer{outcome.pkgHash: *outcome.ptrRefresh})
-		}
-		return nil
-	})
-	if err != nil {
-		stats.Errors++
-		return true, fmt.Errorf("index: reindex: persist %s: %w", path, err)
+	}
+	if outcome.ptrRefresh != nil {
+		_ = db.PutUnitPointersBatch(map[uint64]store.UnitPointer{outcome.pkgHash: *outcome.ptrRefresh})
 	}
 	return false, nil
 }

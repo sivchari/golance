@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"go.lsp.dev/protocol"
@@ -138,6 +139,58 @@ func TestHandleReferences_WaitsForTheSaveToBeRead(t *testing.T) {
 		return s.handleReferences(ctx, params)
 	})
 	s.idxMu.Unlock()
+
+	got := <-answered
+	if got.err != nil {
+		t.Fatalf("handleReferences: %v", got.err)
+	}
+	locs, ok := got.value.(protocol.LocationSlice)
+	if !ok || len(locs) != 1 || locs[0].URI.FsPath() != paths["use/use.go"] {
+		t.Fatalf("handleReferences = %#v, want one location in %s", got.value, paths["use/use.go"])
+	}
+}
+
+// A save made while another is being read is read after it, so that what
+// imports both is recorded with both as they are now.
+func TestHandleReferences_ReadsASaveAfterTheOneUnderWay(t *testing.T) {
+	s, paths := newIndexedServerOver(t, map[string]string{
+		"go.mod":     "module example.com/turns\n\ngo 1.26\n",
+		"base/b.go":  "package base\n\ntype A struct{}\n\nfunc (A) M() {}\n\ntype B struct{}\n\nfunc (B) M() {}\n",
+		"mid/mid.go": "package mid\n\nimport \"example.com/turns/base\"\n\nfunc New() base.A { return base.A{} }\n",
+		"d/d.go":     "package d\n\nfunc Y() {}\n",
+		"use/use.go": "package use\n\nimport (\n\t\"example.com/turns/d\"\n\t\"example.com/turns/mid\"\n)\n\nfunc F() {\n\td.Y()\n\tmid.New().M()\n}\n",
+	})
+	mid, d, base := paths["mid/mid.go"], paths["d/d.go"], paths["base/b.go"]
+	held, release := make(chan struct{}), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	var once sync.Once
+	s.reindexReader = func(path string) ([]byte, error) {
+		if path == mid {
+			once.Do(func() { // the run of mid stops before it writes anything
+				close(held)
+				<-release
+			})
+		}
+		return diskReadFile(path)
+	}
+	openFile(t, s, mid)
+	openFile(t, s, d)
+	openFile(t, s, base)
+	t.Cleanup(letGo)
+	saveFile(t, s, mid, "package mid\n\nimport \"example.com/turns/base\"\n\nfunc New() base.B { return base.B{} }\n")
+	<-held
+	saveFile(t, s, d, "package d\n\nfunc X() {}\n\nfunc Y() {}\n")
+
+	params := mustMarshal(t, &protocol.ReferenceParams{
+		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(base)},
+			Position:     positionAfter(t, base, "func (B) ", "M"),
+		},
+	})
+	answered := newWaitingStart(t)(t.Context(), "references before the saves are read", func(ctx context.Context) (any, error) {
+		return s.handleReferences(ctx, params)
+	})
+	letGo()
 
 	got := <-answered
 	if got.err != nil {
