@@ -194,6 +194,18 @@ func TestRefactorings_MoveParam(t *testing.T) {
 			files: one("package p\n\nfunc g() int { return 1 }\n\nfunc f(a int, b‸ int) {}\n\nfunc h() { f(g(), g()) }\n"),
 		},
 		{
+			// The call cannot change a constant, whichever is evaluated first.
+			name:  "a constant beside an argument with effects",
+			kind:  left,
+			files: one("package p\n\nconst c = 2\n\nfunc g() int { return 1 }\n\nfunc f(a int, b‸ int) {}\n\nfunc h() { f(g(), c) }\n"),
+			want:  map[string]string{"p/p.go": "package p\n\nconst c = 2\n\nfunc g() int { return 1 }\n\nfunc f(b, a int) {}\n\nfunc h() { f(c, g()) }\n"},
+		},
+		{
+			name: "a variable an argument may change",
+			kind: left, absent: true,
+			files: one("package p\n\nvar v int\n\nfunc g() int { v++; return v }\n\nfunc f(a int, b‸ int) {}\n\nfunc h() { f(g(), v) }\n"),
+		},
+		{
 			name: "another call's results passed through",
 			kind: left, absent: true,
 			files: one("package p\n\nfunc g() (int, int) { return 1, 2 }\n\nfunc f(a int, b‸ int) {}\n\nfunc h() { f(g()) }\n"),

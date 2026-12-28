@@ -130,7 +130,9 @@ func swapArguments(cp *check.CheckedPackage, file *ast.File, call *ast.CallExpr,
 		return nil, unsafef("a call passes another call's results through")
 	}
 	a, b := call.Args[i], call.Args[i+1]
-	if !sideEffectFree(cp.Info(), a) || !sideEffectFree(cp.Info(), b) {
+	// A constant is the same whenever it is evaluated.
+	constant := func(e ast.Expr) bool { return cp.Info().Types[e].Value != nil || cp.Info().Types[e].IsNil() }
+	if !constant(a) && !constant(b) && (!sideEffectFree(cp.Info(), a) || !sideEffectFree(cp.Info(), b)) {
 		return nil, unsafef("an argument may have effects")
 	}
 	stray := func(g *ast.CommentGroup) bool {
