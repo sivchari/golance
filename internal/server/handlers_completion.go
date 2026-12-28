@@ -118,6 +118,25 @@ func (s *Server) handleCompletion(ctx context.Context, params json.RawMessage) (
 	return protocol.CompletionItemSlice(out), nil
 }
 
+// packageClauseItems returns the package clauses offered at p, nil unless p is
+// where the clause a Go file lacks can be written.
+func (s *Server) packageClauseItems(p *protocol.CompletionParams) []protocol.CompletionItem {
+	path := p.TextDocument.URI.FsPath()
+	text, err := s.overlay.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	offset, ok := byteOffsetForPosition(text, p.Position)
+	if !ok {
+		return nil
+	}
+	list := langfeat.PackageClauseCompletion(path, text, offset, s.overlay.ReadFile)
+	if list == nil {
+		return nil
+	}
+	return s.toProtocolCompletion(text, list, list.Items)
+}
+
 // completionCandidates returns what the checked package of p's file offers at
 // p, nil where there is nothing to complete against. It fails only when ctx
 // ends.
