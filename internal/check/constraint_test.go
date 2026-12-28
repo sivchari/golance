@@ -28,6 +28,8 @@ var constraintFixture = map[string]string{
 	"p/name_plan9.go": "package p\n\nfunc Name() string { return planNine() }\n\nfunc planNine() string { return \"plan9\" }\n",
 	"p/tagged.go":     "//go:build mytag\n\npackage p\n\nfunc Name() string { return \"tagged\" }\n",
 	"p/gen.go":        "//go:build ignore\n\npackage main\n\nfunc main() {}\n",
+	"cmd/main.go":     "package main\n\nfunc version() string { return \"1\" }\n\nfunc main() { println(version()) }\n",
+	"cmd/gen.go":      "//go:build ignore\n\npackage main\n\nfunc version() string { return \"gen\" }\n\nfunc main() { println(version()) }\n",
 	"p/p_test.go":     "package p\n\nimport \"testing\"\n\nfunc TestName(t *testing.T) { _ = Name() }\n",
 	"only/a_test.go":  "package only_test\n\nimport \"testing\"\n\nfunc helper() int { return 1 }\n\nfunc TestA(t *testing.T) { _ = helper() }\n",
 }
@@ -117,6 +119,9 @@ func TestEngine_Get_ExcludedFileGetsItsOwnUnit(t *testing.T) {
 		// No configuration admits "ignore" files alongside others: gen.go
 		// is a program of its own.
 		"gen.go": {"gen.go"},
+		// A command's generator has its main package's clause, and the two
+		// mains are never built together.
+		"../cmd/gen.go": {"gen.go"},
 	} {
 		path := filepath.Join(root, "p", file)
 		cp, err := e.Get(context.Background(), path)

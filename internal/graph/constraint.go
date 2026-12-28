@@ -2,8 +2,11 @@ package graph
 
 import (
 	"bytes"
+	"go/ast"
 	"go/build"
 	"go/build/constraint"
+	"go/parser"
+	"go/token"
 	"io"
 	"os"
 	"path/filepath"
@@ -181,6 +184,31 @@ func (p *Package) SatisfyingContext(path string, read func(string) ([]byte, erro
 		}
 	}
 	return nil, false
+}
+
+// BuiltWith returns a predicate admitting the files built together with the
+// file at path, which ctx admits. No build holds two main functions: a file
+// with one is built without the others that have one, as go run builds a
+// generator.
+func BuiltWith(ctx *build.Context, path string, read func(string) ([]byte, error)) func(other string) bool {
+	main := declaresMain(path, read)
+	return func(other string) bool {
+		return match(ctx, other, read) && (other == path || !main || !declaresMain(other, read))
+	}
+}
+
+// declaresMain reports whether the file at path declares a main function.
+func declaresMain(path string, read func(string) ([]byte, error)) bool {
+	data, err := read(path)
+	if err != nil {
+		return false
+	}
+	// A file that does not parse throughout still has the declarations read.
+	file, _ := parser.ParseFile(token.NewFileSet(), path, data, parser.SkipObjectResolution)
+	return file != nil && slices.ContainsFunc(file.Decls, func(d ast.Decl) bool {
+		fn, ok := d.(*ast.FuncDecl)
+		return ok && fn.Recv == nil && fn.Name.Name == "main"
+	})
 }
 
 // Matches reports whether ctx admits path, as Excluded evaluates a file the go

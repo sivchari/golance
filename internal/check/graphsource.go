@@ -170,7 +170,7 @@ func (g *GraphSource) BuiltWith(path string, read func(string) ([]byte, error)) 
 	if !ok {
 		return nil, false
 	}
-	return func(f string) bool { return graph.Matches(ctx, f, read) }, true
+	return graph.BuiltWith(ctx, path, read), true
 }
 
 // packageOfDir returns the package whose directory is dir.

@@ -179,6 +179,16 @@ func (l links) required(k objectKey) bool {
 	return slices.ContainsFunc(l[k], func(e link) bool { return e.via != nil })
 }
 
+// join couples k in l to the declaration first found under id, if another
+// was.
+func join[T comparable](l links, found map[T]objectKey, id T, k objectKey) {
+	if first, ok := found[id]; ok {
+		l.add(first, k, nil)
+	} else {
+		found[id] = k
+	}
+}
+
 type site struct {
 	file string
 	ord  int
@@ -187,21 +197,22 @@ type site struct {
 // exported identifies a declaration as other files of its package clause and
 // the packages importing it name it.
 type exported struct {
-	path, clause string
-	owner, name  string // owner is the type of a method or field
+	namespace, clause string
+	owner, name       string // owner is the type of a method or field
 }
 
-// exportedAs returns obj's identity among the declarations of the package at
-// path, or false if it is declared inside a function or a file.
+// exportedAs returns obj's identity among the declarations of the package or
+// program namespace names, or false if it is declared inside a function or a
+// file.
 //
 // The language keeps one build from holding two declarations of an identity.
 // init functions are the exception, and no query gets this far for one.
-func exportedAs(path string, obj types.Object) (exported, bool) {
+func exportedAs(namespace string, obj types.Object) (exported, bool) {
 	pkg := obj.Pkg()
 	if pkg == nil {
 		return exported{}, false
 	}
-	out := exported{path: path, clause: pkg.Name(), name: obj.Name()}
+	out := exported{namespace: namespace, clause: pkg.Name(), name: obj.Name()}
 	if obj.Parent() == pkg.Scope() {
 		return out, true
 	}
@@ -273,19 +284,10 @@ func (x *index) identityLinks(name string) links {
 			}
 			// An identifier several units resolve differently, as under
 			// different build constraints, names every one of them.
-			at := site{r.file, r.ord}
-			if first, ok := seen[at]; ok {
-				out.add(first, r.key, nil)
-			} else {
-				seen[at] = r.key
-			}
+			join(out, seen, site{r.file, r.ord}, r.key)
 			if r.declares != nil && r.declares == r.obj {
-				if in, ok := exportedAs(u.pkg.path, r.declares); ok {
-					if first, ok := declared[in]; ok {
-						out.add(first, r.key, nil)
-					} else {
-						declared[in] = r.key
-					}
+				if in, ok := exportedAs(u.namespace(), r.declares); ok {
+					join(out, declared, in, r.key)
 				}
 			}
 			// An embedded field is named after its type.

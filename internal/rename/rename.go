@@ -470,7 +470,10 @@ func (a *Analysis) classifyDeclared(x *index, obj types.Object) (scope, error) {
 		}
 	}
 	if obj.Parent() != nil && obj.Parent() == obj.Pkg().Scope() {
-		s.shared = token.IsExported(a.old) || token.IsExported(a.next)
+		// Only a directory's own tests can import a main package, and they
+		// are examined with it. A generator's main is not what the importers
+		// of its directory see.
+		s.shared = obj.Pkg().Name() != mainName && (token.IsExported(a.old) || token.IsExported(a.next))
 		// An object not checked from source here comes from export data,
 		// which has no test files.
 		s.testOnly = x.p.own[obj.Pkg()] && strings.HasSuffix(x.p.fset.PositionFor(obj.Pos(), false).Filename, "_test.go")
