@@ -18,11 +18,11 @@ type Mismatch struct {
 // Diff compares the answers of a candidate with those of a baseline for one method.
 type Diff struct {
 	Method string
-	// Compared counts the positions both servers answered in time, and Exact
+	// Compared counts the positions both servers answered successfully, and Exact
 	// those with equal answers.
 	Compared, Exact int
-	// Skipped counts the positions either server timed out on.
-	Skipped int
+	// Each excluded position is counted once, in priority order.
+	Unpaired, Timeouts, Errors int
 	// Total counts the baseline's locations, or its non-empty hovers.
 	Total          int
 	Missing, Extra int
@@ -59,16 +59,25 @@ func keyedAnswers(run *Run) map[answerKey]*Answer {
 func diffMethod(method string, base, cand map[answerKey]*Answer) Diff {
 	d := Diff{Method: method}
 	var positions []int
-	for k := range base {
-		if k.method == method {
-			positions = append(positions, k.pos)
+	for _, answers := range []map[answerKey]*Answer{base, cand} {
+		for k := range answers {
+			if k.method == method {
+				positions = append(positions, k.pos)
+			}
 		}
 	}
 	slices.Sort(positions)
-	for _, pos := range positions {
+	for _, pos := range slices.Compact(positions) {
 		b, c := base[answerKey{pos, method}], cand[answerKey{pos, method}]
-		if c == nil || b.Outcome == outcomeTimeout || c.Outcome == outcomeTimeout {
-			d.Skipped++
+		switch {
+		case b == nil || c == nil:
+			d.Unpaired++
+			continue
+		case b.Outcome == outcomeTimeout || c.Outcome == outcomeTimeout:
+			d.Timeouts++
+			continue
+		case b.Outcome != outcomeOK || c.Outcome != outcomeOK:
+			d.Errors++
 			continue
 		}
 		d.Compared++
