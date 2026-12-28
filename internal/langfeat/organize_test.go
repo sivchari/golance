@@ -26,6 +26,8 @@ func TestOrganizeImports_NothingToAdd(t *testing.T) {
 		"unused alias, blank, dot": "package p\n\nimport (\n\ts \"strings\"\n\t_ \"embed\"\n\t. \"math\"\n)\n\n//go:embed a.txt\nvar text string\n\nvar _ = Pi\n",
 		"cgo":                      "package p\n\n// #include <stdio.h>\nimport \"C\"\n\nimport \"os\"\n\nfunc f() {}\n",
 		"groups out of order":      "package p\n\nimport (\n\t\"example.com/x/yaml\"\n\t\"os\"\n\t\"fmt\"\n)\n\nfunc f() { fmt.Println(yaml.Marshal, os.Args) }\n",
+		"go:embed with no import":  "package p\n\n//go:embed a.txt\nvar text string\n",
+		"go:embed, embed unused":   "package p\n\nimport \"embed\"\n\n//go:embed a.txt\nvar text string\n",
 	}
 	locals := []string{"", "example.com/x"}
 	want := map[string]string{}
@@ -54,5 +56,89 @@ func TestOrganizeImports_NothingToAdd(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The choices goimports leaves to chance or to its module cache search are
+// made from what the chooser knows, without goimports resolving anything.
+func TestOrganizeImportsChoosing_WithoutGoimports(t *testing.T) {
+	standard := map[string][]string{
+		"template": {"html/template", "text/template"},
+		"rand":     {"math/rand", "math/rand/v2"},
+		"fmt":      {"fmt"},
+	}
+	choose := langfeat.PackageChooser{
+		Name: func(importPath string) string {
+			if importPath == "example.com/x/argocd" {
+				return "service"
+			}
+			return ""
+		},
+		Declares: func(string, []string) bool { return false },
+		Standard: func(name string, _ []string) ([]string, bool) { return standard[name], true },
+		Choose:   func(string, []string) (string, string, bool) { return "", "", false },
+	}
+	tests := []struct {
+		name, sibling, src, want string
+	}{
+		{
+			name: "the first of two standard packages",
+			src:  "package p\n\nvar _ = template.New\n",
+			want: "package p\n\nimport \"html/template\"\n\nvar _ = template.New\n",
+		},
+		{
+			name:    "the standard package a sibling imports",
+			sibling: "package p\n\nimport \"text/template\"\n\nvar _ = template.Must\n",
+			src:     "package p\n\nvar _ = template.New\n",
+			want:    "package p\n\nimport \"text/template\"\n\nvar _ = template.New\n",
+		},
+		{
+			name: "math/rand/v2 before math/rand",
+			src:  "package p\n\nvar _ = rand.Perm\n",
+			want: "package p\n\nimport \"math/rand/v2\"\n\nvar _ = rand.Perm\n",
+		},
+		{
+			name: "a name no known package has",
+			src:  "package p\n\nvar _, _ = lone.New, fmt.Println\n",
+			want: "package p\n\nimport \"fmt\"\n\nvar _, _ = lone.New, fmt.Println\n",
+		},
+		{
+			name: "an unknown import that may be the missing one is kept",
+			src:  "package p\n\nimport \"example.com/x/go-thing\"\n\nvar _ = other.New\n",
+			want: "package p\n\nimport \"example.com/x/go-thing\"\n\nvar _ = other.New\n",
+		},
+		{
+			name: "a mistyped import goes once nothing is missing",
+			src:  "package p\n\nimport \"fmtt\"\n\nvar _ = fmt.Println\n",
+			want: "package p\n\nimport \"fmt\"\n\nvar _ = fmt.Println\n",
+		},
+		{
+			name: "the name a path does not tell is written",
+			src:  "package p\n\nimport \"example.com/x/argocd\"\n\nvar _ = service.New\n",
+			want: "package p\n\nimport service \"example.com/x/argocd\"\n\nvar _ = service.New\n",
+		},
+		{
+			name: "a lowercase name beside a dot import",
+			src:  "package p\n\nimport . \"math\"\n\nvar _, _ = fmt.Sprint, Pi\n",
+			want: "package p\n\nimport (\n\t\"fmt\"\n\t. \"math\"\n)\n\nvar _, _ = fmt.Sprint, Pi\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tt.sibling != "" {
+				if err := os.WriteFile(filepath.Join(dir, "sibling.go"), []byte(tt.sibling), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("PATH", t.TempDir())
+			got, err := langfeat.OrganizeImportsChoosing(filepath.Join(dir, "a.go"), []byte(tt.src), "", choose)
+			if err != nil {
+				t.Fatalf("OrganizeImportsChoosing: %v", err)
+			}
+			if string(got) != tt.want {
+				t.Errorf("OrganizeImportsChoosing =\n%s\nwant\n%s", got, tt.want)
+			}
+		})
 	}
 }

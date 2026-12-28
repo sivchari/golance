@@ -26,10 +26,19 @@ func OrganizeImports(filename string, src []byte, local string) ([]byte, error) 
 	// goimports runs the go command for its environment before it looks at
 	// the file, so it is asked only to format when no import has to be found.
 	var opts *imports.Options
-	if pruned, ok := withoutUnusedImports(filename, src); ok {
-		src = pruned
-		opts = &imports.Options{Comments: true, TabIndent: true, TabWidth: 8, FormatOnly: true}
+	if fixed, missing, ok := fixImports(filename, src, PackageChooser{}); ok && !missing {
+		src, opts = fixed, formatOnly()
 	}
+	return organize(filename, src, local, opts)
+}
+
+// formatOnly returns the options under which goimports only formats.
+func formatOnly() *imports.Options {
+	return &imports.Options{Comments: true, TabIndent: true, TabWidth: 8, FormatOnly: true}
+}
+
+// organize runs goimports over src under opts.
+func organize(filename string, src []byte, local string, opts *imports.Options) ([]byte, error) {
 	out, err := goimports(filename, src, local, opts)
 	if err != nil {
 		return nil, fmt.Errorf("langfeat: organize imports for %s: %w", filename, err)
