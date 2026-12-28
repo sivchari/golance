@@ -18,6 +18,9 @@ func TestNewDriver_StandardLibraryFollowsGoCommand(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	t.Setenv("PATH", bin)
+	if err := os.WriteFile(filepath.Join(goroot, "VERSION"), []byte("go1.26.0\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
 
 	d, err := NewDriver()
 	if err != nil {
