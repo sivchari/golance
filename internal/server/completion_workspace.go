@@ -19,8 +19,7 @@ import (
 // completionCache holds what completion derives from the workspace and
 // keeps between requests.
 type completionCache struct {
-	std    sourceLibrary
-	shared sharedTrees // of every session; used on the primary only
+	std sourceLibrary
 
 	mu sync.Mutex
 	// deprecated holds, per source file, the deprecated names it declares.

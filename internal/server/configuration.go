@@ -1,6 +1,6 @@
 package server
 
-// This file holds the session's configuration state and the protocol
+// This file holds the connection's configuration state and the protocol
 // exchanges that feed it (see settings.go for the parsing and precedence
 // rules).
 
@@ -26,7 +26,7 @@ import (
 // answer at all only delays startup by this much.
 const configHoldTimeout = time.Second
 
-// configState is the session's client configuration.
+// configState is the connection's client configuration.
 type configState struct {
 	mu   sync.Mutex
 	init userSettings // initializationOptions
@@ -165,7 +165,7 @@ func (s *Server) nextTicket() uint64 {
 // configured returns opts with the configuration the client currently asks
 // for. Before any has been set, opts is returned unchanged.
 func (s *Server) configured(opts graph.Options) graph.Options {
-	if load := s.primary().config.load.Load(); load != nil {
+	if load := s.config.load.Load(); load != nil {
 		opts.BuildFlags, opts.Env, opts.DirectoryFilters = load.BuildFlags, load.Env, load.DirectoryFilters
 	}
 	if s.key.ignoreWork {
@@ -254,7 +254,7 @@ func (s *Server) pullConfiguration(ctx context.Context, ticket uint64) {
 // configuration has arrived, for a client that can be asked for it (see
 // configHoldTimeout).
 func (s *Server) awaitConfiguration(ctx context.Context) {
-	config := &s.primary().config
+	config := &s.config
 	if !config.pull.Load() || config.ready == nil {
 		return
 	}

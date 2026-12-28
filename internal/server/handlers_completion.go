@@ -28,7 +28,7 @@ func (s *Server) setEditorPreferences(f featureSettings) { s.editorPrefs.Store(&
 
 // editorPreferences returns the feature settings of the connection.
 func (s *Server) editorPreferences() featureSettings {
-	if f := s.primary().editorPrefs.Load(); f != nil {
+	if f := s.editorPrefs.Load(); f != nil {
 		return *f
 	}
 	return featureSettings{}
@@ -63,7 +63,7 @@ func isTrue(b *bool) bool { return b != nil && *b }
 // has not been initialized serves the plainest client there is.
 func (s *Server) completionClientOf() completionClient {
 	// The primary session holds what the client said of itself.
-	if c := s.primary().completionClient.Load(); c != nil {
+	if c := s.completionClient.Load(); c != nil {
 		return *c
 	}
 	return completionClient{}

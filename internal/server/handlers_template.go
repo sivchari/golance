@@ -59,7 +59,7 @@ func (s *Server) forgetTemplates() {
 
 // templateExtensions returns the templateExtensions setting.
 func (s *Server) templateExtensions() []string {
-	if exts := s.primary().templateExts.Load(); exts != nil {
+	if exts := s.templateExts.Load(); exts != nil {
 		return *exts
 	}
 	return nil

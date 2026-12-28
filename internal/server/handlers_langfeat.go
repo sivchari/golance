@@ -489,7 +489,7 @@ func (s *Server) handleDocumentSymbol(_ context.Context, params json.RawMessage)
 // gopls answers a client that declares no support for the hierarchy, the
 // top-level ones as a flat list.
 func (s *Server) documentSymbolResult(doc uri.URI, syms protocol.DocumentSymbolSlice) protocol.DocumentSymbolResult {
-	if !s.primary().flatSymbols.Load() {
+	if !s.flatSymbols.Load() {
 		return syms
 	}
 	flat := make(protocol.SymbolInformationSlice, len(syms))
@@ -555,7 +555,7 @@ func (s *Server) setHintsEnabled(enabled map[langfeat.HintKind]bool) {
 // and in tests that never call it), matching golance's default of every
 // hint kind on unless a client's "hints" settings say otherwise.
 func (s *Server) hintsEnabled() map[langfeat.HintKind]bool {
-	if enabled := s.primary().hints.Load(); enabled != nil {
+	if enabled := s.hints.Load(); enabled != nil {
 		return *enabled
 	}
 	return langfeat.ResolveHints(nil)
@@ -589,7 +589,7 @@ func (s *Server) handleInlayHint(ctx context.Context, params json.RawMessage) (a
 	start, end := clampedOffset(text, p.Range.Start), clampedOffset(text, p.Range.End)
 	// Taken before the settings are read: a change in between only makes the
 	// next request compute again.
-	from := answerSource{check: weak.Make(cp), start: start, end: end, hints: s.primary().hints.Load()}
+	from := answerSource{check: weak.Make(cp), start: start, end: end, hints: s.hints.Load()}
 	if kept, ok := s.answers.load(path, answerInlayHints, &from); ok {
 		return kept, nil
 	}

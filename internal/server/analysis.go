@@ -11,12 +11,10 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"go.lsp.dev/protocol"
@@ -78,11 +76,6 @@ type analysisJob struct {
 type analyzerScheduler struct {
 	s     *Server
 	quiet time.Duration
-	// slots bounds the packages analyzed at once.
-	slots    chan struct{}
-	settings atomic.Pointer[map[string]bool]
-	// staticcheck is the "staticcheck" setting, nil when unset.
-	staticcheck atomic.Pointer[bool]
 
 	// publishMu orders publishes: without it a finished analysis could
 	// overwrite what a newer type-check published.
@@ -105,10 +98,8 @@ type analyzerScheduler struct {
 func newAnalyzerScheduler(s *Server) *analyzerScheduler {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &analyzerScheduler{
-		s:     s,
-		quiet: analysisQuietPeriod,
-		// A quarter of the processors, so requests are never starved.
-		slots:  make(chan struct{}, max(1, min(2, runtime.GOMAXPROCS(0)/4))),
+		s:      s,
+		quiet:  analysisQuietPeriod,
 		ctx:    ctx,
 		cancel: cancel,
 		units:  make(map[string]*analyzedUnit),
@@ -120,7 +111,7 @@ func newAnalyzerScheduler(s *Server) *analyzerScheduler {
 // every module.
 func (s *Server) SetAnalyses(settings map[string]bool) {
 	copied := maps.Clone(settings)
-	s.primary().analyzers.settings.Store(&copied)
+	s.analyses.Store(&copied)
 	s.rearmAnalyzers()
 }
 
@@ -132,7 +123,7 @@ func (s *Server) SetStaticcheck(enabled *bool) {
 		value := *enabled
 		enabled = &value
 	}
-	s.primary().analyzers.staticcheck.Store(enabled)
+	s.staticcheck.Store(enabled)
 	s.rearmAnalyzers()
 }
 
@@ -156,12 +147,11 @@ func (a *analyzerScheduler) rearm() {
 }
 
 func (a *analyzerScheduler) enabled() []*analysis.Analyzer {
-	configured := a.s.primary().analyzers
 	var byName map[string]bool
-	if settings := configured.settings.Load(); settings != nil {
+	if settings := a.s.analyses.Load(); settings != nil {
 		byName = *settings
 	}
-	return analysis.EnabledWithStaticcheck(byName, configured.staticcheck.Load())
+	return analysis.EnabledWithStaticcheck(byName, a.s.staticcheck.Load())
 }
 
 // hashSources identifies the content of a package's files, "" if one cannot
@@ -336,8 +326,8 @@ func (a *analyzerScheduler) run(pkgPath string, seq int) {
 	}()
 
 	select {
-	case a.slots <- struct{}{}:
-		defer func() { <-a.slots }()
+	case a.s.analysisSlots <- struct{}{}:
+		defer func() { <-a.s.analysisSlots }()
 	case <-ctx.Done():
 		return
 	}

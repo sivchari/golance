@@ -767,18 +767,17 @@ func (s *Server) refreshOnWorkspaceReady() {
 // Split out from refreshOnWorkspaceReady so this gating decision can be
 // tested without needing to observe an actual s.rpc.Go dispatch.
 func (s *Server) workspaceReadyRefreshes() []func(context.Context) {
-	client := s.primary()
-	if !client.clientInitialized.Load() {
+	if !s.clientInitialized.Load() {
 		return nil
 	}
 	var refreshes []func(context.Context)
-	if client.inlayHintRefreshSupport.Load() {
+	if s.inlayHintRefreshSupport.Load() {
 		refreshes = append(refreshes, s.refreshInlayHints)
 	}
-	if client.semanticTokensRefreshSupport.Load() {
+	if s.semanticTokensRefreshSupport.Load() {
 		refreshes = append(refreshes, s.refreshSemanticTokens)
 	}
-	if client.codeLensRefreshSupport.Load() {
+	if s.codeLensRefreshSupport.Load() {
 		refreshes = append(refreshes, s.refreshCodeLens)
 	}
 	return refreshes

@@ -133,7 +133,7 @@ func TestChSourceFileRangeAndOffset_MatchesOracle(t *testing.T) {
 	for name, text := range equivalenceFixtures {
 		t.Run(name, func(t *testing.T) {
 			b := []byte(text)
-			s := &Server{overlay: newTestOverlay(), logger: newTestLogger(t)}
+			s := &Server{connection: &connection{overlay: newTestOverlay(), logger: newTestLogger(t)}}
 			sf := s.chSourceFileFor(writeTempFile(t, t.TempDir(), "a.go", text), map[string]*chSourceFile{})
 			maxLine := sweepBound(t, len(sf.lineStarts))
 			maxCol := sweepBound(t, len(b))

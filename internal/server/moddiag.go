@@ -65,9 +65,6 @@ type moduleState struct {
 	why      map[string]*whyResult
 	// saves counts saved Go files, which may change what a module imports.
 	saves int
-
-	goPrivateOnce  sync.Once
-	goPrivateValue string
 }
 
 // tidyResult is what `go mod tidy` made of a module.

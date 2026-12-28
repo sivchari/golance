@@ -161,9 +161,9 @@ func TestSession_NestedModule_AddingGoWorkMovesFiles(t *testing.T) {
 
 // The opened root's index build never waits for another module's.
 func TestAcquireIndexSlot_PrimaryNeverWaits(t *testing.T) {
-	primary := &Server{}
+	primary := &Server{connection: &connection{}}
 	primary.set = newSessionSet(primary)
-	first, second := &Server{set: primary.set}, &Server{set: primary.set}
+	first, second := &Server{connection: primary.connection}, &Server{connection: primary.connection}
 
 	release, ok := first.acquireIndexSlot(t.Context())
 	if !ok {

@@ -111,7 +111,7 @@ func isToolchainOrModCache(dir string, env map[string]string) bool {
 
 // goworkSetting returns the GOWORK value s's loads run under, "" if unset.
 func (s *Server) goworkSetting() string {
-	if load := s.primary().config.load.Load(); load != nil {
+	if load := s.config.load.Load(); load != nil {
 		if v := load.Env[envGOWORK]; v != "" {
 			return v
 		}

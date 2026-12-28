@@ -91,6 +91,9 @@ func TestSession_NestedModule_FollowsClientSettings(t *testing.T) {
 	c.open(y)
 	c.awaitDiagnostic(x, "unneeded:")
 	c.awaitDiagnostic(y, "undefined: Tak")
+	if child := c.s.set.sessionFor(y); child == c.s || child.connection != c.s.connection {
+		t.Fatal("nested module must have its own session on the same connection")
+	}
 
 	completion := c.call(protocol.MethodTextDocumentCompletion,
 		fmt.Sprintf(`{"textDocument":{"uri":%q},"position":{"line":6,"character":4}}`, uri.File(y)))

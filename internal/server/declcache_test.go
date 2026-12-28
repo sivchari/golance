@@ -20,7 +20,7 @@ func TestDeclarationAt_KeepsADeclarationWhileItsFileIsUnchanged(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s := &Server{overlay: overlay.New()}
+	s := &Server{connection: &connection{overlay: overlay.New()}}
 	site := declSite{file: path, line: 4, col: 6, name: "F"}
 	declared := func() (doc string, file any) {
 		t.Helper()

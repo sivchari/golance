@@ -234,7 +234,7 @@ func TestRunGoTests_ReportsFailure(t *testing.T) {
 	writeTempFile(t, dir, "go.mod", "module example.com/execrunfail\n\ngo 1.23\n")
 	writeTempFile(t, dir, "fail_test.go", "package execrunfail\n\nimport \"testing\"\n\nfunc TestAlwaysFails(t *testing.T) { t.Fatal(\"boom\") }\n")
 
-	s := &Server{logger: newTestLogger(t)}
+	s := &Server{connection: &connection{logger: newTestLogger(t)}}
 	var out bytes.Buffer
 	failed := s.runGoTests(context.Background(), dir, &out, []string{"TestAlwaysFails"}, nil)
 	if failed != 1 {
