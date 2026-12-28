@@ -90,8 +90,8 @@ func TestHandleCodeAction_OrganizeImportsSeesUnsavedDeclarations(t *testing.T) {
 // considers in its search.
 var searchedCandidate = regexp.MustCompile(`(\w+) candidate \d+/\d+:`)
 
-// x/tools searches the module cache once, and only for the names that the
-// import graph, the sibling files and the standard library leave undecided.
+// x/tools is asked to find imports only for the names that the import graph,
+// the sibling files and the standard library leave undecided, and then once.
 func TestHandleCodeAction_OrganizeImportsSearchesOnlyForUndecidedNames(t *testing.T) {
 	const goMod = "module example.com/a\n\ngo 1.26\n\nrequire example.com/ext v0.0.0\n\nreplace example.com/ext => ./ext\n"
 	graphPackages := map[string]string{
@@ -158,8 +158,8 @@ func TestHandleCodeAction_OrganizeImportsSearchesOnlyForUndecidedNames(t *testin
 			goimports.Debug = false
 			log.SetOutput(previous)
 
-			if calls := strings.Count(logged.String(), "fixImports(filename="); calls != 1 {
-				t.Errorf("x/tools organized the imports %d times, want 1", calls)
+			if calls, want := strings.Count(logged.String(), "fixImports(filename="), min(len(tt.searched), 1); calls != want {
+				t.Errorf("x/tools organized the imports %d times, want %d", calls, want)
 			}
 			var searched []string
 			for _, m := range searchedCandidate.FindAllStringSubmatch(logged.String(), -1) {

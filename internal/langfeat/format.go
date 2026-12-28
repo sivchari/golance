@@ -23,7 +23,14 @@ func Format(src []byte) ([]byte, error) {
 // be accurate even though src (not the file on disk) is what gets
 // processed. local is gopls's setting of that name.
 func OrganizeImports(filename string, src []byte, local string) ([]byte, error) {
-	out, err := goimports(filename, src, local, nil)
+	// goimports runs the go command for its environment before it looks at
+	// the file, so it is asked only to format when no import has to be found.
+	var opts *imports.Options
+	if pruned, ok := withoutUnusedImports(filename, src); ok {
+		src = pruned
+		opts = &imports.Options{Comments: true, TabIndent: true, TabWidth: 8, FormatOnly: true}
+	}
+	out, err := goimports(filename, src, local, opts)
 	if err != nil {
 		return nil, fmt.Errorf("langfeat: organize imports for %s: %w", filename, err)
 	}
