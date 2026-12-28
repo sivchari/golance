@@ -1,8 +1,10 @@
 package depexport
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/sivchari/golance/internal/depcheck"
 )
@@ -17,6 +19,27 @@ func (m gorootMetadata) Package(pkgPath string) (string, []string, []string, boo
 }
 
 func (gorootMetadata) IsWorkspace(string) bool { return false }
+
+// A Cache remembers what a file held, and has to notice a later write to it,
+// also one that keeps its size, as a checkout of another revision may.
+func TestCache_KeyFollowsARewrittenFile(t *testing.T) {
+	goroot := t.TempDir()
+	meta := gorootMetadata{goroot: goroot}
+	cache := NewCache(newTestCAS(t), meta, depcheck.NewProvider(meta, depcheck.Options{}), Options{GOROOT: goroot})
+	key := func(code string, written time.Time) uint64 {
+		writeTree(t, goroot, map[string]string{"src/lib/lib.go": "package lib\n\ntype Code " + code + "\n"})
+		// Old enough for the content to be remembered.
+		if err := os.Chtimes(filepath.Join(goroot, "src", "lib", "lib.go"), written, written); err != nil {
+			t.Fatalf("Chtimes: %v", err)
+		}
+		return cache.newWalker().node("lib").key
+	}
+
+	before := time.Now().Add(-2 * time.Hour)
+	if key("int8", before) == key("bool", before.Add(time.Hour)) {
+		t.Error("key unchanged after the file was rewritten")
+	}
+}
 
 func TestCache_ExportData_GOROOTIsImmutableOnlyInARelease(t *testing.T) {
 	tests := []struct {

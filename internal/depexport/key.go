@@ -10,6 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
+
+	"github.com/sivchari/golance/internal/store"
 )
 
 // workspaceSource is implemented by a depcheck.MetadataSource that can tell
@@ -126,7 +129,7 @@ func (w *walker) hashFiles(h io.Writer, n *node, goFiles []string, immutable boo
 		if immutable {
 			continue
 		}
-		data, err := w.read(n, path)
+		f, err := w.read(n, path)
 		if err != nil {
 			readable = false
 			continue
@@ -134,24 +137,56 @@ func (w *walker) hashFiles(h io.Writer, n *node, goFiles []string, immutable boo
 		if n.sources == nil {
 			n.sources = make(map[string][]byte, len(goFiles))
 		}
-		n.sources[path] = data
-		sum := sha256.Sum256(data)
-		_, _ = h.Write(sum[:])
+		n.sources[path] = f.data
+		_, _ = h.Write(f.sum[:])
 	}
 	return readable
 }
 
 // read returns the content of a mutable package's file, preferring unsaved
 // editor content and marking n when it does.
-func (w *walker) read(n *node, path string) ([]byte, error) {
-	data, err := w.c.read(path)
+func (w *walker) read(n *node, path string) (fileContent, error) {
+	f, err := w.c.content(path)
 	if w.c.unsaved != nil {
-		if buf, ok := w.c.unsaved(path); ok && (err != nil || !bytes.Equal(buf, data)) {
+		if buf, ok := w.c.unsaved(path); ok && (err != nil || !bytes.Equal(buf, f.data)) {
 			n.unsaved = true
-			data, err = slices.Clone(buf), nil
+			f, err = fileContent{data: slices.Clone(buf), sum: sha256.Sum256(buf)}, nil
 		}
 	}
-	return data, err
+	return f, err
+}
+
+// fileContent is what a file of a mutable directory held, and the state it had
+// on disk before that was read.
+type fileContent struct {
+	modTime time.Time
+	size    int64
+	data    []byte
+	sum     [sha256.Size]byte
+}
+
+// content returns what path holds, reading it again only if its modification
+// time or size has changed. Every resolution walks a whole import closure,
+// whose mutable part can be large: the standard library of a GOROOT built from
+// source, or modules replaced by directories.
+func (c *Cache) content(path string) (fileContent, error) {
+	// Stat first, so that a write made while reading is noticed next time.
+	info, statErr := os.Stat(path)
+	if v, ok := c.files.Load(path); ok && statErr == nil {
+		if f, ok := v.(fileContent); ok && f.size == info.Size() && f.modTime.Equal(info.ModTime()) {
+			return f, nil
+		}
+	}
+	data, err := c.read(path)
+	if err != nil {
+		return fileContent{}, err
+	}
+	f := fileContent{data: data, sum: sha256.Sum256(data)}
+	if statErr == nil && time.Since(info.ModTime()) >= store.ModTimeCutoff {
+		f.modTime, f.size = info.ModTime(), info.Size()
+		c.files.Store(path, f)
+	}
+	return f, nil
 }
 
 // isDependency reports whether the MetadataSource positively identifies
