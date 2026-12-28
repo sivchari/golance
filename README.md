@@ -115,6 +115,10 @@ whether or not they are open.
 - Analyzers report on the packages with an open file: on every file of such a
   package, hints on the open ones only, as gopls does.
 
+A dependency changed outside the editor where the editor does not watch, such
+as by `git checkout` in a GOROOT built from source, may keep its old
+declarations until golance is restarted.
+
 ## Development
 
 ### Comparing with gopls
