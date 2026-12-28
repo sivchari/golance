@@ -114,13 +114,26 @@ func onlySyntax(all [][]string) bool {
 // open, and the notifications it writes.
 func newPublishingServer(t *testing.T, root string) (*Server, *graph.Snapshot, *lockedBuffer) {
 	t.Helper()
+	return startPublishingServer(t, root, false)
+}
+
+// startPublishingServer drains the RPC connection before closing the index.
+func startPublishingServer(t *testing.T, root string, indexed bool) (*Server, *graph.Snapshot, *lockedBuffer) {
+	t.Helper()
 	snap, err := graph.Load(graph.Options{Dir: root}, "./...")
 	if err != nil {
 		t.Fatalf("graph.Load: %v", err)
 	}
+	var idx *indexState
+	if indexed {
+		idx, _ = newIndex(t, snap, root)
+	}
 	pr, pw := io.Pipe()
 	out := &lockedBuffer{}
 	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
+	s := New(rpcServer, Options{Logger: newTestLogger(t)})
+	stopWorkspaceEngineOnCleanup(t, s)
+	t.Cleanup(s.Stop)
 	served := make(chan struct{})
 	go func() {
 		_ = rpcServer.Serve(context.Background(), pr, out)
@@ -132,9 +145,11 @@ func newPublishingServer(t *testing.T, root string) (*Server, *graph.Snapshot, *
 	})
 	sendReadinessProbe(t, pw)
 
-	s := New(rpcServer, Options{Logger: newTestLogger(t)})
 	s.setWorkspace(root, snap)
-	stopWorkspaceEngineOnCleanup(t, s)
+	if idx != nil {
+		s.depExportCAS = idx.cas
+		s.idx.Store(idx)
+	}
 	return s, snap, out
 }
 
