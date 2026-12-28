@@ -94,9 +94,6 @@ func (c *completer) deepRoots() []deepNode {
 
 // selectorRoots returns the fields of sel's base.
 func (c *completer) selectorRoots(sel *ast.SelectorExpr) []deepNode {
-	if _, isPkg := c.objectOf(sel.X).(*types.PkgName); isPkg {
-		return nil
-	}
 	t := c.typeOf(sel.X)
 	if t == nil {
 		return nil

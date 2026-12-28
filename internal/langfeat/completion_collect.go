@@ -329,7 +329,6 @@ func (c *completer) collectSelector(sel *ast.SelectorExpr) {
 				c.addMember(c.addObject(obj, name, stdScore, isVariable(obj)))
 			}
 		}
-		c.collectDeep()
 		return
 	}
 	t := c.typeOf(sel.X)
