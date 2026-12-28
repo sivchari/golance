@@ -81,13 +81,15 @@ func TestIndexProgress(t *testing.T) {
 			c := newSessionClient(t)
 			c.createReply = tt.createReply
 			c.start(root, tt.capabilities, `null`)
+			// The create request is not ordered with the messages sent beside
+			// it, so the last one does not mean that all have arrived.
+			var told, tokens []string
 			eventually(t, "the end of the build", func() bool {
-				told, _ := c.heard()
-				return slices.ContainsFunc(told, func(m string) bool { return strings.HasPrefix(m, tt.last) })
+				told, tokens = c.heard()
+				ended := slices.ContainsFunc(told, func(m string) bool { return strings.HasPrefix(m, tt.last) })
+				told = slices.Compact(slices.DeleteFunc(told, func(m string) bool { return strings.HasPrefix(m, failed) }))
+				return ended && len(told) >= len(tt.want)
 			})
-
-			told, tokens := c.heard()
-			told = slices.Compact(slices.DeleteFunc(told, func(m string) bool { return strings.HasPrefix(m, failed) }))
 			if !slices.Equal(told, tt.want) {
 				t.Errorf("told %q, want %q", told, tt.want)
 			}

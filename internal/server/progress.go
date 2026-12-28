@@ -7,14 +7,9 @@ import (
 	"context"
 	"strconv"
 	"sync"
-	"time"
 
 	"go.lsp.dev/protocol"
 )
-
-// createProgressTimeout bounds how long a progress waits for the client to
-// answer window/workDoneProgress/create before it is dropped.
-const createProgressTimeout = 5 * time.Second
 
 // workProgress is one piece of work reported to the client. None of its methods
 // waits for the client, and a nil one reports nothing.
@@ -57,10 +52,10 @@ func (s *Server) startProgress(name, title string, token protocol.ProgressToken)
 	return p
 }
 
-// create asks the client for p's token and sends what waited for it.
+// create asks the client for p's token and sends what waited for it. It waits
+// for the answer as long as the session lasts, as nothing waits for it: a limit
+// would have a busy client's progress dropped.
 func (p *workProgress) create(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, createProgressTimeout)
-	defer cancel()
 	_, err := p.s.rpc.Request(ctx, protocol.MethodWindowWorkDoneProgressCreate, &protocol.WorkDoneProgressCreateParams{Token: p.token})
 	p.mu.Lock()
 	defer p.mu.Unlock()
