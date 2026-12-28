@@ -11,6 +11,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"iter"
 	"maps"
 	"slices"
 	"strconv"
@@ -129,24 +130,24 @@ func mentioned(t types.Type, names *[]declName) {
 		mentioned(t.Params(), names)
 		mentioned(t.Results(), names)
 	case *types.Tuple:
-		for v := range t.Variables() {
-			mentioned(v.Type(), names)
-		}
+		mentionedIn(t.Variables(), names)
 	case *types.Struct:
-		for f := range t.Fields() {
-			mentioned(f.Type(), names)
-		}
+		mentionedIn(t.Fields(), names)
 	case *types.Interface:
-		for m := range t.ExplicitMethods() {
-			mentioned(m.Type(), names)
-		}
+		mentionedIn(t.ExplicitMethods(), names)
 		for e := range t.EmbeddedTypes() {
 			mentioned(e, names)
 		}
 	case *types.Union:
-		for term := range t.Terms() {
-			mentioned(term.Type(), names)
-		}
+		mentionedIn(t.Terms(), names)
+	}
+}
+
+// mentionedIn appends to names what mentioned finds in the types of typed:
+// variables, methods or union terms.
+func mentionedIn[T interface{ Type() types.Type }](typed iter.Seq[T], names *[]declName) {
+	for x := range typed {
+		mentioned(x.Type(), names)
 	}
 }
 
