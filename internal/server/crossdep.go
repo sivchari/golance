@@ -40,14 +40,13 @@ func (s *Server) unsavedContent(path string) ([]byte, bool) {
 	return text, open
 }
 
-// propagate tells every session but owner, the one path belongs to, that
-// path's content changed.
-func (s *Server) propagate(owner *Server, path string) {
+// propagate tells every session that path's content changed. That includes the
+// one path belongs to: a file of its own dependencies, such as one of the
+// standard library of a tree built from source, has no other to tell it.
+func (s *Server) propagate(path string) {
 	dir := filepath.Dir(path)
-	for _, other := range s.sessions() {
-		if other != owner {
-			other.dependencyChanged(dir)
-		}
+	for _, sess := range s.sessions() {
+		sess.dependencyChanged(dir)
 	}
 }
 
