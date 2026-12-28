@@ -150,8 +150,20 @@ func TestRefactorings_StructTags(t *testing.T) {
 		{
 			name:     "selected field only",
 			kind:     langfeat.KindAddTags,
-			files:    one("package p\n\ntype T struct {\n\tA int\n\t‸B int\n}\n"),
+			files:    one("package p\n\ntype T struct {\n\tA int\n\t⟪B int⟫\n}\n"),
 			contains: map[string][]string{"p/p.go": {"A int\n", "`json:\"b\"`"}},
+		},
+		{
+			name:     "a cursor on a field covers the struct",
+			kind:     langfeat.KindAddTags,
+			files:    one("package p\n\ntype T struct {\n\tA int\n\t‸B int\n}\n"),
+			contains: map[string][]string{"p/p.go": {"`json:\"a\"`", "`json:\"b\"`"}},
+		},
+		{
+			name:  "remove from a cursor on a field",
+			kind:  langfeat.KindRemoveTags,
+			files: one("package p\n\ntype T struct {\n\t‸A int `json:\"a\"`\n\tB int `json:\"b\"`\n}\n"),
+			want:  map[string]string{"p/p.go": "package p\n\ntype T struct {\n\tA int\n\tB int\n}\n"},
 		},
 	})
 }

@@ -367,9 +367,9 @@ func (c *actionContext) dotImportUses(imported *types.Package) (uses []*ast.Iden
 	return uses, ok
 }
 
-// taggableFields returns the struct fields the selection covers: all of a
-// struct whose "struct" keyword or braces are selected, otherwise the fields
-// overlapping the selection.
+// taggableFields returns the struct fields a tag action applies to: all of a
+// struct where the cursor is on its "struct" keyword or on one of its fields,
+// otherwise the fields overlapping the selection.
 func (c *actionContext) taggableFields() []*ast.Field {
 	var out []*ast.Field
 	overlapping := func(st *ast.StructType, all bool) {
@@ -381,6 +381,9 @@ func (c *actionContext) taggableFields() []*ast.Field {
 	}
 	if st, at := enclosing[*ast.StructType](c.path); st != nil {
 		overlapping(st, at == 0)
+		if c.start == c.end && len(out) > 0 {
+			return st.Fields.List
+		}
 		return out
 	}
 	if c.start != c.end && len(c.path) > 0 {
