@@ -12,8 +12,8 @@ import (
 // commit/commitCache use to solve the identical ordering problem for
 // on-demand rechecks (see its doc): each ReindexPackages call is handed one
 // generation number via nextGen before it does any work, and every write it
-// attempts for a package is gated by tryCommit against that package's own
-// highest committed generation so far. Two ReindexPackages calls have no ordering
+// attempts for a package goes through commit, which holds it against that
+// package's highest committed generation so far. Two ReindexPackages calls have no ordering
 // guarantee — a slower call started before a faster one can finish after it
 // — so a call's write for a package it shares with a later-generation call
 // that already committed one is silently dropped instead of overwriting it:
@@ -22,6 +22,9 @@ type genTable struct {
 	mu   sync.Mutex
 	next uint64
 	done map[uint64]uint64 // pkgHash -> highest generation committed for it
+	// writing holds a token while commit runs a write. A channel, which
+	// testing/synctest sees a caller blocked on.
+	writing chan struct{}
 }
 
 // generationTables holds one genTable per *store.DB this process has run
@@ -36,19 +39,32 @@ var generationTables sync.Map // *store.DB -> *genTable
 // genTableFor returns db's genTable, creating and storing one if this is
 // db's first ReindexPackages call in this process.
 func genTableFor(db *store.DB) *genTable {
-	v, _ := generationTables.LoadOrStore(db, &genTable{done: make(map[uint64]uint64)})
+	v, _ := generationTables.LoadOrStore(db, &genTable{done: make(map[uint64]uint64), writing: make(chan struct{}, 1)})
 	gt, _ := v.(*genTable)
 	return gt
 }
 
 // nextGen assigns and returns the next monotonic generation number for a
 // new ReindexPackages call against g's db, to hand to every write that call
-// attempts (see tryCommit).
+// attempts (see commit).
 func (g *genTable) nextGen() uint64 {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.next++
 	return g.next
+}
+
+// commit runs write, which records pkgHash for the call of gen, unless a later
+// call has claimed it. Writes run one at a time, so a call whose own is
+// superseded returns only once the later one is in db, and what it then reports
+// as read is there to be read.
+func (g *genTable) commit(pkgHash, gen uint64, write func() error) error {
+	g.writing <- struct{}{}
+	defer func() { <-g.writing }()
+	if !g.tryCommit(pkgHash, gen) {
+		return nil
+	}
+	return write()
 }
 
 // tryCommit reports whether gen is still current for pkgHash — no
