@@ -137,7 +137,16 @@ func (s *Server) handleCodeLens(ctx context.Context, params json.RawMessage) (an
 // Only the test lenses need types, so without them path is parsed alone.
 func (s *Server) codeLensPackage(ctx context.Context, path string) (*check.CheckedPackage, []byte, bool) {
 	if !s.codeLensEnabled(codeLensTest) {
-		return s.parsedPackage(path)
+		text, err := s.overlay.ReadFile(path)
+		if err != nil {
+			return nil, nil, false
+		}
+		// The Go scanner can strip carriage returns from directive comments.
+		if !bytes.Contains(text, []byte("//go:generate")) && !bytes.Contains(text, []byte(`"C"`)) && !bytes.ContainsRune(text, '\r') {
+			return nil, nil, false
+		}
+		cp, ok := parsedSource(path, text)
+		return cp, text, ok
 	}
 	ws := s.waitWorkspace(ctx)
 	if ws == nil {

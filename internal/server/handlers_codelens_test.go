@@ -47,7 +47,8 @@ func unmarshalCommandArg[T any](t *testing.T, cmd protocol.Command) T {
 
 func TestHandleCodeLens_Generate(t *testing.T) {
 	s, _, root := newTestServer(t)
-	lenses := requestCodeLens(t, s, codeLensFile(root, "codelens", "codelens.go"))
+	file := codeLensFile(root, "codelens", "codelens.go")
+	lenses := requestCodeLens(t, s, file)
 
 	if len(lenses) != 2 {
 		t.Fatalf("lenses = %+v, want exactly 2 (recursive + non-recursive go generate)", lenses)
@@ -70,6 +71,12 @@ func TestHandleCodeLens_Generate(t *testing.T) {
 	second := unmarshalCommandArg[generateArgs](t, lenses[1].Command)
 	if second.Recursive {
 		t.Error("second lens Recursive = true, want false")
+	}
+
+	// The Go scanner removes embedded carriage returns from comments.
+	openDoc(t, s, file, "package codelens\n//go:\rgenerate stringer -type=Kind\ntype Kind int\n")
+	if got := requestCodeLens(t, s, file); len(got) != 2 {
+		t.Errorf("lenses with a carriage return in the directive = %+v, want 2", got)
 	}
 }
 
