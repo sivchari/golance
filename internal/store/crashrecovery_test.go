@@ -13,7 +13,7 @@ import (
 
 // TestOpen_CorruptFileSelfHeals verifies that Open discards and recreates a
 // database file bbolt cannot parse at all (both meta pages invalid — see
-// isCorrupt). Unlike a lock held by another session, nothing about such a file
+// IsCorrupt). Unlike a lock held by another session, nothing about such a file
 // (an external truncation, a write torn by a full disk, a bad restore) ever
 // resolves on its own.
 func TestOpen_CorruptFileSelfHeals(t *testing.T) {
@@ -89,9 +89,11 @@ func TestCASGC_OrphanedPutTempFile(t *testing.T) {
 				t.Fatalf("Chtimes: %v", err)
 			}
 
-			stats, err := cas.GC(time.Now(), map[uint64]struct{}{1: {}})
-			if err != nil {
-				t.Fatalf("GC: %v", err)
+			stats, ran, err := cas.SweepIndex(time.Now(), true, func() (map[uint64]struct{}, bool) {
+				return map[uint64]struct{}{1: {}}, true
+			})
+			if err != nil || !ran {
+				t.Fatalf("SweepIndex ran = %v, error = %v", ran, err)
 			}
 			_, statErr := os.Stat(tmpPath)
 			if gone := errors.Is(statErr, os.ErrNotExist); gone != (tt.swept == 1) || stats.SweptCount != tt.swept {

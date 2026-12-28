@@ -170,18 +170,12 @@ func RelativeIndexPaths(root string) bool {
 	return shared
 }
 
-// casDir returns the content-addressed blob store directory shared by
-// every worktree of root's repository (see repoKey), under
-// $XDG_CACHE_HOME (or the platform default via os.UserCacheDir). Unlike
-// indexDBFile, this is never root-private: a blob's own key already
-// captures everything about its content (see the internal/store package
-// doc), so there is nothing two worktrees writing the same content could
-// corrupt in each other by sharing this directory, and no lock is ever
-// needed to do so.
+// casDir returns the blob store shared by the worktrees of root's repository.
+// The version keeps older processes that do not coordinate sweeps out.
 func casDir(root string) string {
 	key := graph.SharedKey(root)
 	h := sha256.Sum256([]byte(key))
-	return filepath.Join(cacheBaseDir(), "golance", fmt.Sprintf("cas-%x", h[:8]))
+	return filepath.Join(cacheBaseDir(), "golance", fmt.Sprintf("cas-v2-%x", h[:8]))
 }
 
 // depExportCASDir returns the machine-global content-addressed store
@@ -208,7 +202,7 @@ func depExportCASDir() string {
 // privateDBPath and switchToPrivateIndex for how a second such session
 // now falls back instead of losing cross-reference functionality entirely.
 func indexDBFile(root string) string {
-	return cacheDBFile("index", root)
+	return cacheDBFile("index-v2", root)
 }
 
 // privateIndexInfix marks a per-session-private index database file (see
@@ -327,10 +321,27 @@ func (s *Server) newResolver(db *store.DB, cas *store.CAS, ws *workspace) *xref.
 // this session's own database, which the build fills. What is opened may be
 // behind the files, so queries that need the index wait for revalidateIndex.
 func (s *Server) tryWarmOpen(root string) (*indexState, bool) {
+	cas, err := store.OpenCAS(casDir(root))
+	if err != nil {
+		s.logger.Printf("golance: warm-open CAS: %v", err)
+		return nil, false
+	}
+	ctx := s.ctx
+	if ctx == nil {
+		ctx = s.rpc.Context()
+	}
+	// A clone can inherit references before it has a membership record.
+	release, err := cas.BeginIndexWrite(ctx)
+	if err != nil {
+		s.logger.Printf("golance: warm-open index: %v", err)
+		return nil, false
+	}
+	defer release()
+
 	dbPath := s.dbPath(root)
 	if _, err := os.Stat(dbPath); err != nil {
 		s.status.enter(indexBuilding)
-		return s.trySeedFromSibling(root, dbPath)
+		return s.trySeedFromSibling(root, dbPath, cas)
 	}
 	db, err := store.TryOpen(dbPath)
 	if store.IsLocked(err) {
@@ -339,7 +350,7 @@ func (s *Server) tryWarmOpen(root string) (*indexState, bool) {
 		// is copied. A sweep of the CAS only reads it, and soon lets go.
 		reader, readErr := store.OpenReadOnlyTimeout(dbPath, time.Nanosecond)
 		if store.IsLocked(readErr) {
-			return s.cloneLockedSharedIndex(root, dbPath)
+			return s.cloneLockedSharedIndex(root, dbPath, cas)
 		}
 		if readErr == nil {
 			_ = reader.Close()
@@ -348,7 +359,7 @@ func (s *Server) tryWarmOpen(root string) (*indexState, bool) {
 	}
 	if err != nil {
 		if store.IsLocked(err) {
-			return s.cloneLockedSharedIndex(root, dbPath)
+			return s.cloneLockedSharedIndex(root, dbPath, cas)
 		}
 		s.logger.Printf("golance: warm-open index: %v", err)
 		return nil, false
@@ -363,7 +374,7 @@ func (s *Server) tryWarmOpen(root string) (*indexState, bool) {
 	} else {
 		s.logger.Printf("golance: index opened from disk")
 	}
-	return s.openWarmIndexState(root, db)
+	return s.openWarmIndexState(db, cas)
 }
 
 // cloneSharedIndex indirects store.ClonePath, overridable in tests so
@@ -374,7 +385,7 @@ var cloneSharedIndex = store.ClonePath
 
 // cloneLockedSharedIndex copies a busy shared index into a session-private
 // database. On failure the next build uses the same private path.
-func (s *Server) cloneLockedSharedIndex(root, sharedPath string) (*indexState, bool) {
+func (s *Server) cloneLockedSharedIndex(root, sharedPath string, cas *store.CAS) (*indexState, bool) {
 	s.switchToPrivateIndex()
 	privatePath := s.dbPath(root)
 	if err := cloneSharedIndex(sharedPath, privatePath); err != nil {
@@ -386,7 +397,7 @@ func (s *Server) cloneLockedSharedIndex(root, sharedPath string) (*indexState, b
 		s.logger.Printf("golance: open cloned index: %v", err)
 		return nil, false
 	}
-	idx, ok := s.openWarmIndexState(root, db)
+	idx, ok := s.openWarmIndexState(db, cas)
 	if !ok {
 		return nil, false
 	}
@@ -395,7 +406,7 @@ func (s *Server) cloneLockedSharedIndex(root, sharedPath string) (*indexState, b
 }
 
 // openWarmIndexState prepares a reopened or cloned index and closes db on failure.
-func (s *Server) openWarmIndexState(root string, db *store.DB) (*indexState, bool) {
+func (s *Server) openWarmIndexState(db *store.DB, cas *store.CAS) (*indexState, bool) {
 	ws := s.workspace()
 	if ws == nil {
 		_ = db.Close()
@@ -406,8 +417,7 @@ func (s *Server) openWarmIndexState(root string, db *store.DB) (*indexState, boo
 		_ = db.Close()
 		return nil, false
 	}
-	cas, err := openIndexCAS(root, db)
-	if err != nil {
+	if err := registerIndexCAS(db, cas); err != nil {
 		s.logger.Printf("golance: warm-open CAS: %v; rebuilding", err)
 		_ = db.Close()
 		return nil, false
@@ -415,31 +425,50 @@ func (s *Server) openWarmIndexState(root string, db *store.DB) (*indexState, boo
 	return &indexState{db: db, cas: cas, resolver: s.newResolver(db, cas, ws)}, true
 }
 
-// openIndexCAS registers db before its blobs can be served. Clones inherit
-// the CAS directory but need their own marker, and a failed build can leave
-// a database from an earlier session without one.
-func openIndexCAS(root string, db *store.DB) (*store.CAS, error) {
-	dir := casDir(root)
+// registerIndexCAS checks and registers db's CAS association under a write guard.
+func registerIndexCAS(db *store.DB, cas *store.CAS) error {
+	dir := cas.Dir()
 	current, err := db.CASDir()
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, err
+		return err
 	}
 	if err == nil && current != dir {
-		return nil, fmt.Errorf("index refers to %s, want %s", current, dir)
+		return fmt.Errorf("index refers to %s, want %s", current, dir)
 	}
-	if err := db.PutCASDir(dir); err != nil {
-		return nil, err
+	return db.PutCASDir(dir)
+}
+
+// openBuiltIndex holds a CAS write guard through registration, including
+// when a failed build leaves an older index to reopen.
+func openBuiltIndex(ctx context.Context, root, dbPath string) (*store.DB, *store.CAS, error) {
+	cas, err := store.OpenCAS(casDir(root))
+	if err != nil {
+		return nil, nil, err
 	}
-	return store.OpenCAS(dir)
+	release, err := cas.BeginIndexWrite(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer release()
+
+	db, err := store.Open(dbPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := registerIndexCAS(db, cas); err != nil {
+		_ = db.Close()
+		return nil, nil, err
+	}
+	return db, cas, nil
 }
 
 // trySeedFromSibling starts a new index from another checkout's database.
 // Only relative paths can resolve against the new checkout.
-func (s *Server) trySeedFromSibling(root, dbPath string) (*indexState, bool) {
+func (s *Server) trySeedFromSibling(root, dbPath string, cas *store.CAS) (*indexState, bool) {
 	if !RelativeIndexPaths(root) {
 		return nil, false
 	}
-	siblingPath, err := findSiblingIndexDB(casDir(root), dbPath)
+	siblingPath, err := findSiblingIndexDB(cas.Dir(), dbPath)
 	if err != nil {
 		s.logger.Printf("golance: find sibling index: %v", err)
 		return nil, false
@@ -456,7 +485,7 @@ func (s *Server) trySeedFromSibling(root, dbPath string) (*indexState, bool) {
 		s.logger.Printf("golance: open seeded index: %v", err)
 		return nil, false
 	}
-	idx, ok := s.openWarmIndexState(root, db)
+	idx, ok := s.openWarmIndexState(db, cas)
 	if !ok {
 		return nil, false
 	}
@@ -1022,7 +1051,11 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 		}
 	}
 
-	db, err := store.Open(dbPath)
+	ws := s.workspace()
+	if ws == nil {
+		return false
+	}
+	db, cas, err := openBuiltIndex(ctx, ws.root, dbPath)
 	if err != nil {
 		if store.IsLocked(err) {
 			return true
@@ -1040,17 +1073,6 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 		s.logger.Printf("golance: indexer reported %d package error(s) during this build; see the indexer stderr block for detail", statsErrors)
 	}
 
-	ws := s.workspace()
-	if ws == nil {
-		_ = db.Close()
-		return false
-	}
-	cas, err := openIndexCAS(ws.root, db)
-	if err != nil {
-		s.warnIndexUnavailable(fmt.Sprintf("open CAS: %v", err))
-		_ = db.Close()
-		return false
-	}
 	if waitErr != nil {
 		s.showMessage(protocol.MessageTypeWarning, "golance: index build failed; opening the previous index, which may be stale or incomplete")
 	}

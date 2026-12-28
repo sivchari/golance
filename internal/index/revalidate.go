@@ -196,10 +196,8 @@ func CompareStale(ctx context.Context, snap *graph.Snapshot, db *store.DB, toolc
 // combined key ([computeUnitKey]) that no longer matches the stored
 // [store.UnitPointer].BlobKey — the common case — or, the same gap
 // processUnit's own unchanged fast path closes on the write side (see its
-// doc), a BlobKey that still matches but whose blob cas no longer has (e.g.
-// swept by a [store.CAS.GC] pass whose mark set could not read this
-// database in time). cas may be nil (see [blobCAS]'s doc for when and why),
-// in which case that last check is skipped rather than erroring.
+// doc), a BlobKey that still matches but whose blob is missing (for example,
+// after part of the cache is removed). If cas is nil, the last check is skipped.
 func packageChanged(ctx context.Context, db *store.DB, cas *store.CAS, keys *keyTable, snap *graph.Snapshot, pkg *graph.Package, path, toolchainFP, buildFlagsFP, root string, relative, exportOnly bool) (bool, error) {
 	old, err := db.GetUnit(ctx, store.Hash(path))
 	if err != nil {

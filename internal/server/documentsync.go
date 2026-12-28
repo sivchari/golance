@@ -532,6 +532,12 @@ func (s *Server) readSaved(ctx context.Context, ws *workspace, idx *indexState, 
 	if reader == nil {
 		reader = diskReadFile
 	}
+	release, err := idx.cas.BeginIndexWrite(ctx)
+	if err != nil {
+		s.logger.Printf("server: reindex %s%s: %v", pkgPaths[0], others(pkgPaths), err)
+		return nil, nil, err
+	}
+	defer release()
 	stats, err := index.ReindexPackages(ctx, saved, idx.db, idx.cas, pkgPaths, reader, opts)
 	if err != nil {
 		if reindexDBClosedUnderfoot(err) {

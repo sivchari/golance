@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,8 +14,7 @@ import (
 )
 
 // blobPathForTest reconstructs the on-disk path store.CAS uses for key,
-// mirroring the documented "hex[:2]/hex[2:].blob" sharding layout (see
-// store.CAS's blobPath doc and (*store.CAS).GC's blobKeyFromFilename doc).
+// mirroring the documented "hex[:2]/hex[2:].blob" sharding layout.
 // internal/store has no reason to export this itself — production code
 // only ever needs a blob's key, never its path — but these tests need to
 // backdate a specific blob's mtime past store.GraceWindow to exercise a
@@ -352,8 +352,7 @@ func TestRunCASGC_LockedDatabaseInDifferentCASNeverBlocks(t *testing.T) {
 // held open by another live writer cannot be read within otherDBOpenTimeout,
 // so the mark set this round would build is an under-approximation of what
 // is genuinely still referenced. Sweeping against it anyway would risk
-// deleting a blob that (unreachable-this-round) database's own UnitPointer
-// still names — unlike an ordinary CAS miss, nothing ever repairs that. So
+// deleting a blob that the unreadable database's UnitPointer still names. So
 // RunCASGC must skip the sweep entirely, leaving every blob (including one
 // past GraceWindow with no reader at all) untouched, and log why.
 func TestRunCASGC_LockedOtherDatabaseDefersTheWholeSweep(t *testing.T) {
@@ -467,10 +466,8 @@ func TestRunCASGC_IncompleteMarksDeferTheSweep(t *testing.T) {
 	}
 }
 
-// TestRunCASGC_ForceBypassesThrottle verifies force plumbs through to
-// (*store.CAS).GC (always runs) versus MaybeGC (throttled to once per
-// store.GCInterval): a second force=false call right after a first must be
-// a no-op (ran=false), while a subsequent force=true call still runs.
+// TestRunCASGC_ForceBypassesThrottle verifies force bypasses
+// [store.GCInterval] when [store.CAS.SweepIndex] can collect complete marks.
 func TestRunCASGC_ForceBypassesThrottle(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	casPath := filepath.Join(t.TempDir(), "cas")
@@ -500,6 +497,76 @@ func TestRunCASGC_ForceBypassesThrottle(t *testing.T) {
 	}
 }
 
+type casGCLog func(string)
+
+func (f casGCLog) Write(p []byte) (int, error) {
+	f(string(p))
+	return len(p), nil
+}
+
+func TestRunStartupCASGC_SavedPackageReusesOldBlob(t *testing.T) {
+	cache := casGCTestCache(t)
+	const (
+		pkg      = "example.com/revert"
+		original = "package p\nconst V = 1\n"
+	)
+	root := writeModule(t, map[string]string{
+		"go.mod": "module " + pkg + "\n\ngo 1.26\n",
+		"p.go":   original,
+	})
+	s, idx := newWarmServer(t, root)
+	dir := casDir(root)
+	key := func() uint64 {
+		u, err := idx.db.GetUnit(t.Context(), store.Hash(pkg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.BlobKey
+	}
+	old := key()
+	writeTempFile(t, root, "p.go", "package p\nconst V = 2\n")
+	s.reindexPending(t.Context(), []string{pkg})
+	if key() == old {
+		t.Fatal("the edit did not replace the old unit")
+	}
+	backdateBlob(t, dir, old)
+	writeTempFile(t, root, "p.go", original)
+
+	// Start GC while the save is being read. A corrupt sibling is logged
+	// after the local marks are collected, before the sweep. Finish the
+	// save there, or after GC returns if it deferred to the writer.
+	sibling := makeCorruptCASGCTestDB(t, cache, dir)
+	reading, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	s.reindexReader = func(path string) ([]byte, error) {
+		close(reading)
+		<-resume
+		return diskReadFile(path)
+	}
+	finish := sync.OnceFunc(func() {
+		close(resume)
+		<-done
+	})
+	s.logger.SetOutput(casGCLog(func(line string) {
+		if strings.Contains(line, sibling) {
+			finish()
+		}
+	}))
+	go func() {
+		defer close(done)
+		s.reindexPending(t.Context(), []string{pkg})
+	}()
+	<-reading
+	s.runStartupCASGC()
+	finish()
+
+	if got := key(); got != old {
+		t.Fatalf("reverted unit points to %x, want %x", got, old)
+	}
+	if !idx.cas.Has(old) {
+		t.Fatalf("GC swept blob %x now referenced by the saved package", old)
+	}
+}
+
 // TestServer_RunStartupCASGC_NoIndexIsNoop verifies runStartupCASGC does
 // nothing (and in particular never creates a CAS directory) when no index
 // is open yet — the tryWarmOpen/buildIndex-failed case.
@@ -508,16 +575,15 @@ func TestServer_RunStartupCASGC_NoIndexIsNoop(t *testing.T) {
 	s := newWorkspaceOnlyServer(t)
 	root := s.workspace().root
 
-	s.runStartupCASGC(root)
+	s.runStartupCASGC()
 
 	if _, err := os.Stat(casDir(root)); !os.IsNotExist(err) {
 		t.Errorf("runStartupCASGC with no index created %s, want it to remain absent", casDir(root))
 	}
 }
 
-// TestServer_RunStartupCASGC_WithIndexRunsGC verifies runStartupCASGC, once
-// an index is installed, actually walks the CAS directory (observable via
-// the GC stamp file MaybeGC writes) rather than silently doing nothing.
+// TestServer_RunStartupCASGC_WithIndexRunsGC verifies that an installed
+// index allows the background sweep to complete.
 func TestServer_RunStartupCASGC_WithIndexRunsGC(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	s := newWorkspaceOnlyServer(t)
@@ -541,12 +607,9 @@ func TestServer_RunStartupCASGC_WithIndexRunsGC(t *testing.T) {
 	s.idx.Store(idx)
 	t.Cleanup(func() { _ = idx.db.Close() })
 
-	s.runStartupCASGC(root)
+	s.runStartupCASGC()
 
-	// A GC pass that actually ran leaves its stamp file behind (see
-	// store.CAS.MaybeGC's doc) — the observable side effect proving this
-	// wiring reached the real directory walk, not just a no-op early
-	// return.
+	// SweepIndex writes its stamp after an unforced sweep completes.
 	if _, err := os.Stat(filepath.Join(casDir(root), ".gc-stamp")); err != nil {
 		t.Errorf("runStartupCASGC did not leave a GC stamp file behind: %v", err)
 	}

@@ -2,7 +2,7 @@
 // plan-feat-v0.1.md and research-feat-v0.1.md's "Addendum 3" for the design
 // rationale):
 //
-//   - [CAS]: a shared, lock-free, content-addressed blob store, one per
+//   - [CAS]: a shared, content-addressed blob store, one per
 //     repository (every worktree of a repository points at the same CAS
 //     directory — see internal/server's repoKey). Each package's facts blob,
 //     export data, per-file stat snapshot, and index-entry contribution for
@@ -10,7 +10,8 @@
 //     stored under a key deterministically derived from that content (see
 //     internal/index's key computation) — the same principle GOCACHE uses
 //     for build artifacts, so two sessions computing the same key race onto
-//     the same bytes harmlessly instead of needing a lock.
+//     the same bytes harmlessly. Adopting existing blobs in the index
+//     requires a shared lock against cleanup.
 //   - [DB]: a small, per-root (per-worktree) bbolt database recording only
 //     which CAS blob key each package currently resolves to ([UnitPointer]),
 //     plus the method/SymbolID-string/reference-posting lookup indices
@@ -43,18 +44,8 @@
 //
 // A [CAS] directory never deletes anything on its own: every source edit or
 // factsSchemaVersion bump (internal/index) computes a new key and Puts a
-// new blob, orphaning whatever the old key pointed at. [CAS.GC] reclaims
-// those orphans via mark-and-sweep, not age alone: a blob survives if it is
-// in the caller-supplied mark set (the union of every UnitPointer.BlobKey
-// across every [DB] that shares this CAS directory — see internal/server's
-// RunCASGC, which builds that union across worktrees via each database's
-// [DB.CASDir] meta value) or was written within [GraceWindow]. The whole
-// design leans on one property everywhere else in this package already
-// assumes: a missing blob is never a correctness bug, only a cache miss —
-// [CAS.Get] reports ok=false exactly as it would for a key nothing ever
-// Put, and the caller retypechecks and re-Puts it, precisely like a GOCACHE
-// eviction. GC's mark set is therefore allowed to be a best-effort
-// under-approximation (see RunCASGC's own doc on why a currently-locked
-// database is skipped rather than waited for) without risking anything
-// worse than an occasional avoidable recompute.
+// new blob, orphaning whatever the old key pointed at. [CAS.SweepIndex] reclaims
+// old orphans using the union of every workspace index's live blob keys
+// and [GraceWindow]. An incomplete mark set defers all deletion. A writer
+// can invalidate the mark set while a sweep is in progress.
 package store

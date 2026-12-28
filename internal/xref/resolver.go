@@ -174,13 +174,10 @@ func (noIndex) LookupMethod(context.Context, string) ([]store.MethodEntry, error
 // returns always wraps [store.ErrNotFound] when pkgHash has no usable data,
 // with a message distinguishing which of the two ways that can happen: no
 // [store.UnitPointer] recorded at all (pkgHash was never indexed), or one
-// recorded whose BlobKey names a blob no longer present in the CAS — a
-// dangling pointer, e.g. left by a [store.CAS.GC] pass whose mark set could
-// not read this database in time (see its own safety doc); internal/index's
-// processUnit and packageChanged both now detect and repair this case on
-// the write side, so it should self-heal on the next Build/Reindex/
-// RevalidateStale rather than recur. A canceled ctx surfaces as ctx's own
-// error (see [store.DB.GetUnit] and [store.CAS.Get]), letting a caller
+// recorded whose BlobKey names a missing blob, for example after part of
+// the cache is removed. The indexer treats a missing blob as stale and can
+// regenerate it on the next build or reindex. A canceled ctx surfaces as its
+// own error (see [store.DB.GetUnit] and [store.CAS.Get]), letting a caller
 // distinguish a real cancellation from an ordinary "not found" miss.
 //
 // db.GetUnit's own bbolt read always runs first, even on what turns out to

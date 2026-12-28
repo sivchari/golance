@@ -14,10 +14,8 @@ import (
 	"github.com/sivchari/golance/internal/store"
 )
 
-// danglingBlobPath mirrors (*store.CAS)'s own on-disk blob sharding (see
-// its doc), letting a test remove one specific blob file directly to
-// simulate a [store.CAS.GC] pass racing an incomplete mark set — the exact
-// scenario that leaves a recorded [store.UnitPointer].BlobKey dangling.
+// danglingBlobPath gives the on-disk path a test can remove to leave a
+// [store.UnitPointer] referencing a missing blob.
 func danglingBlobPath(casDir string, key uint64) string {
 	hex := fmt.Sprintf("%016x", key)
 	return filepath.Join(casDir, hex[:2], hex[2:]+".blob")
