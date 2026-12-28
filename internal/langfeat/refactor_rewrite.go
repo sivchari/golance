@@ -400,14 +400,27 @@ func (c *actionContext) taggedStructs() (structs []*ast.StructType, from, to tok
 }
 
 // modifyTags offers to add JSON tags to the selected struct fields, or to
-// remove their tags. Tags go on the exported fields, or, if none of the
-// outermost struct's selected ones is, as in a table test's case type, on all
-// of them.
+// remove their tags.
 func (c *actionContext) modifyTags() {
 	structs, from, to, at := c.taggedStructs()
+	add, remove := c.tagEdits(structs, from, to)
+	if len(add) > 0 {
+		c.add(KindAddTags, "Add struct tags", func(context.Context) ([]FileChange, error) { return c.changeStructs(structs, add) })
+	}
+	// A cursor on a field without a tag does not ask to remove the others'.
+	if len(remove) > 0 && (at == nil || at.Tag != nil) {
+		c.add(KindRemoveTags, "Remove struct tags", func(context.Context) ([]FileChange, error) { return c.changeStructs(structs, remove) })
+	}
+}
+
+// tagEdits returns the edits that add JSON tags to the fields of structs
+// overlapping [from, to], those of nested structs included, and the edits that
+// remove their tags. Tags go on the exported fields, or, if none of an
+// outermost struct's selected ones is, as in a table test's case type, on all
+// of them.
+func (c *actionContext) tagEdits(structs []*ast.StructType, from, to token.Pos) (add, remove []Edit) {
 	selected := func(f *ast.Field) bool { return from <= f.End() && to >= f.Pos() }
 	exported := func(f *ast.Field) bool { return len(f.Names) == 1 && f.Names[0].IsExported() }
-	var add, remove []Edit
 	for _, root := range structs {
 		all := !slices.ContainsFunc(root.Fields.List, func(f *ast.Field) bool { return selected(f) && exported(f) })
 		ast.Inspect(root, func(n ast.Node) bool {
@@ -422,30 +435,31 @@ func (c *actionContext) modifyTags() {
 				if f.Tag != nil {
 					remove = append(remove, c.edit(f.Type.End(), f.Tag.End(), ""))
 				}
-				if len(f.Names) != 1 || !all && !exported(f) {
-					continue
+				if e, ok := c.jsonTagEdit(f); ok && (all || exported(f)) {
+					add = append(add, e)
 				}
-				key := `json:"` + snakeCase(f.Names[0].Name) + `"`
-				if f.Tag == nil {
-					add = append(add, c.edit(f.Type.End(), f.Type.End(), " `"+key+"`"))
-					continue
-				}
-				value, err := strconv.Unquote(f.Tag.Value)
-				if err != nil || strings.Contains(value, "json:") || strings.ContainsRune(value+key, '`') {
-					continue
-				}
-				add = append(add, c.edit(f.Tag.Pos(), f.Tag.End(), "`"+strings.TrimSpace(value+" "+key)+"`"))
 			}
 			return true
 		})
 	}
-	if len(add) > 0 {
-		c.add(KindAddTags, "Add struct tags", func(context.Context) ([]FileChange, error) { return c.changeStructs(structs, add) })
+	return add, remove
+}
+
+// jsonTagEdit returns the edit that gives f a JSON tag named after it. ok is
+// false unless f declares one name and its tag, if any, can take the key.
+func (c *actionContext) jsonTagEdit(f *ast.Field) (_ Edit, ok bool) {
+	if len(f.Names) != 1 {
+		return Edit{}, false
 	}
-	// A cursor on a field without a tag does not ask to remove the others'.
-	if len(remove) > 0 && (at == nil || at.Tag != nil) {
-		c.add(KindRemoveTags, "Remove struct tags", func(context.Context) ([]FileChange, error) { return c.changeStructs(structs, remove) })
+	key := `json:"` + snakeCase(f.Names[0].Name) + `"`
+	if f.Tag == nil {
+		return c.edit(f.Type.End(), f.Type.End(), " `"+key+"`"), true
 	}
+	value, err := strconv.Unquote(f.Tag.Value)
+	if err != nil || strings.Contains(value, "json:") || strings.ContainsRune(value+key, '`') {
+		return Edit{}, false
+	}
+	return c.edit(f.Tag.Pos(), f.Tag.End(), "`"+strings.TrimSpace(value+" "+key)+"`"), true
 }
 
 // changeStructs is change for edits inside structs, which it leaves as gofmt
