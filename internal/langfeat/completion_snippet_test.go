@@ -3,6 +3,7 @@ package langfeat_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -290,6 +291,22 @@ func TestCompletion_Deep(t *testing.T) {
 			first: []string{"port"},
 		},
 	})
+}
+
+// The answer does not depend on how long the scope takes to search.
+func TestCompletion_DeepInALargeScope(t *testing.T) {
+	var src strings.Builder
+	src.WriteString("package sc\n\ntype leaf struct{ n int }\n\ntype big struct {\n")
+	for i := range 80 {
+		fmt.Fprintf(&src, "\tf%02d leaf\n", i)
+	}
+	src.WriteString("}\n\ntype holder struct{ inner struct{ want string } }\n\nfunc f(")
+	for i := range 100 {
+		fmt.Fprintf(&src, "v%02d, ", i)
+	}
+	// zz sorts last, so what it holds two levels down is reached last.
+	src.WriteString("v100 big, zz holder) {\n\tvar s string = <>\n}\n")
+	runCompletionCases(t, []completionCase{{name: "last reached", src: src.String(), want: []string{"zz.inner.want"}}})
 }
 
 func TestCompletion_Postfix(t *testing.T) {

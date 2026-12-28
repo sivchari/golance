@@ -6,13 +6,14 @@ import (
 	"go/types"
 	"slices"
 	"strings"
-	"time"
 )
 
 const (
-	// defaultDeepBudget bounds the deep search, which is a convenience that
-	// must not be what a completion request waits on.
-	defaultDeepBudget = 5 * time.Millisecond
+	// maxDeepVisits bounds the values the deep search expands, so that a vast
+	// scope cannot hold a request up. It is a count, not a time, so that the
+	// same request always gets the same answer. The most seen in large
+	// programs is under 1500.
+	maxDeepVisits = 10000
 	// deepDepth is the number of selectors a deep candidate may add, so
 	// "a.b.c" is the longest.
 	deepDepth = 2
@@ -35,24 +36,17 @@ type deepNode struct {
 // expected type. Without an expected type nearly everything would qualify,
 // so it then adds nothing.
 func (c *completer) collectDeep() {
-	budget := c.opts.DeepBudget
-	if budget == 0 {
-		budget = defaultDeepBudget
-	}
-	if budget < 0 || c.exp.wantType || !c.exp.hasType() && c.exp.kinds == 0 || c.exp.kinds&kindFunc != 0 {
+	if c.exp.wantType || !c.exp.hasType() && c.exp.kinds == 0 || c.exp.kinds&kindFunc != 0 {
 		return
 	}
 	if len(c.exp.mods) > 0 || isAny(c.exp.typ) {
 		return // nearly every chain would do
 	}
-	deadline := time.Now().Add(budget)
 
 	queue := c.deepRoots()
 	var found []candidate
-	visited := 0
 	for i := 0; i < len(queue); i++ {
-		visited++
-		if visited%16 == 0 && (c.ctx.Err() != nil || time.Now().After(deadline)) {
+		if i == maxDeepVisits || i%16 == 0 && c.ctx.Err() != nil {
 			c.incomplete = true
 			break
 		}
