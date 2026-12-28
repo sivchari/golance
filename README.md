@@ -95,6 +95,12 @@ cache for a module go.mod does not require. Of several packages of one name, it
 takes the one completion offers first, the one most of the workspace imports,
 where gopls takes the one in the nearest directory.
 
+## Code actions
+
+Unlike gopls, which lists "Inline call" for every call and reports an error if
+it cannot be done, golance lists it only where it can. To tell, it reads the
+callee's package: a list over a call into a dependency is slower the first time.
+
 ## go.mod, go.work and templates
 
 These work as in gopls: diagnostics while typing, hover, formatting, document
