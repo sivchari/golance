@@ -71,7 +71,7 @@ func extractFacts(fset *token.FileSet, pkgHash uint64, tpkg *types.Package, info
 	var idx store.PackageIndexEntries
 
 	addDefs(fset, pkgHash, tpkg, info, fileIdx, docs, enc, b, &idx)
-	addRefs(fset, info, fileIdx, storedFiles, enc, b, &idx)
+	addRefs(fset, files, info, fileIdx, storedFiles, enc, b, &idx)
 	idx.SymStrs = distinct(idx.SymStrs)
 	return idx
 }
@@ -175,15 +175,29 @@ func u32pos(n int) uint32 {
 // because a posting is stored independently of any one package's facts
 // blob and so cannot resolve a bare FileIdx back to a path itself the way
 // [store.View.FileAt] does.
-func addRefs(fset *token.FileSet, info *types.Info, fileIdx map[string]uint32, storedFiles []string, enc *typecheck.PathEncoder, b *store.Builder, idx *store.PackageIndexEntries) {
+//
+// The entries follow the order of files, not of info's maps, so that one
+// input always yields the same unit.
+func addRefs(fset *token.FileSet, files []*ast.File, info *types.Info, fileIdx map[string]uint32, storedFiles []string, enc *typecheck.PathEncoder, b *store.Builder, idx *store.PackageIndexEntries) {
 	// Each use adds one of each.
 	n := len(info.Uses) + len(info.Selections)
 	idx.SymStrs, idx.Postings = slices.Grow(idx.SymStrs, n), slices.Grow(idx.Postings, n)
-	for id, obj := range info.Uses {
+	add := func(id *ast.Ident, obj types.Object) {
 		addRef(fset, fileIdx, storedFiles, enc, b, idx, fset.Position(id.Pos()), fset.Position(id.End()), obj)
 	}
-	for sel, selection := range info.Selections {
-		addRef(fset, fileIdx, storedFiles, enc, b, idx, fset.Position(sel.Sel.Pos()), fset.Position(sel.Sel.End()), selection.Obj())
+	for _, f := range files {
+		for node := range ast.Preorder(f) {
+			switch node := node.(type) {
+			case *ast.Ident:
+				if obj, ok := info.Uses[node]; ok {
+					add(node, obj)
+				}
+			case *ast.SelectorExpr:
+				if selection, ok := info.Selections[node]; ok {
+					add(node.Sel, selection.Obj())
+				}
+			}
+		}
 	}
 }
 
