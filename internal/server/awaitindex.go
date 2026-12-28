@@ -27,6 +27,10 @@ func (s *Server) view(ctx context.Context, n need) (*workspace, *indexState, err
 			ended = s.context().Done()
 		}
 		var err error
+		// The wait is a phase of its own, or a slow request's log line would
+		// lay it on the work done before it.
+		timer := phaseTimerFrom(ctx)
+		timer.enter("index.wait")
 		rpc.Await(ctx, func() {
 			select {
 			case <-changed:
@@ -36,6 +40,7 @@ func (s *Server) view(ctx context.Context, n need) (*workspace, *indexState, err
 				err = context.Canceled
 			}
 		})
+		timer.enter("")
 		if err != nil {
 			return s.workspace(), nil, err
 		}
