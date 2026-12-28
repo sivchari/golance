@@ -116,7 +116,7 @@ func candidateObject(cp *check.CheckedPackage, text []byte, key CompletionDocKey
 // enclosing selector's base matches unresolvedSelectorBase's shape (see its
 // own doc) — the caller's only path to a useful answer for that case.
 func objectForLabel(cp *check.CheckedPackage, ctxPos token.Pos, path []ast.Node, label string) (obj types.Object, unimportedSelector string) {
-	if sel := enclosingSelector(path); sel != nil {
+	if sel := enclosingSelector(path, ctxPos); sel != nil {
 		if obj := selectorObjectForLabel(cp, sel, label); obj != nil {
 			return obj, ""
 		}

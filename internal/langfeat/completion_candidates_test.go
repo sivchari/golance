@@ -149,6 +149,22 @@ func TestCompletion_CandidateSets(t *testing.T) {
 	})
 }
 
+// Before the dot of a selector the cursor names what is selected from, so it
+// is a package that is looked up there, not a member of one.
+func TestUnimported_BeforeTheDot(t *testing.T) {
+	for _, src := range []string{
+		"package sc\n\nimport \"fmt\"\n\nfunc f() {\n\tfm<>t.Println()\n}\n",
+		"package sc\n\nfunc f() {\n\tstrco<>.Itoa(1)\n}\n",
+		"package sc\n\ntype pair struct{ n int }\n\nfunc mk(int) pair { return pair{} }\n\nfunc f() {\n\t_ = mk(strco<>).n\n}\n",
+	} {
+		f := newCompletionFixture(t, src)
+		uctx, ok := langfeat.Unimported(f.cp, f.text, f.path, f.offset)
+		if !ok || uctx.Selector != "" || uctx.Prefix == "" {
+			t.Errorf("Unimported in %q = %+v, %v; want a lookup of package names", src, uctx, ok)
+		}
+	}
+}
+
 // TestUnimported_UndeclaredSelectorBase checks that only a selector base
 // naming nothing is looked up as an unimported package, whatever type the
 // Go release records for it, and that completion itself offers no member of
