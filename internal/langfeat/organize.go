@@ -36,59 +36,151 @@ type PackageChooser struct {
 	Choose func(name string, symbols []string) (importPath, pkgName string, ok bool)
 }
 
-// OrganizeImportsChoosing is OrganizeImports with choose deciding, in the
-// order goimports does, which package is imported for a missing name.
+// OrganizeImportsChoosing is OrganizeImports with choose deciding which
+// package is imported for a missing name. A name that no package choose knows
+// declares stays undeclared.
 //
-// x/tools scans the module cache for a name it cannot resolve, which takes
-// seconds and can find a package of a module the build does not require, so
-// what choose decides is imported before x/tools reads the file.
+// OrganizeImports searches the module cache for such a name, which takes
+// seconds and can find a package of a module the build does not require. It is
+// what the zero PackageChooser, which knows no package, leaves it to.
 func OrganizeImportsChoosing(filename string, src []byte, local string, choose PackageChooser) ([]byte, error) {
-	if choose.Choose != nil {
-		src = importChosen(filename, src, choose)
+	if choose.Choose == nil {
+		return OrganizeImports(filename, src, local)
 	}
-	return OrganizeImports(filename, src, local)
+	// What does not parse is left for goimports to report.
+	if fixed, _, ok := fixImports(filename, src, choose); ok {
+		src = fixed
+	}
+	return organize(filename, src, local, formatOnly())
 }
 
-// importChosen returns src with the imports choose decides added. It returns
-// src itself if there are none, or if src does not parse, which is for
-// OrganizeImports to report.
-func importChosen(filename string, src []byte, choose PackageChooser) []byte {
+// fixImports returns src with its imports as goimports would leave them,
+// adding what choose decides: an import nothing uses is removed, and one whose
+// package's name its path does not tell is given that name. missing is true if
+// a name src qualifies with is left without a declaration. ok is false if src
+// does not parse.
+func fixImports(filename string, src []byte, choose PackageChooser) (out []byte, missing, ok bool) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, filename, src, parser.ParseComments)
-	if err != nil || !addChosen(fset, file, filename, choose) {
-		return src
+	if err != nil {
+		return nil, false, false
+	}
+	needed, siblings, nameOf := unaccountedNames(filename, file, choose.Name)
+	var added []siblingImport
+	if choose.Choose != nil {
+		for _, name := range slices.Sorted(maps.Keys(needed)) {
+			importPath, alias, ok := importToAdd(name, slices.Sorted(maps.Keys(needed[name])), siblings.imports[name], choose)
+			if ok {
+				added = append(added, siblingImport{path: importPath, alias: alias})
+			}
+		}
+	}
+	missing = len(added) < len(needed)
+
+	changed := removeUnused(fset, file, nameOf, missing)
+	changed = nameImports(file, nameOf) || changed
+	slices.SortFunc(added, func(a, b siblingImport) int { return strings.Compare(a.path, b.path) })
+	for _, imp := range added {
+		changed = astutil.AddNamedImport(fset, file, imp.alias, imp.path) || changed
+	}
+	// A go:embed directive needs the import even if nothing names it.
+	if embeds(file) && !slices.ContainsFunc(file.Imports, func(spec *ast.ImportSpec) bool { return spec.Path.Value == `"embed"` }) {
+		changed = astutil.AddNamedImport(fset, file, "_", "embed") || changed
+	}
+	if !changed {
+		return src, missing, true
 	}
 	var buf bytes.Buffer
 	if err := format.Node(&buf, fset, file); err != nil {
-		return src
+		return nil, false, false
 	}
-	return buf.Bytes()
+	return buf.Bytes(), missing, true
 }
 
-// addChosen adds to file, read from filename, the imports choose decides. It
-// reports whether it added any.
-func addChosen(fset *token.FileSet, file *ast.File, filename string, choose PackageChooser) (changed bool) {
-	needed := missingPackages(file, choose.Name)
+// unaccountedNames returns the names file qualifies with that nothing
+// declares, with what it selects from each, what its sibling files tell, and
+// how its imports are known. name, if not nil, tells a package's own name.
+//
+// As goimports does, it first takes an import without a name to declare what
+// its path suggests, and asks for names only if that leaves one unaccounted
+// for.
+func unaccountedNames(filename string, file *ast.File, name func(string) string) (needed map[string]map[string]bool, siblings packageContext, nameOf func(string) string) {
+	assumed := func(string) string { return "" }
+	needed = missingPackages(file, assumed)
 	if len(needed) == 0 {
-		return false
+		return needed, siblings, assumed
 	}
-	siblings := siblingFiles(filename, file.Name.Name, choose.Name)
-	for _, name := range slices.Sorted(maps.Keys(needed)) {
-		if siblings.declared[name] {
-			continue
+	if nameOf = name; nameOf == nil {
+		nameOf = assumed
+	}
+	siblings = siblingFiles(filename, file.Name.Name, nameOf)
+	declared := func(name string, _ map[string]bool) bool { return siblings.declared[name] }
+	maps.DeleteFunc(needed, declared)
+	if len(needed) == 0 {
+		return needed, siblings, assumed
+	}
+	needed = missingPackages(file, nameOf)
+	maps.DeleteFunc(needed, declared)
+	return needed, siblings, nameOf
+}
+
+// removeUnused removes the imports of file that it uses nothing of, as nameOf
+// knows them. missing says that a name is left unaccounted for.
+func removeUnused(fset *token.FileSet, file *ast.File, nameOf func(string) string, missing bool) (changed bool) {
+	used := unresolvedQualifiers(file)
+	var unused []*ast.ImportSpec
+	for _, spec := range file.Imports {
+		name, importPath := importedAs(spec, nameOf)
+		switch {
+		case name == "_" || name == "." || importPath == "C" || used[name] != nil:
+		// The compiler requires the import for a go:embed directive.
+		case importPath == "embed" && embeds(file):
+			spec.Name, changed = &ast.Ident{Name: "_", NamePos: spec.Pos()}, true
+		// A package whose name cannot be told may be the one a name left
+		// over means.
+		case missing && spec.Name == nil && nameOf(importPath) == "":
+		default:
+			unused = append(unused, spec)
 		}
-		importPath, alias, ok := importToAdd(name, slices.Sorted(maps.Keys(needed[name])), siblings.imports[name], choose)
-		if ok {
-			changed = astutil.AddNamedImport(fset, file, alias, importPath) || changed
+	}
+	for _, spec := range unused {
+		var alias string
+		if spec.Name != nil {
+			alias = spec.Name.Name
+		}
+		_, importPath := importedAs(spec, nameOf)
+		changed = astutil.DeleteNamedImport(fset, file, alias, importPath) || changed
+	}
+	return changed
+}
+
+// nameImports writes out the name of each import of file that it uses by a
+// name the import's path does not tell.
+func nameImports(file *ast.File, nameOf func(string) string) (changed bool) {
+	used := unresolvedQualifiers(file)
+	for _, spec := range file.Imports {
+		name, importPath := importedAs(spec, nameOf)
+		if spec.Name == nil && used[name] != nil && name != goimportsName(importPath) {
+			spec.Name, changed = &ast.Ident{Name: name, NamePos: spec.Pos()}, true
 		}
 	}
 	return changed
 }
 
+// embeds reports whether file has a go:embed directive.
+func embeds(file *ast.File) bool {
+	return slices.ContainsFunc(file.Comments, func(group *ast.CommentGroup) bool {
+		return slices.ContainsFunc(group.List, func(c *ast.Comment) bool {
+			rest, ok := strings.CutPrefix(c.Text, "//go:embed")
+			return ok && rest != "" && (rest[0] == ' ' || rest[0] == '\t')
+		})
+	})
+}
+
 // QualifierImportFix returns the CodeAction adding the import
 // OrganizeImportsChoosing would add for name, which src, the content of
-// filename, qualifies with. ok is false if it would add none, or would have
-// to search the module cache for one. The title is the one gopls gives.
+// filename, qualifies with. ok is false if it would add none. The title is the
+// one gopls gives.
 func QualifierImportFix(filename string, src []byte, local, name string, choose PackageChooser) (CodeAction, bool, error) {
 	// What does not parse cannot be organized either.
 	file, _, err := parseSource(filename, src)
@@ -103,7 +195,7 @@ func QualifierImportFix(filename string, src []byte, local, name string, choose 
 	if siblings.declared[name] {
 		return CodeAction{}, false, nil
 	}
-	importPath, alias, ok := importFor(filename, file.Name.Name, name, local, slices.Sorted(maps.Keys(selected)), siblings.imports[name], choose)
+	importPath, alias, ok := importToAdd(name, slices.Sorted(maps.Keys(selected)), siblings.imports[name], choose)
 	if !ok {
 		return CodeAction{}, false, nil
 	}
@@ -114,56 +206,6 @@ func QualifierImportFix(filename string, src []byte, local, name string, choose 
 	return CodeAction{Title: fmt.Sprintf("Add import: %s %q", alias, importPath), Kind: ActionQuickFix, Edits: []Edit{edit}}, true, nil
 }
 
-// importFor is importToAdd including the choice it leaves to x/tools, among
-// standard packages.
-func importFor(filename, pkgName, name, local string, symbols []string, siblings []siblingImport, choose PackageChooser) (importPath, alias string, ok bool) {
-	if _, taken := takenUnread(siblings, symbols); !taken {
-		if standard, known := choose.Standard(name, symbols); !known || len(standard) > 1 {
-			return standardImport(filename, pkgName, name, local, symbols)
-		}
-	}
-	return importToAdd(name, symbols, siblings, choose)
-}
-
-// standardImport returns the import of the standard library x/tools adds to a
-// file of package pkgName that selects symbols from name.
-//
-// local does not change which import that is. It is passed on because
-// organizing under another one takes the lock on x/tools' shared setting
-// exclusively.
-func standardImport(filename, pkgName, name, local string, symbols []string) (importPath, alias string, ok bool) {
-	// A file using nothing else, so that there is no other name x/tools
-	// would search the module cache for.
-	src := "package " + pkgName + "\n"
-	for _, symbol := range symbols {
-		src += "\nvar _ = " + name + "." + symbol + "\n"
-	}
-	out, err := OrganizeImports(filename, []byte(src), local)
-	if err != nil {
-		return "", "", false
-	}
-	file, err := parser.ParseFile(token.NewFileSet(), filename, out, parser.ImportsOnly)
-	if err != nil || len(file.Imports) == 0 {
-		return "", "", false
-	}
-	if spec := file.Imports[0]; spec.Name != nil {
-		alias = spec.Name.Name
-	}
-	importPath, err = strconv.Unquote(file.Imports[0].Path.Value)
-	return importPath, alias, err == nil
-}
-
-// takenUnread returns the sibling import x/tools takes without reading the
-// package: one from which the siblings select all of symbols.
-func takenUnread(siblings []siblingImport, symbols []string) (siblingImport, bool) {
-	for _, sibling := range siblings {
-		if !slices.ContainsFunc(symbols, func(symbol string) bool { return !sibling.selected[symbol] }) {
-			return sibling, true
-		}
-	}
-	return siblingImport{}, false
-}
-
 // missingPackages returns the names file selects from that it neither
 // declares nor imports, with what it selects from each. nameOf is as for
 // importedAs.
@@ -172,7 +214,9 @@ func missingPackages(file *ast.File, nameOf func(string) string) map[string]map[
 	for _, spec := range file.Imports {
 		name, _ := importedAs(spec, nameOf)
 		if name == "." {
-			return nil // any name may be the dot import's
+			// What a dot import declares is exported, as a package's name
+			// by convention is not.
+			maps.DeleteFunc(needed, func(name string, _ map[string]bool) bool { return ast.IsExported(name) })
 		}
 		delete(needed, name)
 	}
@@ -182,20 +226,24 @@ func missingPackages(file *ast.File, nameOf func(string) string) map[string]map[
 
 // importToAdd returns the import to add for name, from which a file selects
 // symbols, given what the sibling files import under that name. ok is false
-// if the choice is among standard packages, which x/tools makes, or if
-// nothing here decides it.
+// if nothing known declares them all.
 //
-// The order is that of x/tools: a sibling's import it can take unread, the
-// standard library, another sibling's import, then the rest.
+// The order is that of x/tools: a sibling's import it can take, the standard
+// library, another sibling's import, then the rest.
 func importToAdd(name string, symbols []string, siblings []siblingImport, choose PackageChooser) (importPath, alias string, ok bool) {
-	if sibling, ok := takenUnread(siblings, symbols); ok {
-		return sibling.path, sibling.alias, true
+	standard, known := choose.Standard(name, symbols)
+	for _, sibling := range siblings {
+		// One from which the siblings select all of symbols is taken without
+		// reading the package.
+		if slices.Contains(standard, sibling.path) || !slices.ContainsFunc(symbols, func(symbol string) bool { return !sibling.selected[symbol] }) {
+			return sibling.path, sibling.alias, true
+		}
 	}
-	switch standard, known := choose.Standard(name, symbols); {
-	case !known || len(standard) > 1:
+	switch {
+	case !known:
 		return "", "", false
-	case len(standard) == 1:
-		return standard[0], "", true
+	case len(standard) > 0:
+		return firstStandard(standard), "", true
 	}
 	for _, sibling := range siblings {
 		if choose.Declares(sibling.path, symbols) {
@@ -212,72 +260,16 @@ func importToAdd(name string, symbols []string, siblings []siblingImport, choose
 	return importPath, alias, true
 }
 
-// withoutUnusedImports returns src with the imports goimports would remove
-// from it removed. ok is false if goimports would do more than that to its
-// imports, or if src does not parse, which is for goimports to report.
-func withoutUnusedImports(filename string, src []byte) (out []byte, ok bool) {
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, filename, src, parser.ParseComments)
-	if err != nil {
-		return nil, false
+// firstStandard returns the one of standard, the sorted paths of standard
+// packages of one name, to import: the first by path, which puts crypto/rand
+// before math/rand and html/template before text/template, except that
+// math/rand/v2 precedes math/rand as in x/tools, which takes any other of a
+// name at random.
+func firstStandard(standard []string) string {
+	if standard[0] == "math/rand" && slices.Contains(standard, "math/rand/v2") {
+		return "math/rand/v2"
 	}
-	// goimports takes an import without a name to declare what its path
-	// suggests, and looks no further if that accounts for every qualifier.
-	assumed := func(string) string { return "" }
-	used := unresolvedQualifiers(file)
-	missing := maps.Clone(used)
-	var unused []*ast.ImportSpec
-	embedKept := false
-	for _, spec := range file.Imports {
-		name, importPath := importedAs(spec, assumed)
-		delete(missing, name)
-		if name != "_" && name != "." && importPath != "C" && used[name] == nil {
-			unused = append(unused, spec)
-		} else if importPath == "embed" {
-			embedKept = true
-		}
-	}
-	// goimports adds the import a go:embed directive needs.
-	if !embedKept && bytes.Contains(src, []byte("//go:embed")) {
-		return nil, false
-	}
-	if !allDeclared(filename, file.Name.Name, missing) {
-		return nil, false
-	}
-	if len(unused) == 0 {
-		return src, true
-	}
-	for _, spec := range unused {
-		var alias string
-		if spec.Name != nil {
-			alias = spec.Name.Name
-		}
-		_, importPath := importedAs(spec, assumed)
-		astutil.DeleteNamedImport(fset, file, alias, importPath)
-	}
-	var buf bytes.Buffer
-	if err := format.Node(&buf, fset, file); err != nil {
-		return nil, false
-	}
-	return buf.Bytes(), true
-}
-
-// allDeclared reports whether each of names, which filename of package
-// pkgName qualifies with, is declared by the universe or the package.
-func allDeclared(filename, pkgName string, names map[string]map[string]bool) bool {
-	var siblings map[string]bool
-	for name := range names {
-		if types.Universe.Lookup(name) != nil {
-			continue
-		}
-		if siblings == nil {
-			siblings = siblingFiles(filename, pkgName, func(string) string { return "" }).declared
-		}
-		if !siblings[name] {
-			return false
-		}
-	}
-	return true
+	return standard[0]
 }
 
 // unresolvedQualifiers returns, by name, the exported names file selects from

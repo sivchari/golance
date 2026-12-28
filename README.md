@@ -87,6 +87,12 @@ about one file was answered: from a check of that file alone, from the check of
 its whole package and why, or, for a definition, from the last check of the
 package, with a running count of each.
 
+## Organizing imports
+
+Organizing imports adds packages of the standard library, of the import graph
+and of the modules go.mod requires. Unlike gopls, it does not search the module
+cache for a module go.mod does not require.
+
 ## go.mod, go.work and templates
 
 These work as in gopls: diagnostics while typing, hover, formatting, document

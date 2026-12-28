@@ -29,7 +29,9 @@ func (s *Server) importChooser(ctx context.Context, file string) langfeat.Packag
 			if pkg := ws.snap.Packages[importPath]; pkg != nil {
 				return pkg.Name
 			}
-			return ""
+			// What was just written may import what the graph lacks yet.
+			trees, _ := s.completionTrees(ctx, ws)
+			return listedName(trees, importPath)
 		},
 		Declares: func(importPath string, symbols []string) bool {
 			pkg := ws.snap.Packages[importPath]
@@ -94,6 +96,22 @@ func (s *Server) standardPackages(ctx context.Context, ws *workspace, name strin
 		}
 	}
 	return importPaths, true
+}
+
+// listedName returns the name of the package at importPath as trees list it,
+// or "" if none does.
+func listedName(trees []*sourceTree, importPath string) string {
+	for _, tree := range trees {
+		if _, ok := tree.dirs[importPath]; !ok {
+			continue
+		}
+		for name, paths := range tree.byName {
+			if slices.Contains(paths, importPath) {
+				return name
+			}
+		}
+	}
+	return ""
 }
 
 // editorFiles returns the Go files of pkg as the editor has them, which adds

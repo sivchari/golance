@@ -5,8 +5,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
@@ -86,22 +84,20 @@ func TestHandleCodeAction_OrganizeImportsSeesUnsavedDeclarations(t *testing.T) {
 	}
 }
 
-// searchedCandidate matches the line x/tools logs for each package it
-// considers in its search.
-var searchedCandidate = regexp.MustCompile(`(\w+) candidate \d+/\d+:`)
-
-// x/tools is asked to find imports only for the names that the import graph,
-// the sibling files and the standard library leave undecided, and then once.
-func TestHandleCodeAction_OrganizeImportsSearchesOnlyForUndecidedNames(t *testing.T) {
+// Organizing imports adds packages of the standard library, of the import
+// graph and of the required modules. x/tools is never asked to search the
+// module cache, so a name none of them has stays undeclared, where gopls
+// would import a module go.mod does not require.
+func TestHandleCodeAction_OrganizeImportsAddsOnlyWhatTheBuildHas(t *testing.T) {
 	const goMod = "module example.com/a\n\ngo 1.26\n\nrequire example.com/ext v0.0.0\n\nreplace example.com/ext => ./ext\n"
 	graphPackages := map[string]string{
 		"ext/service/s.go":      "package service\n\nfunc New() {}\n\nfunc Stop() {}\n",
 		"util/argocd/argocd.go": "package service\n\nfunc New() {}\n\nfunc Stop() {}\n",
 	}
 	tests := []struct {
-		name           string
-		files          map[string]string
-		want, searched []string
+		name  string
+		files map[string]string
+		want  []string
 	}{
 		{
 			name:  "decided by the graph",
@@ -122,16 +118,9 @@ func TestHandleCodeAction_OrganizeImportsSearchesOnlyForUndecidedNames(t *testin
 			want: []string{`"example.com/ext/service"`},
 		},
 		{
-			name:     "only the module cache has it",
-			files:    map[string]string{"cmd/run.go": "package cmd\n\nfunc Run() { lone.New() }\n"},
-			want:     []string{`"example.org/lone"`},
-			searched: []string{"lone"},
-		},
-		{
-			name:     "one of the graph beside one only the module cache has",
-			files:    map[string]string{"cmd/run.go": "package cmd\n\nfunc Run() { service.New(); lone.New() }\n"},
-			want:     []string{`service "example.com/a/util/argocd"`, `"example.org/lone"`},
-			searched: []string{"lone"},
+			name:  "one of the graph beside one only the module cache has",
+			files: map[string]string{"cmd/run.go": "package cmd\n\nfunc Run() { service.New(); lone.New() }\n"},
+			want:  []string{`service "example.com/a/util/argocd"`},
 		},
 	}
 	for _, tt := range tests {
@@ -144,7 +133,7 @@ func TestHandleCodeAction_OrganizeImportsSearchesOnlyForUndecidedNames(t *testin
 			maps.Copy(files, tt.files)
 			s, root := newActionServer(t, files, codeActionClient{})
 			// An editor starts the server in the workspace, whose modules are
-			// those x/tools searches.
+			// those x/tools would search.
 			t.Chdir(root)
 			path := filepath.Join(root, "cmd", "run.go")
 
@@ -158,19 +147,9 @@ func TestHandleCodeAction_OrganizeImportsSearchesOnlyForUndecidedNames(t *testin
 			goimports.Debug = false
 			log.SetOutput(previous)
 
-			if calls, want := strings.Count(logged.String(), "fixImports(filename="), min(len(tt.searched), 1); calls != want {
-				t.Errorf("x/tools organized the imports %d times, want %d", calls, want)
+			if calls := strings.Count(logged.String(), "fixImports(filename="); calls != 0 {
+				t.Errorf("x/tools organized the imports %d times, want 0", calls)
 			}
-			var searched []string
-			for _, m := range searchedCandidate.FindAllStringSubmatch(logged.String(), -1) {
-				searched = append(searched, m[1])
-			}
-			slices.Sort(searched)
-			if searched = slices.Compact(searched); !slices.Equal(searched, tt.searched) {
-				t.Errorf("x/tools searched for %q, want %q", searched, tt.searched)
-			}
-			// What only the module cache has is not required yet, so the
-			// result does not build.
 			applyFileEdits(t, path, actionTitled(t, actions, "Organize imports").Edit.Changes[uri.File(path)])
 			text, err := os.ReadFile(filepath.Clean(path))
 			if err != nil {
@@ -180,6 +159,9 @@ func TestHandleCodeAction_OrganizeImportsSearchesOnlyForUndecidedNames(t *testin
 				if !strings.Contains(string(text), want) {
 					t.Errorf("organized file = %q, want it to hold %q", text, want)
 				}
+			}
+			if strings.Contains(string(text), "example.org/lone") {
+				t.Errorf("organized file = %q, imports a module go.mod does not require", text)
 			}
 		})
 	}
