@@ -152,9 +152,12 @@ type Analysis struct {
 	elsewhere    *importers
 	seedPackages map[string]bool
 	paths        map[string]bool
-	prog         *program
-	index        *index
-	old, next    string
+	// prog and index are of the analyzed program, until before is taken from
+	// it.
+	prog      *program
+	index     *index
+	before    baseline
+	old, next string
 }
 
 // Analyze computes the rename to newName of the identifiers at seeds, which
@@ -187,6 +190,9 @@ func Analyze(ctx context.Context, src *Source, seeds []Position, newName string)
 		return nil, err
 	}
 	if err := a.widen(ctx, seeds); err != nil {
+		return nil, err
+	}
+	if err := a.release(); err != nil {
 		return nil, err
 	}
 	return a, nil
