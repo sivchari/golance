@@ -38,6 +38,34 @@ func TestPhaseTimer_DominantPhase(t *testing.T) {
 	}
 }
 
+// A request that waits for the index is slow because of the wait, not because
+// of what it did before.
+func TestServerInstrument_NamesTheWaitForTheIndex(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var buf bytes.Buffer
+		s := New(rpc.NewServer(), Options{Logger: log.New(&buf, "", 0)})
+		s.status.enter(indexOpening)
+
+		h := s.instrument("textDocument/references", func(ctx context.Context, _ json.RawMessage) (any, error) {
+			phaseTimerFrom(ctx).enter("engine.GetFile")
+			time.Sleep(10 * time.Millisecond)
+			_, _, err := s.view(ctx, needOpened)
+			return nil, err
+		})
+		go func() {
+			time.Sleep(slowRequestThreshold + 10*time.Millisecond)
+			s.status.arrived()
+		}()
+		if _, err := h(t.Context(), nil); err != nil {
+			t.Fatalf("instrument-wrapped handler returned error: %v", err)
+		}
+
+		if logged := buf.String(); !strings.Contains(logged, "dominant_phase=index.wait dominant_phase_duration=500ms") {
+			t.Errorf("log line %q does not lay the time on the wait", logged)
+		}
+	})
+}
+
 // TestServerInstrument_LogsSlowRequestWithDominantPhase verifies instrument
 // logs a slow (>= slowRequestThreshold) request's method, duration, and
 // dominant phase, when the wrapped handler entered one via its ctx.
