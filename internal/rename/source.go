@@ -118,8 +118,10 @@ type workspace struct {
 	importers map[string][]string
 
 	parses *parseMemo
-	// checked are the programs type-checked so far, by what they check.
-	checked map[string]*program
+	// last is the program type-checked last and lastKey what it checks. No
+	// other is kept: a program is most of what a rename holds.
+	last    *program
+	lastKey string
 }
 
 // scan lists the owned packages.
@@ -135,7 +137,6 @@ func scan(src *Source) *workspace {
 		packages: make(map[string]*dirPackage),
 		byDir:    make(map[string]*dirPackage),
 		parses:   newParseMemo(),
-		checked:  make(map[string]*program),
 	}
 	for _, path := range src.OpenFiles {
 		w.open[filepath.Dir(path)] = append(w.open[filepath.Dir(path)], path)

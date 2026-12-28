@@ -1429,56 +1429,10 @@ func (r *Resolver) candidatesByAnyMethod(ctx context.Context, methodNames []stri
 	return result, nil
 }
 
-// ownEntriesCache holds, for one lookup, the method entries each candidate
-// type currently records.
-type ownEntriesCache map[candidateKey][]store.MethodSymbolEntry
-
-// methodEntryIsCurrent reports whether the method e names is still part of
-// its type: the method's own definition must be in the facts, or, for one
-// promoted from a dependency, which the facts do not cover, the type must
-// still record e.
-func (r *Resolver) methodEntryIsCurrent(ctx context.Context, own ownEntriesCache, methodName string, e store.MethodEntry) (bool, error) {
-	// error's method, which no package declares, is recorded as package 0.
-	if _, dep := r.dependencyPath(e.MethodPkgHash); !dep && e.MethodPkgHash != 0 {
-		_, kind, _, err := r.symbolByHash(ctx, e.MethodPkgHash, e.MethodIDHash)
-		if err != nil {
-			return false, ignoreNotFound(err)
-		}
-		return kind == index.KindMethod, nil
-	}
-	key := candidateKey{PkgHash: e.PkgHash, TypeSymbolIDHash: e.TypeSymbolIDHash}
-	entries, ok := own[key]
-	if !ok {
-		var err error
-		if entries, err = r.ownMethodEntries(ctx, key.PkgHash, key.TypeSymbolIDHash); err != nil {
-			return false, err
-		}
-		own[key] = entries
-	}
-	return slices.ContainsFunc(entries, func(m store.MethodSymbolEntry) bool {
-		return m.Name == methodName && m.Entry == e
-	}), nil
-}
-
 // methodEntriesOfKind returns every store.MethodEntry [store.DB.LookupMethod]
 // records for methodName whose receiver/interface type has kind wantKind,
 // grouped by candidateKey (see its doc for why a bare MethodEntry cannot
 // serve as that grouping key once it carries per-method fields).
-//
-// Both the candidate type (e.PkgHash/e.TypeSymbolIDHash) and the method
-// itself (e.MethodPkgHash/e.MethodIDHash) are re-checked against the
-// CURRENT facts index before an entry is trusted: applyIndexEntries's
-// posting lists are append-only (a stale entry from a since-changed
-// signature is "never removed", see its doc), which used to be harmless
-// because decode-time types.Implements always re-confirmed against live
-// data regardless of what the name-based first pass over-approximated. Now
-// that implementingTypes can confirm a candidate from Fingerprint alone
-// (see its doc), a stale entry left behind by, say, removing a method
-// entirely (the method's own definition — and so its MethodIDHash — no
-// longer resolves in its package's current facts, even though the
-// candidate TYPE itself still exists) must be filtered out HERE, at the
-// same sound first pass, rather than surviving into a confirmation step
-// that no longer necessarily decodes anything to catch it.
 func (r *Resolver) methodEntriesOfKind(ctx context.Context, methodName string, wantKind uint8, diag *implDiag) (map[candidateKey][]store.MethodEntry, error) {
 	entries, err := r.lookupMethod(ctx, methodName)
 	if err != nil {
@@ -1486,7 +1440,6 @@ func (r *Resolver) methodEntriesOfKind(ctx context.Context, methodName string, w
 	}
 	diag.recordLookup(methodName, len(entries))
 	set := make(map[candidateKey][]store.MethodEntry, len(entries))
-	own := make(ownEntriesCache)
 	for _, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -1499,13 +1452,6 @@ func (r *Resolver) methodEntriesOfKind(ctx context.Context, methodName string, w
 			return nil, err
 		}
 		if kind != wantKind {
-			continue
-		}
-		live, err := r.methodEntryIsCurrent(ctx, own, methodName, e)
-		if err != nil {
-			return nil, err
-		}
-		if !live {
 			continue
 		}
 		k := candidateKey{PkgHash: e.PkgHash, TypeSymbolIDHash: e.TypeSymbolIDHash}

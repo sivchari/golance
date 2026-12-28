@@ -49,6 +49,27 @@ func (c *coldImports) drop() {
 	c.mu.Unlock()
 }
 
+// changed forgets the closure if it has read pkgPath, whose declarations in the
+// editor have changed. A closure that has not stays: the checks of the edited
+// package go on importing from it.
+func (c *coldImports) changed(pkgPath string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	closure := c.closure
+	c.mu.Unlock()
+	// Not under c.mu: the closure holds its own lock while it reads files.
+	if closure == nil || !closure.Read(pkgPath) {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closure == closure {
+		c.closure = nil
+	}
+}
+
 // answeringCold reports whether an index is being built where there was none.
 func (s *Server) answeringCold() bool {
 	return s.status.state() == indexBuilding && s.idx.Load() == nil

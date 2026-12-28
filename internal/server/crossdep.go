@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"go/token"
 	"go/types"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -62,6 +63,8 @@ func (s *Server) dependencyChanged(dir string) {
 	if pkg, ok := ws.snap.Package(pkgPath); !ok || pkg.Root {
 		return
 	}
+	// Before what is derived from it is discarded, and so built again.
+	s.status.dependencyChanged(pkgPath)
 	paths := ws.snap.ClosureUnits(pkgPath)
 	s.discardDerived(ws, paths)
 	if idx := s.idx.Load(); idx != nil {
@@ -81,16 +84,17 @@ func (s *Server) discardDerived(ws *workspace, paths []string) {
 
 // preloadLocalDeps loads the current form of every dependency in a mutable
 // directory that data, the export data of pkgPath in the facts index, embeds
-// declarations of. It is to be called before data is decoded: data was built
-// against those declarations as they were and is reused whether or not they
-// have changed since (see index.PackageExportChanged), and a package already
-// loaded takes precedence over the embedded copy.
+// declarations of and that may have changed since it was recorded. It is to be
+// called before data is decoded: data was built against those declarations as
+// they were and is reused whether or not they have changed since (see
+// index.PackageExportChanged), and a package already loaded takes precedence
+// over the embedded copy.
 //
-// Only what data refers to is loaded, not the whole import closure, which for
-// the standard library of a tree built from source is hundreds of packages.
+// Loading one that has not changed would cost a read of its files for nothing:
+// a workspace that vendors its dependencies embeds hundreds.
 func (ei *engineImporter) preloadLocalDeps(data []byte, pkgPath string, imp types.Importer) {
-	local := ei.local.of(ei.graphSrc.Snapshot())
-	if len(local) == 0 {
+	changed := ei.changedLocalDeps()
+	if len(changed) == 0 {
 		return
 	}
 	// Decoded apart from the cache in use, only to learn what data refers to.
@@ -100,12 +104,44 @@ func (ei *engineImporter) preloadLocalDeps(data []byte, pkgPath string, imp type
 		return
 	}
 	for _, dep := range pkg.Imports() {
-		if local[dep.Path()] {
+		if changed[dep.Path()] {
 			// A dependency that cannot be loaded is reported by the check that
 			// imports it.
 			_, _ = imp.Import(dep.Path())
 		}
 	}
+}
+
+// changedLocalDeps returns the dependencies in mutable directories whose
+// declarations may not be those the records embed: they are, or import, a
+// package the session was told changed, one written that the index has yet to
+// read, or one the editor holds other than the disk does, which a session
+// started since was never told of. A write made while no server ran is left to
+// the comparison of the index with the files, as for the workspace's own
+// packages.
+func (ei *engineImporter) changedLocalDeps() map[string]bool {
+	snap := ei.graphSrc.Snapshot()
+	local := ei.local.of(snap)
+	if len(local) == 0 {
+		return nil
+	}
+	behind := ei.pending.changedSinceRead()
+	if ei.unsaved != nil {
+		for _, path := range ei.unsaved.overlay.OpenFiles() {
+			if _, _, hash, ok := ei.unsaved.overlay.Get(uri.File(path)); ok && differsFromDisk(path, hash) {
+				behind = append(behind, snap.PackageOfDir(filepath.Dir(path)))
+			}
+		}
+	}
+	changed := make(map[string]bool)
+	for _, pkgPath := range behind {
+		for _, unit := range snap.ClosureUnits(pkgPath) {
+			if local[unit] {
+				changed[unit] = true
+			}
+		}
+	}
+	return changed
 }
 
 // localDeps is the set of snap's dependencies in mutable directories.
@@ -128,7 +164,7 @@ func (l *localDeps) of(snap *graph.Snapshot) map[string]bool {
 	_, released := graph.Release(goroot)
 	set := make(map[string]bool)
 	for path, pkg := range snap.Packages {
-		if pkg.Root || pkg.ForTest != "" || len(pkg.GoFiles) == 0 || isVendored(pkg.Dir) {
+		if pkg.Root || pkg.ForTest != "" || len(pkg.GoFiles) == 0 {
 			continue
 		}
 		if isToolchainOrModCache(pkg.Dir, env) && (released || goroot == "" || !graph.Within(goroot, pkg.Dir)) {
@@ -140,8 +176,11 @@ func (l *localDeps) of(snap *graph.Snapshot) map[string]bool {
 	return set
 }
 
-// depsInMutableDirs returns ws's dependencies living in mutable directories.
+// depsInMutableDirs returns ws's dependencies declared by another module living
+// in a mutable directory, not those vendored into one of its own.
 func (ws *workspace) depsInMutableDirs() map[string]bool {
 	var l localDeps
-	return l.of(ws.snap)
+	set := l.of(ws.snap)
+	maps.DeleteFunc(set, func(path string, _ bool) bool { return isVendored(ws.snap.Packages[path].Dir) })
+	return set
 }

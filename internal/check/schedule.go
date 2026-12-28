@@ -147,6 +147,7 @@ func (e *Engine) scheduleLocked(key unitKey, edited bool) {
 	}
 	st := e.jobStateLocked(key)
 	st.invalGen = st.gen
+	st.unpublished = true
 	st.pending = true
 	if edited {
 		e.markEditedLocked(st)
@@ -415,26 +416,16 @@ func (e *Engine) committedLocked(key unitKey, hash string) bool {
 }
 
 // rerunIfUnpublished requests another recheck of key if the one at gen, begun
-// before the latest invalidation, published nothing: it found the content
-// superseded while the edit that superseded it was since undone.
+// before the latest invalidation, has published nothing since it: it found the
+// content superseded while the edit that superseded it was since undone, or it
+// was already publishing.
 func (e *Engine) rerunIfUnpublished(key unitKey, gen uint64) {
 	if e.opts.OnResult == nil {
 		return
 	}
 	e.mu.Lock()
-	st := e.jobStateLocked(key)
-	e.mu.Unlock()
-
-	st.pubMu.Lock()
-	published := st.pubGen >= gen
-	st.pubMu.Unlock()
-	if published {
-		return
-	}
-
-	e.mu.Lock()
 	defer e.mu.Unlock()
-	if gen <= st.invalGen {
+	if st := e.jobStateLocked(key); st.unpublished && gen <= st.invalGen {
 		st.pending = true
 	}
 }

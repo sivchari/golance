@@ -175,9 +175,17 @@ func (s *Server) recheckChanged(ws *workspace, path string) {
 
 // recheckImporters drops the engine's checks of every package importing
 // path's package, directly or not, and schedules a recheck of those with
-// open files.
+// open files. It drops what was checked to answer ahead of an index as well.
 func (s *Server) recheckImporters(ws *workspace, path string) {
 	pkgPath, _, _, ok := ws.graphSrc.PackageForFile(path)
+	// Ahead of the return for a test file: the external test imports what
+	// those declare.
+	if ok {
+		ws.depCache.cold.changed(pkgPath)
+	}
+	if s.answeringCold() {
+		ws.rootFallback.ForgetAll()
+	}
 	// A test file declares nothing to importers. The path is not looked for
 	// among the package's files: one closed without ever being saved has left
 	// them.
@@ -536,20 +544,20 @@ func (s *Server) reindexPackages(ctx context.Context, ws *workspace, idx *indexS
 	ws.depCache.invalidate(changed)
 	importers := closureDirs(ws, withImporters(ws.snap, changed))
 	ws.rootFallback.Forget(importers)
-	// After what was decoded from the old records is gone, and before the
-	// rechecks below.
-	s.status.read(upTo, read)
+	idx.resolver.Invalidate(changed)
 	for _, path := range s.overlay.OpenFiles() {
 		if pkg, ok := s.pkgPathForFile(path); ok && slices.Contains(changed, pkg) {
 			s.unsaved.reindexed(path)
 		}
 	}
+	// This lets waiting queries go on: after everything kept from the old
+	// records is gone, and before the rechecks, which they do not wait for.
+	s.status.read(upTo, read)
 	dirs := closureDirs(ws, changed)
 	s.analyzers.dependenciesChanged(dirs)
 	ws.engine.InvalidateDependency(dirs)
 	// The importers left as they were are not checked again.
 	s.analyzers.reanalyze(importers)
-	idx.resolver.Invalidate(changed)
 	return err
 }
 

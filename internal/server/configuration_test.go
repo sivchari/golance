@@ -22,6 +22,7 @@ import (
 	"go.lsp.dev/uri"
 
 	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/rpc"
 	"github.com/sivchari/golance/internal/store"
 )
@@ -418,6 +419,39 @@ func TestAwaitConfiguration_IsBounded(t *testing.T) {
 		s.awaitConfiguration(context.Background())
 		if got := time.Since(start); got != configHoldTimeout {
 			t.Errorf("awaitConfiguration waited %s, want %s", got, configHoldTimeout)
+		}
+	})
+}
+
+// TestPullConfiguration_LateAnswerIsApplied checks that what a client answers
+// to workspace/configuration holds however long it took.
+func TestPullConfiguration_LateAnswerIsApplied(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
+		s := New(rpcServer, Options{Logger: newTestLogger(t)})
+		pr, pw := io.Pipe()
+		served := make(chan struct{})
+		go func() {
+			defer close(served)
+			_ = rpcServer.Serve(context.Background(), pr, io.Discard)
+		}()
+		defer func() {
+			_ = pw.Close()
+			<-served
+		}()
+		synctest.Wait()
+
+		go s.pullConfiguration(context.Background(), s.nextTicket())
+		time.Sleep(time.Hour)
+		// The first request of a server has the id 1.
+		const answer = `{"jsonrpc":"2.0","id":1,"result":[{"hints":{"parameterNames":false}}]}`
+		if _, err := fmt.Fprintf(pw, "Content-Length: %d\r\n\r\n%s", len(answer), answer); err != nil {
+			t.Fatalf("answer workspace/configuration: %v", err)
+		}
+		synctest.Wait()
+
+		if s.hintsEnabled()[langfeat.ParameterNames] {
+			t.Error("parameter name hints are enabled, want them off as the client answered")
 		}
 	})
 }
