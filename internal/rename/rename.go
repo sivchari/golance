@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"go/types"
 	"maps"
@@ -218,12 +217,11 @@ func (a *Analysis) identifier(seed Position) (*dirPackage, string, error) {
 		if f.path != seed.File {
 			continue
 		}
-		fset := token.NewFileSet()
-		file, _ := parser.ParseFile(fset, f.path, f.data, parser.SkipObjectResolution)
+		file := a.ws.parses.parse(f).file
 		if file == nil {
 			break
 		}
-		if id := identAtOffset(fset, file, seed.Offset); id != nil && id.Name != "_" && id != file.Name {
+		if id := identAtOffset(a.ws.parses.fset, file, seed.Offset); id != nil && id.Name != "_" && id != file.Name {
 			return p, id.Name, nil
 		}
 	}
