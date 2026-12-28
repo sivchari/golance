@@ -202,8 +202,8 @@ type program struct {
 	own map[*types.Package]bool
 }
 
-// load type-checks the packages in paths, or returns the program already
-// checked for the same units of ws.
+// load type-checks the packages in paths, or returns the program last checked
+// of ws if that is of the same units.
 func load(ctx context.Context, src *Source, ws *workspace, paths map[string]bool, sel *selection) (*program, error) {
 	paths = ws.withTestImports(paths)
 	p := &program{
@@ -219,13 +219,15 @@ func load(ctx context.Context, src *Source, ws *workspace, paths map[string]bool
 	}
 	p.requireDeps()
 	key := p.key()
-	if checked := ws.checked[key]; checked != nil {
-		return checked, nil
+	if ws.last != nil && ws.lastKey == key {
+		return ws.last, nil
 	}
+	// The one before is let go before this one is checked.
+	ws.last = nil
 	if err := p.check(ctx); err != nil {
 		return nil, err
 	}
-	ws.checked[key] = p
+	ws.last, ws.lastKey = p, key
 	return p, nil
 }
 

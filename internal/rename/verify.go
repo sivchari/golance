@@ -6,12 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sync"
 )
 
 // Verify type-checks the program again with edits applied, and returns a
@@ -39,11 +39,7 @@ func (a *Analysis) Verify(ctx context.Context, edits map[string][]Edit) error {
 	}
 	// Units dropped before must not return. prog is remembered by ws, so it
 	// is copied rather than cut.
-	kept := make(map[string]bool, len(a.prog.units))
-	for _, u := range a.prog.units {
-		kept[u.id()] = true
-	}
-	prog = prog.restricted(func(u *unit) bool { return kept[u.id()] })
+	prog = prog.restricted(func(u *unit) bool { return a.before.units[u.id()] })
 
 	if err := a.newError(prog); err != nil {
 		return err
@@ -56,6 +52,48 @@ func (a *Analysis) Verify(ctx context.Context, edits map[string][]Edit) error {
 		return nil
 	}
 	return a.changedRequirement(x)
+}
+
+// baseline is what Verify compares the edited program with, in values that
+// keep nothing of the analyzed one alive: a program is most of what a rename
+// holds, and only one is held at a time.
+type baseline struct {
+	units  map[string]bool // those analyzed, by id
+	errors map[string]int  // how often each is reported, by unit and errorIdentity
+	// meanings is what every identifier of either name denotes.
+	meanings map[occurrence]resolution
+	// requirements is how each requirement on a method of either name is met.
+	// It is nil unless the rename can change that.
+	requirements map[[2]objectKey]requirement
+}
+
+// requirement names the type that has to satisfy an interface.
+type requirement struct{ typ, iface string }
+
+// release records what Verify compares and lets the analyzed program go.
+func (a *Analysis) release() error {
+	before := baseline{
+		units:    make(map[string]bool, len(a.prog.units)),
+		errors:   make(map[string]int),
+		meanings: resolutions(a.index, []string{a.old, a.next}),
+	}
+	identify := a.errorIdentity(a.prog.fset)
+	for _, u := range a.prog.units {
+		id := u.id()
+		before.units[id] = true
+		for _, e := range u.errs {
+			before.errors[id+identify(e)]++
+		}
+	}
+	if a.member && !a.quietly {
+		var err error
+		if before.requirements, err = a.requirements(a.index); err != nil {
+			return err
+		}
+	}
+	a.before = before
+	a.prog, a.index, a.ws.last = nil, nil, nil
+	return nil
 }
 
 // restricted returns p with only the units keep holds for.
@@ -76,7 +114,7 @@ func (w *workspace) withContent(src *Source, edited map[string][]byte) *workspac
 	out := &workspace{
 		src: src, dirs: w.dirs, open: w.open, seed: w.seed,
 		packages: make(map[string]*dirPackage, len(w.packages)), byDir: make(map[string]*dirPackage, len(w.byDir)),
-		importers: w.importers, parses: w.parses, checked: make(map[string]*program),
+		importers: w.importers, parses: w.parses,
 	}
 	// A package not read yet is read through src, which has the edits.
 	for _, p := range w.packages {
@@ -118,22 +156,22 @@ func apply(data []byte, edits []Edit) []byte {
 	return out.Bytes()
 }
 
-// newError returns a *RefusalError for an error the edited program has and the
-// original does not. Errors are told apart by their line and by their message
-// with both names read as one, so that an unused variable stays the same
-// error under its new name.
-func (a *Analysis) newError(edited *program) error {
+// errorIdentity returns what tells the errors of a program apart: their line,
+// and their message with both names read as one, so that an unused variable
+// stays the same error under its new name.
+func (a *Analysis) errorIdentity(fset *token.FileSet) func(types.Error) string {
 	names := regexp.MustCompile(`\b` + regexp.QuoteMeta(a.next) + `\b`)
-	identify := func(p *program, e types.Error) string {
-		pos := p.fset.PositionFor(e.Pos, false)
+	return func(e types.Error) string {
+		pos := fset.PositionFor(e.Pos, false)
 		return fmt.Sprintf("%s:%d: %s", pos.Filename, pos.Line, names.ReplaceAllLiteralString(e.Msg, a.old))
 	}
-	had := make(map[string]int)
-	for _, u := range a.prog.units {
-		for _, e := range u.errs {
-			had[u.id()+identify(a.prog, e)]++
-		}
-	}
+}
+
+// newError returns a *RefusalError for an error the edited program has and the
+// analyzed one did not.
+func (a *Analysis) newError(edited *program) error {
+	identify := a.errorIdentity(edited.fset)
+	had := maps.Clone(a.before.errors)
 	for _, u := range edited.units {
 		errs := u.errs
 		// A type error among the load errors is that of a package checked
@@ -148,7 +186,7 @@ func (a *Analysis) newError(edited *program) error {
 			return refusef("renaming %q to %q would not parse: %v", a.old, a.next, u.parseErr)
 		}
 		for _, e := range errs {
-			k := u.id() + identify(edited, e)
+			k := u.id() + identify(e)
 			if had[k] > 0 {
 				had[k]--
 				continue
@@ -197,12 +235,7 @@ func resolutions(x *index, names []string) map[occurrence]resolution {
 // changedMeaning returns a *RefusalError if an identifier of either name no longer
 // denotes what it did: the new name shadows or is shadowed.
 func (a *Analysis) changedMeaning(edited *index) error {
-	// Each index is written to as it is read, but only by itself.
-	var after map[occurrence]resolution
-	var wg sync.WaitGroup
-	wg.Go(func() { after = resolutions(edited, []string{a.old, a.next}) })
-	before := resolutions(a.index, []string{a.old, a.next})
-	wg.Wait()
+	before, after := a.before.meanings, resolutions(edited, []string{a.old, a.next})
 	at := slices.SortedFunc(maps.Keys(before), func(x, y occurrence) int {
 		return compareKeys(objectKey{file: x.file, ord: x.ord, name: x.unit}, objectKey{file: y.file, ord: y.ord, name: y.unit})
 	})
@@ -215,34 +248,35 @@ func (a *Analysis) changedMeaning(edited *index) error {
 	return nil
 }
 
+// requirements returns how x's program meets each requirement on a method of
+// either name.
+func (a *Analysis) requirements(x *index) (map[[2]objectKey]requirement, error) {
+	constraints, err := x.constraints([]string{a.old, a.next})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[[2]objectKey]requirement, len(constraints))
+	for i := range constraints {
+		c := &constraints[i]
+		// An external method keeps its name, and so its key.
+		out[[2]objectKey{c.iface, c.method}] = requirement{types.TypeString(c.rhs, nil), interfaceName(c.required)}
+	}
+	return out, nil
+}
+
 // changedRequirement returns a *RefusalError if an interface requirement would be
 // met by another method than before.
 func (a *Analysis) changedRequirement(edited *index) error {
-	pairs := func(x *index) (map[[2]objectKey]*constraint, error) {
-		constraints, err := x.constraints([]string{a.old, a.next})
-		if err != nil {
-			return nil, err
-		}
-		out := make(map[[2]objectKey]*constraint, len(constraints))
-		for i := range constraints {
-			// An external method keeps its name, and so its key.
-			out[[2]objectKey{constraints[i].iface, constraints[i].method}] = &constraints[i]
-		}
-		return out, nil
-	}
-	before, err := pairs(a.index)
+	after, err := a.requirements(edited)
 	if err != nil {
 		return err
 	}
-	after, err := pairs(edited)
-	if err != nil {
-		return err
-	}
-	for _, sides := range [2][2]map[[2]objectKey]*constraint{{before, after}, {after, before}} {
-		for k, c := range sides[0] {
+	before := a.before.requirements
+	for _, sides := range [2][2]map[[2]objectKey]requirement{{before, after}, {after, before}} {
+		for k, r := range sides[0] {
 			if _, ok := sides[1][k]; !ok && k[0].source() {
 				return refusef("renaming %q to %q would change which method of %s satisfies interface %s",
-					a.old, a.next, types.TypeString(c.rhs, nil), interfaceName(c.required))
+					a.old, a.next, r.typ, r.iface)
 			}
 		}
 	}
