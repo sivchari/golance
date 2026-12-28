@@ -105,7 +105,7 @@ func TestDropIndex_WaitsForRegisteredReindex(t *testing.T) {
 // going through revalidateIndex's Store(nil)/reindexWG.Wait()/Close
 // sequence beginReindex otherwise serializes against. reindex must still
 // treat the resulting persist failure as the same benign, self-healing
-// outcome reindexIfStillCurrent's own bail-out is (see its doc): no log
+// outcome reindexPending's own bail-out is (see its doc): no log
 // line (the one difference from an ordinary reindex failure — see
 // reindex's own error branch), since a background goroutine logging after
 // its owning test has already returned is exactly what panics

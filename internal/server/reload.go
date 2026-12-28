@@ -125,7 +125,7 @@ func (s *Server) dropIndexLocked() {
 	s.indexDiags.verified.Store(false)
 	s.dropUnsavedReports()
 	// Wait for every detached reindex already registered against idx
-	// (documentsync.go's beginReindex/reindexIfStillCurrent) to finish its
+	// (documentsync.go's beginReindex/reindexPending) to finish its
 	// own write before closing the database out from under it. Nothing can
 	// register meanwhile: beginReindex also requires s.idxMu.
 	s.reindexWG.Wait()

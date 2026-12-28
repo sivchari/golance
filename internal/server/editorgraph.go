@@ -397,12 +397,11 @@ func (s *Server) installEditorGraph(dirs []string, deps map[string]*graph.Packag
 	s.invalidateClosedRecheck()
 	s.scheduleClosedRecheck()
 
-	idx := s.idx.Load()
-	if idx == nil {
+	if s.idx.Load() == nil {
 		// Read once there is one, see openIndexAfterBuild.
 		return
 	}
 	for _, pkgPath := range unread {
-		s.spawn(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, s.workspace(), idx, pkgPath) })
+		s.requestReindex(pkgPath)
 	}
 }

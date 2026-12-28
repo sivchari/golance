@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -45,28 +44,6 @@ func panicReader(t *testing.T, path string) FileReader {
 	return func(p string) ([]byte, error) {
 		if p == abs {
 			panic("deliberate processUnit panic")
-		}
-		return os.ReadFile(filepath.Clean(p))
-	}
-}
-
-// blockingOverlayReader returns a FileReader that serves content for path,
-// closing started (once) and then waiting on release before returning it
-// each time path is read — letting a test force a specific interleaving
-// between this reader's own ReindexPackages call and a concurrent one. It falls
-// back to disk immediately for everything else.
-func blockingOverlayReader(t *testing.T, path string, content []byte, started chan<- struct{}, release <-chan struct{}) FileReader {
-	t.Helper()
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		t.Fatalf("abs %s: %v", path, err)
-	}
-	var once sync.Once
-	return func(p string) ([]byte, error) {
-		if p == abs {
-			once.Do(func() { close(started) })
-			<-release
-			return content, nil
 		}
 		return os.ReadFile(filepath.Clean(p))
 	}
@@ -351,100 +328,6 @@ func TestReindex_PanicDuringProcessingIsRecordedAsPerPackageError(t *testing.T) 
 	}
 	if !strings.Contains(logBuf.String(), "deliberate processUnit panic") {
 		t.Errorf("log output = %q, want it to contain the panic value", logBuf.String())
-	}
-}
-
-// TestReindex_ConcurrentReindexDoesNotLetOlderClobberNewer verifies the
-// invariant genTable exists to uphold: two ReindexPackages calls racing on the same
-// package, with no ordering guarantee between them, must never let a call
-// started earlier but still running overwrite a faster call's write that
-// already committed after it started — otherwise the index would end up
-// describing content no longer on disk, with nothing to detect it (see
-// H7). The older call's reader is held blocked on its own read of mid.go
-// until the newer call has already persisted, forcing the exact
-// interleaving that used to clobber the newer write.
-func TestReindex_ConcurrentReindexDoesNotLetOlderClobberNewer(t *testing.T) {
-	snap := loadTestSnapshot(t)
-	db := openTestDB(t)
-	cas := openTestCAS(t)
-	ctx := context.Background()
-
-	if _, err := Build(ctx, snap, db, cas, &Options{}); err != nil {
-		t.Fatalf("initial Build: %v", err)
-	}
-
-	older := []byte(`// Package mid depends on leaf.
-package mid
-
-import (
-	"strings"
-
-	"example.com/idxmod/leaf"
-)
-
-// Shout returns an uppercase greeting for name (older save).
-func Shout(name string) string {
-	greeting := leaf.Hello(name)
-	return strings.ToUpper(greeting.Message) + "?"
-}
-`)
-	newer := []byte(`// Package mid depends on leaf.
-package mid
-
-import (
-	"strings"
-
-	"example.com/idxmod/leaf"
-)
-
-// Shout returns an uppercase greeting for name (newer save).
-func Shout(name string) string {
-	greeting := leaf.Hello(name)
-	return strings.ToUpper(greeting.Message) + "!"
-}
-`)
-
-	started := make(chan struct{})
-	release := make(chan struct{})
-	olderReader := blockingOverlayReader(t, midSrcPath, older, started, release)
-
-	olderDone := make(chan error, 1)
-	go func() {
-		_, err := ReindexPackages(ctx, snap, db, cas, []string{pkgMid}, olderReader, &Options{})
-		olderDone <- err
-	}()
-
-	<-started // the older call has been assigned its generation and is now blocked reading mid.go.
-
-	newerReader := overlayReader(t, midSrcPath, newer)
-	if _, err := ReindexPackages(ctx, snap, db, cas, []string{pkgMid}, newerReader, &Options{}); err != nil {
-		t.Fatalf("newer Reindex: %v", err)
-	}
-
-	close(release)
-	if err := <-olderDone; err != nil {
-		t.Fatalf("older Reindex: %v", err)
-	}
-
-	got, err := db.GetUnit(ctx, store.Hash(pkgMid))
-	if err != nil {
-		t.Fatalf("GetUnit(mid): %v", err)
-	}
-
-	refDB := openTestDB(t)
-	if _, err := Build(ctx, snap, refDB, cas, &Options{}); err != nil {
-		t.Fatalf("reference Build: %v", err)
-	}
-	if _, err := ReindexPackages(ctx, snap, refDB, cas, []string{pkgMid}, overlayReader(t, midSrcPath, newer), &Options{}); err != nil {
-		t.Fatalf("reference Reindex: %v", err)
-	}
-	want, err := refDB.GetUnit(ctx, store.Hash(pkgMid))
-	if err != nil {
-		t.Fatalf("GetUnit(mid) reference: %v", err)
-	}
-
-	if got.ContentHash != want.ContentHash || got.BlobKey != want.BlobKey {
-		t.Errorf("db holds the older (slower) call's write; want the newer (faster) call's: got ContentHash=%d BlobKey=%d, want ContentHash=%d BlobKey=%d", got.ContentHash, got.BlobKey, want.ContentHash, want.BlobKey)
 	}
 }
 

@@ -38,7 +38,7 @@ func (s *Server) recordOutOfDate(pkgPath string) {
 		}
 	}
 	if s.status.observe(pkgPath, record) {
-		s.spawn(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath) })
+		s.requestReindex(pkgPath)
 	}
 }
 

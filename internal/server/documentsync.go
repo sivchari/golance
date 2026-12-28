@@ -117,7 +117,7 @@ func (s *Server) selfHealFactsIfStale(ctx context.Context, ws *workspace, path s
 		return
 	}
 	s.markOutdated(ctx, pkgPath, path)
-	s.spawn(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath) })
+	s.requestReindex(pkgPath)
 }
 
 // handleDidChange applies the content change to the document's overlay and
@@ -259,8 +259,7 @@ func (s *Server) handleDidSave(ctx context.Context, params json.RawMessage) erro
 	// Until the reindex below, or a later one, has read it, unless the save
 	// changed nothing its importers see.
 	s.markOutdated(ctx, pkgPath, path)
-	idx := s.idx.Load()
-	if idx == nil {
+	if s.idx.Load() == nil {
 		// Read once there is an index, see openIndexAfterBuild.
 		if s.status.state() == indexNone {
 			// No reindex is going to tell the importers.
@@ -268,14 +267,7 @@ func (s *Server) handleDidSave(ctx context.Context, params json.RawMessage) erro
 		}
 		return nil
 	}
-	// This reindex is detached from the notification that triggered it (it
-	// can run well past handleDidSave's own return), so it must not use a
-	// per-notification ctx or an unbounded context.Background(): s.rpc.Go
-	// binds it to the session's own lifetime instead — canceled once Serve
-	// returns — and tracks it via Serve's own wg, so shutdown waits
-	// (briefly) for it to finish or notice cancellation, rather than
-	// abandoning it mid-write.
-	s.spawn(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath) })
+	s.requestReindex(pkgPath)
 	return nil
 }
 
@@ -355,15 +347,12 @@ func (s *Server) differsFromDisk(path string) bool {
 // reindexPackageOf brings the index up to date for the package of path, in the
 // background.
 func (s *Server) reindexPackageOf(path string) {
-	ws, idx := s.workspace(), s.idx.Load()
-	if ws == nil || idx == nil {
+	if s.workspace() == nil || s.idx.Load() == nil {
 		return
 	}
-	pkgPath, ok := s.pkgPathForFile(path)
-	if !ok {
-		return
+	if pkgPath, ok := s.pkgPathForFile(path); ok {
+		s.requestReindex(pkgPath)
 	}
-	s.spawn(func(ctx context.Context) { _ = s.reindexIfStillCurrent(ctx, ws, idx, pkgPath) })
 }
 
 // clearDiagnosticsForClosedFile republishes an empty diagnostic list for
@@ -419,34 +408,24 @@ func (s *Server) beginReindex(idx *indexState) bool {
 	return true
 }
 
-// reindexIfStillCurrent runs reindex against idx only if beginReindex
-// confirms idx's own database is still current, bailing out otherwise
-// without ever attempting a write against it. Both selfHealFactsIfStale and
-// handleDidSave dispatch their background reindex through this rather than
-// calling reindex directly: idx is captured well before this actually runs
-// (s.rpc.Go's own goroutine-scheduling delay, plus reindex's own
-// type-checking time), during which revalidateIndex's rebuild branch can
-// close idx.db out from under a dispatch that raced it — neither
-// selfHealFactsIfStale nor handleDidSave holds s.idxMu while dispatching,
-// deliberately, so a save or open is never blocked behind a concurrent
-// rebuild; only this call's own brief registration step does.
+// requestReindex has pkgPath read into the index again in the background,
+// with whatever else is asked for before a run begins.
+func (s *Server) requestReindex(pkgPath string) {
+	s.reindexes.request(pkgPath, s.spawn, s.reindexPending)
+}
+
+// reindexPending reads pkgPaths into the index there is now.
 //
-// Bailing out here can never silently drop a repair still needed:
-// index.PackageChanged (selfHealFactsIfStale) and index.CompareStale
-// (revalidateIndex) both re-derive pkgPath's staleness from its on-disk
-// content against whatever db ends up current, independent of whether this
-// particular write ran — the very rebuild that closed idx.db already
-// re-type-checks pkgPath fresh, and a revalidateIndex pass against whatever
-// index is open next catches it otherwise. A bailed-out reindex is
-// therefore redundant work skipped, never a permanently lost fix. Reports
-// nil in that case too, for the same reason: reindex itself already treats
-// its own equivalent bail-out (reindexDBClosedUnderfoot) as no failure.
-func (s *Server) reindexIfStillCurrent(ctx context.Context, ws *workspace, idx *indexState, pkgPath string) error {
-	if !s.beginReindex(idx) {
-		return nil
+// With none, or one being replaced, they are dropped, and nothing is lost: the
+// index that comes next is built from the files, is given what is still unread
+// (see openIndexAfterBuild) or is compared with them (see revalidateIndex).
+func (s *Server) reindexPending(ctx context.Context, pkgPaths []string) {
+	ws, idx := s.workspace(), s.idx.Load()
+	if ws == nil || idx == nil || !s.beginReindex(idx) {
+		return
 	}
 	defer s.reindexWG.Done()
-	return s.reindex(ctx, ws, idx, pkgPath)
+	_ = s.reindexPackages(ctx, ws, idx, pkgPaths, nil)
 }
 
 // reindexDBClosedUnderfoot reports whether err — a failure from
@@ -458,7 +437,7 @@ func (s *Server) reindexIfStillCurrent(ctx context.Context, ws *workspace, idx *
 // control could also close directly — a test harness that owns the same db
 // handle newTestServer wired into s.idx being the concrete case this guards
 // against, closing it via t.Cleanup with no knowledge of a self-heal
-// dispatch racing it. reindex treats this outcome exactly like reindexIfStillCurrent's
+// dispatch racing it. reindex treats this outcome exactly like reindexPending's
 // own bail-out: silently redundant, never a lost repair (see its doc).
 func reindexDBClosedUnderfoot(err error) bool {
 	return errors.Is(err, bolterrors.ErrDatabaseNotOpen)
@@ -492,9 +471,9 @@ func reindexDBClosedUnderfoot(err error) bool {
 //
 // The returned error is nil on success or on reindexDBClosedUnderfoot's own
 // benign bail-out, and non-nil for every other failure — logged here either
-// way, so this package's own two fire-and-forget callers (handleDidSave's
-// s.rpc.Go dispatch, openIndexAfterBuild) can keep ignoring it exactly as
-// before, while repairIndexPackagesLocked (indexer.go), which cannot afford
+// way, so this package's own two fire-and-forget callers (reindexPending,
+// openIndexAfterBuild) can ignore it, while repairIndexPackagesLocked
+// (indexer.go), which cannot afford
 // to drop a self-heal failure silently, uses it to report the failure to
 // the client instead of only to this log.
 func (s *Server) reindex(ctx context.Context, ws *workspace, idx *indexState, pkgPath string) error {
@@ -509,6 +488,29 @@ func (s *Server) reindexPackages(ctx context.Context, ws *workspace, idx *indexS
 	defer s.invalidateClosedRecheck()
 	// Even a failed run may have dropped what was recorded.
 	defer s.publishIndexDiagnostics()
+	changed, importers, err := s.readSaved(ctx, ws, idx, pkgPaths, failed)
+	if len(changed) == 0 {
+		return err
+	}
+	dirs := closureDirs(ws, changed)
+	s.analyzers.dependenciesChanged(dirs)
+	ws.engine.InvalidateDependency(dirs)
+	// The importers left as they were are not checked again.
+	s.analyzers.reanalyze(importers)
+	return err
+}
+
+// readSaved brings the index, and what is kept from its records, up to date
+// with the saved files of pkgPaths, then lets the queries waiting for them go
+// on. It returns the packages that changed, none if nothing was read, and the
+// directories of those and of their importers.
+//
+// One runs at a time, to the end: a run that overlapped another would record
+// packages against what that one had yet to write, or report them read before
+// that one had dropped what was kept.
+func (s *Server) readSaved(ctx context.Context, ws *workspace, idx *indexState, pkgPaths []string, failed func(pkgPath string)) (changed, importers []string, err error) {
+	s.reindexes.turn.Lock()
+	defer s.reindexes.turn.Unlock()
 	// The index holds what is saved.
 	saved := ws.snap.Saved()
 	progress := s.startReindexProgress(index.Affected(saved, pkgPaths))
@@ -527,22 +529,26 @@ func (s *Server) reindexPackages(ctx context.Context, ws *workspace, idx *indexS
 		}
 		progress.checked(pkgPath)
 	}}
-	stats, err := index.ReindexPackages(ctx, saved, idx.db, idx.cas, pkgPaths, diskReadFile, opts)
+	reader := s.reindexReader
+	if reader == nil {
+		reader = diskReadFile
+	}
+	stats, err := index.ReindexPackages(ctx, saved, idx.db, idx.cas, pkgPaths, reader, opts)
 	if err != nil {
 		if reindexDBClosedUnderfoot(err) {
-			return nil
+			return nil, nil, nil
 		}
 		s.logger.Printf("server: reindex %s%s: %v", pkgPaths[0], others(pkgPaths), err)
 	}
-	changed := stats.Changed
+	changed = stats.Changed
 	if len(changed) == 0 {
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		changed = pkgPaths
 	}
 	ws.depCache.invalidate(changed)
-	importers := closureDirs(ws, withImporters(ws.snap, changed))
+	importers = closureDirs(ws, withImporters(ws.snap, changed))
 	ws.rootFallback.Forget(importers)
 	idx.resolver.Invalidate(changed)
 	for _, path := range s.overlay.OpenFiles() {
@@ -553,12 +559,7 @@ func (s *Server) reindexPackages(ctx context.Context, ws *workspace, idx *indexS
 	// This lets waiting queries go on: after everything kept from the old
 	// records is gone, and before the rechecks, which they do not wait for.
 	s.status.read(upTo, read)
-	dirs := closureDirs(ws, changed)
-	s.analyzers.dependenciesChanged(dirs)
-	ws.engine.InvalidateDependency(dirs)
-	// The importers left as they were are not checked again.
-	s.analyzers.reanalyze(importers)
-	return err
+	return changed, importers, err
 }
 
 // others says how many packages a log line naming the first of pkgPaths left
