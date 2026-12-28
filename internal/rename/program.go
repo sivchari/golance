@@ -211,14 +211,14 @@ func load(ctx context.Context, src *Source, ws *workspace, paths map[string]bool
 	if src.Platform != nil {
 		p.addVariants(sel)
 	}
-	p.requireDeps()
+	deps := p.requireDeps()
 	key := p.key()
 	if ws.last != nil && ws.lastKey == key {
 		return ws.last, nil
 	}
 	// The one before is let go before this one is checked.
 	ws.last = nil
-	if err := p.check(ctx); err != nil {
+	if err := p.check(ctx, deps); err != nil {
 		return nil, err
 	}
 	ws.last, ws.lastKey = p, key
@@ -320,17 +320,17 @@ func (p *program) deps(u *unit) []*unit {
 	return out
 }
 
-// requireDeps drops the units nothing needs: those without bodies to examine
-// that no examined unit imports, directly or not.
-func (p *program) requireDeps() {
-	needed := make(map[*unit]bool)
+// requireDeps keeps the units reachable from an examined body and returns
+// their workspace imports, including the fallback for other build targets.
+func (p *program) requireDeps() map[*unit][]*unit {
+	deps := make(map[*unit][]*unit)
 	var visit func(u *unit)
 	visit = func(u *unit) {
-		if needed[u] {
+		if _, ok := deps[u]; ok {
 			return
 		}
-		needed[u] = true
-		for _, d := range p.deps(u) {
+		deps[u] = p.deps(u)
+		for _, d := range deps[u] {
 			visit(d)
 		}
 	}
@@ -339,57 +339,59 @@ func (p *program) requireDeps() {
 			visit(u)
 		}
 	}
-	p.units = slices.DeleteFunc(p.units, func(u *unit) bool { return !needed[u] })
+	unused := func(u *unit) bool {
+		_, ok := deps[u]
+		return !ok
+	}
+	p.units = slices.DeleteFunc(p.units, unused)
 	for path, u := range p.base {
-		if !needed[u] {
+		if unused(u) {
 			delete(p.base, path)
 		}
 	}
 	for path, u := range p.test {
-		if !needed[u] {
+		if unused(u) {
 			delete(p.test, path)
 		}
 	}
+	return deps
 }
 
 // check type-checks every unit, dependencies first and in parallel.
-func (p *program) check(ctx context.Context) error {
+func (p *program) check(ctx context.Context, deps map[*unit][]*unit) error {
 	order := make([]*unit, 0, len(p.units))
-	position := make(map[*unit]int)
-	visiting := make(map[*unit]bool)
+	seen := make(map[*unit]bool)
 	var visit func(u *unit)
 	visit = func(u *unit) {
-		if _, ok := position[u]; ok || visiting[u] {
+		if seen[u] {
 			return
 		}
-		visiting[u] = true
-		for _, d := range p.deps(u) {
+		seen[u] = true
+		for _, d := range deps[u] {
 			visit(d)
 		}
-		position[u] = len(order)
+		// Only ancestors still being visited lack a channel. Waiting for
+		// one would deadlock on an import cycle.
+		deps[u] = slices.DeleteFunc(deps[u], func(d *unit) bool { return d.done == nil })
+		u.done = make(chan struct{})
 		order = append(order, u)
 	}
 	for _, u := range p.units {
 		visit(u)
 	}
-	for _, u := range order {
-		u.done = make(chan struct{})
-	}
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
-	for i, u := range order {
+	for _, u := range order {
+		imports := deps[u]
 		wg.Go(func() {
 			defer close(u.done)
-			for _, d := range p.deps(u) {
-				// A dependency later in the order closes an import cycle.
-				if position[d] < i {
-					<-d.done
-				}
+			for _, d := range imports {
+				<-d.done
 			}
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			if ctx.Err() == nil {
-				p.checkUnit(ctx, u, position, i)
+				p.checkUnit(ctx, u, imports)
 			}
 		})
 	}
@@ -397,7 +399,7 @@ func (p *program) check(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (p *program) checkUnit(ctx context.Context, u *unit, position map[*unit]int, index int) {
+func (p *program) checkUnit(ctx context.Context, u *unit, imports []*unit) {
 	for _, f := range u.files {
 		parsed := p.ws.parses.parse(f)
 		if parsed.err != nil && u.parseErr == nil {
@@ -413,8 +415,8 @@ func (p *program) checkUnit(ctx context.Context, u *unit, position map[*unit]int
 		u.asts = append(u.asts, file)
 	}
 	imp := &unitImporter{p: p, resolved: make(map[string]*types.Package)}
-	for _, d := range p.deps(u) {
-		if position[d] < index && d.types != nil {
+	for _, d := range imports {
+		if d.types != nil {
 			imp.resolved[d.path] = d.types
 		}
 	}
