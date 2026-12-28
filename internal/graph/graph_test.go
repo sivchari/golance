@@ -190,26 +190,18 @@ func TestLoad_ExternalTestPackage(t *testing.T) {
 	}
 }
 
-// TestSnapshot_ClosureUnits also covers b_test (b's external test package,
-// see TestLoad_ExternalTestPackage) correctly appearing in a's and c's
-// closures: b_test genuinely imports c, which imports b, which imports a,
-// so it is a real (if non-Root, non-indexed — see index/scheduler.go's
-// Root-only fan-in) transitive importer of both.
 func TestSnapshot_ClosureUnits(t *testing.T) {
 	snap := loadTestdata(t)
-
-	got := snap.ClosureUnits(modA)
-	want := []string{modA, modB, modC, modB + "_test"}
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Errorf("ClosureUnits(%s) = %v, want %v", modA, got, want)
-	}
-
-	got = snap.ClosureUnits(modC)
-	want = []string{modC, modB + "_test"}
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Errorf("ClosureUnits(%s) = %v, want %v", modC, got, want)
+	for _, tc := range []struct {
+		paths, want []string
+	}{
+		{[]string{modA}, []string{modA, modB, modB + "_test", modC}},
+		{[]string{modC}, []string{modB + "_test", modC}},
+		{[]string{modC, "missing", modA, modC}, []string{modA, modB, modB + "_test", modC, "missing"}},
+	} {
+		if got := snap.ClosureUnits(tc.paths...); !slices.Equal(got, tc.want) {
+			t.Errorf("ClosureUnits(%v) = %v, want %v", tc.paths, got, tc.want)
+		}
 	}
 }
 
@@ -287,6 +279,10 @@ func TestLoad_TestOnlyImportCycleDoesNotFail(t *testing.T) {
 	}
 	if !slices.Contains(pkgP.TestImports, qPath) {
 		t.Fatalf("fixture invalid: Package(%s).TestImports = %v, want it to contain %s", pPath, pkgP.TestImports, qPath)
+	}
+
+	if got := snap.ClosureUnits(qPath, pPath); !slices.Equal(got, []string{pPath, qPath}) {
+		t.Errorf("ClosureUnits across a test cycle = %v, want [%s %s]", got, pPath, qPath)
 	}
 
 	counts := make(map[string]int, len(snap.Order))

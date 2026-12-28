@@ -167,20 +167,20 @@ type Records struct {
 	named   map[uint64]bool   // whether a symbol of a changed package is tainted
 }
 
-// NewRecords returns the Records of the index db and cas hold, of snap's
-// packages, for the differences diffs.
-func NewRecords(snap *graph.Snapshot, db *store.DB, cas *store.CAS, diffs []*DeclDiff) *Records {
+// NewRecords checks saved records against diffs. Scope contains the changed
+// packages and their transitive importers, as returned by [graph.Snapshot.ClosureUnits].
+func NewRecords(snap *graph.Snapshot, db *store.DB, cas *store.CAS, diffs []*DeclDiff, scope []string) *Records {
 	r := &Records{
 		snap: snap, db: db, cas: cas,
 		changed: make(map[uint64]*DeclDiff), byPath: make(map[string]*DeclDiff),
-		tainted: make(map[declName]bool), units: make(map[uint64]string),
+		tainted: make(map[declName]bool), units: make(map[uint64]string, len(scope)),
 		read: make(map[string]record), named: make(map[uint64]bool),
 	}
 	for _, d := range diffs {
 		r.changed[store.Hash(d.path)], r.byPath[d.path] = d, d
-		for _, unit := range snap.ClosureUnits(d.path) {
-			r.units[store.Hash(unit)] = unit
-		}
+	}
+	for _, unit := range scope {
+		r.units[store.Hash(unit)] = unit
 	}
 	for more := true; more; {
 		more = false

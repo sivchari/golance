@@ -872,32 +872,23 @@ func (s *Snapshot) BuildFingerprint() string { return s.WithToolchain(s.buildFla
 // Toolchain returns the toolchain s was loaded with.
 func (s *Snapshot) Toolchain() Toolchain { return s.toolchain }
 
-// ClosureUnits returns pkgPath plus the import path of every package in the
-// graph that (transitively) imports pkgPath — the set of packages whose
-// type check result can depend on pkgPath's public API — via either a
-// production import (Package.Imports) or an in-package test file's own
-// import (Package.TestImports): a package reached only through the latter
-// still needs reprocessing when pkgPath's export data changes, exactly like
-// an ordinary importer (see newSnapshot's revDeps construction). Mirrors
-// gopls-lazy's revIndex.ClosureUnits, applied to the go/packages import
-// graph instead of a parsed-imports index.
-func (s *Snapshot) ClosureUnits(pkgPath string) []string {
-	seen := map[string]bool{pkgPath: true}
-	queue := []string{pkgPath}
-	for len(queue) > 0 {
-		path := queue[0]
-		queue = queue[1:]
-		for _, importer := range s.revDeps[path] {
-			if !seen[importer] {
-				seen[importer] = true
-				queue = append(queue, importer)
+// ClosureUnits returns paths and their transitive importers in sorted order,
+// including test imports. Unknown paths are kept even if they have no importers.
+func (s *Snapshot) ClosureUnits(paths ...string) []string {
+	seen := make(map[string]bool, len(paths))
+	var units []string
+	add := func(paths []string) {
+		for _, path := range paths {
+			if !seen[path] {
+				seen[path] = true
+				units = append(units, path)
 			}
 		}
 	}
-	out := make([]string, 0, len(seen))
-	for path := range seen {
-		out = append(out, path)
+	add(paths)
+	for i := 0; i < len(units); i++ {
+		add(s.revDeps[units[i]])
 	}
-	sort.Strings(out)
-	return out
+	slices.Sort(units)
+	return units
 }

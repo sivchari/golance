@@ -412,7 +412,7 @@ func (s *Server) recheckImports(waiting map[string]string) {
 	dirs := slices.Collect(maps.Values(waiting))
 	slices.Sort(dirs)
 	dirs = slices.Compact(dirs)
-	dependents := closureDirs(ws, withImporters(ws.snap, paths))
+	dependents := closureDirs(ws, ws.snap.ClosureUnits(paths...))
 	dependents = slices.DeleteFunc(dependents, func(dir string) bool { return slices.Contains(dirs, dir) })
 
 	ws.rootFallback.Forget(append(slices.Clone(dirs), dependents...))
