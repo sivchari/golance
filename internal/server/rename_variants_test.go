@@ -50,6 +50,16 @@ var _ = frame{slot: width}
 	// The go_asm.h names of a type, one of its fields and a constant.
 	"asmcall/asmcall_arm64.s": "#include \"go_asm.h\"\n\nTEXT ·trampoline(SB),0,$0\n\tCALL ·called(SB)\n\tMOVD $frame__size, R0\n\tMOVD $frame_slot, R0\n\tMOVD $const_width, R0\n\tRET\n",
 	"asmcall/asmcall_amd64.s": "#include \"go_asm.h\"\n\nTEXT ·trampoline(SB),0,$0\n\tCALL ·called(SB)\n\tMOVQ $frame__size, AX\n\tMOVQ $frame_slot, AX\n\tMOVQ $const_width, AX\n\tRET\n",
+	// A generator is a program of its own, whose names are not the command's.
+	"gen/main.go": "package main\n\nfunc «kept»version() string { return \"1\" }\n\nfunc main() { println(version()) }\n",
+	"gen/gen.go":  "//go:build ignore\n\npackage main\n\nfunc «generated»version() string { return \"gen\" }\n\nfunc main() { println(version()) }\n",
+	// An exported name of a generator is none its directory's importers call.
+	"tool/tool.go":    "package tool\n\nfunc Table() int { return 1 }\n",
+	"tool/gen.go":     "//go:build ignore\n\npackage main\n\nfunc «mktable»Table() int { return 2 }\n\nfunc main() { println(Table()) }\n",
+	"tool/use/use.go": "package use\n\nimport \"example.com/rv/tool\"\n\nvar V = tool.Table()\n",
+	// A command's own external test is the one package that can import it.
+	"app/main.go":      "package main\n\nfunc «command»Run() int { return 1 }\n\nfunc main() { println(Run()) }\n",
+	"app/main_test.go": "package main_test\n\nimport (\n\t\"testing\"\n\n\tm \"example.com/rv/app\"\n)\n\nfunc TestRun(t *testing.T) { m.Run() }\n",
 	"forms/forms.go": `package forms
 
 type S struct{ n int }
@@ -130,6 +140,10 @@ func TestRename_Variants(t *testing.T) {
 			label: "hidden", newName: "Z",
 			want: map[string][]string{"hide/export_test.go": {"func (T) Z()"}, "hide/hide.go": {"func (Base) Z()", "t.Z()"}},
 		},
+		{label: "kept", newName: "release", want: map[string][]string{"gen/main.go": {"func release()", "println(release())"}, "gen/gen.go": {"func version()"}}},
+		{label: "generated", newName: "release", want: map[string][]string{"gen/gen.go": {"func release()", "println(release())"}, "gen/main.go": {"func version()"}}},
+		{label: "mktable", newName: "Rows", want: map[string][]string{"tool/gen.go": {"func Rows()", "println(Rows())"}, "tool/use/use.go": {"tool.Table()"}}},
+		{label: "command", newName: "Start", want: map[string][]string{"app/main.go": {"func Start()", "println(Start())"}, "app/main_test.go": {"m.Start()"}}},
 		{label: "recv", newName: "self", want: map[string][]string{"forms/forms.go": {"func (self S) A() int { return self.n }", "func (self S) B()"}}},
 		{label: "sym", newName: "w", want: map[string][]string{"forms/forms.go": {"switch w := x.(type)", "return w\n", "len(w)"}}},
 		{label: "label", newName: "loop", want: map[string][]string{"forms/forms.go": {"loop:\n", "break loop"}}},
@@ -229,6 +243,7 @@ func TestReferences_ExcludedFile(t *testing.T) {
 	}{
 		{"openwindows", []string{"plat/open_windows.go:7", "plat/plat.go:6"}},
 		{"e2ehelper", []string{"tagged/e2e_test.go:11", "tagged/tagged.go:3"}},
+		{"generated", []string{"gen/gen.go:5", "gen/gen.go:7"}},
 	} {
 		t.Run(tt.label, func(t *testing.T) {
 			mark := marks[tt.label]

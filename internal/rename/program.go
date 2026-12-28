@@ -42,6 +42,9 @@ type unit struct {
 	// variant marks a unit of a package without an excluded file of its own,
 	// see addVariants.
 	variant bool
+	// program marks the unit of an excluded file built as a program of its
+	// own, whose declarations are not the package's.
+	program bool
 
 	done     chan struct{}
 	asts     []*ast.File
@@ -50,6 +53,15 @@ type unit struct {
 	errs     []types.Error
 	parseErr error
 	loadErr  error // why the imports could not be resolved as target builds them
+}
+
+// namespace names what u's declarations are declared in: its package, or the
+// program its file is.
+func (u *unit) namespace() string {
+	if u.program {
+		return u.files[0].path
+	}
+	return u.pkg.path
 }
 
 // excludedUnits returns a unit for every excluded file of p not already part
@@ -66,10 +78,11 @@ func excludedUnits(src *Source, p *dirPackage) []*unit {
 			u.path = p.path + "_test"
 		}
 		if config, cross, ok := src.configFor(p, f.path); ok {
-			u.config = config
-			u.files = append(u.files, p.matching(func(other *sourceFile) bool {
-				return other != f && other.clause == f.clause && graph.Matches(config, other.path, src.ReadFile)
-			})...)
+			siblings, alone := src.siblings(p, f, config)
+			u.files = append(u.files, siblings...)
+			if u.program = alone; !u.program {
+				u.config = config
+			}
 			// Under other tags alone the snapshot's dependencies still hold,
 			// but for those it has none of.
 			if cross || slices.ContainsFunc(u.files, src.importsUnloaded) {
@@ -82,6 +95,23 @@ func excludedUnits(src *Source, p *dirPackage) []*unit {
 		units = append(units, u)
 	}
 	return units
+}
+
+// siblings returns the files of p built together with its excluded file f
+// under config, and whether f is instead a program of its own, built without
+// the files that would be its package.
+func (s *Source) siblings(p *dirPackage, f *sourceFile, config *build.Context) (out []*sourceFile, program bool) {
+	built := graph.BuiltWith(config, f.path, s.ReadFile)
+	for _, other := range p.files {
+		switch {
+		case other == f || other.clause != f.clause || !graph.Matches(config, other.path, s.ReadFile):
+		case built(other.path):
+			out = append(out, other)
+		default:
+			program = true
+		}
+	}
+	return out, program
 }
 
 // configFor returns a configuration building the file at path of p, and
