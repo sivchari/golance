@@ -50,16 +50,13 @@ func (e closureExports) ExportData(pkgPath string) (data []byte, ok bool, err er
 // Load checks pkgPaths and what they import, all at once, for a caller about to
 // take each with Package. It returns early once ctx is done.
 func (cl *Closure) Load(ctx context.Context, pkgPaths []string) {
-	var wg sync.WaitGroup
 	for _, t := range cl.scheduleAll(pkgPaths) {
-		wg.Go(func() {
-			select {
-			case <-t.ready:
-			case <-ctx.Done():
-			}
-		})
+		select {
+		case <-t.ready:
+		case <-ctx.Done():
+			return
+		}
 	}
-	wg.Wait()
 }
 
 // Package returns pkgPath as the closure holds it, checking its closure if that
