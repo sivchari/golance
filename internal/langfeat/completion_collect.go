@@ -1,6 +1,7 @@
 package langfeat
 
 import (
+	"bytes"
 	"cmp"
 	"go/ast"
 	"go/token"
@@ -119,6 +120,10 @@ func (c *completer) scoreValue(cand *candidate, addressable bool) {
 		cand.typed = true
 	}
 	if !cand.typed && isFuncObject(cand.obj) {
+		cand.fit.call = true
+	}
+	// go and defer take a call, whatever it returns.
+	if _, ok := cand.obj.Type().Underlying().(*types.Signature); ok && c.exp.call {
 		cand.fit.call = true
 	}
 }
@@ -475,9 +480,10 @@ func (c *completer) members(t types.Type, addressable bool) []member {
 // literalField describes the struct literal whose field names apply at the
 // cursor.
 type literalField struct {
-	st      *types.Struct
-	set     map[string]bool
-	keyOnly bool // only a field name can go here
+	st        *types.Struct
+	set       map[string]bool
+	keyOnly   bool // only a field name can go here
+	multiline bool // the cursor is below the literal's opening brace
 }
 
 // structLiteral returns the struct literal the cursor names a field of, if
@@ -496,6 +502,9 @@ func (c *completer) structLiteral() (literalField, bool) {
 		return literalField{}, false
 	}
 	out := literalField{st: st, set: map[string]bool{}, keyOnly: editing != nil}
+	if brace, ok := c.view.origOffset(c.view.tf.Offset(lit.Lbrace), false); ok {
+		out.multiline = bytes.IndexByte(c.text[brace:c.identStart], '\n') >= 0
+	}
 	positional := 0
 	for _, elt := range lit.Elts {
 		kv, ok := elt.(*ast.KeyValueExpr)
@@ -559,8 +568,26 @@ func (c *completer) collectFields(lit literalField) {
 			cand.deprecated = true
 			cand.score *= deprecatedFactor
 		}
+		// A key is written with its colon, unless one follows already.
+		if c.opts.Snippets && c.nextByte() != ':' {
+			cand.insert, cand.snippet = c.keySnippet(f, lit.multiline), true
+		}
 		c.candidates = append(c.candidates, cand)
 	}
+}
+
+// keySnippet writes field as the key of a literal element, up to its value.
+func (c *completer) keySnippet(field *types.Var, multiline bool) string {
+	var value string
+	if c.opts.Placeholders {
+		value = escapeSnippet(types.TypeString(field.Type(), c.qualifier))
+	}
+	key := escapeSnippet(field.Name()) + ": ${1:" + value + "}"
+	// Each element of a literal spanning lines ends with a comma.
+	if multiline && c.nextByte() != ',' {
+		key += ","
+	}
+	return key
 }
 
 // collectLabels adds the labels the branch statement stmt may name.
