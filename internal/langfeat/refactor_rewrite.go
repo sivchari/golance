@@ -3,6 +3,7 @@ package langfeat
 import (
 	"context"
 	"go/ast"
+	"go/format"
 	"go/token"
 	"go/types"
 	"slices"
@@ -367,68 +368,116 @@ func (c *actionContext) dotImportUses(imported *types.Package) (uses []*ast.Iden
 	return uses, ok
 }
 
-// taggableFields returns the struct fields a tag action applies to: all of a
-// struct where the cursor is on its "struct" keyword or on one of its fields,
-// otherwise the fields overlapping the selection.
-func (c *actionContext) taggableFields() []*ast.Field {
-	var out []*ast.Field
-	overlapping := func(st *ast.StructType, all bool) {
-		for _, f := range st.Fields.List {
-			if all || c.start <= f.End() && c.end >= f.Pos() {
-				out = append(out, f)
-			}
+// taggedStructs returns the outermost structs a tag action concerns and the
+// span whose fields, at any depth, it applies to: the whole struct for a
+// cursor on its "struct" keyword or on one of its fields, otherwise the
+// selection. at is the field a cursor is on, or nil.
+func (c *actionContext) taggedStructs() (structs []*ast.StructType, from, to token.Pos, at *ast.Field) {
+	if st, depth := enclosing[*ast.StructType](c.path); st != nil {
+		structs = []*ast.StructType{st}
+		if depth == 0 {
+			return structs, st.Pos(), st.End(), nil
 		}
-	}
-	if st, at := enclosing[*ast.StructType](c.path); st != nil {
-		overlapping(st, at == 0)
-		if c.start == c.end && len(out) > 0 {
-			return st.Fields.List
+		if c.start != c.end {
+			return structs, c.start, c.end, nil
 		}
-		return out
+		i := slices.IndexFunc(st.Fields.List, func(f *ast.Field) bool { return c.start <= f.End() && c.end >= f.Pos() })
+		if i < 0 {
+			return nil, 0, 0, nil
+		}
+		return structs, st.Pos(), st.End(), st.Fields.List[i]
 	}
 	if c.start != c.end && len(c.path) > 0 {
 		ast.Inspect(c.path[0], func(n ast.Node) bool {
-			if st, ok := n.(*ast.StructType); ok {
-				overlapping(st, false)
-				return false
+			st, ok := n.(*ast.StructType)
+			if ok {
+				structs = append(structs, st)
 			}
-			return true
+			return !ok
 		})
 	}
-	return out
+	return structs, c.start, c.end, nil
 }
 
 // modifyTags offers to add JSON tags to the selected struct fields, or to
 // remove their tags. Tags go on the exported fields, or, if none of the
-// selected ones is, as in a table test's case type, on all of them.
+// outermost struct's selected ones is, as in a table test's case type, on all
+// of them.
 func (c *actionContext) modifyTags() {
-	fields := c.taggableFields()
-	exported := slices.ContainsFunc(fields, func(f *ast.Field) bool { return len(f.Names) == 1 && f.Names[0].IsExported() })
+	structs, from, to, at := c.taggedStructs()
+	selected := func(f *ast.Field) bool { return from <= f.End() && to >= f.Pos() }
+	exported := func(f *ast.Field) bool { return len(f.Names) == 1 && f.Names[0].IsExported() }
 	var add, remove []Edit
-	for _, f := range fields {
-		if f.Tag != nil {
-			remove = append(remove, c.edit(f.Type.End(), f.Tag.End(), ""))
-		}
-		if len(f.Names) != 1 || exported && !f.Names[0].IsExported() {
-			continue
-		}
-		key := `json:"` + snakeCase(f.Names[0].Name) + `"`
-		if f.Tag == nil {
-			add = append(add, c.edit(f.Type.End(), f.Type.End(), " `"+key+"`"))
-			continue
-		}
-		value, err := strconv.Unquote(f.Tag.Value)
-		if err != nil || strings.Contains(value, "json:") || strings.ContainsRune(value+key, '`') {
-			continue
-		}
-		add = append(add, c.edit(f.Tag.Pos(), f.Tag.End(), "`"+strings.TrimSpace(value+" "+key)+"`"))
+	for _, root := range structs {
+		all := !slices.ContainsFunc(root.Fields.List, func(f *ast.Field) bool { return selected(f) && exported(f) })
+		ast.Inspect(root, func(n ast.Node) bool {
+			st, ok := n.(*ast.StructType)
+			if !ok {
+				return true
+			}
+			for _, f := range st.Fields.List {
+				if !selected(f) {
+					continue
+				}
+				if f.Tag != nil {
+					remove = append(remove, c.edit(f.Type.End(), f.Tag.End(), ""))
+				}
+				if len(f.Names) != 1 || !all && !exported(f) {
+					continue
+				}
+				key := `json:"` + snakeCase(f.Names[0].Name) + `"`
+				if f.Tag == nil {
+					add = append(add, c.edit(f.Type.End(), f.Type.End(), " `"+key+"`"))
+					continue
+				}
+				value, err := strconv.Unquote(f.Tag.Value)
+				if err != nil || strings.Contains(value, "json:") || strings.ContainsRune(value+key, '`') {
+					continue
+				}
+				add = append(add, c.edit(f.Tag.Pos(), f.Tag.End(), "`"+strings.TrimSpace(value+" "+key)+"`"))
+			}
+			return true
+		})
 	}
 	if len(add) > 0 {
-		c.add(KindAddTags, "Add struct tags", func(context.Context) ([]FileChange, error) { return c.change(add...) })
+		c.add(KindAddTags, "Add struct tags", func(context.Context) ([]FileChange, error) { return c.changeStructs(structs, add) })
 	}
-	if len(remove) > 0 {
-		c.add(KindRemoveTags, "Remove struct tags", func(context.Context) ([]FileChange, error) { return c.change(remove...) })
+	// A cursor on a field without a tag does not ask to remove the others'.
+	if len(remove) > 0 && (at == nil || at.Tag != nil) {
+		c.add(KindRemoveTags, "Remove struct tags", func(context.Context) ([]FileChange, error) { return c.changeStructs(structs, remove) })
 	}
+}
+
+// changeStructs is change for edits inside structs, which it leaves as gofmt
+// writes them even in a file that is otherwise not formatted.
+func (c *actionContext) changeStructs(structs []*ast.StructType, edits []Edit) ([]FileChange, error) {
+	var whole []Edit
+	for _, st := range structs {
+		start, end := c.off(st.Pos()), c.off(st.End())
+		var inside []Edit
+		for _, e := range edits {
+			if e.Range.StartOffset >= start && e.Range.EndOffset <= end {
+				e.Range.StartOffset -= start
+				e.Range.EndOffset -= start
+				inside = append(inside, e)
+			}
+		}
+		if len(inside) == 0 {
+			continue
+		}
+		text, err := splice(c.text[start:end], inside)
+		if err != nil {
+			return nil, err
+		}
+		// A struct type alone is no source file; behind "type _" it is, and
+		// format.Source keeps the indentation in front of it.
+		head := indentAt(c.text, start) + "type _ "
+		if formatted, err := format.Source(append([]byte(head), text...)); err == nil {
+			text = formatted[len(head):]
+		}
+		whole = append(whole, Edit{Range: Range{StartOffset: start, EndOffset: end}, NewText: string(text)})
+	}
+	return c.change(whole...)
 }
 
 // snakeCase converts a Go identifier to snake_case, keeping runs of capitals
