@@ -87,6 +87,12 @@ about one file was answered: from a check of that file alone, from the check of
 its whole package and why, or, for a definition, from the last check of the
 package, with a running count of each.
 
+## Completion
+
+After an imported package's name, golance offers its members only. Unlike
+gopls, it does not also offer what is one level deeper, such as `Var.Field`
+after `pkg.`.
+
 ## Organizing imports
 
 Organizing imports adds packages of the standard library, of the import graph
