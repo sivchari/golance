@@ -279,7 +279,7 @@ func (ei *engineImporter) decodeRoot(ctx context.Context, pkgPath string, target
 	if !ok {
 		return nil, false
 	}
-	ei.preloadLocalDeps(pkgPath, ei.depCache.importerInto(target))
+	ei.preloadLocalDeps(data, pkgPath, ei.depCache.importerInto(target))
 	pkg, err := typecheck.ReadExport(data, target.fset, pkgPath, target.cache)
 	if err != nil {
 		return nil, false

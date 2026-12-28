@@ -7,15 +7,16 @@ package server
 
 import (
 	"crypto/sha256"
+	"go/token"
 	"go/types"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 
 	"go.lsp.dev/uri"
 
 	"github.com/sivchari/golance/internal/graph"
+	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // diskReadFile reads path's on-disk content directly, bypassing the overlay.
@@ -78,43 +79,32 @@ func (s *Server) discardDerived(ws *workspace, paths []string) {
 	ws.engine.InvalidateDependency(dirs)
 }
 
-// preloadLocalDeps loads the current form of every dependency in pkgPath's
-// import closure that lives in a mutable directory, before pkgPath's export
-// data is decoded from the facts index. That data embeds the declarations it
-// was built against and is reused whether or not such a dependency has changed
-// since (see index.PackageExportChanged); a package already loaded takes
-// precedence over the embedded copy.
-func (ei *engineImporter) preloadLocalDeps(pkgPath string, imp types.Importer) {
-	snap := ei.graphSrc.Snapshot()
-	local := ei.local.of(snap)
+// preloadLocalDeps loads the current form of every dependency in a mutable
+// directory that data, the export data of pkgPath in the facts index, embeds
+// declarations of. It is to be called before data is decoded: data was built
+// against those declarations as they were and is reused whether or not they
+// have changed since (see index.PackageExportChanged), and a package already
+// loaded takes precedence over the embedded copy.
+//
+// Only what data refers to is loaded, not the whole import closure, which for
+// the standard library of a tree built from source is hundreds of packages.
+func (ei *engineImporter) preloadLocalDeps(data []byte, pkgPath string, imp types.Importer) {
+	local := ei.local.of(ei.graphSrc.Snapshot())
 	if len(local) == 0 {
 		return
 	}
-	seen := map[string]bool{pkgPath: true}
-	queue := []string{pkgPath}
-	var load []string
-	for len(queue) > 0 {
-		pkg, ok := snap.Package(queue[0])
-		queue = queue[1:]
-		if !ok {
-			continue
-		}
-		for _, next := range pkg.Imports {
-			if seen[next] {
-				continue
-			}
-			seen[next] = true
-			queue = append(queue, next)
-			if local[next] {
-				load = append(load, next)
-			}
-		}
+	// Decoded apart from the cache in use, only to learn what data refers to.
+	// Data that cannot be decoded is reported by the decoding that follows.
+	pkg, err := typecheck.ReadExport(data, token.NewFileSet(), pkgPath, typecheck.NewCache())
+	if err != nil {
+		return
 	}
-	slices.Sort(load)
-	for _, path := range load {
-		// A dependency that cannot be loaded is reported by the check that
-		// imports it.
-		_, _ = imp.Import(path)
+	for _, dep := range pkg.Imports() {
+		if local[dep.Path()] {
+			// A dependency that cannot be loaded is reported by the check that
+			// imports it.
+			_, _ = imp.Import(dep.Path())
+		}
 	}
 }
 
