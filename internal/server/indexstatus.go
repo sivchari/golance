@@ -38,8 +38,33 @@ type indexStatus struct {
 	// observed holds the record each package was last found out of date in,
 	// see observe.
 	observed map[string]uint64
+	// dependencies holds those said to have changed under the session, which
+	// no read of its index need ever cover: another module's may be written
+	// with no event here saying its records are behind.
+	dependencies map[string]struct{}
 	// api is what stale returns, replaced when its packages change.
 	api atomic.Pointer[pendingSet]
+}
+
+// dependencyChanged records that the dependency pkgPath changed.
+func (p *indexStatus) dependencyChanged(pkgPath string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.dependencies == nil {
+		p.dependencies = make(map[string]struct{})
+	}
+	p.dependencies[pkgPath] = struct{}{}
+}
+
+// changedSinceRead returns the packages the records may be behind: the unread
+// ones and the dependencies that changed. A nil p has none.
+func (p *indexStatus) changedSinceRead() []string {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.AppendSeq(slices.Collect(maps.Keys(p.unread)), maps.Keys(p.dependencies))
 }
 
 // indexPhase says whether an index is coming.
