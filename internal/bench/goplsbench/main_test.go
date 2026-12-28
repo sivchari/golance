@@ -208,6 +208,8 @@ func fakeSpec(name, behavior string) []string {
 // runBench runs the command against fake servers and returns its exit code and results.
 func runBench(t *testing.T, args ...string) (code int, report *Report, stdout string) {
 	t.Helper()
+	// The fake server has no background work to wait for on exit.
+	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0")
 	out := filepath.Join(t.TempDir(), "results.json")
 	var so, se strings.Builder
 	code = run(t.Context(), append([]string{
@@ -302,19 +304,20 @@ func checkFakeSamples(t *testing.T, plan *Plan, r *Run) {
 }
 
 func TestRun_CheckFailsOnWorseServer(t *testing.T) {
-	args := append([]string{"-corpus", writeCorpus(t), "-check", "-modes", "cold", "-timeout", "300ms"}, fakeSpec("gopls", fakeGood)...)
+	// Every position exercises both the missing definition and the highlight timeout.
+	args := append([]string{"-corpus", writeCorpus(t), "-check", "-modes", "cold", "-positions", "1", "-timeout", "300ms"}, fakeSpec("gopls", fakeGood)...)
 	code, report, stdout := runBench(t, append(args, fakeSpec("golance", fakeWorse)...)...)
 	if code != exitWorse {
 		t.Fatalf("exit %d, want %d:\n%s", code, exitWorse, stdout)
 	}
-	for _, want := range []string{"WORSE cold definition", "WORSE cold highlight: ", "timeouts, baseline 0"} {
+	for _, want := range []string{"WORSE cold definition: 1 of 1 baseline results missing", "WORSE cold highlight: 1 timeouts, baseline 0"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("output lacks %q:\n%s", want, stdout)
 		}
 	}
 	worse := findRun(report, "golance", modeCold)
-	if s := worse.lookup(mHighlight); s == nil || s.Timeouts == 0 || len(s.Samples) != 0 {
-		t.Errorf("highlight = %+v, want timeouts and no samples", s)
+	if s := worse.lookup(mHighlight); s == nil || s.Timeouts != 1 || len(s.Samples) != 0 {
+		t.Errorf("highlight = %+v, want one timeout and no samples", s)
 	}
 }
 
