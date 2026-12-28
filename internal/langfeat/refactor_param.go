@@ -159,7 +159,7 @@ func (c *actionContext) offerSignatureChange(kind, title string, change signatur
 	if _, err := c.callEdits(c.cp, change); err != nil {
 		return
 	}
-	external := change.fn.Exported() && c.pkg.Name() != "main"
+	external := change.fn.Exported() && c.pkg.Name() != mainPackage
 	if external && c.q.Workspace == nil {
 		return
 	}

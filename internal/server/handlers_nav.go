@@ -564,6 +564,14 @@ func documentLinkTarget(ws *workspace, pkgPath string) (uri.URI, bool) {
 // completionItem/resolve request can fill in Documentation without every
 // completion response having to resolve it eagerly.
 func (s *Server) handleCompletionWithData(ctx context.Context, params json.RawMessage) (any, error) {
+	var p protocol.CompletionParams
+	if err := protocol.Unmarshal(params, &p); err != nil {
+		return nil, err
+	}
+	// A file without a package clause has nothing to type-check.
+	if items := s.packageClauseItems(&p); items != nil {
+		return protocol.CompletionItemSlice(items), nil
+	}
 	result, err := s.handleCompletion(ctx, params)
 	if err != nil {
 		return result, err
@@ -576,11 +584,6 @@ func (s *Server) handleCompletionWithData(ctx context.Context, params json.RawMe
 		items = r.Items
 	}
 	if len(items) == 0 {
-		return result, nil
-	}
-	var p protocol.CompletionParams
-	if uerr := protocol.Unmarshal(params, &p); uerr != nil {
-		s.logger.Printf("server: completion data params: %v", uerr)
 		return result, nil
 	}
 	// Only the file's text is read, which the check that answered the

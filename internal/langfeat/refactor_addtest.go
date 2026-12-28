@@ -107,7 +107,7 @@ func (c *actionContext) placeTest(t *testTarget) bool {
 	if len(bytes.TrimSpace(t.text)) == 0 {
 		// A program cannot be imported; anything else is tested from
 		// outside when the function can be reached from there.
-		if c.pkg.Name() != "main" && c.testableFrom(t, outside) {
+		if c.pkg.Name() != mainPackage && c.testableFrom(t, outside) {
 			t.pkg = outside
 		}
 		return true
