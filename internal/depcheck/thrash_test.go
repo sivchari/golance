@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sivchari/golance/internal/typecheck"
 )
@@ -62,27 +61,9 @@ func (f *fakeExportSource) ExportDataComplete(pkgPath string) (data []byte, comp
 	return blob, complete, true, nil
 }
 
-// The star fixture: one root package blank-importing numLeaves small leaf
-// packages, each of which imports every one of numFat "fat" packages (each
-// declaring nDeclsPerFat exported funcs, standing in for a large generated
-// API client), references the first fat package's exported type once (so a
-// check that touches a leaf actually resolves a real symbol from it, not
-// just a blank import), and THEN imports numPrivPerLeaf trivial packages
-// private to that one leaf (never imported by any other leaf).
-//
-// The private imports matter for reproducing real thrash, not just
-// padding: every leaf touches the SAME fat packages, so under pure LRU
-// eviction a fat package importED FIRST in each leaf would simply be
-// bumped back to most-recently-used every time it is needed again next —
-// it would never actually get evicted, no matter how small the cap, since
-// nothing else is ever inserted between one leaf's use of it and the
-// next's. Importing enough leaf-private packages AFTER the shared ones
-// inserts that churn: by the time leaf i's own check finishes, its private
-// imports have pushed the fat packages (and leaf i's own entry) out of a
-// small-enough cap, so leaf i+1 misses on them again — matching the real
-// regression's own mechanism (RecommendedCap's doc): "a widely-shared
-// package... gets evicted and re-checked from scratch every time a new
-// importer reaches it again".
+// The root imports all leaves. Each leaf uses a shared type and imports
+// the shared packages before its private ones. Without in-flight pins,
+// those private imports can evict shared packages before the next leaf.
 const (
 	starRootPkgPath = "test/star/root"
 	starLeafPrefix  = "test/star/leaf"
@@ -228,67 +209,40 @@ func writeStarFixture(t *testing.T, dir string, numLeaves, numFat, nDeclsPerFat,
 	}
 }
 
-// TestProvider_TransitiveThrash reproduces the production regression
-// measured against a real dependency closure (textDocument/definition on a
-// heavy package: 3m0.9s, dominant_phase=engine.Get at 2m46s) with a
-// synthetic one: a closure of numLeaves+numFat+1 distinct packages, only a
-// handful of which (the fat ones) are big, every leaf sharing them. A
-// declarations-only LRU capacity smaller than the closure lets p.lru evict a
-// fat package after an early leaf finishes with it, so a later leaf's own
-// ImportFrom("fat...") call misses the LRU — but closureScope (see
-// ctxImporter's own doc) still resolves it to the exact SAME *CheckedPackage
-// the earlier leaf got, because THIS one Package(root) call's own recursive
-// resolution already pinned it: eviction only affects a DIFFERENT,
-// concurrently in-flight closure's ability to reuse it, never this one's own
-// identity or its own repeat-check cost. Before closureScope existed, a
-// later leaf's miss forced a genuine re-parse/re-check from scratch — this
-// test now pins that closureScope eliminates that thrash on its own, with or
-// without a Provider.SetExportSource ExportSource configured (which remains
-// a second, independent mechanism — see exportResolver's own doc — for the
-// case a single closure's own width exceeds even what one Package call
-// should pin, e.g. reused across many separate top-level calls).
+// TestProvider_TransitiveThrash checks that shared dependencies are reused
+// when one check's closure exceeds the LRU capacity.
 func TestProvider_TransitiveThrash(t *testing.T) {
 	const (
-		numLeaves      = 200
-		numFat         = 3
-		nDeclsPerFat   = 1500
-		numPrivPerLeaf = 12
+		numLeaves      = 4
+		numFat         = 2
+		numPrivPerLeaf = 3
+		capacity       = 2
 	)
-	// leaves + fat packages + root itself + every leaf's own private fillers.
 	distinct := int64(numLeaves + numFat + 1 + numLeaves*numPrivPerLeaf)
 
 	dir := t.TempDir()
-	writeStarFixture(t, dir, numLeaves, numFat, nDeclsPerFat, numPrivPerLeaf)
+	writeStarFixture(t, dir, numLeaves, numFat, 0, numPrivPerLeaf)
 	meta := starMetadataSource{dir: dir, numLeaves: numLeaves, numFat: numFat, numPrivPerLeaf: numPrivPerLeaf}
 	ctx := context.Background()
 
-	t.Run("cap smaller than closure, no ExportSource: closureScope still eliminates thrash", func(t *testing.T) {
-		p := NewProvider(meta, Options{Cap: 8})
-		start := time.Now()
+	t.Run("no export source", func(t *testing.T) {
+		p := NewProvider(meta, Options{Cap: capacity})
 		if _, err := p.Package(ctx, starRootPkgPath); err != nil {
 			t.Fatalf("Package(root): %v", err)
 		}
-		elapsed := time.Since(start)
-		extra := p.Checked() - distinct
-		t.Logf("checked=%d distinct=%d extra=%d elapsed=%s (no ExportSource configured)", p.Checked(), distinct, extra, elapsed)
-		if extra != 0 {
-			t.Errorf("Checked() - distinct = %d, want 0 (closureScope pins every package this one Package(root) call's own "+
-				"transitive resolution touches, so p.lru evicting a fat package for an unrelated closure must never force "+
-				"THIS closure's own later leaf to re-check it)", extra)
+		if got := p.Checked(); got != distinct {
+			t.Errorf("Checked() = %d, want %d (one check per package)", got, distinct)
 		}
 	})
 
-	t.Run("cap smaller than closure, with ExportSource: thrash eliminated", func(t *testing.T) {
-		p := NewProvider(meta, Options{Cap: 8})
+	t.Run("with export source", func(t *testing.T) {
+		p := NewProvider(meta, Options{Cap: capacity})
 		p.SetExportSource(newFakeExportSource(p))
-		start := time.Now()
 		if _, err := p.Package(ctx, starRootPkgPath); err != nil {
 			t.Fatalf("Package(root): %v", err)
 		}
-		elapsed := time.Since(start)
-		t.Logf("checked=%d decoded=%d distinct=%d elapsed=%s", p.Checked(), p.Decoded(), distinct, elapsed)
-		if p.Checked() > distinct+int64(numFat) {
-			t.Errorf("Checked() = %d, want close to %d (near 1x: the decode fast path should absorb repeat transitive touches instead of re-checking from source)", p.Checked(), distinct)
+		if got := p.Checked(); got > distinct+numFat {
+			t.Errorf("Checked() = %d, want at most %d (shared imports should reuse export data)", got, distinct+numFat)
 		}
 		if p.Decoded() == 0 {
 			t.Error("Decoded() = 0, want > 0 (the decode fast path should have been used at least once)")

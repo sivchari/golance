@@ -107,7 +107,8 @@ const exportDecodeCap = 256 * 1024 * 1024 // 256MiB blob-byte cap
 // reason; this resolver now follows the same pattern instead of borrowing
 // p.fset.
 type exportResolver struct {
-	src ExportSource
+	src      ExportSource
+	maxBytes int64
 
 	mu       sync.Mutex
 	fset     *token.FileSet
@@ -118,22 +119,16 @@ type exportResolver struct {
 	sf flight.Group[decodeResult]
 }
 
-// newExportResolver returns an exportResolver decoding via src into its
-// own dedicated *token.FileSet (see exportResolver's doc for why this must
-// never be the owning Provider's own p.fset).
-func newExportResolver(src ExportSource) *exportResolver {
+// newExportResolver sets the blob-byte budget for one decode generation.
+func newExportResolver(src ExportSource, maxBytes int64) *exportResolver {
 	return &exportResolver{
-		src: src, fset: token.NewFileSet(),
+		src: src, maxBytes: maxBytes, fset: token.NewFileSet(),
 		cache: typecheck.NewCache(), pkgs: make(map[string]*types.Package), complete: make(map[string]bool),
 	}
 }
 
-// resetLocked discards r's entire decode generation (fset, cache, pkgs,
-// complete) and replaces it with a fresh, empty one — the same coarse,
-// whole-generation reset exportDecodeCap's own byte-cap trigger already
-// performs inline in resolve (see its own doc for the concurrent-decode
-// caveat this shares), factored out so resolve's decode-failure path below
-// can reuse it identically. r.mu must already be held.
+// resetLocked discards r's FileSet and all its decoded packages together.
+// r.mu must already be held.
 func (r *exportResolver) resetLocked() {
 	r.fset = token.NewFileSet()
 	r.cache = typecheck.NewCache()
@@ -167,7 +162,7 @@ func (r *exportResolver) get(path string) (pkg *types.Package, complete, ok bool
 // (see exportResolver's doc for why this must never be the owning
 // Provider's own p.fset), sharing identity with every other transitive
 // import decoded through r for as long as r's cache stays under
-// exportDecodeCap (see the coarse reset below, which discards r.fset
+// r.maxBytes (see the coarse reset below, which discards r.fset
 // together with r.cache — a concurrent decode for a DIFFERENT path racing
 // a reset can land in the about-to-be-discarded generation instead of the
 // fresh one; narrow in practice and accepted for the identical reason
@@ -198,7 +193,7 @@ func (r *exportResolver) resolve(ctx context.Context, path string) (pkg *types.P
 		}
 
 		r.mu.Lock()
-		if r.cache.Bytes() > exportDecodeCap {
+		if r.cache.Bytes() > r.maxBytes {
 			r.resetLocked()
 		}
 		fset := r.fset
@@ -278,7 +273,7 @@ func (r *exportResolver) resolve(ctx context.Context, path string) (pkg *types.P
 func (p *Provider) SetExportSource(src ExportSource) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.exports = newExportResolver(src)
+	p.exports = newExportResolver(src, exportDecodeCap)
 }
 
 // exportResolverFor returns p's current exportResolver, nil if

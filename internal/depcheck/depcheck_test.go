@@ -309,11 +309,7 @@ func TestProvider_TestOnlyDependency(t *testing.T) {
 	}
 }
 
-// TestProvider_DocAt verifies DocAt returns the real, ParseComments-parsed
-// doc comment for an exported declaration — the mechanism
-// internal/server.crossPackageDoc uses to answer a workspace file's hover
-// into a dependency (task item 2), unlike export data, which carries no
-// doc comment at all.
+// TestProvider_DocAt checks source documentation and missing objects.
 func TestProvider_DocAt(t *testing.T) {
 	meta := loadTestGraph(t)
 	ctx := context.Background()
@@ -341,16 +337,7 @@ func TestProvider_DocAt(t *testing.T) {
 	if doc != want {
 		t.Errorf("DocAt(Greet) = %q, want %q", doc, want)
 	}
-}
-
-// TestProvider_DocAt_NotFound verifies DocAt reports an error, rather than
-// panicking or silently returning "", for an objPath that does not resolve
-// against pkgPath's checked package.
-func TestProvider_DocAt_NotFound(t *testing.T) {
-	meta := loadTestGraph(t)
-	p := NewProvider(meta, Options{})
-
-	if _, err := p.DocAt(context.Background(), "example.com/depcheckmod/dep", "NoSuchSymbol"); err == nil {
+	if _, err := p.DocAt(ctx, pkgPath, "NoSuchSymbol"); err == nil {
 		t.Error("DocAt for a nonexistent objPath returned no error, want one")
 	}
 }
