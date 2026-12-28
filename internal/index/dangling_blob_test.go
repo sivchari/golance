@@ -12,12 +12,8 @@ import (
 	"github.com/sivchari/golance/internal/store"
 )
 
-// danglingBlobPath mirrors (*store.CAS)'s own on-disk blob sharding (two
-// hex digits of the key as a subdirectory, the rest as the file name — see
-// store's CAS doc) so a test can remove one specific blob file directly:
-// simulating exactly what a [store.CAS.GC] pass racing an incomplete mark
-// set leaves behind — a [store.UnitPointer] whose BlobKey names a blob that
-// no longer exists.
+// danglingBlobPath gives the on-disk path a test can remove to leave a
+// [store.UnitPointer] referencing a missing blob.
 func danglingBlobPath(casDir string, key uint64) string {
 	hex := fmt.Sprintf("%016x", key)
 	return filepath.Join(casDir, hex[:2], hex[2:]+".blob")
@@ -65,10 +61,8 @@ func TestProcessUnit_DanglingBlobKeyIsReprocessed(t *testing.T) {
 	assertPackageChanged(ctx, t, snap, db, false, "PackageChanged() = true after repair, want false")
 }
 
-// dropLeafBlob builds the index, points db at casDir the way production
-// does (see blobCAS's doc on why PackageChanged/CompareStale need this), then
-// deletes pkgLeaf's blob file directly: simulating exactly what a
-// [store.CAS.GC] pass racing an incomplete mark set leaves behind.
+// dropLeafBlob builds the index and removes pkgLeaf's blob file while
+// leaving its pointer and the CAS directory recorded in db.
 func dropLeafBlob(ctx context.Context, t *testing.T, snap *graph.Snapshot, db *store.DB, cas *store.CAS, casDir string) {
 	t.Helper()
 

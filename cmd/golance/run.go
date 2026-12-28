@@ -345,6 +345,29 @@ func buildIndex(stdout, stderr io.Writer, root, dbPath, casPath, depCASPath stri
 	}
 	_, _ = fmt.Fprintf(stderr, "golance: indexer: graph load (cache=%v) took %s for %d packages\n", fromCache, time.Since(loadStart), len(snap.Packages))
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if secs := envInt("GOLANCE_INDEX_DEADLINE_SECONDS"); secs > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(secs)*time.Second)
+		defer cancel()
+	}
+	cas, err := store.OpenCAS(casPath)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "golance: indexer: open CAS: %v\n", err)
+		return 1
+	}
+	release, err := cas.BeginIndexWrite(ctx)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "golance: indexer: protect CAS writes: %v\n", err)
+		return 1
+	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+
 	db, err := store.Open(dbPath)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "golance: indexer: open db: %v\n", err)
@@ -354,12 +377,6 @@ func buildIndex(stdout, stderr io.Writer, root, dbPath, casPath, depCASPath stri
 	schemaRebuild := db.WasRecreated()
 	if err := db.PutCASDir(casPath); err != nil {
 		_, _ = fmt.Fprintf(stderr, "golance: indexer: record CAS directory: %v\n", err)
-		return 1
-	}
-
-	cas, err := store.OpenCAS(casPath)
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "golance: indexer: open CAS: %v\n", err)
 		return 1
 	}
 
@@ -374,14 +391,6 @@ func buildIndex(stdout, stderr io.Writer, root, dbPath, casPath, depCASPath stri
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "golance: indexer: open dependency export cache: %v; dependency checks will not persist across runs\n", err)
 		}
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if secs := envInt("GOLANCE_INDEX_DEADLINE_SECONDS"); secs > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(secs)*time.Second)
-		defer cancel()
 	}
 
 	out := &indexerOutput{w: stdout}
@@ -423,17 +432,10 @@ func buildIndex(stdout, stderr io.Writer, root, dbPath, casPath, depCASPath stri
 		}
 	}
 
-	// Mark-and-sweep GC of unreferenced CAS blobs (see store.CAS.GC's doc):
-	// the indexer subprocess is already doing bulk I/O and — for the
-	// schema-rebuild case — just orphaned a whole generation of blobs, so
-	// this is a better place to pay an occasional directory walk than the
-	// interactive main process's own startup path (see
-	// internal/server.RunCASGC's other caller). force=schemaRebuild bypasses
-	// the usual GCInterval throttle for exactly the event that most needs a
-	// prompt sweep; every ordinary build still only walks the directory once
-	// per GCInterval. Best effort throughout: a failed or skipped GC only
-	// costs disk space, never correctness (see (*store.CAS).GC's own safety
-	// doc).
+	// A schema rebuild can orphan a generation of blobs. Bypass the usual
+	// sweep interval in that case, after releasing the write guard.
+	release()
+	release = nil
 	server.RunCASGC(func(format string, args ...any) {
 		_, _ = fmt.Fprintf(stderr, format+"\n", args...)
 	}, casPath, dbPath, db, schemaRebuild)

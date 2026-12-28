@@ -155,11 +155,7 @@ func (s *Server) loadWorkspaceAsync(ctx context.Context, root string) {
 	s.buildIndex(ctx, root)
 	s.revalidateIndex(ctx, root)
 
-	// Opportunistic, low-priority CAS GC: see runStartupCASGC's doc. Backgrounded
-	// on its own, separate from loadWorkspaceAsync's own goroutine, so an
-	// unlucky worst case (many other index databases in the cache directory,
-	// each paying otherDBOpenTimeout) cannot delay anything after this point.
-	s.spawn(func(context.Context) { s.runStartupCASGC(root) })
+	s.spawn(func(context.Context) { s.runStartupCASGC() })
 }
 
 // loadInitialWorkspace loads root's import graph, from the graph cache if it

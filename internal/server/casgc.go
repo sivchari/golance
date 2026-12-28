@@ -25,30 +25,25 @@ func RunCASGC(logf func(format string, args ...any), casPath, ownPath string, ow
 		return store.GCStats{}, false
 	}
 
-	marks := make(map[uint64]struct{})
-	skippedOwn, err := ownDB.CollectBlobKeys(marks)
-	if err != nil {
-		logf("golance: cas gc: collect own blob keys: %v", err)
-		return store.GCStats{}, false
-	}
-	unreadable := collectOtherCASMarks(logf, casPath, ownPath, marks)
-	if skippedOwn > 0 {
-		logf("golance: cas gc: %d undecodable unit record(s) in this session's own index database; its mark set is incomplete until it is rebuilt",
-			skippedOwn)
-		unreadable += skippedOwn
-	}
-	if unreadable > 0 {
-		logf("golance: cas gc: deferred: incomplete mark set (%d errors)", unreadable)
-		return store.GCStats{}, false
-	}
-
-	now := time.Now()
-	if force {
-		stats, err = cas.GC(now, marks)
-		ran = true
-	} else {
-		stats, ran, err = cas.MaybeGC(now, marks)
-	}
+	stats, ran, err = cas.SweepIndex(time.Now(), force, func() (map[uint64]struct{}, bool) {
+		marks := make(map[uint64]struct{})
+		skippedOwn, err := ownDB.CollectBlobKeys(marks)
+		if err != nil {
+			logf("golance: cas gc: collect own blob keys: %v", err)
+			return nil, false
+		}
+		unreadable := collectOtherCASMarks(logf, casPath, ownPath, marks)
+		if skippedOwn > 0 {
+			logf("golance: cas gc: %d undecodable unit record(s) in this session's own index database; its mark set is incomplete until it is rebuilt",
+				skippedOwn)
+			unreadable += skippedOwn
+		}
+		if unreadable > 0 {
+			logf("golance: cas gc: deferred: incomplete mark set (%d errors)", unreadable)
+			return nil, false
+		}
+		return marks, true
+	})
 	if err != nil {
 		logf("golance: cas gc: %v", err)
 		return store.GCStats{}, false
@@ -61,16 +56,8 @@ func RunCASGC(logf func(format string, args ...any), casPath, ownPath string, ow
 	return stats, true
 }
 
-// runStartupCASGC opportunistically sweeps the dependency export-data cache
-// and root's CAS directory in the background: see RunCASGC's own doc for the
-// latter's mark-and-sweep design. This is a no-op most of the time —
-// depexport.GCInterval and store.GCInterval throttle the actual directory
-// walks — and never blocks request handling or index building;
-// loadWorkspaceAsync backgrounds this call, separate from itself,
-// specifically so it cannot delay anything else. Without an open index
-// (tryWarmOpen/buildIndex both failed) root's directory is left alone: there
-// is nothing to build a mark set from.
-func (s *Server) runStartupCASGC(root string) {
+// runStartupCASGC sweeps the dependency cache and any open index's CAS.
+func (s *Server) runStartupCASGC() {
 	// By age alone: nothing records what refers to a dependency's export data,
 	// which is computed again on a miss. Here rather than in the indexer,
 	// whose exit the index's readiness waits for.
@@ -86,7 +73,7 @@ func (s *Server) runStartupCASGC(root string) {
 	if idx == nil {
 		return
 	}
-	RunCASGC(s.logger.Printf, casDir(root), s.dbPath(root), idx.db, false)
+	RunCASGC(s.logger.Printf, idx.cas.Dir(), idx.db.Path(), idx.db, false)
 }
 
 // collectOtherCASMarks adds the other databases' blob keys to marks and
@@ -102,20 +89,18 @@ func collectOtherCASMarks(logf func(format string, args ...any), casPath, ownPat
 		if path == ownPath {
 			continue
 		}
-		if _, err := os.Stat(path); err != nil {
-			if !errors.Is(err, os.ErrNotExist) {
-				unreadable++
-				logf("golance: cas gc: stat member database: %v", err)
-			}
-			continue
-		}
 		db, err := store.OpenReadOnlyTimeout(path, otherDBOpenTimeout)
 		if err != nil {
-			if store.IsLocked(err) {
+			switch {
+			case errors.Is(err, os.ErrNotExist):
+			case store.IsCorrupt(err):
+				logf("golance: cas gc: %s is not a usable index database, excluding it from this round: %v", path, err)
+			case store.IsLocked(err):
 				unreadable++
 				logf("golance: cas gc: %s locked by another live session; deferring this round: %v", path, err)
-			} else {
-				logf("golance: cas gc: %s is not a usable index database, excluding it from this round: %v", path, err)
+			default:
+				unreadable++
+				logf("golance: cas gc: read member database: %v", err)
 			}
 			continue
 		}

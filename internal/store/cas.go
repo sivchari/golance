@@ -12,15 +12,8 @@ import (
 	"time"
 )
 
-// CAS is golance's content-addressed, lock-free blob store for one
-// repository (see [OpenCAS]): every package "unit" — its facts blob, export
-// data, and per-file stat snapshot for one exact source version — is stored
-// as an immutable file named after its own content hash, the same principle
-// GOCACHE uses for build artifacts. Two golance sessions (different
-// worktrees, or the same worktree opened twice) writing the same content
-// always compute the same key and so race harmlessly onto the same bytes:
-// there is nothing to lock. See the package doc for the key's exact
-// composition and why it must fold in a dependency's own key.
+// CAS stores immutable blobs by content key. An index that adopts existing
+// blobs coordinates with cleanup using [CAS.BeginIndexWrite].
 type CAS struct {
 	dir string
 }
@@ -36,6 +29,9 @@ func OpenCAS(dir string) (*CAS, error) {
 	}
 	return &CAS{dir: dir}, nil
 }
+
+// Dir returns the directory containing the blobs.
+func (c *CAS) Dir() string { return c.dir }
 
 // membersDirName is the CAS-directory-relative folder holding one marker
 // file per index database that has ever recorded this directory as its own
@@ -140,15 +136,7 @@ func (c *CAS) Has(key uint64) bool {
 	return err == nil
 }
 
-// Get returns key's blob. ok is false if no blob is stored for key — always
-// a soft miss, never an error on its own: a blob [CAS.GC] swept while it was
-// still the current UnitPointer target for some database GC's mark set
-// happened not to include (see GC's own safety doc) looks identical to one
-// that was simply never computed, and the same recovery applies to both —
-// the caller retypes-checks and re-Puts it, exactly like a GOCACHE miss.
-// ctx is checked before the read starts, so a caller (e.g. internal/xref,
-// mid a cancelable query) does not pay for a file read its own context has
-// already given up on.
+// Get returns key's blob. A missing blob is reported as ok=false.
 func (c *CAS) Get(ctx context.Context, key uint64) (blob []byte, ok bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
@@ -204,32 +192,15 @@ const gcStampFile = ".gc-stamp"
 // Default GC constants: deliberately conservative and not flag-configurable
 // for v0.1, mirroring GOCACHE's own unconfigurable defaults.
 const (
-	// GCInterval is how often MaybeGC actually walks the CAS directory when
-	// called opportunistically (e.g. every server startup); calls in
-	// between are a cheap timestamp-file stat and no-op. A schema-forced
-	// rebuild calls GC directly instead, bypassing this throttle (see
-	// internal/server's wiring), since that is precisely the rare event
-	// that just orphaned a whole generation of blobs.
+	// GCInterval is the minimum interval between ordinary index sweeps.
 	GCInterval = 24 * time.Hour
 	// GraceWindow is how recently an unreferenced blob may have been
-	// written before GC will remove it. It exists for two reasons, not
-	// one: (1) a blob can be Put before the UnitPointer update that
-	// references it commits, so a GC pass racing that exact window must
-	// not delete work a concurrent build only just produced; (2) this
-	// GC's mark set is necessarily incomplete whenever another live
-	// session's index database cannot be opened read-only within GC's own
-	// short probe timeout (see GC's doc) — that session's own blobs may
-	// simply not have been marked this round, not because they are
-	// unreferenced. A blob only a few hours old is far more likely to be
-	// "just written by a session GC could not read" than "orphaned by a
-	// schema bump that happened days ago", so a wider grace window than a
-	// bare race-condition guard would need trades a slower reclaim for
-	// meaningfully lower risk of evicting something still live.
+	// written before a sweep can remove it. Retaining recent blobs lets
+	// the index reuse them when files return to a previous version.
 	GraceWindow = 48 * time.Hour
 )
 
-// GCStats summarizes one (*CAS).GC pass, for internal/server's log line
-// (see its own doc for the exact format).
+// GCStats summarizes a cache sweep.
 type GCStats struct {
 	SweptCount int
 	SweptBytes int64
@@ -238,56 +209,23 @@ type GCStats struct {
 	Duration   time.Duration
 }
 
-// GC removes every blob not present in marks and last written more than
-// GraceWindow before now, reporting what it kept and swept. marks is the
-// union of every UnitPointer.BlobKey currently recorded across every index
-// database that shares this CAS directory (see internal/server's wiring,
-// which builds it via (*DB).CollectBlobKeys across this session's own
-// warm-opened database plus every other database CASMembers(dir) reports —
-// see that function's own doc for why a candidate set built by opening or
-// globbing every index database on the machine would not be safe here).
-//
-// Safety: a blob GC removes despite still being the correct target for some
-// database's UnitPointer is not a correctness bug — [CAS.Get] already
-// treats a missing blob as an ordinary cache miss, and the caller
-// retypechecks and re-Puts it exactly as it would after a GOCACHE eviction
-// (see Get's own doc). GC's mark set is therefore allowed to be an
-// under-approximation (built best-effort, skipping any database it cannot
-// read within a short timeout — see internal/server) without risking
-// anything worse than an occasional avoidable recompute; GraceWindow exists
-// to make that occasional case rare in practice, not to make it impossible.
-// GC never reads a blob's own content (only os.Stat/os.Remove on the
-// directory tree), so its own memory footprint stays flat regardless of how
-// large the CAS directory is.
-func (c *CAS) GC(now time.Time, marks map[uint64]struct{}) (GCStats, error) {
-	return c.sweep(now, marks, GraceWindow)
-}
-
-// GCAged removes every blob last written more than maxAge before now,
-// ignoring liveness entirely (marks is always nil) — for a CAS directory
-// whose blobs are never referenced by any per-repo index database's
-// UnitPointer at all, so GC's ordinary mark-and-sweep has no mark set it
-// could ever build in the first place (internal/depexport's machine-global
-// dependency export-data cache: nothing about which repository, worktree,
-// or session asked for a dependency's export data is recorded anywhere a
-// mark set could be derived from). A blob is always safely recomputable on
-// a miss (see CAS.Get's doc), so an age-only sweep is exactly as safe here
-// as GOCACHE's own unconditional age-based trim — maxAge simply plays
-// GraceWindow's role, sized by the caller for a cache meant to survive far
-// longer between actual reclaims than a per-repo one (see
-// internal/depexport's own doc: "computed once per machine ever").
+// GCAged removes blobs last written more than maxAge before now.
+// It is for caches whose blobs are never referenced by index databases.
 func (c *CAS) GCAged(now time.Time, maxAge time.Duration) (GCStats, error) {
-	return c.sweep(now, nil, maxAge)
+	return c.sweep(now, nil, maxAge, removeBlobs)
 }
 
-// sweep is GC and GCAged's shared directory walk, parameterized by grace —
-// how recently an unmarked blob may have been written before it is
-// removed — so each caller can supply its own tradeoff between reclaim
-// speed and false-eviction risk (see GC's and GCAged's own docs) without
-// duplicating the walk itself.
-func (c *CAS) sweep(now time.Time, marks map[uint64]struct{}, grace time.Duration) (GCStats, error) {
+type expiredBlob struct {
+	path string
+	size int64
+}
+
+// sweep checks age and liveness outside the lock before removing a batch.
+func (c *CAS) sweep(now time.Time, marks map[uint64]struct{}, grace time.Duration, remove func([]expiredBlob, *GCStats) error) (GCStats, error) {
+	const batchSize = 16
 	start := time.Now()
 	var stats GCStats
+	batch := make([]expiredBlob, 0, batchSize)
 	cutoff := now.Add(-grace)
 	shards, err := os.ReadDir(c.dir)
 	if err != nil {
@@ -307,30 +245,45 @@ func (c *CAS) sweep(now time.Time, marks map[uint64]struct{}, grace time.Duratio
 				continue
 			}
 			key, ok := blobKeyFromFilename(shard.Name(), e.Name())
-			if !ok {
-				if isOrphanedPutTempFile(e.Name()) {
-					sweepOrphanedTempFile(shardPath, e, cutoff, &stats)
+			if !ok && !isOrphanedPutTempFile(e.Name()) {
+				continue
+			}
+			_, referenced := marks[key]
+			size, expired := stats.expiredSize(e, cutoff, ok, ok && referenced)
+			if !expired {
+				continue
+			}
+			batch = append(batch, expiredBlob{path: filepath.Join(shardPath, e.Name()), size: size})
+			if len(batch) == batchSize {
+				if err := remove(batch, &stats); err != nil {
+					return stats, err
 				}
-				continue
+				batch = batch[:0]
 			}
-			fi, err := e.Info()
-			if err != nil {
-				continue
-			}
-			if _, referenced := marks[key]; referenced || fi.ModTime().After(cutoff) {
-				stats.KeptCount++
-				stats.KeptBytes += fi.Size()
-				continue
-			}
-			size := fi.Size()
-			if os.Remove(filepath.Join(shardPath, e.Name())) == nil {
-				stats.SweptCount++
-				stats.SweptBytes += size
-			}
+		}
+	}
+	if len(batch) > 0 {
+		if err := remove(batch, &stats); err != nil {
+			return stats, err
 		}
 	}
 	stats.Duration = time.Since(start)
 	return stats, nil
+}
+
+func (s *GCStats) expiredSize(e os.DirEntry, cutoff time.Time, blob, referenced bool) (int64, bool) {
+	fi, err := e.Info()
+	if err != nil {
+		return 0, false
+	}
+	if !referenced && !fi.ModTime().After(cutoff) {
+		return fi.Size(), true
+	}
+	if blob {
+		s.KeptCount++
+		s.KeptBytes += fi.Size()
+	}
+	return 0, false
 }
 
 // isOrphanedPutTempFile reports whether name matches the "tmp-*.blob"
@@ -345,58 +298,17 @@ func isOrphanedPutTempFile(name string) bool {
 	return strings.HasPrefix(name, "tmp-") && strings.HasSuffix(name, ".blob")
 }
 
-// sweepOrphanedTempFile removes e — already known to match
-// isOrphanedPutTempFile — if it was last written before cutoff, folding the
-// reclaimed size into stats' swept counters exactly as an ordinary
-// unreferenced blob would be. The same cutoff already governing every other
-// removal in sweep applies here for the same reason: a temp file younger
-// than the grace window may belong to a Put that is still in flight
-// (CreateTemp has run; Rename has not yet), not one that crashed.
-func sweepOrphanedTempFile(shardPath string, e os.DirEntry, cutoff time.Time, stats *GCStats) {
-	fi, err := e.Info()
-	if err != nil || fi.ModTime().After(cutoff) {
-		return
+func removeBlobs(batch []expiredBlob, stats *GCStats) error {
+	for _, blob := range batch {
+		if os.Remove(blob.path) == nil {
+			stats.SweptCount++
+			stats.SweptBytes += blob.size
+		}
 	}
-	size := fi.Size()
-	if os.Remove(filepath.Join(shardPath, e.Name())) == nil {
-		stats.SweptCount++
-		stats.SweptBytes += size
-	}
+	return nil
 }
 
-// MaybeGC runs GC(now, marks) only if at least GCInterval has passed since
-// the last time it actually ran (tracked via a small stamp file in the CAS
-// directory, shared by every worktree using this CAS — whichever session
-// happens to observe the interval elapsed pays the walk for all of them).
-// Safe to call on every session startup: the common case is a cheap stat of
-// the stamp file followed by nothing. ran reports whether GC actually ran
-// (false does not mean "nothing to report", it means "GC was skipped this
-// time" — stats is zero either way).
-func (c *CAS) MaybeGC(now time.Time, marks map[uint64]struct{}) (stats GCStats, ran bool, err error) {
-	stampPath := filepath.Join(c.dir, gcStampFile)
-	if fi, err := os.Stat(stampPath); err == nil && now.Sub(fi.ModTime()) < GCInterval {
-		return GCStats{}, false, nil
-	}
-	// Claim the stamp first (best effort, not a lock): a lost race just
-	// means two sessions both walk the directory once in the same window,
-	// which is wasted work, not a correctness problem.
-	if err := os.WriteFile(stampPath, nil, 0o600); err != nil {
-		return GCStats{}, false, fmt.Errorf("store: write CAS GC stamp: %w", err)
-	}
-	stats, err = c.GC(now, marks)
-	return stats, true, err
-}
-
-// MaybeGCAged runs GCAged(now, maxAge) only if at least interval has passed
-// since the last time THIS METHOD actually ran (tracked via the same small
-// stamp file MaybeGC uses — safe to share, since GCAged is only ever called
-// against a CAS directory of c's own that MaybeGC never is, e.g.
-// internal/depexport's machine-global directory, never a per-repo one).
-// Mirrors MaybeGC's own throttle-and-run shape exactly, parameterized by
-// maxAge/interval instead of the fixed GraceWindow/GCInterval constants, so
-// a machine-global cache meant to be swept far less often, and with a far
-// longer grace window, than a per-repo one can share this same mechanism
-// rather than reimplementing it.
+// MaybeGCAged runs GCAged at most once per interval.
 func (c *CAS) MaybeGCAged(now time.Time, maxAge, interval time.Duration) (stats GCStats, ran bool, err error) {
 	stampPath := filepath.Join(c.dir, gcStampFile)
 	if fi, err := os.Stat(stampPath); err == nil && now.Sub(fi.ModTime()) < interval {

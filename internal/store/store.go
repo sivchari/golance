@@ -104,7 +104,7 @@ var schemaVersionKey = []byte("\x00golance:schema")
 // each workspace package to its current [CAS] blob key (see [UnitPointer]),
 // plus the method/SymbolID-string lookup indices built from those blobs'
 // contents. It holds no facts or export data itself — those live in
-// the shared, lock-free [CAS] this root's session opens alongside it (see
+// the shared [CAS] this root's session opens alongside it (see
 // the package doc). A *DB is safe for concurrent use by multiple
 // goroutines, and — being per-root/per-worktree rather than shared across a
 // whole repository — is not contended across different roots the way the
@@ -137,6 +137,9 @@ type DB struct {
 	unitReads  atomic.Uint64
 }
 
+// Path returns the path used to open db.
+func (db *DB) Path() string { return db.path }
+
 // Open opens (creating if necessary) the index database at path and ensures
 // all buckets exist. Unlike the pre-CAS design, this is always a per-root
 // file: nothing about it is ever shared across worktrees. It is still an
@@ -164,7 +167,7 @@ type DB struct {
 // A path whose bytes bbolt cannot even parse as a database at all — its two
 // meta pages both invalid, e.g. because something outside golance truncated
 // or overwrote the file, or a write was torn by a full disk — gets the same
-// discard-and-recreate treatment (see isCorrupt), just one step earlier and
+// discard-and-recreate treatment (see IsCorrupt), just one step earlier and
 // by necessity via remove-then-reopen rather than resetStale's in-place
 // wipe: bbolt.Open itself failed, so there is no bdb handle — and so no
 // lock — for this call to hold across the recreate. Two sessions racing
@@ -191,7 +194,7 @@ func TryOpen(path string) (*DB, error) {
 func open(path string, lockWait time.Duration) (*DB, error) {
 	bdb, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: lockWait})
 	recreated := false
-	if err != nil && isCorrupt(err) {
+	if err != nil && IsCorrupt(err) {
 		recreated = true
 		if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
 			return nil, fmt.Errorf("store: remove corrupt %s: %w", path, rmErr)
@@ -267,13 +270,13 @@ func resetStale(bdb *bbolt.DB) error {
 
 var testResetStaleHook func()
 
-// isCorrupt reports whether err — a bbolt.Open failure — means path exists
+// IsCorrupt reports whether err — a bbolt.Open failure — means path exists
 // but its content is not (or no longer) a readable bbolt database, as
 // opposed to being held open by another process (ErrTimeout, handled
 // separately by IsLocked) or some other environmental failure (e.g. a
 // missing parent directory). bbolt returns one of these four errors when
 // neither of a database's two meta pages passes validation.
-func isCorrupt(err error) bool {
+func IsCorrupt(err error) bool {
 	return errors.Is(err, bolterrors.ErrInvalid) ||
 		errors.Is(err, bolterrors.ErrInvalidMapping) ||
 		errors.Is(err, bolterrors.ErrVersionMismatch) ||
@@ -430,9 +433,8 @@ func (db *DB) CASDir() (string, error) {
 // CollectBlobKeys adds every UnitPointer.BlobKey currently recorded in db to
 // marks (a set, keyed by BlobKey; the value is unused). It streams the
 // "unit" bucket via a cursor rather than materializing every UnitPointer at
-// once, so a CAS GC pass building a mark set across many databases (see
-// (*CAS).GC's doc) never holds more than one record's worth of decoded data
-// at a time — only the resulting uint64 keys accumulate in marks, never any
+// once, so a [CAS.SweepIndex] mark collection only decodes one record at a
+// time. The resulting uint64 keys accumulate in marks, never any
 // blob content. A record that fails to decode (a corrupt or foreign-schema
 // entry, which discardStale/schemaVersion should already rule out in
 // practice) is skipped rather than aborting the whole scan, but counted in

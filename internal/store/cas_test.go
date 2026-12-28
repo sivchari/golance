@@ -157,9 +157,11 @@ func TestCASGCSweepsUnreferencedKeepsMarkedAndYoung(t *testing.T) {
 	// key 3 keeps its just-written (young) mtime.
 
 	marks := map[uint64]struct{}{1: {}}
-	stats, err := cas.GC(time.Now(), marks)
-	if err != nil {
-		t.Fatalf("GC() error = %v", err)
+	stats, ran, err := cas.SweepIndex(time.Now(), true, func() (map[uint64]struct{}, bool) {
+		return marks, true
+	})
+	if err != nil || !ran {
+		t.Fatalf("SweepIndex() ran = %v, error = %v", ran, err)
 	}
 	stats.Duration = 0
 	want := GCStats{
@@ -167,7 +169,7 @@ func TestCASGCSweepsUnreferencedKeepsMarkedAndYoung(t *testing.T) {
 		KeptCount: 2, KeptBytes: int64(len("referenced-old") + len("unreferenced-young")),
 	}
 	if stats != want {
-		t.Errorf("GC() = %+v, want %+v", stats, want)
+		t.Errorf("SweepIndex() = %+v, want %+v", stats, want)
 	}
 	for key, kept := range map[uint64]bool{1: true, 2: false, 3: true} {
 		if cas.Has(key) != kept {
@@ -225,8 +227,10 @@ func TestCASMaybeGCRespectsInterval(t *testing.T) {
 		age time.Duration
 		gc  func(*CAS) (GCStats, bool, error)
 	}{
-		"MaybeGC": {GraceWindow + time.Hour, func(c *CAS) (GCStats, bool, error) {
-			return c.MaybeGC(time.Now(), nil)
+		"SweepIndex": {GraceWindow + time.Hour, func(c *CAS) (GCStats, bool, error) {
+			return c.SweepIndex(time.Now(), false, func() (map[uint64]struct{}, bool) {
+				return nil, true
+			})
 		}},
 		"MaybeGCAged": {maxAge + time.Hour, func(c *CAS) (GCStats, bool, error) {
 			return c.MaybeGCAged(time.Now(), maxAge, 7*24*time.Hour)
@@ -251,6 +255,45 @@ func TestCASMaybeGCRespectsInterval(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A writer can finish while the mark set is being collected. Its adoption
+// of an old blob must invalidate that set even after it releases its lock.
+func TestSweepIndex_WriterDuringCollection(t *testing.T) {
+	cas := openTestCAS(t)
+	writer, err := OpenCAS(cas.Dir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	old := now.Add(-GraceWindow - time.Hour)
+	for _, key := range []uint64{1, 2} {
+		if err := cas.Put(key, []byte("old")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(cas.blobPath(key), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, ran, err := cas.SweepIndex(now, false, func() (map[uint64]struct{}, bool) {
+		release, err := writer.BeginIndexWrite(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		return nil, true
+	})
+	if err != nil || ran || !cas.Has(1) || !cas.Has(2) {
+		t.Fatalf("interrupted sweep: ran=%t kept=(%t, %t) err=%v", ran, cas.Has(1), cas.Has(2), err)
+	}
+
+	// An interrupted pass must not throttle the retry.
+	_, ran, err = cas.SweepIndex(now, false, func() (map[uint64]struct{}, bool) {
+		return map[uint64]struct{}{1: {}}, true
+	})
+	if err != nil || !ran || !cas.Has(1) || cas.Has(2) {
+		t.Fatalf("retry: ran=%t kept=(%t, %t) err=%v", ran, cas.Has(1), cas.Has(2), err)
 	}
 }
 
