@@ -165,10 +165,7 @@ func (s *Server) handleRename(ctx context.Context, params json.RawMessage) (any,
 	if _, ok := packageClauseAt(text, p.Position); ok {
 		return s.renamePackage(ctx, path, p.NewName)
 	}
-	computed, ok, err := s.renameImportName(ctx, p.TextDocument.URI, p.Position, p.NewName)
-	if !ok {
-		computed, ok = s.renameChecked(ctx, p.TextDocument.URI, p.Position, p.NewName)
-	}
+	computed, ok, err := s.renameFromCheck(ctx, p.TextDocument.URI, p.Position, p.NewName)
 	if !ok {
 		computed, err = s.computeRename(ctx, rename.Position{File: path, Offset: offset}, p.NewName)
 	}
@@ -248,9 +245,9 @@ func (s *Server) computeRename(ctx context.Context, seed rename.Position, newNam
 	return out, nil
 }
 
-// renameImportName computes the rename of an imported package's name, which
-// only its file can use. ok is false if pos is not on one.
-func (s *Server) renameImportName(ctx context.Context, u uri.URI, pos protocol.Position, newName string) (computedRename, bool, error) {
+// renameFromCheck computes a rename when the file's check can answer it.
+// ok is false when the workspace must be checked again.
+func (s *Server) renameFromCheck(ctx context.Context, u uri.URI, pos protocol.Position, newName string) (computedRename, bool, error) {
 	cf := s.identifierAt(ctx, u, pos)
 	if !cf.ok {
 		return computedRename{}, false, nil
@@ -261,9 +258,10 @@ func (s *Server) renameImportName(ctx context.Context, u uri.URI, pos protocol.P
 	}
 	name, ok := obj.(*types.PkgName)
 	if !ok {
-		return computedRename{}, false, nil
+		computed, ok := s.renameChecked(ctx, cf, obj, newName)
+		return computed, ok, nil
 	}
-	if err := s.renameable(cf.path, obj); err != nil {
+	if err := s.renameable(cf.path, name); err != nil {
 		return computedRename{}, true, err
 	}
 	if cf.cp.Partial() || !cf.cp.Sound() {
@@ -284,14 +282,12 @@ func checkedForRename(cp *check.CheckedPackage) *rename.Checked {
 // renameChecked computes the rename from the open file's checked package
 // alone, which answers for what no other package can name. ok is false if
 // that is not enough.
-func (s *Server) renameChecked(ctx context.Context, u uri.URI, pos protocol.Position, newName string) (computedRename, bool) {
-	cf := s.identifierAt(ctx, u, pos)
+func (s *Server) renameChecked(ctx context.Context, cf checkedFileResult, obj types.Object, newName string) (computedRename, bool) {
 	ws := s.workspace()
-	if !cf.ok || ws == nil || cf.cp.Partial() || !cf.cp.Sound() || ws.graphSrc.FileExcluded(cf.path, s.overlay.ReadFile, s.overlay.IsOpen(cf.path)) {
+	if ws == nil || cf.cp.Partial() || !cf.cp.Sound() || ws.graphSrc.FileExcluded(cf.path, s.overlay.ReadFile, s.overlay.IsOpen(cf.path)) {
 		return computedRename{}, false
 	}
-	obj, err := langfeat.ObjectAt(cf.cp, cf.path, cf.offset)
-	if err != nil || s.renameable(cf.path, obj) != nil {
+	if s.renameable(cf.path, obj) != nil {
 		return computedRename{}, false
 	}
 	direct, ok := rename.FromChecked(s.renameSource(ctx, ws, nil), checkedForRename(cf.cp), rename.Position{File: cf.path, Offset: cf.offset}, newName)
