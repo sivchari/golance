@@ -57,6 +57,11 @@ var _ = frame{slot: width}
 	"tool/tool.go":    "package tool\n\nfunc Table() int { return 1 }\n",
 	"tool/gen.go":     "//go:build ignore\n\npackage main\n\nfunc «mktable»Table() int { return 2 }\n\nfunc main() { println(Table()) }\n",
 	"tool/use/use.go": "package use\n\nimport \"example.com/rv/tool\"\n\nvar V = tool.Table()\n",
+	// The excluded file of an earlier package has zed checked again, for
+	// another platform, before zed's own units.
+	"early/early.go":         "package early\n",
+	"early/early_windows.go": "package early\n\nimport \"example.com/rv/zed\"\n\nfunc Use(s zed.S) { s.Run() }\n",
+	"zed/zed.go":             "package zed\n\ntype S struct{ Name int }\n\nfunc (S) «collide»Run() {}\n",
 	// A command's own external test is the one package that can import it.
 	"app/main.go":      "package main\n\nfunc «command»Run() int { return 1 }\n\nfunc main() { println(Run()) }\n",
 	"app/main_test.go": "package main_test\n\nimport (\n\t\"testing\"\n\n\tm \"example.com/rv/app\"\n)\n\nfunc TestRun(t *testing.T) { m.Run() }\n",
@@ -144,6 +149,7 @@ func TestRename_Variants(t *testing.T) {
 		{label: "generated", newName: "release", want: map[string][]string{"gen/gen.go": {"func release()", "println(release())"}, "gen/main.go": {"func version()"}}},
 		{label: "mktable", newName: "Rows", want: map[string][]string{"tool/gen.go": {"func Rows()", "println(Rows())"}, "tool/use/use.go": {"tool.Table()"}}},
 		{label: "command", newName: "Start", want: map[string][]string{"app/main.go": {"func Start()", "println(Start())"}, "app/main_test.go": {"m.Start()"}}},
+		{label: "collide", newName: "Name", refused: "would not compile"},
 		{label: "recv", newName: "self", want: map[string][]string{"forms/forms.go": {"func (self S) A() int { return self.n }", "func (self S) B()"}}},
 		{label: "sym", newName: "w", want: map[string][]string{"forms/forms.go": {"switch w := x.(type)", "return w\n", "len(w)"}}},
 		{label: "label", newName: "loop", want: map[string][]string{"forms/forms.go": {"loop:\n", "break loop"}}},

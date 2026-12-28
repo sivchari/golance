@@ -3,6 +3,7 @@ package rename
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/types"
@@ -134,13 +135,19 @@ func (a *Analysis) newError(edited *program) error {
 		}
 	}
 	for _, u := range edited.units {
-		if u.loadErr != nil {
+		errs := u.errs
+		// A type error among the load errors is that of a package checked
+		// again for the unit's platform. A program with one was refused before
+		// it was edited, so the rename brought it.
+		if rechecked, ok := errors.AsType[types.Error](u.loadErr); ok {
+			errs = []types.Error{rechecked}
+		} else if u.loadErr != nil {
 			return refusef("renaming %q to %q cannot be checked: %v", a.old, a.next, u.loadErr)
 		}
 		if u.parseErr != nil {
 			return refusef("renaming %q to %q would not parse: %v", a.old, a.next, u.parseErr)
 		}
-		for _, e := range u.errs {
+		for _, e := range errs {
 			k := u.id() + identify(edited, e)
 			if had[k] > 0 {
 				had[k]--
