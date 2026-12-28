@@ -405,24 +405,27 @@ func TestRunCASGC_LockedOtherDatabaseDefersTheWholeSweep(t *testing.T) {
 	}
 }
 
-// A record that cannot be decoded, in the own database or in another one of the
-// same CAS, leaves the mark set incomplete: nothing is swept, and the log says
-// which database it was.
-func TestRunCASGC_UndecodableRecordDefersTheSweep(t *testing.T) {
+func TestRunCASGC_IncompleteMarksDeferTheSweep(t *testing.T) {
 	undecodable := []byte{0xff, 0xff}
 	for _, tt := range []struct {
-		name string
-		// leave puts such a record, the only one referring to blob 1, into a
-		// database of the CAS, and returns what the log calls that database.
-		leave func(t *testing.T, cacheDir, casPath string, own *store.DB) (culprit string)
+		name, reason string
+		leave        func(t *testing.T, cacheDir, casPath string, own *store.DB) string
 	}{
-		{"own", func(t *testing.T, _, _ string, own *store.DB) string {
+		{"membership", "list CAS members", func(t *testing.T, _, casPath string, _ *store.DB) string {
+			// A file in place of the directory makes enumeration fail even as root.
+			path := filepath.Join(casPath, ".members")
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return path
+		}},
+		{"own", "undecodable", func(t *testing.T, _, _ string, own *store.DB) string {
 			if err := store.PutRawUnitRecord(own, 1, undecodable); err != nil {
 				t.Fatalf("PutRawUnitRecord: %v", err)
 			}
 			return "own"
 		}},
-		{"other", func(t *testing.T, cacheDir, casPath string, _ *store.DB) string {
+		{"other", "undecodable", func(t *testing.T, cacheDir, casPath string, _ *store.DB) string {
 			path := filepath.Join(cacheDir, "index-other.db")
 			other, err := store.Open(path)
 			if err != nil {
@@ -457,8 +460,8 @@ func TestRunCASGC_UndecodableRecordDefersTheSweep(t *testing.T) {
 			if !cas.Has(1) {
 				t.Error("blob 1 was swept though the mark set was incomplete")
 			}
-			if !loggedLineContains(*logged, culprit, "undecodable") {
-				t.Errorf("logged lines %v do not name the %s database's decode failure", *logged, tt.name)
+			if !loggedLineContains(*logged, culprit, tt.reason) {
+				t.Errorf("logs %v do not mention %q and %q", *logged, culprit, tt.reason)
 			}
 		})
 	}

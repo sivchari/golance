@@ -97,16 +97,9 @@ func writeMember(dir, markerPath, dbPath string) (err error) {
 	return os.Rename(tmp.Name(), markerPath)
 }
 
-// CASMembers returns the on-disk path of every index database that has ever
-// recorded dir as its own CAS directory via DB.PutCASDir, read directly
-// from dir's own marker files (see recordCASMember) rather than by opening
-// or globbing any index database file itself — the only way to attribute a
-// database to dir before knowing whether that database can even be opened,
-// so a caller like internal/server's CAS GC does not have to choose between
-// treating every index database on the machine as a potential member of
-// dir (risking an unrelated repository's database blocking this one) or
-// giving up on attributing a database it cannot open at all (see (*CAS).GC's
-// doc on why an incomplete mark set must defer the whole sweep).
+// CASMembers lists the databases that recorded dir via [DB.PutCASDir].
+// An absent members directory means no registrations. An unreadable marker
+// leaves membership unknown, so callers must not sweep a partial list.
 //
 // A returned path is a candidate, not a guarantee: it may no longer exist
 // (its database file was since removed) or, in the unlikely event dbPath
@@ -129,7 +122,7 @@ func CASMembers(dir string) ([]string, error) {
 		}
 		data, err := os.ReadFile(filepath.Clean(filepath.Join(dir, membersDirName, e.Name())))
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("store: read CAS member marker: %w", err)
 		}
 		paths = append(paths, string(data))
 	}
