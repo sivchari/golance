@@ -91,7 +91,9 @@ package, with a running count of each.
 
 Organizing imports adds packages of the standard library, of the import graph
 and of the modules go.mod requires. Unlike gopls, it does not search the module
-cache for a module go.mod does not require.
+cache for a module go.mod does not require. Of several packages of one name, it
+takes the one completion offers first, the one most of the workspace imports,
+where gopls takes the one in the nearest directory.
 
 ## go.mod, go.work and templates
 

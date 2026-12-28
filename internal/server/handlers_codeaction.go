@@ -62,7 +62,7 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 	// only worth computing when the imports could change; one asking for it,
 	// as on save, gets it computed regardless.
 	if kindRequested(only, protocol.CodeActionKindSourceOrganizeImports) && (len(only) > 0 || s.importsNeedOrganizing(ctx, sites)) {
-		a, ok, err := langfeat.OrganizeImportsActionChoosing(path, text, s.localPrefix(), s.importChooser(ctx, path))
+		a, ok, err := langfeat.OrganizeImportsActionChoosing(path, text, s.localPrefix(), s.importChooser(ctx, path, text))
 		if err != nil {
 			s.logger.Printf("server: organize imports code action for %s: %v", path, err)
 		} else if ok {
@@ -158,7 +158,7 @@ func (s *Server) qualifierImports(ctx context.Context, path string, text []byte,
 	if len(names) == 0 {
 		return nil
 	}
-	choose := s.importChooser(ctx, path)
+	choose := s.importChooser(ctx, path, text)
 	var out []protocol.CodeAction
 	for _, name := range names {
 		a, ok, err := langfeat.QualifierImportFix(path, text, s.localPrefix(), name, choose)
