@@ -19,9 +19,6 @@ import (
 	"github.com/sivchari/golance/internal/graph"
 )
 
-// pullConfigurationTimeout bounds a workspace/configuration request.
-const pullConfigurationTimeout = 10 * time.Second
-
 // configHoldTimeout bounds how long the first workspace load waits for the
 // client's configuration, so that build settings arriving right after
 // "initialize" do not cost a second load. A client that supports
@@ -228,11 +225,11 @@ func (s *Server) refreshOnConfigurationChange() {
 }
 
 // pullConfiguration requests the "gopls" configuration section and applies it
-// as the client layer.
+// as the client layer. It waits for the answer as long as the session lasts:
+// only the first load waits for this, and no longer than configHoldTimeout,
+// while a limit here would leave a busy client's settings unapplied.
 func (s *Server) pullConfiguration(ctx context.Context, ticket uint64) {
 	defer s.config.markReady()
-	ctx, cancel := context.WithTimeout(ctx, pullConfigurationTimeout)
-	defer cancel()
 
 	section := goplsSection
 	raw, err := s.rpc.Request(ctx, protocol.MethodWorkspaceConfiguration, &protocol.ConfigurationParams{
