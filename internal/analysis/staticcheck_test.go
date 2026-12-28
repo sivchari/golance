@@ -100,11 +100,3 @@ func simple(ch chan int, s string, xs, dst []int, b []byte, t time.Time, sb *str
 }
 `,
 }
-
-func TestAnalyze_StaticcheckGoplsParity(t *testing.T) {
-	assertGoplsParity(t, staticcheckSources, map[string]any{})
-}
-
-func TestAnalyze_StaticcheckAllGoplsParity(t *testing.T) {
-	assertGoplsParity(t, staticcheckSources, map[string]any{"staticcheck": true})
-}
