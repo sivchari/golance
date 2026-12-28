@@ -783,38 +783,14 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 			Declaring:      graphSrc.DeclaringPath,
 		})
 		engine.SetTrace(s.debugLog())
-		// rootFallback is a SEPARATE, small Engine dedicated to resolving a
-		// root import decodeRoot could not answer (no index yet for it, an
-		// open/dirty file, or a stale blob) — deliberately never engine
-		// itself. engine's own cache exists to serve the files THIS
-		// session's user actually has open; sharing it with root-import
-		// resolution would let an editor-driven cross-package query evict
-		// those entries, and — as an earlier revision of this method did —
-		// tempt sizing its cap to the workspace's own root-package count to
-		// avoid thrashing a large closure, which grows a check.CheckedPackage
-		// cache (full AST plus *types.Info per entry, tens of MB apiece for
-		// a generated protobuf package) to workspace scale: ~400-500 entries
-		// measured at 10-25GB server RSS on a large monorepo (see this
-		// package's own cold-start RSS investigation notes) — the exact
-		// unbounded-memory regression this split undoes.
-		//
-		// rootFallback is left at check.Engine's own small, editor-session
-		// default (Limits.Closed 6, as engine's own) rather than
-		// scaled to workspace size: decodeRoot already serves the common
-		// case (any root package the facts index has current data for,
-		// which is most of the workspace once warm), so rootFallback only
-		// ever needs to hold the small, session-scale set of packages
-		// currently stale or dirty at once. This accepts some LRU thrashing
-		// under a closure with many SIMULTANEOUSLY stale root packages (see
-		// TestEngine_Get_RootImportCacheThrashingIsACacheSizingProblem in
-		// internal/check) in exchange for memory bounded independent of
-		// workspace size — the same tradeoff depcheck.DefaultCap's own doc
-		// makes for interactive non-root navigation. rootFallback shares
-		// ei.importer as its OWN dependency Importer too, so a package it
-		// checks that itself imports another stale root package recurses
-		// back into rootFallback (see check.Engine.GetPackage's own doc for
-		// why that recursion is safe) rather than into engine or into
-		// depCache's non-persistent depexport path.
+		// rootFallback checks the root packages that decodeRoot cannot answer:
+		// not indexed yet, unsaved or stale. It is apart from engine, whose
+		// cache holds what the editor has open: sharing it would evict those,
+		// and sizing it to the workspace instead took 10-25GB of memory on a
+		// large monorepo. It keeps the default size for the same reason, at the
+		// price of rechecking when many roots are stale at once. It imports
+		// through ei.importer too, so a stale root importing another stays in
+		// it (see check.Engine.GetPackage on why that recursion is safe).
 		rootFallback = check.New(graphSrc, s.overlay, ei.importer, check.Options{
 			PartialExpired: s.gateLifted,
 			GoVersion:      s.moduleVersions.GoVersion,
