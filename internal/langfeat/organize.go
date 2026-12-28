@@ -28,17 +28,16 @@ type PackageChooser struct {
 	// Declares reports whether the package at importPath declares each of
 	// symbols.
 	Declares func(importPath string, symbols []string) bool
-	// StandardDeclares reports whether a package of the standard library
-	// called name declares each of symbols.
-	StandardDeclares func(name string, symbols []string) bool
+	// Standard returns the packages of the standard library called name that
+	// declare each of symbols. ok is false if that cannot be told.
+	Standard func(name string, symbols []string) (importPaths []string, ok bool)
 	// Choose returns the package to import for name, with which a file
 	// qualifies symbols. ok is false if it knows none declaring all of them.
 	Choose func(name string, symbols []string) (importPath, pkgName string, ok bool)
 }
 
-// OrganizeImportsChoosing is OrganizeImports with choose deciding which
-// package is imported for a name that neither a sibling file's imports nor
-// the standard library resolves.
+// OrganizeImportsChoosing is OrganizeImports with choose deciding, in the
+// order goimports does, which package is imported for a missing name.
 //
 // x/tools scans the module cache for a name it cannot resolve, which takes
 // seconds and can find a package of a module the build does not require, so
@@ -115,13 +114,13 @@ func QualifierImportFix(filename string, src []byte, local, name string, choose 
 	return CodeAction{Title: fmt.Sprintf("Add import: %s %q", alias, importPath), Kind: ActionQuickFix, Edits: []Edit{edit}}, true, nil
 }
 
-// importFor is importToAdd including what it leaves to x/tools.
+// importFor is importToAdd including the choice it leaves to x/tools, among
+// standard packages.
 func importFor(filename, pkgName, name, local string, symbols []string, siblings []siblingImport, choose PackageChooser) (importPath, alias string, ok bool) {
-	if sibling, ok := takenUnread(siblings, symbols); ok {
-		return sibling.path, sibling.alias, true
-	}
-	if choose.StandardDeclares(name, symbols) {
-		return standardImport(filename, pkgName, name, local, symbols)
+	if _, taken := takenUnread(siblings, symbols); !taken {
+		if standard, known := choose.Standard(name, symbols); !known || len(standard) > 1 {
+			return standardImport(filename, pkgName, name, local, symbols)
+		}
 	}
 	return importToAdd(name, symbols, siblings, choose)
 }
@@ -183,16 +182,20 @@ func missingPackages(file *ast.File, nameOf func(string) string) map[string]map[
 
 // importToAdd returns the import to add for name, from which a file selects
 // symbols, given what the sibling files import under that name. ok is false
-// if x/tools resolves name without a scan, or if nothing here decides it.
+// if the choice is among standard packages, which x/tools makes, or if
+// nothing here decides it.
 //
 // The order is that of x/tools: a sibling's import it can take unread, the
 // standard library, another sibling's import, then the rest.
 func importToAdd(name string, symbols []string, siblings []siblingImport, choose PackageChooser) (importPath, alias string, ok bool) {
-	if _, ok := takenUnread(siblings, symbols); ok {
-		return "", "", false
+	if sibling, ok := takenUnread(siblings, symbols); ok {
+		return sibling.path, sibling.alias, true
 	}
-	if choose.StandardDeclares(name, symbols) {
+	switch standard, known := choose.Standard(name, symbols); {
+	case !known || len(standard) > 1:
 		return "", "", false
+	case len(standard) == 1:
+		return standard[0], "", true
 	}
 	for _, sibling := range siblings {
 		if choose.Declares(sibling.path, symbols) {
@@ -209,8 +212,77 @@ func importToAdd(name string, symbols []string, siblings []siblingImport, choose
 	return importPath, alias, true
 }
 
-// unresolvedQualifiers returns, by name, what file selects from identifiers
-// it does not declare.
+// withoutUnusedImports returns src with the imports goimports would remove
+// from it removed. ok is false if goimports would do more than that to its
+// imports, or if src does not parse, which is for goimports to report.
+func withoutUnusedImports(filename string, src []byte) (out []byte, ok bool) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filename, src, parser.ParseComments)
+	if err != nil {
+		return nil, false
+	}
+	// goimports takes an import without a name to declare what its path
+	// suggests, and looks no further if that accounts for every qualifier.
+	assumed := func(string) string { return "" }
+	used := unresolvedQualifiers(file)
+	missing := maps.Clone(used)
+	var unused []*ast.ImportSpec
+	embedKept := false
+	for _, spec := range file.Imports {
+		name, importPath := importedAs(spec, assumed)
+		delete(missing, name)
+		if name != "_" && name != "." && importPath != "C" && used[name] == nil {
+			unused = append(unused, spec)
+		} else if importPath == "embed" {
+			embedKept = true
+		}
+	}
+	// goimports adds the import a go:embed directive needs.
+	if !embedKept && bytes.Contains(src, []byte("//go:embed")) {
+		return nil, false
+	}
+	if !allDeclared(filename, file.Name.Name, missing) {
+		return nil, false
+	}
+	if len(unused) == 0 {
+		return src, true
+	}
+	for _, spec := range unused {
+		var alias string
+		if spec.Name != nil {
+			alias = spec.Name.Name
+		}
+		_, importPath := importedAs(spec, assumed)
+		astutil.DeleteNamedImport(fset, file, alias, importPath)
+	}
+	var buf bytes.Buffer
+	if err := format.Node(&buf, fset, file); err != nil {
+		return nil, false
+	}
+	return buf.Bytes(), true
+}
+
+// allDeclared reports whether each of names, which filename of package
+// pkgName qualifies with, is declared by the universe or the package.
+func allDeclared(filename, pkgName string, names map[string]map[string]bool) bool {
+	var siblings map[string]bool
+	for name := range names {
+		if types.Universe.Lookup(name) != nil {
+			continue
+		}
+		if siblings == nil {
+			siblings = siblingFiles(filename, pkgName, func(string) string { return "" }).declared
+		}
+		if !siblings[name] {
+			return false
+		}
+	}
+	return true
+}
+
+// unresolvedQualifiers returns, by name, the exported names file selects from
+// identifiers it does not declare, which is what goimports takes for uses of
+// packages.
 func unresolvedQualifiers(file *ast.File) map[string]map[string]bool {
 	out := make(map[string]map[string]bool)
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -221,7 +293,7 @@ func unresolvedQualifiers(file *ast.File) map[string]map[string]bool {
 		id, ok := sel.X.(*ast.Ident)
 		// The parser's resolution is all there is for a file alone, as it
 		// is for x/tools.
-		if !ok || id.Obj != nil {
+		if !ok || id.Obj != nil || !sel.Sel.IsExported() {
 			return true
 		}
 		if out[id.Name] == nil {

@@ -34,8 +34,8 @@ func (s *Server) importChooser(ctx context.Context, file string) langfeat.Packag
 			pkg := ws.snap.Packages[importPath]
 			return pkg != nil && s.declaresAll(s.editorFiles(ws, pkg), pkg.Name, symbols)
 		},
-		StandardDeclares: func(name string, symbols []string) bool {
-			return s.standardDeclares(ctx, ws, name, symbols)
+		Standard: func(name string, symbols []string) ([]string, bool) {
+			return s.standardPackages(ctx, ws, name, symbols)
 		},
 		Choose: func(name string, symbols []string) (string, string, bool) {
 			if !testFile && strings.HasSuffix(name, "_test") {
@@ -56,20 +56,26 @@ func (s *Server) importChooser(ctx context.Context, file string) langfeat.Packag
 	}
 }
 
-// standardDeclares reports whether a package of ws's standard library called
-// name declares each of symbols. It reports true if that cannot be told,
-// which leaves name to x/tools, as the standard library comes first.
-func (s *Server) standardDeclares(ctx context.Context, ws *workspace, name string, symbols []string) bool {
+// standardPackages returns the packages of ws's standard library called name
+// that declare each of symbols. ok is false if that cannot be told: the
+// library is not found, or ctx ends before it is read.
+func (s *Server) standardPackages(ctx context.Context, ws *workspace, name string, symbols []string) (importPaths []string, ok bool) {
 	index, ok := s.stdIndexOf(ctx, ws)
 	if !ok || index.src == "" {
-		return true
+		return nil, false
 	}
-	return slices.ContainsFunc(index.byName[name], func(importPath string) bool {
+	for _, importPath := range index.byName[name] {
 		pkg, ok := s.stdPackageOf(ctx, index, importPath)
-		return !ok || !slices.ContainsFunc(symbols, func(symbol string) bool {
+		if !ok {
+			return nil, false
+		}
+		if !slices.ContainsFunc(symbols, func(symbol string) bool {
 			return !slices.ContainsFunc(pkg.symbols, func(declared langfeat.UnimportedSymbol) bool { return declared.Name == symbol })
-		})
-	})
+		}) {
+			importPaths = append(importPaths, importPath)
+		}
+	}
+	return importPaths, true
 }
 
 // editorFiles returns the Go files of pkg as the editor has them, which adds

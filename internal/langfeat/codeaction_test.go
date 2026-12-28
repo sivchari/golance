@@ -273,10 +273,10 @@ func TestAddImportFix_ImportAsCompletionAndOrganizeImports(t *testing.T) {
 			}
 			used := body(tt.pkg + ".New()")
 			organized, err := langfeat.OrganizeImportsChoosing(file, []byte(used), "", langfeat.PackageChooser{
-				Name:             func(string) string { return "" },
-				Declares:         func(string, []string) bool { return false },
-				StandardDeclares: func(string, []string) bool { return false },
-				Choose:           func(string, []string) (string, string, bool) { return tt.path, tt.pkg, true },
+				Name:     func(string) string { return "" },
+				Declares: func(string, []string) bool { return false },
+				Standard: func(string, []string) ([]string, bool) { return nil, true },
+				Choose:   func(string, []string) (string, string, bool) { return tt.path, tt.pkg, true },
 			})
 			if err != nil {
 				t.Fatalf("OrganizeImportsChoosing: %v", err)
