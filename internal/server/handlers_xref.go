@@ -751,6 +751,11 @@ func (s *Server) handleImplementation(ctx context.Context, params json.RawMessag
 	if err := protocol.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
+	// What a name denotes is told by its file, so what cannot be implemented
+	// is refused without the index.
+	if err := unimplementable(s.identifierInFile(ctx, p.TextDocument.URI, p.Position)); err != nil {
+		return nil, err
+	}
 	resolver, ok := s.resolverFor(ctx, needCurrent)
 	if !ok {
 		return nil, s.indexUnavailableError(ctx, "implementation")
@@ -784,6 +789,38 @@ func (s *Server) implementationWithoutSymbol(ctx context.Context, p *protocol.Im
 	}
 	s.logger.Printf("server: implementation at %s:%d:%d: %v", p.TextDocument.URI.FsPath(), line, col, cause)
 	return nil, cause
+}
+
+// unimplementable returns the refusal of an implementation query on the
+// identifier at cf if it denotes a variable, a constant or a function, nil
+// otherwise: only a type or a method can have implementations. The
+// predeclared ones are left to the resolver, which finds nothing for them.
+func unimplementable(cf checkedFileResult) error {
+	if !cf.ok {
+		return nil
+	}
+	obj := objectAt(cf.cp, cf.path, cf.offset)
+	if obj == nil || obj.Pkg() == nil {
+		return nil
+	}
+	var kind string
+	switch o := obj.(type) {
+	case *types.Var:
+		kind = "variable"
+		if o.IsField() {
+			kind = "field"
+		}
+	case *types.Const:
+		kind = "constant"
+	case *types.Func:
+		if o.Signature().Recv() != nil {
+			return nil
+		}
+		kind = "function"
+	default:
+		return nil
+	}
+	return refusal(fmt.Sprintf("golance: %s is a %s; only a type or a method can have implementations", obj.Name(), kind))
 }
 
 // universeErrorAt reports whether the identifier at cf is the predeclared
@@ -821,7 +858,8 @@ func (s *Server) errorImplementations(ctx context.Context, method bool) (protoco
 }
 
 // objectAt returns what the identifier enclosing offset denotes, nil if there
-// is none.
+// is none. The name of an embedded field denotes the type it names rather
+// than the field it declares.
 func objectAt(cp *check.CheckedPackage, file string, offset int) types.Object {
 	var astFile *ast.File
 	for _, f := range cp.Files() {
@@ -840,7 +878,11 @@ func objectAt(cp *check.CheckedPackage, file string, offset int) types.Object {
 	path, _ := astutil.PathEnclosingInterval(astFile, tf.Pos(offset), tf.Pos(offset))
 	for _, n := range path {
 		if id, ok := n.(*ast.Ident); ok {
-			return cp.Declared(cp.Info().ObjectOf(id))
+			obj := cp.Info().Uses[id]
+			if obj == nil {
+				obj = cp.Info().Defs[id]
+			}
+			return cp.Declared(obj)
 		}
 	}
 	return nil
