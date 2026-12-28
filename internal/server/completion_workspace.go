@@ -41,10 +41,6 @@ type fileVersion struct {
 	hash    uint64
 }
 
-// deprecationBudget bounds the time one request spends reading sources for
-// deprecation notices; what is not read yet is answered as not deprecated.
-const deprecationBudget = 5 * time.Millisecond
-
 var deprecationSeed = maphash.MakeSeed()
 
 // importablePaths returns the packages an import spec can name: those of the
@@ -79,7 +75,6 @@ func (s *Server) importablePaths(ctx context.Context, ws *workspace) (paths []st
 // packages: whether their declaration's documentation says they are
 // deprecated. It covers package-level names and methods.
 func (s *Server) deprecatedLookup(ctx context.Context, ws *workspace) func(types.Object) bool {
-	deadline := time.Now().Add(deprecationBudget)
 	perPackage := map[string]map[string]bool{}
 	return func(obj types.Object) bool {
 		pkg := obj.Pkg()
@@ -92,7 +87,7 @@ func (s *Server) deprecatedLookup(ctx context.Context, ws *workspace) func(types
 		}
 		names, ok := perPackage[pkg.Path()]
 		if !ok {
-			names = s.deprecatedInPackage(ctx, ws, pkg.Path(), deadline)
+			names = s.deprecatedInPackage(ctx, ws, pkg.Path())
 			perPackage[pkg.Path()] = names
 		}
 		return names[key]
@@ -100,16 +95,15 @@ func (s *Server) deprecatedLookup(ctx context.Context, ws *workspace) func(types
 }
 
 // deprecatedInPackage returns the keys (see declKey) of the deprecated
-// declarations of the package at path, as far as reading them ends before
-// deadline.
-func (s *Server) deprecatedInPackage(ctx context.Context, ws *workspace, path string, deadline time.Time) map[string]bool {
+// declarations of the package at path, unless ctx ends first.
+func (s *Server) deprecatedInPackage(ctx context.Context, ws *workspace, path string) map[string]bool {
 	names := map[string]bool{}
 	meta, ok := ws.snap.Packages[path]
 	if !ok {
 		return names
 	}
 	for _, file := range meta.GoFiles {
-		if ctx.Err() != nil || time.Now().After(deadline) {
+		if ctx.Err() != nil {
 			break
 		}
 		maps.Copy(names, s.deprecatedIn(file))

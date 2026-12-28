@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -223,6 +224,35 @@ func TestHandleCompletion_ImportPathOfNoPackage(t *testing.T) {
 	itemLabeled(t, items, "example.com/bare/a")
 	if slices.ContainsFunc(items, func(it protocol.CompletionItem) bool { return it.Label == "example.com/bare/nothing" }) {
 		t.Error("offered example.com/bare/nothing, which no package has")
+	}
+}
+
+// What a package deprecates is told however long its files take to read.
+func TestHandleCompletion_DeprecationInALargePackage(t *testing.T) {
+	files := map[string]string{
+		"dep/z.go": "package dep\n\n// Old is old.\n//\n// Deprecated: use something else.\nfunc Old() {}\n",
+		"c/c.go":   "package c\n",
+	}
+	// The files read before z.go hold megabytes that have to be parsed, since
+	// they mention a deprecation.
+	filler := "package dep\n\n" + strings.Repeat("// Deprecated: filler that has to be parsed.\n", 6000) + "func _() {}\n"
+	for i := range 20 {
+		files[fmt.Sprintf("dep/a%02d.go", i)] = filler
+	}
+	s, root := newModuleServer(t, files)
+	// Without an index coming, dep is checked from source.
+	s.giveUpOnIndexIfMissing(t.Context())
+	params := snippetClient()
+	params.Capabilities.TextDocument.Completion.CompletionItem.TagSupport = protocol.CompletionItemTagOptions{
+		ValueSet: []protocol.CompletionItemTag{protocol.CompletionItemTagDeprecated},
+	}
+	s.setCompletionClient(params)
+	path := filepath.Join(root, "c", "c.go")
+	pos := openSource(t, s, path, "package c\n\nimport \"example.com/bare/dep\"\n\nfunc f() {\n\tdep.Ol<>\n}\n")
+
+	items, _ := completionAt(t, s, path, pos)
+	if item := itemLabeled(t, items, "Old"); !slices.Contains(item.Tags, protocol.CompletionItemTagDeprecated) {
+		t.Errorf("dep.Old tags = %v, want deprecated", item.Tags)
 	}
 }
 
