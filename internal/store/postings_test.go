@@ -68,6 +68,18 @@ func TestDBPostingsForRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(rec.Locations, want) {
 		t.Errorf("Locations = %+v, want %+v", rec.Locations, want)
 	}
+
+	// An unchanged target still needs a new posting when a location moves.
+	entry.Pointer = UnitPointer{BlobKey: 8, ContentHash: 10}
+	entry.Index.Postings[0].Line = 2
+	want[0].Line = 2
+	if err := db.PutUnit(&entry); err != nil {
+		t.Fatalf("PutUnit(moved location): %v", err)
+	}
+	recs, err = db.PostingsFor(context.Background(), targetPkg, targetID)
+	if err != nil || len(recs) != 1 || !slices.Equal(recs[0].Locations, want) {
+		t.Errorf("PostingsFor after moving a location = %+v, %v, want %+v", recs, err, want)
+	}
 }
 
 // The sources are written one at a time and as one batch, the two ways a
