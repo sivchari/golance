@@ -75,7 +75,7 @@ func (c *CAS) SweepIndex(now time.Time, force bool, collect func() (map[uint64]s
 	if err != nil {
 		return GCStats{}, false, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	tokenPath := filepath.Join(c.dir, sweepTokenFile)
 	token := rand.Text()
