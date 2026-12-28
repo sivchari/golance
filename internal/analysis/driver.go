@@ -21,6 +21,8 @@ import (
 	"weak"
 
 	goanalysis "golang.org/x/tools/go/analysis"
+
+	"github.com/sivchari/golance/internal/graph"
 )
 
 // Package is one type-checked package to analyze.
@@ -163,7 +165,9 @@ func NewDriver(opts ...Option) (*Driver, error) {
 	if d.stdlib == "" {
 		d.stdlib = filepath.Join(goroot(), "src")
 	}
-	d.immutableDirs = append(d.immutableDirs, d.stdlib)
+	if _, released := graph.Release(filepath.Dir(d.stdlib)); released {
+		d.immutableDirs = append(d.immutableDirs, d.stdlib)
+	}
 	registerFactTypes()
 	return d, nil
 }

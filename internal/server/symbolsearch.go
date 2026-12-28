@@ -97,10 +97,7 @@ func (s *Server) symbolKeys(snap *graph.Snapshot) func(*graph.Package) uint64 {
 	var goroot, release string
 	if std, ok := snap.Package("runtime"); ok {
 		goroot = filepath.Dir(filepath.Dir(std.Dir))
-		// A development tree has no VERSION file.
-		version, _ := os.ReadFile(filepath.Clean(filepath.Join(goroot, "VERSION")))
-		line, _, _ := strings.Cut(string(version), "\n")
-		release = strings.TrimSpace(line)
+		release, _ = graph.Release(goroot)
 	}
 	modCache := s.goEnv()[envGOMODCACHE]
 	if dirs := goDirs(); modCache == "" && len(dirs) > 1 {

@@ -95,6 +95,23 @@ func versionOf(root string) string {
 	return fileState(filepath.Join(root, "bin", "go"))
 }
 
+// Release returns the name of the Go release installed in goroot, whose files
+// never change once installed. It reports false for a tree built from source,
+// which has no VERSION file or one naming a development version, and whose
+// files are edited like any others.
+func Release(goroot string) (string, bool) {
+	version, err := os.ReadFile(filepath.Clean(filepath.Join(goroot, versionFiles[0])))
+	if err != nil {
+		return "", false
+	}
+	line, _, _ := strings.Cut(string(version), "\n")
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "go") || strings.Contains(line, "devel") {
+		return "", false
+	}
+	return line, true
+}
+
 // selectionState digests what the go command picks its toolchain from: the
 // go command itself, the environment, the go env file and the module files
 // governing dir. It is "" for a go command that is not in a GOROOT, since a

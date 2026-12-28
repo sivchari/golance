@@ -28,11 +28,13 @@
 // fingerprint, schemaVersion, the package's path, directory and file names,
 // and the key of every package it imports — and so, transitively, of its
 // whole closure, because export data embeds the dependency declarations it
-// references. Files under GOROOT or the module cache are not hashed: those
-// trees are immutable (the module cache is content-addressed by version and
-// read-only), so the directory already identifies the content. A dependency
-// outside them — a local replace target — has its file contents hashed as
-// well, so an edit changes its key and every dependent's. Workspace packages
+// references. Files in the module cache, or in the GOROOT of a release of Go,
+// are not hashed: those trees are immutable (the module cache is
+// content-addressed by version and read-only), so the directory already
+// identifies the content. A dependency outside them — a local replace target,
+// or the standard library of a tree built from source (see graph.Release) —
+// has its file contents hashed as well, so an edit changes its key and every
+// dependent's. Workspace packages
 // are never persisted: they change with every edit and are served by the
 // facts index.
 //
@@ -70,6 +72,7 @@ import (
 
 	"github.com/sivchari/golance/internal/depcheck"
 	"github.com/sivchari/golance/internal/flight"
+	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/store"
 	"github.com/sivchari/golance/internal/typecheck"
 )
@@ -123,9 +126,10 @@ type Options struct {
 	// common case today — see index.Options.BuildFlagsFingerprint's own
 	// doc) folds in nothing extra.
 	BuildFlagsFingerprint string
-	// GOROOT and GOModCache identify the two directory trees Cache treats
-	// as immutable (see the package doc's "Cache identity" section) and so
-	// safe to persist by identity alone. Both default to the running
+	// GOROOT and GOModCache identify the directory trees Cache treats as
+	// immutable (see the package doc's "Cache identity" section) and so safe
+	// to persist by identity alone, GOROOT only if it is a release of Go.
+	// Both default to the running
 	// GO TOOLCHAIN's own values (defaultGOROOT's and defaultGOModCache's
 	// `go env GOROOT`/`go env GOMODCACHE`, NOT runtime.GOROOT() — see
 	// defaultGOROOT's own doc for why that distinction matters) when empty;
@@ -205,7 +209,7 @@ type Cache struct {
 
 	goVersion  string
 	buildFP    string
-	goroot     string
+	goroot     string // "" for one built from source
 	gomodcache string
 	memoizeRun bool
 	unsaved    func(path string) ([]byte, bool)
@@ -257,6 +261,9 @@ func NewCache(cas *store.CAS, meta depcheck.MetadataSource, provider *depcheck.P
 	goroot := opts.GOROOT
 	if goroot == "" {
 		goroot = defaultGOROOT()
+	}
+	if _, released := graph.Release(goroot); !released {
+		goroot = ""
 	}
 	gomodcache := opts.GOModCache
 	if gomodcache == "" {
@@ -542,18 +549,27 @@ func writeExportRecovered(pkg *types.Package, fset *token.FileSet) (blob []byte,
 	return typecheck.WriteExport(pkg, fset)
 }
 
-// immutable reports whether dir falls under c's GOROOT or GOModCache — the
-// two directory trees this Cache treats as content-stable by path alone
-// (see the package doc's "Cache identity" section).
+// immutable reports whether dir falls under GOModCache or a released GOROOT —
+// the directory trees this Cache treats as content-stable by path alone (see
+// the package doc's "Cache identity" section).
 func (c *Cache) immutable(dir string) bool {
 	return underDir(dir, c.goroot) || underDir(dir, c.gomodcache)
 }
 
-// Immutable reports whether dir lies in the running toolchain's GOROOT or
-// module cache, where what a path holds never changes.
+// Immutable reports whether dir lies in the module cache, or in the running
+// toolchain's GOROOT if that is a release of Go, where what a path holds never
+// changes.
 func Immutable(dir string) bool {
-	return underDir(dir, defaultGOROOT()) || underDir(dir, defaultGOModCache())
+	return underDir(dir, defaultReleasedGOROOT()) || underDir(dir, defaultGOModCache())
 }
+
+// defaultReleasedGOROOT is defaultGOROOT, or "" for one built from source.
+var defaultReleasedGOROOT = sync.OnceValue(func() string {
+	if _, released := graph.Release(defaultGOROOT()); released {
+		return defaultGOROOT()
+	}
+	return ""
+})
 
 // underDir reports whether path is root itself or falls somewhere under
 // it, purely lexically (via filepath.Rel) — root's own callers (immutable)

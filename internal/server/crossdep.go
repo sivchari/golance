@@ -132,9 +132,16 @@ func (l *localDeps) of(snap *graph.Snapshot) map[string]bool {
 		return l.set
 	}
 	env := snap.LoadOptions().Env
+	// The standard library of a tree built from source is edited like any
+	// other directory.
+	goroot := snap.Toolchain().GOROOT
+	_, released := graph.Release(goroot)
 	set := make(map[string]bool)
 	for path, pkg := range snap.Packages {
-		if pkg.Root || pkg.ForTest != "" || len(pkg.GoFiles) == 0 || isVendored(pkg.Dir) || isToolchainOrModCache(pkg.Dir, env) {
+		if pkg.Root || pkg.ForTest != "" || len(pkg.GoFiles) == 0 || isVendored(pkg.Dir) {
+			continue
+		}
+		if isToolchainOrModCache(pkg.Dir, env) && (released || goroot == "" || !graph.Within(goroot, pkg.Dir)) {
 			continue
 		}
 		set[path] = true
