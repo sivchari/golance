@@ -39,14 +39,7 @@ func newIndexedWorkspace(t *testing.T, files map[string]string) *indexedWorkspac
 	for rel, content := range files {
 		w.paths[rel] = writeModuleFile(t, root, rel, content)
 	}
-	s, snap, out := newPublishingServer(t, root)
-	w.s, w.out = s, out
-
-	idx, _ := newIndex(t, snap, root)
-	s.depExportCAS = idx.cas
-	s.idx.Store(idx)
-	// Before the database is closed.
-	t.Cleanup(s.bg.Wait)
+	w.s, _, w.out = startPublishingServer(t, root, true)
 	return w
 }
 
