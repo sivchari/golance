@@ -401,7 +401,7 @@ func (r *Resolver) dependencyQuery(ctx context.Context, named *types.Named, typ 
 	if named != nil {
 		checked = r.checkedQuery(named)
 	}
-	if r.methodSets == nil {
+	if r.methodSets == nil || typ.Parent() != typ.Pkg().Scope() {
 		return checked, nil
 	}
 	sets, err := r.methodSets.Get(ctx)
@@ -467,7 +467,15 @@ func (r *Resolver) dependencyImplementationsOf(ctx context.Context, dep *depende
 	if err != nil {
 		return nil, err
 	}
-	return finishImplementations(append(out, found...)), nil
+	out = append(out, found...)
+	if dep.cp.Types() == typ.Pkg() {
+		local, err := r.localDependencyMatches(ctx, dep.cp, typ.Type(), method, q.self)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, local...)
+	}
+	return finishImplementations(out), nil
 }
 
 // ErrorImplementations is Implementation for the predeclared error, or, if

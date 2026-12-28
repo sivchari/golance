@@ -51,6 +51,30 @@ func (*Worker[R]) Watch(string) error { return nil }
 
 type Value[T any] interface{ Get() (T, string, error) }
 `,
+	"dep/local.go": `package dep
+
+type Item int
+type Flusher[T any] struct{}
+
+func (*Flusher[T]) Flush(T, Item) {}
+
+func first() {
+	type local interface {
+		Flush(string, Item)
+	}
+	var _ local = (*Flusher[string])(nil)
+	type Item int
+	type wrong interface{ Flush(string, Item) }
+}
+
+func second() {
+	type local interface {
+		Flush(string, Item)
+	}
+	type wrapper struct{ *Flusher[string] }
+	var _ local = wrapper{}
+}
+`,
 	"w.go": `package w
 
 import "example.com/dep"
@@ -88,6 +112,8 @@ func (Lister) Get(limit int) []string { return nil }
 type Store struct{}
 
 func (Store) Get() (int, string, error) { return 0, "", nil }
+
+func flush(f *dep.Flusher[string]) { f.Flush("", 0) }
 `,
 }
 
@@ -160,6 +186,9 @@ func TestImplementation_AcrossDependencies(t *testing.T) {
 		// A generic method's types may be anything, but not their number.
 		{"shape of a generic interface", "w.go", "Store", 0, []string{"dep/dep.go:35"}, false},
 		{"other shape than a generic interface", "w.go", "Lister", 0, nil, false},
+		{"dependency type finds local interfaces", "w.go", "Flusher", 0, []string{"dep/local.go:18", "dep/local.go:9"}, false},
+		{"dependency method finds local interface methods", "w.go", "Flush", 0, []string{"dep/local.go:10", "dep/local.go:19"}, false},
+		{"local interface finds types with pointer or promoted methods", "dep/local.go", "local", 0, []string{"dep/local.go:18", "dep/local.go:21", "dep/local.go:4"}, false},
 	}
 	for _, tt := range tests {
 		path, line, col := at(t, root, tt.file, tt.name, tt.nth)
