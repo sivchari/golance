@@ -87,12 +87,7 @@ type Options struct {
 	DecodeCacheBudget int64
 }
 
-// withDefaults returns a defaulted copy of *o (o itself is never mutated:
-// every field is read, never assigned back through the receiver). Pointer
-// receiver only to avoid an 80-byte Options copy on every call (gocritic
-// hugeParam) — Go auto-addresses an addressable value like Build's own
-// local opts.withDefaults() call below, so this stays callable exactly as
-// before wherever the receiver is already an addressable Options value.
+// withDefaults returns a defaulted copy of *o.
 func (o *Options) withDefaults() Options {
 	d := *o
 	if d.Parallelism <= 0 {
@@ -203,67 +198,33 @@ type Stats struct {
 	PeakHeapBytes uint64
 }
 
-// Build resolves every root (workspace) package in snap against db and cas,
-// in dependency order, type-checking only what a stat check and (see the
-// package doc's key composition) a CAS lookup cannot rule out as already
-// current. Processing is bounded to opts.Parallelism concurrent packages.
-// Every check shares one typecheck.Cache generation at a time (see
-// cacheGenerations); a generation is never deleted from while checks may
-// still be reading it — memory is bounded instead by rotating to a fresh
-// generation once decoded export data exceeds Options.DecodeCacheBudget,
-// the same whole-pair-swap internal/server's depCacheHolder already uses
-// (see typecheck.Cache's own doc for why per-entry eviction cannot safely
-// bound memory mid-build).
-//
-// Build's returned error is reserved for conditions that leave db
-// untrustworthy as a whole: a canceled context (see buildResults.recordFatal).
-// A package that itself fails to parse or type-check, or a batch that fails
-// to commit to db, does not cause an error here — both are only reflected
-// in Stats.Errors — since one unbuildable package (or one lost batch) among
-// many otherwise-good ones must not make an indexer exit non-zero, withhold
-// the build fingerprint (below), and so discard a mostly-successful build's
-// own trustworthiness (see buildResults.record and .flushPendingLocked): a
-// missing UnitPointer for the affected package(s) is exactly what
-// index.CompareStale already detects and repairs on its own, scoped to
-// just those packages, without needing the whole database rebuilt.
-func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.CAS, opts *Options) (Stats, error) {
-	// o is Build's own private, defaulted copy of *opts (withDefaults never
-	// mutates opts itself — see its own doc): every use below reads o, not
-	// opts, and &o is threaded through the call chain in place of a second
-	// Options parameter copy at each hop (gocritic hugeParam).
+// indexRun owns the state shared by packages in one Build or ReindexPackages call.
+// Each package pins a single generation for its entire check.
+type indexRun struct {
+	started time.Time
+	snap    *graph.Snapshot
+	db      *store.DB
+	cas     *store.CAS
+	opts    Options
+	keys    *keyTable
+	exp     *casExportSource
+	depExp  *depexport.Cache
+	gens    *cacheGenerations
+}
+
+func newIndexRun(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.CAS, opts *Options) *indexRun {
 	o := opts.withDefaults()
 	o.BuildFlagsFingerprint = snap.WithToolchain(resolveBuildFlagsFingerprint(snap, o.BuildFlagsFingerprint))
 	o.ToolchainFingerprint = withToolchain(o.ToolchainFingerprint, snap)
-	start := time.Now()
 
+	start := time.Now()
 	keys := newKeyTable(ctx, db)
 	exp := newCASExportSource(ctx, cas, keys)
-	// depMeta/depProvider resolve every non-root (stdlib/module-cache)
-	// package this run's Importer needs, by declaration-only
-	// source-checking it via internal/depcheck (never invoking the Go
-	// toolchain's own compiler — see internal/depexport's package doc, the
-	// replacement for the removed `go list -export`/graph.Snapshot.ExportFile
-	// path). depExp persists each result in o.DepCAS so a dependency
-	// already checked by THIS run, an earlier one, or even a different
-	// repository's indexer never needs rechecking on this machine again.
-	// depProvider's own LRU is sized to o.Parallelism (depcheck.
-	// RecommendedCap), not to this run's whole non-root package count: see
-	// RecommendedCap's own doc for why holding every non-root package live
-	// for the run's entire duration — this used to do exactly that — is what
-	// drove a large workspace's peak RSS past its safety cap, and for the
-	// real, measured thrashing regression a batch run like this one still
-	// risks at DefaultCap's much smaller, navigation-sized capacity.
 	depMeta := depcheck.NewGraphMetadataSource(snap)
 	depRead := newDepReader()
 	keys.local.read = depRead
 	depProvider := depcheck.NewProvider(depMeta, depcheck.Options{Cap: depcheck.RecommendedCap(nonRootCount(snap), o.Parallelism), Arch: snap.BuildContext().GOARCH, ReadFile: depRead})
-	// MemoizeForRun: depProvider's own LRU (sized above) can evict a widely-
-	// shared dependency between two separate top-level ExportData calls this
-	// one Build call makes for it — see depexport.Cache's own doc for the
-	// confirmed round-trip corruption that produces (two non-identical
-	// instances of the same import path woven into one dependent's own
-	// exported API). depExp is fresh per Build call, so memoizing every
-	// resolved path for its lifetime costs nothing beyond this run.
+	// Preserve package identity even if the provider evicts a dependency mid-run.
 	depExp := depexport.NewCache(o.DepCAS, depMeta, depProvider, depexport.Options{BuildFlagsFingerprint: o.BuildFlagsFingerprint, MemoizeForRun: true})
 	depExp.ReadThrough(depRead)
 	gens := newCacheGenerations(o.DecodeCacheBudget, func() *cacheGeneration {
@@ -271,6 +232,20 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 		cache := typecheck.NewCache()
 		return &cacheGeneration{fset: fset, cache: cache, imp: typecheck.NewImporter(fset, exp, depExp, cache)}
 	})
+	return &indexRun{
+		started: start, snap: snap, db: db, cas: cas, opts: o,
+		keys: keys, exp: exp, depExp: depExp, gens: gens,
+	}
+}
+
+// Build indexes the workspace in dependency order, checking at most
+// opts.Parallelism packages at a time. Unchanged packages reuse their blobs.
+//
+// Cancellation and fingerprint errors fail the build. Individual package and
+// batch errors count toward Stats.Errors and are repaired by later revalidation.
+func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.CAS, opts *Options) (Stats, error) {
+	run := newIndexRun(ctx, snap, db, cas, opts)
+	o := &run.opts
 	slots := make(chan struct{}, o.Parallelism)
 
 	sched, total := newScheduler(snap)
@@ -283,7 +258,7 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 	// Produce every dependency's export data up front, in parallel: the
 	// checks below would otherwise build it one import at a time, and the
 	// server, waiting on this build, can use each blob as soon as it lands.
-	depExp.Prefetch(ctx, dependencyImports(snap))
+	run.depExp.Prefetch(ctx, dependencyImports(snap))
 
 	var wg sync.WaitGroup
 	for path := range sched.ready {
@@ -292,7 +267,7 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 			defer wg.Done()
 			defer sched.finish(path)
 
-			done := runBuildJob(ctx, slots, gens, exp, snap, db, cas, keys, &o, path, results)
+			done := run.buildOne(ctx, slots, path, results)
 			if o.Progress != nil {
 				o.Progress(done, total)
 			}
@@ -302,22 +277,13 @@ func Build(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.C
 
 	results.flush()
 	stats, err := results.result()
-	stats.Elapsed = time.Since(start)
-	stats.CacheGenerations = gens.count()
+	stats.Elapsed = time.Since(run.started)
+	stats.CacheGenerations = run.gens.count()
 	stats.PeakHeapBytes = heap.stopAndPeak()
 	log.Printf("index: peak live heap %d MiB; decode cache %d generation(s), current generation %d MiB decoded (budget %d MiB)",
-		stats.PeakHeapBytes>>20, stats.CacheGenerations, gens.currentBytes()>>20, o.DecodeCacheBudget>>20)
+		stats.PeakHeapBytes>>20, stats.CacheGenerations, run.gens.currentBytes()>>20, o.DecodeCacheBudget>>20)
 	if err == nil {
-		// Record the toolchain this run checked db against, so a later
-		// revalidation pass (see CompareStale, used by
-		// internal/server.indexNeedsRebuild) can rule out a toolchain
-		// change with one cheap read instead of inspecting every package.
-		// Only recorded on a run with no fatal error: a canceled run's db is
-		// exactly what that check must not trust. A non-fatal batch commit
-		// failure (buildResults.flushPendingLocked) still reaches this
-		// branch, so the fingerprint is recorded and the next revalidation
-		// pass judges only the specific packages that batch lost as stale,
-		// not the whole database.
+		// A canceled build must not validate the database for this toolchain.
 		if fpErr := db.PutBuildFingerprint(o.ToolchainFingerprint); fpErr != nil {
 			err = fmt.Errorf("index: record build fingerprint: %w", fpErr)
 		}
@@ -395,26 +361,17 @@ func acquire(ctx context.Context, slots chan struct{}) error {
 	return nil
 }
 
-// runBuildJob acquires a slot, processes one package via processUnit,
-// releases the slot, and records the outcome. It returns results.record's
-// running total. A failure to acquire (ctx canceled) is fatal and recorded via
-// recordFatal; any error processUnit itself returns is a single package's
-// own failure and never aborts the run (see buildResults.record's doc).
-//
-// gens.acquire is called only after the slot is acquired, not before: a job
-// stalled waiting for one must not bind to a generation that goes past
-// budget while it waits, since that would still leave it decoding into a
-// generation some concurrently-running job has already rotated past.
-func runBuildJob(ctx context.Context, slots chan struct{}, gens *cacheGenerations, exp *casExportSource, snap *graph.Snapshot, db *store.DB, cas *store.CAS, keys *keyTable, opts *Options, path string, results *buildResults) int {
+// buildOne acquires a slot before pinning a generation, as other jobs
+// may rotate the cache while this one waits.
+func (r *indexRun) buildOne(ctx context.Context, slots chan struct{}, path string, results *buildResults) int {
 	if err := acquire(ctx, slots); err != nil {
 		return results.recordFatal(err)
 	}
-	gen := gens.acquire()
-	outcome, skipped, typeChecked, err := processUnitRecovered(ctx, gen.fset, gen.imp, exp, snap, db, cas, keys, opts, path, readFileDisk, true)
+	outcome, skipped, typeChecked, err := r.processUnitRecovered(ctx, path, readFileDisk, true)
 	<-slots
-	if err == nil && opts.Recorded != nil {
-		if report := recorded(db, path, outcome); report != nil {
-			opts.Recorded(report)
+	if err == nil && r.opts.Recorded != nil {
+		if report := recorded(r.db, path, outcome); report != nil {
+			r.opts.Recorded(report)
 		}
 	}
 	return results.record(path, outcome, skipped, typeChecked, err)
@@ -432,31 +389,10 @@ func recorded(db *store.DB, path string, outcome *unitOutcome) []byte {
 	return report
 }
 
-// processUnitRecovered wraps processUnit with a panic recovery so that one
-// poisoned package (e.g. a type-checker edge case facts extraction does not
-// yet handle) degrades that single package into a processing error instead
-// of crashing the whole run mid-way, taking down every other package's
-// results with it. Both Build (via runBuildJob, always reading from disk)
-// and ReindexPackages (via reindexOne, whose changed package may read through an
-// editor overlay) call through here with their own reader/trustStat, so
-// panic containment is identical for both without either caller's read
-// semantics changing. A recovered panic is reported exactly like any other
-// single-package processUnit error — see runBuildJob's and reindexOne's own
-// docs for how each caller folds that into its fatal-vs-per-package split.
-// The panic value and package path are logged (via the standard logger,
-// since Options carries none) because a per-package error is otherwise only
-// counted into Stats.Errors and discarded — without this, a panic's cause
-// would vanish entirely instead of merely being contained.
-//
-// This is also the one place that completes processUnit's own "calls
-// keys.set on success" half of keyTable's set-or-fail invariant (see
-// keyTable's doc): whenever processUnit returns (or panics, converted to an
-// error above) a non-nil err, that means it did not itself call keys.set for
-// path, so this always calls keys.fail for path in that case — regardless
-// of which of processUnit's several error-return sites was hit — so a
-// dependent looked up through keys later in this same run can never
-// silently resolve path against a stale prior-run record for it.
-func processUnitRecovered(ctx context.Context, fset *token.FileSet, imp *typecheck.Importer, exp *casExportSource, snap *graph.Snapshot, db *store.DB, cas *store.CAS, keys *keyTable, opts *Options, path string, reader FileReader, trustStat bool) (outcome *unitOutcome, skipped, typeChecked bool, err error) {
+// processUnitRecovered isolates package panics and prevents dependents
+// from using stale keys after a failure.
+func (r *indexRun) processUnitRecovered(ctx context.Context, path string, reader FileReader, trustStat bool) (outcome *unitOutcome, skipped, typeChecked bool, err error) {
+	gen := r.gens.acquire()
 	defer func() {
 		if rec := recover(); rec != nil {
 			log.Printf("index: panic processing package %s: %v\n%s", path, rec, debug.Stack())
@@ -464,8 +400,8 @@ func processUnitRecovered(ctx context.Context, fset *token.FileSet, imp *typeche
 			err = fmt.Errorf("index: panic processing package %s: %v", path, rec)
 		}
 		if err != nil {
-			keys.fail(path, err)
+			r.keys.fail(path, err)
 		}
 	}()
-	return processUnit(ctx, fset, imp, exp, snap, db, cas, keys, opts, path, reader, trustStat)
+	return r.processUnit(ctx, gen, path, reader, trustStat)
 }

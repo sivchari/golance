@@ -5,15 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"go/token"
 	"slices"
 	"time"
 
-	"github.com/sivchari/golance/internal/depcheck"
-	"github.com/sivchari/golance/internal/depexport"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/store"
-	"github.com/sivchari/golance/internal/typecheck"
 )
 
 // FileReader reads a file's content, e.g. from disk or an editor overlay.
@@ -34,40 +30,7 @@ type FileReader func(path string) ([]byte, error)
 // Calls on one db must not overlap: one would record packages against what the
 // other had yet to write, and replace what it wrote with what was read before.
 func ReindexPackages(ctx context.Context, snap *graph.Snapshot, db *store.DB, cas *store.CAS, changed []string, reader FileReader, opts *Options) (Stats, error) {
-	// o is this call's own private, defaulted copy of *opts — see Build's
-	// identical comment for why (gocritic hugeParam: &o is threaded through
-	// the call chain in place of a second Options parameter copy per hop).
-	o := opts.withDefaults()
-	o.BuildFlagsFingerprint = snap.WithToolchain(resolveBuildFlagsFingerprint(snap, o.BuildFlagsFingerprint))
-	o.ToolchainFingerprint = withToolchain(o.ToolchainFingerprint, snap)
-	start := time.Now()
-
-	keys := newKeyTable(ctx, db)
-	exp := newCASExportSource(ctx, cas, keys)
-	// See Build's identical comments: depExp replaces the removed
-	// graph.Snapshot.ExportFile path for non-root dependency resolution,
-	// depProvider's cap is sized via depcheck.RecommendedCap to bound worst-
-	// case memory independent of workspace size, while still giving a
-	// closure walk that touches many packages in one ReindexPackages call enough
-	// headroom to avoid LRU thrashing, and MemoizeForRun closes the
-	// cross-call identity-split window that same LRU's own eviction can
-	// otherwise leave open across this one call's own separate top-level
-	// resolutions (see depexport.Cache's own doc).
-	depMeta := depcheck.NewGraphMetadataSource(snap)
-	depRead := newDepReader()
-	keys.local.read = depRead
-	depProvider := depcheck.NewProvider(depMeta, depcheck.Options{Cap: depcheck.RecommendedCap(nonRootCount(snap), o.Parallelism), Arch: snap.BuildContext().GOARCH, ReadFile: depRead})
-	depExp := depexport.NewCache(o.DepCAS, depMeta, depProvider, depexport.Options{BuildFlagsFingerprint: o.BuildFlagsFingerprint, MemoizeForRun: true})
-	depExp.ReadThrough(depRead)
-	// gens rotates the shared (fset, typecheck.Cache) pair by decoded bytes
-	// exactly like Build's own does (see cacheGenerations' doc); acquired
-	// once per reindexOne call below, since ReindexPackages's own closure walk is
-	// single-threaded and so needs no per-call synchronization beyond that.
-	gens := newCacheGenerations(o.DecodeCacheBudget, func() *cacheGeneration {
-		fset := token.NewFileSet()
-		cache := typecheck.NewCache()
-		return &cacheGeneration{fset: fset, cache: cache, imp: typecheck.NewImporter(fset, exp, depExp, cache)}
-	})
+	run := newIndexRun(ctx, snap, db, cas, opts)
 
 	var stats Stats
 	edited := make(map[string]bool, len(changed))
@@ -86,17 +49,14 @@ func ReindexPackages(ctx context.Context, snap *graph.Snapshot, db *store.DB, ca
 			lost[path] = true
 			continue
 		}
-		// trustStat=false for a changed package: reader may be an editor
-		// overlay whose content differs from disk while disk's own stat
-		// stays untouched (see processUnit's doc). Every other hop is
-		// always read from disk.
+		// Only explicitly edited packages can have an overlay.
 		read, trustStat := FileReader(readFileDisk), true
 		if edited[path] {
 			read, trustStat = reader, false
 		}
-		fatal, err := reindexOne(ctx, gens, exp, db, cas, keys, snap, &o, path, read, trustStat, &stats)
-		if o.Checked != nil {
-			o.Checked(path, err)
+		fatal, err := run.reindexOne(ctx, path, read, trustStat, &stats)
+		if run.opts.Checked != nil {
+			run.opts.Checked(path, err)
 		}
 		if err != nil {
 			firstErr = errors.Join(firstErr, err)
@@ -104,18 +64,12 @@ func ReindexPackages(ctx context.Context, snap *graph.Snapshot, db *store.DB, ca
 				lost[path] = true
 			}
 			if fatal {
-				// A broken db would make every remaining hop's own
-				// persist attempt fail identically (see reindexOne's
-				// doc); stop instead of burning CPU re-type-checking the
-				// rest of the closure against it for nothing, the same
-				// distinction Build's own fatal path draws (see
-				// buildResults.flushPendingLocked).
 				break
 			}
 		}
 	}
-	stats.Elapsed = time.Since(start)
-	stats.CacheGenerations = gens.count()
+	stats.Elapsed = time.Since(run.started)
+	stats.CacheGenerations = run.gens.count()
 	return stats, firstErr
 }
 
@@ -209,35 +163,17 @@ func inDependencyOrder(snap *graph.Snapshot, distance map[string]int) []string {
 	return ordered
 }
 
-// reindexOne resolves path via processUnitRecovered and persists its
-// outcome (if any), updating stats. It distinguishes two error sources,
-// mirroring Build's own fatal-vs-per-package split (see
-// [buildResults.record] and [buildResults.flushPendingLocked]):
-//   - a processUnitRecovered failure — path's own parse/type-check/facts
-//     error, or a recovered panic from a type-checker edge case facts
-//     extraction does not yet handle — is one package's problem: it counts
-//     toward stats.Errors and is returned non-fatal (fatal=false), so
-//     ReindexPackages's closure walk keeps going past it exactly as before. A panic
-//     is folded into this same case rather than treated as fatal because
-//     its cause is specific to path's own source, not to db or any package
-//     downstream of it — exactly the distinction Build's own recovery
-//     draws for the very same panic (see processUnitRecovered's doc).
-//   - a db.PutUnit failure means db can no longer be trusted to accept any
-//     further write this run; it is returned fatal (fatal=true) so the
-//     caller can stop the closure walk instead of re-type-checking every
-//     remaining package only to hit the same broken store again.
-//
-// A persist failure for the pointer-only refresh path stays best-effort,
-// not fatal — see [buildResults.flushPtrsLocked]'s identical rationale.
-func reindexOne(ctx context.Context, gens *cacheGenerations, exp *casExportSource, db *store.DB, cas *store.CAS, keys *keyTable, snap *graph.Snapshot, opts *Options, path string, reader FileReader, trustStat bool, stats *Stats) (fatal bool, err error) {
-	cg := gens.acquire()
-	outcome, skipped, typeChecked, err := processUnitRecovered(ctx, cg.fset, cg.imp, exp, snap, db, cas, keys, opts, path, reader, trustStat)
+// reindexOne persists one package. A failed package check is local, but
+// a failed database write prevents the rest of the run from making progress.
+// Refreshing disk stats is best-effort.
+func (r *indexRun) reindexOne(ctx context.Context, path string, reader FileReader, trustStat bool, stats *Stats) (fatal bool, err error) {
+	outcome, skipped, typeChecked, err := r.processUnitRecovered(ctx, path, reader, trustStat)
 	if err != nil {
 		stats.Errors++
 		// What was recorded may no longer hold. A write that fails here fails
 		// again where the next package is persisted.
 		if ctx.Err() == nil {
-			_ = db.DeleteReport(store.Hash(path))
+			_ = r.db.DeleteReport(store.Hash(path))
 		}
 		return false, fmt.Errorf("index: reindex: %s: %w", path, err)
 	}
@@ -254,13 +190,13 @@ func reindexOne(ctx context.Context, gens *cacheGenerations, exp *casExportSourc
 		return false, nil
 	}
 	if outcome.entry != nil {
-		if err := db.PutUnit(outcome.entry); err != nil {
+		if err := r.db.PutUnit(outcome.entry); err != nil {
 			stats.Errors++
 			return true, fmt.Errorf("index: reindex: persist %s: %w", path, err)
 		}
 	}
 	if outcome.ptrRefresh != nil {
-		_ = db.PutUnitPointersBatch(map[uint64]store.UnitPointer{outcome.pkgHash: *outcome.ptrRefresh})
+		_ = r.db.PutUnitPointersBatch(map[uint64]store.UnitPointer{outcome.pkgHash: *outcome.ptrRefresh})
 	}
 	return false, nil
 }

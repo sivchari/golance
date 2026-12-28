@@ -23,7 +23,7 @@ import (
 // pass, which type-checking makes redundant.
 const parseMode = parser.ParseComments | parser.AllErrors | parser.SkipObjectResolution
 
-// unitOutcome is what [processUnit] computed for one package, for the
+// unitOutcome is what [indexRun.processUnit] computed for one package, for the
 // caller (Build's worker, or ReindexPackages's per-hop step) to persist.
 // Exactly one of entry/ptrRefresh is non-nil, or neither — the latter
 // meaning nothing at all needs writing (a genuine no-op skip).
@@ -35,50 +35,21 @@ type unitOutcome struct {
 	firstError string             // sample error for the Incomplete log line (see checkResult.FirstError)
 }
 
-// processUnit resolves path's current combined blob key against snap and
-// keys, and brings db/cas up to date if it changed: a stat-only fast path
-// when nothing looks touched, a CAS hit when this exact (own content,
-// dependency API) combination was already built before, or a real
-// parse/type-check otherwise. It is the shared core behind both Build (via
-// the dependency-ordered scheduler) and ReindexPackages (via the reverse-dependency
-// closure walk) — see the package doc for the key composition that makes
-// this sound for both.
-//
-// The stat-only fast path additionally requires cas.Has(old.BlobKey): a
-// recorded key matching what db already has proves db's own bookkeeping is
-// self-consistent, never that the blob it names still exists in cas — a
-// [store.CAS.GC] pass whose mark set could not read this database in time
-// (see its own safety doc) can sweep it out from under an otherwise
-// untouched package. Without this check that package would report
-// "unchanged" forever while every read of it failed, since nothing else
-// ever re-examines a key that already matches. The check costs one extra
-// os.Stat per package on an otherwise stat-only path (see [store.CAS.Has]);
-// that is deliberately not cached here — see the package doc if a
-// benchmark ever shows it matters enough to.
-//
-// It calls keys.set for path on success (see keyTable's own doc) so a
-// dependent processed later in the same topologically-ordered run can find
-// it. A non-nil err here never calls keys.set — this
-// function's sole caller, processUnitRecovered, is instead responsible for
-// calling keys.fail for path in that case (see its own doc), so the
-// resulting "exactly one of set or fail" invariant holds regardless of
-// which of processUnit's several error-return sites is hit, without each
-// of them having to remember to do it individually.
-//
-// reader is used only to read goFiles' content when a content-hash
-// recompute or a real type-check is needed — ReindexPackages passes an overlay
-// reader for the package the caller knows changed, and disk reads for
-// everything else; Build always passes disk reads.
-//
-// trustStat controls whether the on-disk (size, mtime) stat fast path may
-// be trusted at all: it compares against the filesystem directly
-// (os.Stat), which is only meaningful when reader also reads from disk.
-// Build and ReindexPackages's closure hops both pass true (their reader is always
-// readFileDisk); ReindexPackages passes false for the package it already knows
-// changed, since that call's reader may be an editor overlay whose content
-// differs from disk while disk's own stat stays untouched — trusting stat
-// there would silently skip a genuinely edited-but-unsaved package.
-func processUnit(ctx context.Context, fset *token.FileSet, imp *typecheck.Importer, exp *casExportSource, snap *graph.Snapshot, db *store.DB, cas *store.CAS, keys *keyTable, opts *Options, path string, reader FileReader, trustStat bool) (outcome *unitOutcome, skipped, typeChecked bool, err error) {
+// unitInput describes one package as read during a run. An editor overlay
+// can differ from disk even when file stats match, so it disables trustStat.
+type unitInput struct {
+	path      string
+	pkgHash   uint64
+	src       *sources
+	testFiles []string
+	files     []string
+	trustStat bool
+}
+
+// processUnit reuses the current record or a cached blob before type-checking.
+// Every successful path publishes the package key to its dependents.
+func (r *indexRun) processUnit(ctx context.Context, gen *cacheGeneration, path string, reader FileReader, trustStat bool) (outcome *unitOutcome, skipped, typeChecked bool, err error) {
+	snap, opts := r.snap, &r.opts
 	pkg := snap.Packages[path]
 	pkgHash := store.Hash(path)
 	root := snap.Dir()
@@ -86,24 +57,23 @@ func processUnit(ctx context.Context, fset *token.FileSet, imp *typecheck.Import
 	src := newSources(reader)
 	reader = src.read
 
-	// testFiles are pkg's in-package _test.go files (see
-	// testFilesInPackage's doc); effectiveFiles is the full set every
-	// stat/content-hash comparison and, ultimately, checkOnePackage's facts
-	// pass below indexes for this unit. checkOnePackage still receives
-	// pkg.GoFiles and testFiles separately: its own export-data pass must
-	// stay derived from pkg.GoFiles alone (see its doc).
+	// Keep test files separate so ordinary imports only see production exports.
 	testFiles := testFilesInPackage(pkg, reader)
 	effectiveFiles := effectiveGoFiles(pkg.GoFiles, testFiles)
 	if len(effectiveFiles) == 0 {
 		// go/packages reports root packages with no files of their own: the
 		// base package of a directory that holds only an external "_test"
 		// package. There is nothing to type-check or index.
-		keys.set(path, unitKeyRecord{})
+		r.keys.set(path, unitKeyRecord{})
 		return nil, true, false, nil
 	}
 	effectiveFiles = keyFiles(snap, pkg, testFiles, reader)
+	in := unitInput{
+		path: path, pkgHash: pkgHash, src: src,
+		testFiles: testFiles, files: effectiveFiles, trustStat: trustStat,
+	}
 
-	old, oldErr := db.GetUnit(ctx, pkgHash)
+	old, oldErr := r.db.GetUnit(ctx, pkgHash)
 	haveOld := oldErr == nil
 	trusted := haveOld && old.ToolchainFingerprint == opts.ToolchainFingerprint
 
@@ -113,7 +83,7 @@ func processUnit(ctx context.Context, fset *token.FileSet, imp *typecheck.Import
 		return nil, false, false, err
 	}
 
-	combined, sourceKey, err := unitKeys(snap, keys, pkg, ownHash, opts, root)
+	combined, sourceKey, err := unitKeys(snap, r.keys, pkg, ownHash, opts, root)
 	if err != nil {
 		return nil, false, false, err
 	}
@@ -123,44 +93,35 @@ func processUnit(ctx context.Context, fset *token.FileSet, imp *typecheck.Import
 		setDeclHash(outcome, &old, trusted, ownHash, pkg, testFiles, reader)
 	}()
 
-	if trusted && combined == old.BlobKey && cas.Has(old.BlobKey) {
-		return unchangedOutcome(pkgHash, path, &old, effectiveFiles, src, opts, root, statOK, trustStat, keys), true, false, nil
+	// Garbage collection may have removed a blob while its key still matches.
+	if trusted && combined == old.BlobKey && r.cas.Has(old.BlobKey) {
+		return r.unchangedOutcome(&in, &old, statOK), true, false, nil
 	}
 
-	// The combined key differs from what was last recorded, there is no
-	// trusted previous pointer at all, or old.BlobKey matched but its own
-	// blob is gone from cas (see the cas.Has check above): try the CAS
-	// first. A hit needs no type-check — this exact content-plus-
-	// dependency-API combination was already built before, e.g. switching
-	// back to a previously-visited branch (this is the common, fast-path
-	// case; see the package doc) — except in the dangling-pointer case,
-	// where combined == old.BlobKey but the blob itself is missing, so this
-	// is always a miss there and falls through to a genuine re-type-check
-	// below, rewriting the same key's blob.
-	if blob, ok, err := cas.Get(ctx, combined); err != nil {
+	if blob, ok, err := r.cas.Get(ctx, combined); err != nil {
 		return nil, false, false, err
 	} else if ok {
-		outcome, err := casHitOutcome(pkgHash, path, combined, ownHash, blob, opts, exp, keys)
+		outcome, err := r.casHitOutcome(&in, combined, ownHash, blob)
 		if err != nil {
 			return nil, false, false, err
 		}
 		// The blob's own stats are of whichever checkout stored it.
-		outcome.entry.Pointer.Files = hitFiles(src, effectiveFiles, &old, opts, root, statOK, trustStat)
+		if statOK {
+			outcome.entry.Pointer.Files = old.Files
+		} else {
+			outcome.entry.Pointer.Files = r.diskStats(&in)
+		}
 		return outcome, false, false, nil
 	}
 
-	// Miss: nobody has ever built this exact combination. Actually
-	// parse/type-check it.
 	if statOK {
-		// Only now is the content read: what is recorded has to describe
-		// the bytes checked.
-		ownHash, combined, sourceKey, err = readKeys(snap, keys, pkg, effectiveFiles, opts, reader, root)
+		// On a miss, record the hash of the bytes actually checked.
+		ownHash, combined, sourceKey, err = readKeys(snap, r.keys, pkg, effectiveFiles, opts, reader, root)
 	}
 	if err != nil {
 		return nil, false, false, err
 	}
-	settings := checkSettings{subject: subjectLoader(fset, snap, pkg, reader), arch: snap.BuildContext().GOARCH, declaring: snap.DeclaringPath}
-	outcome, err = checkAndStoreOutcome(fset, imp, snap, cas, exp, keys, pkgHash, path, pkg, testFiles, effectiveFiles, settings, combined, ownHash, opts, src, root, trustStat)
+	outcome, err = r.checkAndStoreOutcome(gen, &in, combined, ownHash)
 	if err != nil {
 		return nil, false, false, err
 	}
@@ -174,16 +135,12 @@ func statsProve(trustStat, trusted bool, files []string, recorded []store.FileSt
 	return trustStat && trusted && len(recorded) > 0 && filesStatMatch(files, recorded, root, relative)
 }
 
-// hitFiles returns the stats to record for a unit found in the CAS, nil if
-// there are none that would prove anything.
-func hitFiles(src *sources, files []string, old *store.UnitPointer, opts *Options, root string, statOK, trustStat bool) []store.FileStat {
-	if statOK {
-		return old.Files
-	}
-	if !trustStat {
+// diskStats returns the current checkout's stats only for disk-backed inputs.
+func (r *indexRun) diskStats(in *unitInput) []store.FileStat {
+	if !in.trustStat {
 		return nil
 	}
-	stats, err := src.stats(files, root, opts.RelativePaths)
+	stats, err := in.src.stats(in.files, r.snap.Dir(), r.opts.RelativePaths)
 	if err != nil {
 		return nil
 	}
@@ -253,100 +210,75 @@ func resolveOwnHash(goFiles []string, opts *Options, reader FileReader, root str
 	return contentHash(goFiles, opts.BuildFlagsFingerprint, reader, root, opts.RelativePaths)
 }
 
-// unchangedOutcome handles the case where the combined key still matches
-// what db last recorded for path: nothing needs writing except possibly a
-// refreshed stat snapshot, and the package is always skipped either way.
-// effectiveFiles is the unit's full effective file set (see
-// effectiveGoFiles).
-func unchangedOutcome(pkgHash uint64, path string, old *store.UnitPointer, effectiveFiles []string, src *sources, opts *Options, root string, statOK, trustStat bool, keys *keyTable) *unitOutcome {
-	keys.set(path, unitKeyRecord{blobKey: old.BlobKey, exportHash: old.ExportHash})
-	if statOK {
+// unchangedOutcome refreshes disk stats only when the content hash matched.
+func (r *indexRun) unchangedOutcome(in *unitInput, old *store.UnitPointer, statOK bool) *unitOutcome {
+	r.keys.set(in.path, unitKeyRecord{blobKey: old.BlobKey, exportHash: old.ExportHash})
+	if statOK || !in.trustStat {
 		return nil
 	}
-	if !trustStat {
-		// The content hash (computed through reader, possibly an editor
-		// overlay) confirmed nothing changed, but disk's own stat cannot
-		// be trusted here (see processUnit's trustStat doc): recording a
-		// disk-based Files snapshot now, while reader's content might
-		// still differ from disk, could make a later disk-trusting Build
-		// wrongly skip a package whose real disk content has diverged.
-		// Leave the existing pointer (and its Files) untouched; the only
-		// cost is one future content-hash recheck instead of a stat-only
-		// skip, never correctness.
-		return nil
-	}
-	// The content-hash fallback confirmed nothing changed; refresh the
-	// stat snapshot so a later run can skip by stat alone again.
-	files, sErr := src.stats(effectiveFiles, root, opts.RelativePaths)
+	files, sErr := in.src.stats(in.files, r.snap.Dir(), r.opts.RelativePaths)
 	if sErr != nil {
 		return nil
 	}
 	refreshed := *old
 	refreshed.Files = files
-	return &unitOutcome{pkgHash: pkgHash, ptrRefresh: &refreshed}
+	return &unitOutcome{pkgHash: in.pkgHash, ptrRefresh: &refreshed}
 }
 
-// casHitOutcome decodes a CAS hit for combined and folds it into the
-// outcome processUnit returns, recording path's export in exp and its blob
-// key in keys along the way.
-func casHitOutcome(pkgHash uint64, path string, combined, ownHash uint64, blob []byte, opts *Options, exp *casExportSource, keys *keyTable) (*unitOutcome, error) {
+// casHitOutcome makes a cached package's exports available to its dependents.
+func (r *indexRun) casHitOutcome(in *unitInput, combined, ownHash uint64, blob []byte) (*unitOutcome, error) {
 	u, err := store.DecodeUnitBlob(blob)
 	if err != nil {
 		return nil, err
 	}
-	exp.Put(path, u.Export)
+	r.exp.Put(in.path, u.Export)
 	eh := exportHashOf(u.Export, u.APIHash)
-	keys.set(path, unitKeyRecord{blobKey: combined, exportHash: eh})
-	pointer := store.UnitPointer{BlobKey: combined, ContentHash: ownHash, ExportHash: eh, ToolchainFingerprint: opts.ToolchainFingerprint, Files: u.Files}
-	report, err := renameReport(u.Report, path)
+	r.keys.set(in.path, unitKeyRecord{blobKey: combined, exportHash: eh})
+	pointer := store.UnitPointer{BlobKey: combined, ContentHash: ownHash, ExportHash: eh, ToolchainFingerprint: r.opts.ToolchainFingerprint, Files: u.Files}
+	report, err := renameReport(u.Report, in.path)
 	if err != nil {
 		return nil, err
 	}
-	return &unitOutcome{pkgHash: pkgHash, entry: &store.UnitEntry{PkgHash: pkgHash, Pointer: pointer, Index: u.Index, Report: report}}, nil
+	return &unitOutcome{pkgHash: in.pkgHash, entry: &store.UnitEntry{PkgHash: in.pkgHash, Pointer: pointer, Index: u.Index, Report: report}}, nil
 }
 
-// checkAndStoreOutcome type-checks pkg (plus testFiles, pkg's in-package
-// _test.go files — see checkOnePackage's doc), writes the result to cas
-// under combined, and folds it into the outcome processUnit returns.
-func checkAndStoreOutcome(fset *token.FileSet, imp *typecheck.Importer, snap *graph.Snapshot, cas *store.CAS, exp *casExportSource, keys *keyTable, pkgHash uint64, path string, pkg *graph.Package, testFiles, ownFiles []string, settings checkSettings, combined, ownHash uint64, opts *Options, src *sources, root string, trustStat bool) (*unitOutcome, error) {
-	reader := src.read
+// checkAndStoreOutcome checks the package and persists its blob.
+func (r *indexRun) checkAndStoreOutcome(gen *cacheGeneration, in *unitInput, combined, ownHash uint64) (*unitOutcome, error) {
+	pkg := r.snap.Packages[in.path]
+	reader := in.src.read
+	root := r.snap.Dir()
+	settings := checkSettings{
+		subject:   subjectLoader(gen.fset, r.snap, pkg, reader),
+		arch:      r.snap.BuildContext().GOARCH,
+		declaring: r.snap.DeclaringPath,
+	}
 	// A directory holding only in-package test files is checked, exported
 	// included, as those files: nothing but its own external test package can
 	// import it, and that one sees exactly them.
-	goFiles, extraFiles := includedGoFiles(pkg, reader), testFiles
+	goFiles, extraFiles := includedGoFiles(pkg, reader), in.testFiles
 	if len(goFiles) == 0 {
-		goFiles, extraFiles = testFiles, nil
+		goFiles, extraFiles = in.testFiles, nil
 	}
-	result, err := checkOnePackage(fset, imp, path, goFiles, extraFiles, reader, root, opts.RelativePaths, keys.goVersion(pkg), settings)
+	result, err := checkOnePackage(gen.fset, gen.imp, in.path, goFiles, extraFiles, reader, root, r.opts.RelativePaths, r.keys.goVersion(pkg), settings)
 	if err != nil {
 		return nil, err
 	}
-	// A disk-based stat snapshot is only trustworthy when reader itself
-	// reads from disk (see processUnit's trustStat doc) — otherwise leave
-	// Files nil, costing a future content-hash recheck instead of risking
-	// a later disk-trusting Build wrongly skipping genuinely-changed
-	// content.
-	var files []store.FileStat
-	if trustStat {
-		if f, sErr := src.stats(ownFiles, root, opts.RelativePaths); sErr == nil {
-			files = f
-		}
-	}
-	if problems := check.RuleProblems(snap, pkg.ImportPath, check.ImportPaths(result.files)); len(problems) > 0 {
+	files := r.diskStats(in)
+	if problems := check.RuleProblems(r.snap, pkg.ImportPath, check.ImportPaths(result.files)); len(problems) > 0 {
 		result.report = result.told(problems)
 	}
 	report, err := encodeReport(&result.report)
 	if err != nil {
 		return nil, err
 	}
-	if err := cas.Put(combined, store.EncodeUnitBlob(&store.UnitBlob{Facts: result.Facts, Export: result.Export, APIHash: result.APIHash, Files: files, Index: result.Index, Report: report})); err != nil {
+	if err := r.cas.Put(combined, store.EncodeUnitBlob(&store.UnitBlob{Facts: result.Facts, Export: result.Export, APIHash: result.APIHash, Files: files, Index: result.Index, Report: report})); err != nil {
 		return nil, err
 	}
-	exp.Put(path, result.Export)
+	r.exp.Put(in.path, result.Export)
 	eh := exportHashOf(result.Export, result.APIHash)
-	keys.set(path, unitKeyRecord{blobKey: combined, exportHash: eh})
-	pointer := store.UnitPointer{BlobKey: combined, ContentHash: ownHash, ExportHash: eh, ToolchainFingerprint: opts.ToolchainFingerprint, Files: files}
-	return &unitOutcome{pkgHash: pkgHash, entry: &store.UnitEntry{PkgHash: pkgHash, Pointer: pointer, Index: result.Index, Report: report}, incomplete: result.Incomplete, firstError: result.FirstError}, nil
+	r.keys.set(in.path, unitKeyRecord{blobKey: combined, exportHash: eh})
+	pointer := store.UnitPointer{BlobKey: combined, ContentHash: ownHash, ExportHash: eh, ToolchainFingerprint: r.opts.ToolchainFingerprint, Files: files}
+	return &unitOutcome{pkgHash: in.pkgHash, entry: &store.UnitEntry{PkgHash: in.pkgHash, Pointer: pointer, Index: result.Index, Report: report}, incomplete: result.Incomplete, firstError: result.FirstError}, nil
 }
 
 // directDepExports returns pkg's direct workspace (root) dependencies'
