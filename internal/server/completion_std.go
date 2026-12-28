@@ -144,9 +144,7 @@ func (s *Server) stdReading(ws *workspace) *sourceTree {
 	if lib.index != nil && lib.index.key == key {
 		return lib.index
 	}
-	// The primary outlives every other session, so that a reading others
-	// share does not end with the one that began it.
-	index, started := s.primary().completions.shared.of(&key, func() *sourceTree {
+	index, started := s.sourceTrees.of(&key, func() *sourceTree {
 		t := newSourceTree(&key, &buildContext)
 		t.env = env
 		if key.runtimeDir != "" {
@@ -168,17 +166,15 @@ func newSourceTree(key *treeKey, buildContext *build.Context) *sourceTree {
 // listTrees lists each of trees in the background, as many at a time as there
 // are index jobs, and closes its done.
 func (s *Server) listTrees(trees []*sourceTree) {
-	// The primary outlives every other session, so that a listing others
-	// share does not end with the one that began it.
-	primary := s.primary()
-	listing := primary.spawn(func(ctx context.Context) {
+	jobs, logger := s.resolvedIndexJobs(), s.logger
+	listing := s.rpc.Go(func(ctx context.Context) {
 		queue := make(chan *sourceTree)
 		var wg sync.WaitGroup
-		for range min(len(trees), primary.resolvedIndexJobs()) {
+		for range min(len(trees), jobs) {
 			wg.Go(func() {
 				for t := range queue {
 					if err := t.list(ctx); err != nil {
-						primary.logger.Printf("server: listing packages: %v", err)
+						logger.Printf("server: listing packages: %v", err)
 					}
 					close(t.done)
 				}
@@ -331,7 +327,7 @@ func (s *Server) sourcePackageOf(ctx context.Context, tree *sourceTree, importPa
 		pkg = &sourcePackage{done: make(chan struct{})}
 		tree.packages[importPath] = pkg
 		dir := tree.dirs[importPath]
-		reading := s.primary().spawn(func(context.Context) {
+		reading := s.rpc.Go(func(context.Context) {
 			defer close(pkg.done)
 			pkg.read(&tree.build, dir)
 		})

@@ -8,9 +8,9 @@ import (
 // The indexer's parallelism, and so much of its memory, follows a GOMAXPROCS
 // the environment sets, and is otherwise bounded.
 func TestIndexerProcs_EnvironmentAndBounds(t *testing.T) {
-	primary := &Server{}
+	primary := &Server{connection: &connection{}}
 	primary.set = newSessionSet(primary)
-	other := &Server{set: primary.set}
+	other := &Server{connection: primary.connection}
 	cpus := runtime.NumCPU()
 
 	tests := []struct {

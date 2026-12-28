@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -124,19 +125,63 @@ type indexState struct {
 // server. Construct with New, which registers every handler on rpcServer;
 // call rpcServer.Serve to run it.
 type Server struct {
-	// symbols is what workspace/symbol searches, used on the primary only.
-	symbols symbolSearch
+	*connection
+	moduleSession
+}
 
+// connection owns the resources and client settings shared by every module.
+// Sessions keep the same pointer for the lifetime of the RPC connection.
+type connection struct {
+	opts    Options
+	logger  *log.Logger
+	rpc     *rpc.Server
+	overlay *overlay.Overlay
+	set     *sessionSet
+
+	config                       configState
+	clientInitialized            atomic.Bool
+	watchConfigReg               atomic.Bool
+	watchDynamicReg              atomic.Bool
+	workDoneProgress             atomic.Bool
+	progressSeq                  atomic.Int64
+	flatSymbols                  atomic.Bool
+	foldLinesOnly                atomic.Bool
+	inlayHintRefreshSupport      atomic.Bool
+	semanticTokensRefreshSupport atomic.Bool
+	codeLensRefreshSupport       atomic.Bool
+
+	hints            atomic.Pointer[map[langfeat.HintKind]bool]
+	codeLenses       atomic.Pointer[map[codeLensSource]bool]
+	completionClient atomic.Pointer[completionClient]
+	editorPrefs      atomic.Pointer[featureSettings]
+	contentFormat    atomic.Pointer[protocol.MarkupKind]
+	hoverSettings    atomic.Pointer[hoverOptions]
+	actionClient     atomic.Pointer[codeActionClient]
+	tokenFilter      atomic.Pointer[langfeat.TokenFilter]
+	templateExts     atomic.Pointer[[]string]
+	analyses         atomic.Pointer[map[string]bool]
+	staticcheck      atomic.Pointer[bool]
+	analysisSlots    chan struct{}
+
+	symbols        symbolSearch
+	sourceTrees    sharedTrees
+	depExportCAS   *store.CAS
+	newerGo        *goVersionNotice
+	goPrivateOnce  sync.Once
+	goPrivateValue string
+
+	planRefactorings func(*langfeat.ActionQuery) ([]langfeat.Refactoring, error)
+	loadPackage      func(context.Context, *workspace, string) (*check.CheckedPackage, error)
+}
+
+// moduleSession owns one module's workspace, index and background work.
+type moduleSession struct {
 	// renames carries a prepareRename's work over to the rename following it.
 	renames rename.Cache
 	// platforms holds the dependencies of the build configurations files
 	// build constraints exclude are checked under.
 	platforms platformViews
 
-	opts    Options
-	logger  *log.Logger
-	rpc     *rpc.Server
-	overlay *overlay.Overlay
 	// unsaved tracks the open files whose declarations the facts index does
 	// not hold, see unsavedAPI.
 	unsaved *unsavedAPI
@@ -144,9 +189,6 @@ type Server struct {
 	// declares and refers to, see withUnsaved.
 	unsavedIdx unsavedIndex
 
-	// set is the connection's sessions (see sessions.go), nil in a Server
-	// not built by New, which is then the only one.
-	set *sessionSet
 	// key, ctx, cancel, bg and released describe a session other than the
 	// primary, whose ctx is nil.
 	key      sessionKey
@@ -166,15 +208,8 @@ type Server struct {
 	// with what the shared graphSrc/depCache were last mutated to reflect.
 	setWorkspaceMu sync.Mutex
 
-	ws    atomic.Pointer[workspace]
-	idx   atomic.Pointer[indexState]
-	hints atomic.Pointer[map[langfeat.HintKind]bool] // enabled inlay hint kinds; nil until "initialize" or workspace/didChangeConfiguration sets it, meaning every kind enabled (see hintsEnabled)
-
-	// config is the client's configuration (see configuration.go).
-	config configState
-	// watchConfigReg is true if the client accepts a dynamic
-	// workspace/didChangeConfiguration registration.
-	watchConfigReg atomic.Bool
+	ws  atomic.Pointer[workspace]
+	idx atomic.Pointer[indexState]
 
 	// loadMu serializes import graph loads (see reloadGraph).
 	loadMu sync.Mutex
@@ -188,19 +223,7 @@ type Server struct {
 	buildCancelMu sync.Mutex
 	buildCancel   context.CancelFunc
 
-	// codeLenses holds the enabled code lens sources; nil until
-	// "initialize" or workspace/didChangeConfiguration sets it, meaning
-	// golance's own defaults apply (see codeLensesEnabled/defaultCodeLenses
-	// in handlers_codelens.go — the same nil-means-default convention as
-	// hints above).
-	codeLenses atomic.Pointer[map[codeLensSource]bool]
-
-	completionClient atomic.Pointer[completionClient] // nil until "initialize"
-	editorPrefs      atomic.Pointer[featureSettings]
-	completions      completionCache
-
-	// depExportCAS persists export data across workspaces and sessions.
-	depExportCAS *store.CAS
+	completions completionCache
 
 	// decls keeps declarations of other packages read for hovers and
 	// signature help.
@@ -247,9 +270,6 @@ type Server struct {
 	// analyzers runs go/analysis analyzers over checked packages.
 	analyzers *analyzerScheduler
 
-	// newerGo warns when the workspace's Go outruns this binary's.
-	newerGo *goVersionNotice
-
 	// moduleVersions tells checked packages their module's Go version.
 	moduleVersions analysis.ModuleVersions
 
@@ -274,43 +294,9 @@ type Server struct {
 	// closedRecheck checks for indexDiags what unsaved edits affect.
 	closedRecheck closedRecheck
 
-	watch           *watchDebouncer                     // coalesces workspace/didChangeWatchedFiles .go events into revalidateWorkspace passes
-	watchFP         *watchFingerprints                  // recognizes and suppresses a no-op watched-files event before it reaches s.watch (see watchFingerprints)
-	contentFormat   atomic.Pointer[protocol.MarkupKind] // what the client asks for hovers in (see clientContentFormat)
-	hoverSettings   atomic.Pointer[hoverOptions]
-	watchDynamicReg atomic.Bool // client declared workspace.didChangeWatchedFiles.dynamicRegistration support at initialize (see handleInitialized)
-
-	inlayHintRefreshSupport      atomic.Bool  // client declared workspace.inlayHint.refreshSupport at initialize (see refreshInlayHints)
-	semanticTokensRefreshSupport atomic.Bool  // client declared workspace.semanticTokens.refreshSupport at initialize (see refreshSemanticTokens)
-	codeLensRefreshSupport       atomic.Bool  // client declared workspace.codeLens.refreshSupport at initialize (see refreshCodeLens)
-	workDoneProgress             atomic.Bool  // client declared window.workDoneProgress at initialize (see startProgress)
-	progressSeq                  atomic.Int64 // numbers the progress tokens
-
-	browse       browseFiles                      // documents written for the editor to show, removed by Stop
-	actionClient atomic.Pointer[codeActionClient] // what the client takes back from a code action, set at initialize
-	// flatSymbols is set at initialize if the client takes no hierarchy of
-	// document symbols.
-	flatSymbols atomic.Bool
-	// foldLinesOnly is set at initialize, before any answer is kept, if the
-	// client folds whole lines only.
-	foldLinesOnly atomic.Bool
-	// tokenFilter is what the client reads of semantic tokens, set likewise.
-	tokenFilter atomic.Pointer[langfeat.TokenFilter]
-	// planRefactorings and loadPackage are where listing code actions spends
-	// its time. They are fields so that tests can see when that happens.
-	planRefactorings func(*langfeat.ActionQuery) ([]langfeat.Refactoring, error)
-	loadPackage      func(context.Context, *workspace, string) (*check.CheckedPackage, error)
-
-	// clientInitialized reports whether the client's "initialized"
-	// notification has been received (set by handleInitialized). The LSP
-	// spec forbids any server-initiated request before that point.
-	// setWorkspace's own workspace-ready refresh (see
-	// workspaceReadyRefreshes) needs this explicit check because its very
-	// first call happens synchronously inside handleInitialize — well
-	// before the client can have sent "initialized" — unlike
-	// registerWatchedFiles, which is safe by construction simply because
-	// handleInitialized is its only caller.
-	clientInitialized atomic.Bool
+	watch   *watchDebouncer    // coalesces workspace/didChangeWatchedFiles .go events into revalidateWorkspace passes
+	watchFP *watchFingerprints // recognizes and suppresses a no-op watched-files event before it reaches s.watch (see watchFingerprints)
+	browse  browseFiles
 
 	// sessionID uniquely identifies this Server instance (not just this
 	// process — see newSessionID's doc), embedded in this session's own
@@ -330,8 +316,6 @@ type Server struct {
 	modules moduleState
 	// templates caches the workspace's template files.
 	templates templateState
-	// templateExts is the templateExtensions setting, kept on the primary.
-	templateExts atomic.Pointer[[]string]
 
 	// wsLoadRetrying is true while a go.mod-triggered retry of the failed
 	// initial load is in flight, so a burst of watched-file events (an editor
@@ -368,37 +352,37 @@ func New(rpcServer *rpc.Server, opts Options) *Server {
 	if logger == nil {
 		logger = log.Default()
 	}
-	s := &Server{
-		opts:      opts,
-		logger:    logger,
-		rpc:       rpcServer,
-		overlay:   overlay.New(),
-		diagFiles: make(map[string]map[string]bool),
-		sessionID: newSessionID(),
-		config:    configState{ready: make(chan struct{})},
-
+	c := &connection{
+		opts: opts, logger: logger, rpc: rpcServer,
+		overlay: overlay.New(),
+		config:  configState{ready: make(chan struct{})},
+		newerGo: newGoVersionNotice(),
+		// Reserve most processors for interactive requests across all modules.
+		analysisSlots:    make(chan struct{}, max(1, min(2, runtime.GOMAXPROCS(0)/4))),
 		planRefactorings: langfeat.Refactorings,
 		loadPackage:      enginePackage,
 	}
-	s.set = newSessionSet(s)
-	s.unsaved = newUnsavedAPI(s.overlay)
-	// depExportCAS is opened once, here, for this Server's entire lifetime
-	// (see its own doc): best-effort, since a failure here must not stop
-	// the server from starting — dependency navigation and checking still
-	// work correctly without it, just without persisting across sessions
-	// (see internal/depexport.Cache's nil-CAS handling).
 	if cas, err := store.OpenCAS(depExportCASDir()); err != nil {
 		logger.Printf("golance: open dependency export cache: %v; dependency navigation and checking will not persist across sessions", err)
 	} else {
-		s.depExportCAS = cas
+		c.depExportCAS = cas
 	}
-	s.watch = newWatchDebouncer(opts.WatchDebounce, s.revalidateWorkspace)
-	s.watchFP = newWatchFingerprints()
+	s := c.newSession()
+	c.set = newSessionSet(s)
 	s.wire()
+	return s
+}
+
+func (c *connection) newSession() *Server {
+	s := &Server{connection: c}
+	s.sessionID = newSessionID()
+	s.diagFiles = make(map[string]map[string]bool)
+	s.unsaved = newUnsavedAPI(c.overlay)
+	s.watch = newWatchDebouncer(c.opts.WatchDebounce, s.revalidateWorkspace)
+	s.watchFP = newWatchFingerprints()
 	s.analyzers = newAnalyzerScheduler(s)
-	s.newerGo = newGoVersionNotice()
 	s.imports = newImportResolver(s)
-	s.editor = newEditorGraph(s.overlay, s.imports.finder.LookupDirs)
+	s.editor = newEditorGraph(c.overlay, s.imports.finder.LookupDirs)
 	return s
 }
 

@@ -405,16 +405,16 @@ func (s *Server) reloadModules() {
 }
 
 // goPrivateDefault is the go command's own GOPRIVATE, read once.
-func (s *Server) goPrivateDefault() string {
-	s.modules.goPrivateOnce.Do(func() {
-		ctx, cancel := context.WithTimeout(s.context(), privateTimeout)
+func (c *connection) goPrivateDefault() string {
+	c.goPrivateOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(c.rpc.Context(), privateTimeout)
 		defer cancel()
 		out, err := exec.CommandContext(ctx, "go", "env", "GOPRIVATE").Output()
 		if err != nil {
-			s.logger.Printf("golance: go env GOPRIVATE: %v", err)
+			c.logger.Printf("golance: go env GOPRIVATE: %v", err)
 			return
 		}
-		s.modules.goPrivateValue = strings.TrimSpace(string(out))
+		c.goPrivateValue = strings.TrimSpace(string(out))
 	})
-	return s.modules.goPrivateValue
+	return c.goPrivateValue
 }

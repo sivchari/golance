@@ -1,11 +1,6 @@
 package server
 
-// This file keeps one session per module the client has files open in, as
-// gopls keeps one view per go.mod or go.work. Each session is a Server with
-// its own import graph, check engine, facts index and watcher state; the
-// primary one (returned by New) also holds what belongs to the connection:
-// the client's settings and capabilities. The overlay, the RPC server and the
-// dependency export store are shared.
+// Each module has a session. The sessions share the editor connection.
 //
 // The primary loads the opened root. Any other module is loaded when one of
 // its files is first opened (or a workspace folder names it) and released
@@ -72,7 +67,7 @@ func newSessionSet(primary *Server) *sessionSet {
 // acquireIndexSlot waits for s's turn to run the indexer, and returns how to
 // give it up, ok=false if ctx is done first.
 func (s *Server) acquireIndexSlot(ctx context.Context) (release func(), ok bool) {
-	if s == s.primary() {
+	if s.set == nil || s == s.set.primary {
 		return func() {}, true
 	}
 	select {
@@ -97,18 +92,10 @@ func (s *Server) indexerProcs() int {
 	if set, err := strconv.Atoi(os.Getenv("GOMAXPROCS")); err == nil && set > 0 {
 		procs, half = set, set/2
 	}
-	if s != s.primary() {
+	if s.set != nil && s != s.set.primary {
 		procs = half
 	}
 	return max(1, procs)
-}
-
-// primary returns the session holding the connection's state.
-func (s *Server) primary() *Server {
-	if s.set != nil {
-		return s.set.primary
-	}
-	return s
 }
 
 // sessions returns every loaded session, the primary first.
@@ -331,33 +318,10 @@ func (set *sessionSet) sessionLocked(key sessionKey) *Server {
 		return nil
 	}
 	p := set.primary
-	s := &Server{
-		opts:      p.opts,
-		logger:    p.logger,
-		rpc:       p.rpc,
-		overlay:   p.overlay,
-		set:       set,
-		key:       key,
-		diagFiles: make(map[string]map[string]bool),
-		sessionID: newSessionID(),
-
-		depExportCAS: p.depExportCAS,
-
-		planRefactorings: p.planRefactorings,
-		loadPackage:      p.loadPackage,
-
-		// Shared, so that the user is warned once.
-		newerGo: p.newerGo,
-	}
-	s.unsaved = newUnsavedAPI(s.overlay)
-	s.analyzers = newAnalyzerScheduler(s)
-	s.imports = newImportResolver(s)
-	s.editor = newEditorGraph(s.overlay, s.imports.finder.LookupDirs)
-	// The limit on concurrent analyses is the server's, not each module's.
-	s.analyzers.slots, s.analyzers.quiet = p.analyzers.slots, p.analyzers.quiet
+	s := p.newSession()
+	s.key = key
 	s.ctx, s.cancel = context.WithCancel(p.rpc.Context())
-	s.watch = newWatchDebouncer(p.opts.WatchDebounce, s.revalidateWorkspace)
-	s.watchFP = newWatchFingerprints()
+	s.analyzers.quiet = p.analyzers.quiet
 	set.others[key] = s
 	p.logger.Printf("golance: loading module %s", key.root)
 	s.loadInBackground(key.root)

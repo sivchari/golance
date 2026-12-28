@@ -89,7 +89,7 @@ func (s *Server) handleSemanticTokensRange(ctx context.Context, params json.RawM
 
 // encodeTokens is Encode of what the client reads.
 func (s *Server) encodeTokens(text []byte, toks []langfeat.Token) []uint32 {
-	if filter := s.primary().tokenFilter.Load(); filter != nil {
+	if filter := s.tokenFilter.Load(); filter != nil {
 		return langfeat.Encode(text, toks, *filter)
 	}
 	return langfeat.Encode(text, toks)

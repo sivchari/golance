@@ -224,7 +224,7 @@ func (s *Server) gateLifted() bool {
 // awaited here): publishDiagnostics, this method's only caller, must not
 // block for long, and Request itself blocks until the client responds.
 func (s *Server) pushPullBasedRefreshes() {
-	if s.primary().inlayHintRefreshSupport.Load() {
+	if s.inlayHintRefreshSupport.Load() {
 		s.spawn(s.refreshInlayHints)
 	}
 	// A code lens computed off a since-fixed cold-gate import (e.g. a
@@ -233,7 +233,7 @@ func (s *Server) pushPullBasedRefreshes() {
 	// needs the same unprompted nudge: codeLens is pull-based too, and a
 	// client is not expected to re-request it on its own just because an
 	// unrelated recheck happened.
-	if s.primary().codeLensRefreshSupport.Load() {
+	if s.codeLensRefreshSupport.Load() {
 		s.spawn(s.refreshCodeLens)
 	}
 }

@@ -53,7 +53,7 @@ func codeActionClientFrom(p *protocol.InitializeParams) *codeActionClient {
 
 func (s *Server) codeActionClient() codeActionClient {
 	// Only the primary session sees "initialize".
-	if c := s.primary().actionClient.Load(); c != nil {
+	if c := s.actionClient.Load(); c != nil {
 		return *c
 	}
 	return codeActionClient{}

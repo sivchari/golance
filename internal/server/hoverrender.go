@@ -41,11 +41,11 @@ type hoverStyle struct {
 func (s *Server) hoverStyle() hoverStyle {
 	style := hoverStyle{kind: hoverFull, linkTarget: "pkg.go.dev", links: true}
 	// The primary session holds what the client said of itself.
-	if format := s.primary().contentFormat.Load(); format != nil {
+	if format := s.contentFormat.Load(); format != nil {
 		style.plaintext = *format == protocol.MarkupKindPlainText
 		style.markdown = *format == protocol.MarkupKindMarkdown
 	}
-	o := s.primary().hoverSettings.Load()
+	o := s.hoverSettings.Load()
 	if o == nil {
 		return style
 	}

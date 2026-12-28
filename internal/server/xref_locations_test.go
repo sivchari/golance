@@ -75,7 +75,7 @@ func TestXrefFileEntryRangeFor_MatchesXrefRangeToLSP(t *testing.T) {
 	for name, text := range equivalenceFixtures {
 		t.Run(name, func(t *testing.T) {
 			b := []byte(text)
-			s := &Server{overlay: newTestOverlay()}
+			s := &Server{connection: &connection{overlay: newTestOverlay()}}
 			e := s.xrefFileEntryFor(writeTempFile(t, t.TempDir(), "a.go", text), map[string]*xrefFileEntry{})
 			maxLine := sweepBound(t, len(e.lineStarts))
 			maxCol := sweepBound(t, len(b))
@@ -101,7 +101,7 @@ func TestXrefFileEntryRangeFor_MatchesXrefRangeToLSP(t *testing.T) {
 // file that cannot be read at all (its locations must be dropped).
 func TestToLSPLocations_MatchesLSPLocationOracle(t *testing.T) {
 	dir := t.TempDir()
-	s := &Server{overlay: newTestOverlay()}
+	s := &Server{connection: &connection{overlay: newTestOverlay()}}
 
 	pathA := writeTempFile(t, dir, "a.go", asciiText) // closed, disk-only
 
@@ -151,7 +151,7 @@ func TestToLSPLocations_MatchesLSPLocationOracle(t *testing.T) {
 // (potentially large) conversion to completion.
 func TestToLSPLocations_CanceledContextReturnsNil(t *testing.T) {
 	dir := t.TempDir()
-	s := &Server{overlay: newTestOverlay()}
+	s := &Server{connection: &connection{overlay: newTestOverlay()}}
 	path := writeTempFile(t, dir, "a.go", asciiText)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -171,7 +171,7 @@ func TestToLSPLocations_CanceledContextReturnsNil(t *testing.T) {
 // across repeated calls despite unordered goroutine completion.
 func TestToLSPLocations_ManyFilesMatchesOracleAndIsDeterministic(t *testing.T) {
 	dir := t.TempDir()
-	s := &Server{overlay: newTestOverlay()}
+	s := &Server{connection: &connection{overlay: newTestOverlay()}}
 
 	const numFiles = 50
 	var locs []xref.Location
@@ -211,7 +211,7 @@ func TestToLSPLocations_ManyFilesMatchesOracleAndIsDeterministic(t *testing.T) {
 // be working on.
 func TestToLSPLocations_ManyFiles_CanceledContextReturnsNil(t *testing.T) {
 	dir := t.TempDir()
-	s := &Server{overlay: newTestOverlay()}
+	s := &Server{connection: &connection{overlay: newTestOverlay()}}
 
 	var locs []xref.Location
 	for i := range 20 {

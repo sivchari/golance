@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,7 +14,7 @@ import (
 )
 
 // symbolSearch is what workspace/symbol searches: one index for all the
-// sessions, kept by the primary.
+// sessions of one connection.
 type symbolSearch struct {
 	// index is nil until the first search, and then stays.
 	index atomic.Pointer[symbols.Index]
@@ -29,7 +28,7 @@ type symbolSearch struct {
 // symbolIndex returns the index of the packages the sessions' import graphs
 // now hold.
 func (s *Server) symbolIndex() *symbols.Index {
-	search := &s.primary().symbols
+	search := &s.symbols
 	var snaps []*graph.Snapshot
 	for _, sess := range s.sessions() {
 		if ws := sess.workspace(); ws != nil {
@@ -38,14 +37,13 @@ func (s *Server) symbolIndex() *symbols.Index {
 	}
 	search.mu.Lock()
 	defer search.mu.Unlock()
-	primary := s.primary()
 	index := search.index.Load()
 	if index == nil {
 		var opts []symbols.Option
-		if primary.depExportCAS != nil {
-			opts = append(opts, symbols.WithCache(symbolCache{primary}))
+		if s.depExportCAS != nil {
+			opts = append(opts, symbols.WithCache(symbolCache{s.connection}))
 		}
-		index = symbols.New(primary.contentOfAnySession, opts...)
+		index = symbols.New(s.overlay.ReadFile, opts...)
 		search.index.Store(index)
 	}
 	if !slices.Equal(snaps, search.snaps) {
@@ -57,14 +55,14 @@ func (s *Server) symbolIndex() *symbols.Index {
 
 // symbolsChanged reports that the content of path may have changed.
 func (s *Server) symbolsChanged(path string) {
-	if index := s.primary().symbols.index.Load(); index != nil {
+	if index := s.symbols.index.Load(); index != nil {
 		index.Changed(path)
 	}
 }
 
 // symbolCache keeps the symbols of dependencies where their export data is
 // kept, shared by every workspace and aged out with it.
-type symbolCache struct{ s *Server }
+type symbolCache struct{ s *connection }
 
 // Load implements symbols.Cache.
 func (c symbolCache) Load(key uint64) ([]byte, bool) {
@@ -122,16 +120,6 @@ func (s *Server) symbolKeys(snap *graph.Snapshot) func(*graph.Package) uint64 {
 		}
 		return symbols.Key(dir, version)
 	}
-}
-
-// contentOfAnySession reads path as the session it is open in holds it.
-func (s *Server) contentOfAnySession(path string) ([]byte, error) {
-	for _, sess := range s.sessions() {
-		if sess.overlay.IsOpen(path) {
-			return sess.overlay.ReadFile(path)
-		}
-	}
-	return os.ReadFile(filepath.Clean(path))
 }
 
 // symbolPackages lists the packages of snaps, the workspace's first so that a

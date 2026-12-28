@@ -116,7 +116,7 @@ func (s *Server) moduleTrees(ws *workspace) []*sourceTree {
 		if m.local {
 			tree = create()
 		} else {
-			tree, created = s.primary().completions.shared.of(&key, create)
+			tree, created = s.sourceTrees.of(&key, create)
 		}
 		trees = append(trees, tree)
 		if created {

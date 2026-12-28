@@ -34,7 +34,7 @@ type workProgress struct {
 // sent with its request, or nil to have the client create one named after name.
 func (s *Server) startProgress(name, title string, token protocol.ProgressToken) *workProgress {
 	p := &workProgress{s: s, title: title}
-	if !s.primary().workDoneProgress.Load() {
+	if !s.workDoneProgress.Load() {
 		s.logMessage(title)
 		return p
 	}
@@ -44,7 +44,7 @@ func (s *Server) startProgress(name, title string, token protocol.ProgressToken)
 		return p
 	}
 	// A token is good for one piece of work.
-	p.token = protocol.String(name + "#" + strconv.FormatInt(s.primary().progressSeq.Add(1), 10))
+	p.token = protocol.String(name + "#" + strconv.FormatInt(s.progressSeq.Add(1), 10))
 	p.creating, p.held = true, []any{begin}
 	if !s.spawn(p.create) {
 		p.creating, p.refused = false, true

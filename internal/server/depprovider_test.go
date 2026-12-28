@@ -33,7 +33,7 @@ func TestEnsureDepProvider_ReusedWhileDepsAreUnchanged(t *testing.T) {
 				}
 				return snap
 			}
-			s := &Server{}
+			s := &Server{connection: &connection{}}
 			before, after := snapshot(root, fmtPkg), snapshot(tt.next...)
 			first := s.ensureDepProvider(nil, before)
 			if first.depProvider == nil || first.depExportProvider == nil || first.depProvider == first.depExportProvider {

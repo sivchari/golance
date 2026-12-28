@@ -147,7 +147,7 @@ func (s *Server) goPrivate() string {
 	if v := s.goEnv()["GOPRIVATE"]; v != "" {
 		return v
 	}
-	return s.primary().goPrivateDefault()
+	return s.goPrivateDefault()
 }
 
 func (s *Server) modLinks(_ context.Context, r *modRequest) []protocol.DocumentLink {
