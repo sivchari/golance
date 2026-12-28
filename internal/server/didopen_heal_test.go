@@ -70,5 +70,4 @@ func TestHandleDidOpen_ReturnsBeforeTheIndexIsCompared(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	s.reindexWG.Wait()
 }
