@@ -211,6 +211,21 @@ func TestHandleCompletion_ImportPaths(t *testing.T) {
 	itemLabeled(t, items, "encoding/json")
 }
 
+// An import path the module's files name but no package has is not offered.
+func TestHandleCompletion_ImportPathOfNoPackage(t *testing.T) {
+	s, root := newModuleServer(t, map[string]string{
+		"a/a.go":      "package a\n",
+		"broken/b.go": "package broken\n\nimport _ \"example.com/bare/nothing\"\n",
+	})
+	pos := openSource(t, s, writeModuleFile(t, root, "c/c.go", "package c\n"), "package c\n\nimport \"example.com/bare/<>\"\n")
+
+	items, _ := completionAt(t, s, filepath.Join(root, "c", "c.go"), pos)
+	itemLabeled(t, items, "example.com/bare/a")
+	if slices.ContainsFunc(items, func(it protocol.CompletionItem) bool { return it.Label == "example.com/bare/nothing" }) {
+		t.Error("offered example.com/bare/nothing, which no package has")
+	}
+}
+
 func TestHandleCompletion_DeprecatedStandardLibrary(t *testing.T) {
 	s, _, root := newTestServer(t)
 	params := snippetClient()
