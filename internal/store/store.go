@@ -561,6 +561,12 @@ func u32len(n int) uint32 {
 	return uint32(n)
 }
 
+// ModTimeCutoff is how old a modification time has to be when it is recorded
+// for an equal one later to prove the content unchanged: a file written again
+// within the file system's timestamp granularity keeps it. The go command
+// draws the same line for test inputs and its module index.
+const ModTimeCutoff = 2 * time.Second
+
 // FileStat is a lightweight (size, modification time) snapshot of one
 // source file, taken the last time [UnitPointer] was recorded for it. It
 // lets a later revalidation pass rule out an unchanged file by stat alone,

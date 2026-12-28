@@ -9,12 +9,6 @@ import (
 	"github.com/sivchari/golance/internal/store"
 )
 
-// modTimeCutoff is how old a modification time has to be when it is recorded
-// for an equal one later to prove the content unchanged: a file written again
-// within the file system's timestamp granularity keeps it. The go command
-// draws the same line for test inputs and its module index.
-const modTimeCutoff = 2 * time.Second
-
 // unprovenSize is recorded for a file modified too recently. It is the size of
 // no file, so the content is read again.
 const unprovenSize = math.MaxInt64
@@ -23,7 +17,7 @@ const unprovenSize = math.MaxInt64
 // marked so.
 func proven(stats []store.FileStat, at time.Time) []store.FileStat {
 	for i := range stats {
-		if at.UnixNano()-stats[i].ModTimeNanos < int64(modTimeCutoff) {
+		if at.UnixNano()-stats[i].ModTimeNanos < int64(store.ModTimeCutoff) {
 			stats[i].Size = unprovenSize
 		}
 	}

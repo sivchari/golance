@@ -228,6 +228,8 @@ type Cache struct {
 	stableMu sync.Mutex
 	stable   map[string]*node // see node.stable
 
+	files sync.Map // path to fileContent, see Cache.content
+
 	localMu    sync.Mutex
 	local      map[uint64][]byte // see held
 	localBytes int
@@ -294,8 +296,9 @@ func (c *Cache) PreferUnsaved(source func(path string) (content []byte, ok bool)
 
 // ReadThrough makes c read the Go files it keys and checks with read rather
 // than from disk. A caller that keys its own results by the same files passes
-// the reader it hashes them with, so that both see one content. It must be
-// called before c is used.
+// the reader it hashes them with, so that both see one content. read is asked
+// for a file again only once its state on disk has changed. It must be called
+// before c is used.
 func (c *Cache) ReadThrough(read func(path string) ([]byte, error)) {
 	c.read = read
 }
