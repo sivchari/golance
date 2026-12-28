@@ -41,6 +41,7 @@ type unsavedUnit struct {
 	saved    uint64            // the blob renames compare the check with
 	compared bool              // renames were looked for
 	renames  map[string]string // see index.MemberRenames
+	diff     *index.DeclDiff   // what differs from saved, nil if not looked for
 	renamed  map[string]string // what facts were written with
 	facts    *xref.UnsavedUnit // nil until a query reads them
 }
@@ -114,7 +115,7 @@ func (s *Server) addUnsaved(ctx context.Context, units map[uint64]func() *unsave
 	if ws == nil || idx == nil {
 		return
 	}
-	files, own := s.unrecordedUnits(ctx, ws, idx)
+	files, own, declaring := s.unrecordedUnits(ctx, ws, idx)
 	s.unsavedIdx.mu.Lock()
 	// Nothing is kept once the index has read everything.
 	maps.DeleteFunc(s.unsavedIdx.built, func(cp weak.Pointer[check.CheckedPackage], _ *unsavedUnit) bool {
@@ -136,13 +137,33 @@ func (s *Server) addUnsaved(ctx context.Context, units map[uint64]func() *unsave
 	for i, unit := range edited {
 		units[store.Hash(unit)] = sync.OnceValue(func() *unsavedUnit { return s.writeUnsaved(ctx, ws, checks[i], mine) })
 	}
+	records := s.standingRecords(ws, idx, declaring, edited, checks)
 	for unit, file := range files {
-		if _, ok := own[unit]; !ok {
+		if _, ok := own[unit]; !ok && (records == nil || !records.Stand(ctx, unit)) {
 			units[store.Hash(unit)] = sync.OnceValue(func() *unsavedUnit {
 				return s.writeUnsaved(ctx, ws, s.checkUnsaved(ctx, ws, idx, unit, file, false), mine)
 			})
 		}
 	}
+}
+
+// standingRecords returns what tells which importers of the packages declaring
+// their records still answer for, nil if that cannot be told: a record is behind
+// what is saved, or what one of them declares now was not compared with what is
+// recorded of it. edited holds the units checked as checks.
+func (s *Server) standingRecords(ws *workspace, idx *indexState, declaring, edited []string, checks []unsavedCheck) *index.Records {
+	if s.status.stale() != nil {
+		return nil
+	}
+	var diffs []*index.DeclDiff
+	for _, pkgPath := range declaring {
+		i := slices.Index(edited, check.ImportPath(pkgPath))
+		if i < 0 || checks[i].u == nil || checks[i].u.diff == nil {
+			return nil
+		}
+		diffs = append(diffs, checks[i].u.diff)
+	}
+	return index.NewRecords(ws.snap, idx.db, idx.cas, diffs)
 }
 
 // fanOut runs do for each index below n, as many at once as
@@ -253,7 +274,7 @@ func (s *Server) writeUnsaved(ctx context.Context, ws *workspace, c unsavedCheck
 		s.logUnsaved(ctx, cp.PkgPath(), err)
 		return noFacts()
 	}
-	u = &unsavedUnit{saved: u.saved, compared: u.compared, renames: u.renames, renamed: renamed, facts: xref.NewUnsavedUnit(&facts)}
+	u = &unsavedUnit{saved: u.saved, compared: u.compared, renames: u.renames, diff: u.diff, renamed: renamed, facts: xref.NewUnsavedUnit(&facts)}
 	s.keepUnsaved(cp, u)
 	return u
 }
@@ -266,8 +287,8 @@ func (s *Server) logUnsaved(ctx context.Context, pkgPath string, err error) {
 	}
 }
 
-// memberRenames fills u.renames by comparing cp with the export data the index
-// records of its package.
+// memberRenames fills u.renames and u.diff by comparing cp with the export data
+// the index records of its package.
 func memberRenames(ctx context.Context, idx *indexState, u *unsavedUnit, cp *check.CheckedPackage) error {
 	blob, ok, err := idx.cas.Get(ctx, u.saved)
 	if err != nil || !ok {
@@ -283,6 +304,7 @@ func memberRenames(ctx context.Context, idx *indexState, u *unsavedUnit, cp *che
 		return err
 	}
 	index.MemberRenames(u.renames, fset, saved, cp.FileSet(), cp.Package())
+	u.diff = index.CompareDeclarations(fset, saved, cp.FileSet(), cp.Package())
 	return nil
 }
 
@@ -294,14 +316,13 @@ func memberRenames(ctx context.Context, idx *indexState, u *unsavedUnit, cp *che
 // what it did, although its types may satisfy an interface they did not before.
 // Files written in more packages than markCheckLimit at once are left to the
 // index. own holds those of files whose own content differs from the record;
-// the others are only importers.
-func (s *Server) unrecordedUnits(ctx context.Context, ws *workspace, idx *indexState) (files, own map[string]string) {
+// the others are only importers, of the packages declaring returns.
+func (s *Server) unrecordedUnits(ctx context.Context, ws *workspace, idx *indexState) (files, own map[string]string, declaring []string) {
 	files, open := s.unrecordedOpen(ctx, ws, idx)
 	written := s.unrecordedWritten(ctx, ws, idx)
 	maps.Copy(files, written)
 	own = maps.Clone(files)
 
-	var declaring []string // packages declaring other than what was recorded
 	changed, _ := s.unsaved.changed()
 	for _, path := range changed {
 		if pkgPath, _, _, ok := ws.graphSrc.PackageForFile(path); ok {
@@ -325,7 +346,7 @@ func (s *Server) unrecordedUnits(ctx context.Context, ws *workspace, idx *indexS
 			}
 		}
 	}
-	return files, own
+	return files, own, declaring
 }
 
 // unrecordedOpen returns, by package, an open file of each package of the
