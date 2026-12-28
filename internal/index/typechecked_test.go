@@ -1,87 +1,66 @@
 package index
 
 import (
-	"context"
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/sivchari/golance/internal/store"
 )
 
-// TestBuild_RevertedContentIsCASHitNotTypeChecked verifies Stats.TypeChecked
-// distinguishes an actual parse/type-check from a CAS hit: reverting a
-// package's content to something the CAS has already seen (the in-process
-// equivalent of `git checkout` back to a previously-built branch) must
-// resolve without type-checking it again, even though the package's blob
-// key no longer matches what db last recorded for it (so it is not a
-// stat/content-hash skip either — see TestBuild_ContentChangeTriggersRebuild
-// for that path).
-func TestBuild_RevertedContentIsCASHitNotTypeChecked(t *testing.T) {
+func TestBuild_BodyEditAndRevert(t *testing.T) {
 	dir := mutableTestModule(t)
 	snap := loadSnapshot(t, dir)
-	db := openTestDB(t)
-	cas := openTestCAS(t)
-	ctx := context.Background()
+	db, cas := openTestDB(t), openTestCAS(t)
+	ctx := t.Context()
+	build := func() Stats {
+		t.Helper()
+		stats, err := Build(ctx, snap, db, cas, &Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stats
+	}
 
-	root, err := os.OpenRoot(dir)
+	path := filepath.Join(dir, "leaf", "leaf.go")
+	original, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("open root %s: %v", dir, err)
+		t.Fatal(err)
 	}
-	defer func() { _ = root.Close() }()
 
-	leafRelPath := filepath.Join("leaf", "leaf.go")
-	original, err := root.ReadFile(leafRelPath)
+	if first := build(); first.TypeChecked != 3 {
+		t.Fatalf("cold build: TypeChecked = %d, want 3", first.TypeChecked)
+	}
+	before, err := db.GetUnit(ctx, store.Hash(pkgLeaf))
 	if err != nil {
-		t.Fatalf("read leaf.go: %v", err)
+		t.Fatal(err)
 	}
 
-	first, err := Build(ctx, snap, db, cas, &Options{})
+	// Only leaf should need checking when its exported API stays the same.
+	edited := bytes.Replace(original, []byte(`"hello " + name`), []byte(`"hello " + name + "!"`), 1)
+	if err := os.WriteFile(path, edited, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if stats := build(); stats.TypeChecked != 1 || stats.Processed != 1 || stats.Skipped != 2 {
+		t.Errorf("body edit: TypeChecked, Processed, Skipped = %d, %d, %d, want 1, 1, 2", stats.TypeChecked, stats.Processed, stats.Skipped)
+	}
+	after, err := db.GetUnit(ctx, store.Hash(pkgLeaf))
 	if err != nil {
-		t.Fatalf("first Build: %v", err)
+		t.Fatal(err)
 	}
-	if first.TypeChecked != 3 {
-		t.Fatalf("first Build TypeChecked = %d, want 3 (empty CAS, everything is a fresh type-check)", first.TypeChecked)
+	if after.ContentHash == before.ContentHash {
+		t.Error("ContentHash unchanged after editing leaf.go")
 	}
-
-	edited := []byte(`// Package leaf has no workspace dependencies.
-package leaf
-
-// Greeting is a friendly greeting.
-type Greeting struct {
-	Message string
-}
-
-// String implements fmt.Stringer.
-func (g Greeting) String() string {
-	return g.Message
-}
-
-// Hello returns a Greeting for name, now with an exclamation mark.
-func Hello(name string) Greeting {
-	return Greeting{Message: "hello " + name + "!"}
-}
-`)
-	if err := root.WriteFile(leafRelPath, edited, 0o600); err != nil {
-		t.Fatalf("edit leaf.go: %v", err)
-	}
-	second, err := Build(ctx, snap, db, cas, &Options{})
-	if err != nil {
-		t.Fatalf("second Build: %v", err)
-	}
-	if second.TypeChecked != 1 {
-		t.Fatalf("second Build TypeChecked = %d, want 1 (leaf: new content the CAS has never seen)", second.TypeChecked)
+	if after.ExportHash != before.ExportHash {
+		t.Error("ExportHash changed after a body-only edit")
 	}
 
-	if err := root.WriteFile(leafRelPath, original, 0o600); err != nil {
-		t.Fatalf("revert leaf.go: %v", err)
+	// The original blob is still cached even though the database now points elsewhere.
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	third, err := Build(ctx, snap, db, cas, &Options{})
-	if err != nil {
-		t.Fatalf("third Build: %v", err)
-	}
-	if third.TypeChecked != 0 {
-		t.Errorf("third Build TypeChecked = %d, want 0 (leaf's original content is already in the CAS from the first Build)", third.TypeChecked)
-	}
-	if third.Processed != 1 {
-		t.Errorf("third Build Processed = %d, want 1 (leaf: a CAS hit still counts as processed, just not type-checked)", third.Processed)
+	if stats := build(); stats.TypeChecked != 0 || stats.Processed != 1 {
+		t.Errorf("revert: TypeChecked, Processed = %d, %d, want 0, 1", stats.TypeChecked, stats.Processed)
 	}
 }

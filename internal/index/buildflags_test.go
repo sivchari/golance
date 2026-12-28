@@ -1,117 +1,55 @@
 package index
 
 import (
-	"context"
-	"path/filepath"
 	"testing"
 
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/store"
 )
 
-// loadTestSnapshotWithBuildFlags loads testdata/module with buildFlags
-// forwarded to graph.Load, for tests that need two snapshots of the same
-// byte-identical source distinguished only by their build configuration.
-func loadTestSnapshotWithBuildFlags(t *testing.T, buildFlags []string) *graph.Snapshot {
-	t.Helper()
-	root, err := filepath.Abs(filepath.Join("testdata", "module"))
-	if err != nil {
-		t.Fatalf("abs testdata root: %v", err)
-	}
-	snap, err := graph.Load(graph.Options{Dir: root, BuildFlags: buildFlags}, "./...")
-	if err != nil {
-		t.Fatalf("graph.Load: %v", err)
-	}
-	return snap
-}
-
-// TestBuild_BuildFlagsFingerprintDefaultsFromSnapshot verifies H3's fix:
-// Build, left to default Options.BuildFlagsFingerprint (every real
-// production call site does — see that field's own doc), still invalidates
-// a package's content hash across a build-flags change by reading the
-// fingerprint from snap itself. Without this default, two Build calls
-// against byte-identical source loaded under different BuildFlags would
-// produce identical ContentHash/BlobKey values, and neither GOFLAGS nor
-// GOOS/GOARCH/CGO_ENABLED changes would ever be able to invalidate the
-// index.
 func TestBuild_BuildFlagsFingerprintDefaultsFromSnapshot(t *testing.T) {
-	snapPlain := loadTestSnapshotWithBuildFlags(t, nil)
-	snapTagged := loadTestSnapshotWithBuildFlags(t, []string{"-tags=regressionh3"})
-	ctx := context.Background()
-
-	dbPlain, casPlain := openTestDB(t), openTestCAS(t)
-	if _, err := Build(ctx, snapPlain, dbPlain, casPlain, &Options{}); err != nil {
-		t.Fatalf("Build(snapPlain): %v", err)
-	}
-	dbTagged, casTagged := openTestDB(t), openTestCAS(t)
-	if _, err := Build(ctx, snapTagged, dbTagged, casTagged, &Options{}); err != nil {
-		t.Fatalf("Build(snapTagged): %v", err)
-	}
-
-	ptrPlain, err := dbPlain.GetUnit(ctx, store.Hash(pkgLeaf))
+	plain := loadTestSnapshot(t)
+	tagged, err := graph.Load(graph.Options{Dir: plain.Dir(), BuildFlags: []string{"-tags=regressionh3"}}, "./...")
 	if err != nil {
-		t.Fatalf("GetUnit(leaf, plain): %v", err)
+		t.Fatal(err)
 	}
-	ptrTagged, err := dbTagged.GetUnit(ctx, store.Hash(pkgLeaf))
-	if err != nil {
-		t.Fatalf("GetUnit(leaf, tagged): %v", err)
+	if got := resolveBuildFlagsFingerprint(tagged, ""); got != tagged.BuildFlagsFingerprint() {
+		t.Errorf("default fingerprint = %q, want %q", got, tagged.BuildFlagsFingerprint())
 	}
-
-	if ptrPlain.ContentHash == ptrTagged.ContentHash {
-		t.Error("ContentHash unchanged across a BuildFlags difference, want it to differ (Options.BuildFlagsFingerprint should default from snap.BuildFlagsFingerprint())")
-	}
-	if ptrPlain.BlobKey == ptrTagged.BlobKey {
-		t.Error("BlobKey unchanged across a BuildFlags difference, want it to differ")
-	}
-}
-
-// TestReindex_BuildFlagsFingerprintDefaultsFromSnapshot mirrors the Build
-// test above for ReindexPackages, the actual production entry point every
-// didSave-triggered reindex goes through (see internal/server.reindex).
-func TestReindex_BuildFlagsFingerprintDefaultsFromSnapshot(t *testing.T) {
-	ctx := context.Background()
-
-	snapPlain := loadTestSnapshotWithBuildFlags(t, nil)
-	dbPlain, casPlain := openTestDB(t), openTestCAS(t)
-	if _, err := Build(ctx, snapPlain, dbPlain, casPlain, &Options{}); err != nil {
-		t.Fatalf("initial Build(snapPlain): %v", err)
-	}
-	if _, err := ReindexPackages(ctx, snapPlain, dbPlain, casPlain, []string{pkgLeaf}, readFileDisk, &Options{}); err != nil {
-		t.Fatalf("Reindex(snapPlain): %v", err)
+	if got := resolveBuildFlagsFingerprint(tagged, "pinned"); got != "pinned" {
+		t.Errorf("explicit fingerprint = %q, want pinned", got)
 	}
 
-	snapTagged := loadTestSnapshotWithBuildFlags(t, []string{"-tags=regressionh3"})
-	dbTagged, casTagged := openTestDB(t), openTestCAS(t)
-	if _, err := Build(ctx, snapTagged, dbTagged, casTagged, &Options{}); err != nil {
-		t.Fatalf("initial Build(snapTagged): %v", err)
-	}
-	if _, err := ReindexPackages(ctx, snapTagged, dbTagged, casTagged, []string{pkgLeaf}, readFileDisk, &Options{}); err != nil {
-		t.Fatalf("Reindex(snapTagged): %v", err)
+	ctx := t.Context()
+	build := func(snap *graph.Snapshot) (store.UnitPointer, store.UnitPointer) {
+		t.Helper()
+		db, cas := openTestDB(t), openTestCAS(t)
+		if _, err := Build(ctx, snap, db, cas, &Options{}); err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		before, err := db.GetUnit(ctx, store.Hash(pkgLeaf))
+		if err != nil {
+			t.Fatalf("GetUnit after Build: %v", err)
+		}
+		if _, err := ReindexPackages(ctx, snap, db, cas, []string{pkgLeaf}, readFileDisk, &Options{}); err != nil {
+			t.Fatalf("ReindexPackages: %v", err)
+		}
+		after, err := db.GetUnit(ctx, store.Hash(pkgLeaf))
+		if err != nil {
+			t.Fatalf("GetUnit after ReindexPackages: %v", err)
+		}
+		return before, after
 	}
 
-	ptrPlain, err := dbPlain.GetUnit(ctx, store.Hash(pkgLeaf))
-	if err != nil {
-		t.Fatalf("GetUnit(leaf, plain): %v", err)
+	a, reindexedA := build(plain)
+	b, reindexedB := build(tagged)
+	if a.ContentHash == b.ContentHash {
+		t.Error("Build: ContentHash unchanged across build flags")
 	}
-	ptrTagged, err := dbTagged.GetUnit(ctx, store.Hash(pkgLeaf))
-	if err != nil {
-		t.Fatalf("GetUnit(leaf, tagged): %v", err)
+	if a.BlobKey == b.BlobKey {
+		t.Error("Build: BlobKey unchanged across build flags")
 	}
-	if ptrPlain.ContentHash == ptrTagged.ContentHash {
-		t.Error("ContentHash unchanged across a BuildFlags difference after Reindex, want it to differ")
-	}
-}
-
-// TestResolveBuildFlagsFingerprint verifies the small defaulting rule
-// itself: an explicit fp always wins over snap's own, and an empty fp falls
-// back to it.
-func TestResolveBuildFlagsFingerprint(t *testing.T) {
-	snap := loadTestSnapshotWithBuildFlags(t, []string{"-tags=regressionh3"})
-
-	if got := resolveBuildFlagsFingerprint(snap, ""); got != snap.BuildFlagsFingerprint() {
-		t.Errorf("resolveBuildFlagsFingerprint(snap, \"\") = %q, want snap.BuildFlagsFingerprint() = %q", got, snap.BuildFlagsFingerprint())
-	}
-	if got := resolveBuildFlagsFingerprint(snap, "pinned"); got != "pinned" {
-		t.Errorf("resolveBuildFlagsFingerprint(snap, \"pinned\") = %q, want %q (explicit value must win)", got, "pinned")
+	if reindexedA.ContentHash == reindexedB.ContentHash {
+		t.Error("ReindexPackages: ContentHash unchanged across build flags")
 	}
 }

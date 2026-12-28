@@ -119,74 +119,6 @@ func TestBuild_TouchedFileSameContentSkipsAndRefreshesStat(t *testing.T) {
 	}
 }
 
-// TestBuild_ContentChangeTriggersRebuild verifies that an actual content
-// change (mtime necessarily changes too, since the file is rewritten) is
-// reprocessed rather than skipped. This particular edit is body-only (the
-// exported Greeting/String/Hello signatures are untouched), so leaf's
-// export hash does not change, and — per the package doc's key composition
-// — neither mid nor top (both of which import leaf) are forced to
-// recheck: only leaf itself is Processed.
-func TestBuild_ContentChangeTriggersRebuild(t *testing.T) {
-	dir := mutableTestModule(t)
-	snap := loadSnapshot(t, dir)
-	db := openTestDB(t)
-	cas := openTestCAS(t)
-	ctx := context.Background()
-
-	if _, err := Build(ctx, snap, db, cas, &Options{}); err != nil {
-		t.Fatalf("first Build: %v", err)
-	}
-	firstPtr, err := db.GetUnit(context.Background(), store.Hash(pkgLeaf))
-	if err != nil {
-		t.Fatalf("GetUnit(leaf): %v", err)
-	}
-
-	leafPath := filepath.Join(dir, "leaf", "leaf.go")
-	edited := []byte(`// Package leaf has no workspace dependencies.
-package leaf
-
-// Greeting is a friendly greeting.
-type Greeting struct {
-	Message string
-}
-
-// String implements fmt.Stringer.
-func (g Greeting) String() string {
-	return g.Message
-}
-
-// Hello returns a Greeting for name, now with an exclamation mark.
-func Hello(name string) Greeting {
-	return Greeting{Message: "hello " + name + "!"}
-}
-`)
-	if err := os.WriteFile(leafPath, edited, 0o600); err != nil {
-		t.Fatalf("edit leaf.go: %v", err)
-	}
-
-	stats, err := Build(ctx, snap, db, cas, &Options{})
-	if err != nil {
-		t.Fatalf("second Build: %v", err)
-	}
-	if stats.Processed != 1 {
-		t.Errorf("Processed = %d, want 1 (leaf only; the edit is body-only, so its export hash is unchanged)", stats.Processed)
-	}
-	if stats.Skipped != 2 {
-		t.Errorf("Skipped = %d, want 2 (mid, top: unaffected by a body-only edit to a dependency)", stats.Skipped)
-	}
-
-	secondPtr, err := db.GetUnit(context.Background(), store.Hash(pkgLeaf))
-	if err != nil {
-		t.Fatalf("GetUnit(leaf) after rebuild: %v", err)
-	}
-	if secondPtr.ContentHash == firstPtr.ContentHash {
-		t.Error("ContentHash unchanged after editing leaf.go's content")
-	}
-	if secondPtr.ExportHash != firstPtr.ExportHash {
-		t.Error("ExportHash changed after a body-only edit, want unchanged (same exported signatures)")
-	}
-}
-
 // TestBuild_FileAddedOrRemovedTriggersRebuild verifies that adding or
 // removing a file from a package (detected via the stored file count no
 // longer matching the package's current GoFiles) forces that package back
@@ -205,7 +137,7 @@ func TestBuild_FileAddedOrRemovedTriggersRebuild(t *testing.T) {
 
 	// unexported, so leaf's export hash (and so mid/top's own keys) stays
 	// untouched: this test is about file-count-mismatch detection, not
-	// export-hash propagation (see TestBuild_ContentChangeTriggersRebuild
+	// export-hash propagation (see TestBuild_BodyEditAndRevert
 	// for that).
 	extraPath := filepath.Join(dir, "leaf", "extra.go")
 	extraSrc := []byte("package leaf\n\n// extra is an additional helper.\nfunc extra() int { return 2 }\n")
