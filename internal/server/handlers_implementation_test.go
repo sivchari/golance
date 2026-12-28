@@ -191,3 +191,49 @@ func TestHandleImplementation_QueriedPackageExportUnreadable(t *testing.T) {
 		}
 	})
 }
+
+// A local variable can have no implementations, which its file tells: the
+// request does not wait for the index, here one that never completes.
+func TestImplementation_Variable_RefusedDuringBuild(t *testing.T) {
+	f := newAwaitFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+
+	_, err := requestOf(t, f.s.handleImplementation, &protocol.ImplementationParams{TextDocumentPositionParams: f.on(t, "v", 1)})(ctx)
+	if want := "golance: v is a variable; only a type or a method can have implementations"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("implementation of a variable = %v, want %q", err, want)
+	}
+}
+
+// The name of an embedded field is that of the type it embeds, not only of a
+// field, which could have no implementations.
+func TestImplementation_EmbeddedField_IsItsType(t *testing.T) {
+	const src = `package p
+
+type Shape interface{ Area() int }
+
+type square struct{}
+
+func (square) Area() int { return 1 }
+
+type wrapper struct{ Shape }
+`
+	root := t.TempDir()
+	writeModuleFile(t, root, "go.mod", "module example.com/p\n\ngo 1.26\n")
+	file := writeModuleFile(t, root, "p.go", src)
+	s := newTestServerAtRoot(t, root)
+
+	locs := askImplementation(t, s, protocol.TextDocumentPositionParams{
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
+		Position:     identPositionIn(t, file, []byte(src), "Shape", 2),
+	})
+	var lines []uint32
+	for _, loc := range locs {
+		lines = append(lines, loc.Range.Start.Line)
+	}
+	slices.Sort(lines)
+	// square, and wrapper which embeds Shape.
+	if want := []uint32{4, 8}; !slices.Equal(lines, want) {
+		t.Errorf("implementations of the embedded Shape on lines %v, want %v", lines, want)
+	}
+}

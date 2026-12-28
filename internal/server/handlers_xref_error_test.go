@@ -55,7 +55,7 @@ func TestXrefRequests_Errors(t *testing.T) {
 			file := callhFile(t, root)
 			at := protocol.TextDocumentPositionParams{
 				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
-				Position:     callhPos(t, file, "Add", 1),
+				Position:     callhPos(t, file, "Greeter", 1),
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
