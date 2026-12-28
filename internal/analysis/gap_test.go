@@ -1,37 +1,6 @@
 package analysis
 
-import (
-	"os"
-	"path/filepath"
-	"testing"
-)
-
-// The sources under testdata/gopls exercise the analyzers gopls keeps to
-// itself, in the cases gopls was observed to report and to leave alone.
-func TestAnalyze_GoplsOnlyAnalyzersParity(t *testing.T) {
-	for _, dir := range []string{"basic", "edge", "conversions"} {
-		t.Run(dir, func(t *testing.T) {
-			assertGoplsParity(t, readSources(t, filepath.Join("testdata", "gopls", dir)), map[string]any{"staticcheck": false})
-		})
-	}
-}
-
-func readSources(t *testing.T, dir string) map[string]string {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("Glob(%s) = %v, %v", dir, files, err)
-	}
-	out := make(map[string]string, len(files))
-	for _, file := range files {
-		content, err := os.ReadFile(filepath.Clean(file))
-		if err != nil {
-			t.Fatalf("ReadFile: %v", err)
-		}
-		out[filepath.Base(file)] = string(content)
-	}
-	return out
-}
+import "testing"
 
 func TestAnalyze_ErrorsAsTypeShadow(t *testing.T) {
 	t.Parallel()

@@ -19,13 +19,6 @@ import (
 	"go.lsp.dev/uri"
 )
 
-// The fixtures under testdata/gopls that are shared with the E2E comparison:
-// analyzers of every origin, and inlinable calls.
-var (
-	suitesDir = filepath.Join("testdata", "gopls", "suites")
-	inlineDir = filepath.Join("testdata", "gopls", "inline")
-)
-
 // parityDiagnostic is the part of a published diagnostic both servers must
 // agree on.
 type parityDiagnostic struct {
@@ -69,10 +62,47 @@ func normalizeParity(line string) string {
 }
 
 func TestAnalyze_GoplsParity(t *testing.T) {
-	if _, err := exec.LookPath("gopls"); err != nil {
+	gopls, err := exec.LookPath("gopls")
+	if err != nil {
 		t.Skip("gopls not found on PATH; skipping golance-vs-gopls parity check")
 	}
-	assertGoplsParity(t, readSources(t, suitesDir), map[string]any{"staticcheck": false})
+	goplsAnalyzers := goplsAnalyzersOf(t, gopls)
+	suites := readSources(t, "suites")
+	inline := readSources(t, "inline")
+	basic := readSources(t, "basic")
+	for _, group := range []struct {
+		name     string
+		settings map[string]any
+		cases    []parityCase
+	}{
+		{"staticcheck_off", map[string]any{"staticcheck": false}, []parityCase{
+			{"analyzers", suites},
+			{"inline", inline},
+			{"gopls_only_basic", basic},
+			{"gopls_only_edge", readSources(t, "edge")},
+			{"gopls_only_conversions", readSources(t, "conversions")},
+			{"generated_analyzers", generated(suites)},
+			{"generated_gopls_only", generated(basic)},
+			{"generated_inline", generated(inline)},
+		}},
+		{"staticcheck_on", map[string]any{"staticcheck": true}, []parityCase{
+			{"staticcheck", staticcheckSources},
+			{"generated_staticcheck", generated(staticcheckSources)},
+		}},
+		{"staticcheck_default", map[string]any{}, []parityCase{
+			{"staticcheck", staticcheckSources},
+		}},
+	} {
+		t.Run(group.name, func(t *testing.T) {
+			assertGoplsParity(t, gopls, goplsAnalyzers, group.settings, group.cases)
+		})
+	}
+}
+
+// parityCase is a fixture package in its own directory.
+type parityCase struct {
+	dir     string
+	sources map[string]string
 }
 
 // generated marks every one of sources as written by a program.
@@ -84,24 +114,22 @@ func generated(sources map[string]string) map[string]string {
 	return out
 }
 
-func TestAnalyze_InlineGoplsParity(t *testing.T) {
-	assertGoplsParity(t, readSources(t, inlineDir), map[string]any{"staticcheck": false})
-}
-
-// Generated files get only some of the findings.
-func TestAnalyze_GeneratedFileGoplsParity(t *testing.T) {
-	t.Run("analyzers", func(t *testing.T) {
-		assertGoplsParity(t, generated(readSources(t, suitesDir)), map[string]any{"staticcheck": false})
-	})
-	t.Run("staticcheck", func(t *testing.T) {
-		assertGoplsParity(t, generated(staticcheckSources), map[string]any{"staticcheck": true})
-	})
-	t.Run("gopls only", func(t *testing.T) {
-		assertGoplsParity(t, generated(readSources(t, filepath.Join("testdata", "gopls", "basic"))), map[string]any{"staticcheck": false})
-	})
-	t.Run("inline", func(t *testing.T) {
-		assertGoplsParity(t, generated(readSources(t, inlineDir)), map[string]any{"staticcheck": false})
-	})
+func readSources(t *testing.T, name string) map[string]string {
+	t.Helper()
+	dir := filepath.Join("testdata", "gopls", name)
+	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("Glob(%s) = %v, %v", dir, files, err)
+	}
+	out := make(map[string]string, len(files))
+	for _, file := range files {
+		content, err := os.ReadFile(filepath.Clean(file))
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		out[filepath.Base(file)] = string(content)
+	}
+	return out
 }
 
 // parityDiff returns how what golance publishes for a file, got, differs from
@@ -187,17 +215,17 @@ func staleGopls(t *testing.T, path, dir string) string {
 		"run these tests with the toolchain it was built with, or with a gopls built by %s", path, info.GoVersion, toolchain, toolchain)
 }
 
-// assertGoplsParity compares what golance and gopls publish for sources with
-// each of them running its default analyzers under settings.
-func assertGoplsParity(t *testing.T, sources map[string]string, settings map[string]any) {
+// assertGoplsParity compares packages sharing one gopls configuration.
+func assertGoplsParity(t *testing.T, gopls string, goplsAnalyzers map[string]bool, settings map[string]any, cases []parityCase) {
 	t.Helper()
-	gopls, err := exec.LookPath("gopls")
-	if err != nil {
-		t.Skip("gopls not found on PATH; skipping golance-vs-gopls parity check")
+	sources := make(map[string]string)
+	for _, c := range cases {
+		for name, content := range c.sources {
+			sources[c.dir+"/"+name] = content
+		}
 	}
-	goplsAnalyzers := goplsAnalyzersOf(t, gopls)
 	f := newFixture(t, sources)
-	published := goplsPublished(t, f.root, sources, settings)
+	published := goplsPublished(t, gopls, f.root, sources, settings)
 	var staticcheck *bool
 	if v, ok := settings["staticcheck"].(bool); ok {
 		staticcheck = &v
@@ -207,15 +235,27 @@ func assertGoplsParity(t *testing.T, sources map[string]string, settings map[str
 	for _, a := range EnabledWithStaticcheck(nil, staticcheck) {
 		names = append(names, a.Name())
 	}
-	pkg := f.check("")
+	for _, c := range cases {
+		t.Run(c.dir, func(t *testing.T) {
+			fixture := *f
+			fixture.t = t
+			assertPackageParity(t, &fixture, c, names, published, gopls, goplsAnalyzers)
+		})
+	}
+}
+
+// assertPackageParity compares every file in the fixture package.
+func assertPackageParity(t *testing.T, f *fixture, c parityCase, names []string, published map[uri.URI][]parityDiagnostic, gopls string, goplsAnalyzers map[string]bool) {
+	t.Helper()
+	pkg := f.check(c.dir)
 	if pkg.Broken {
 		t.Fatalf("the parity fixture does not type-check: %v", pkg.TypeErrors)
 	}
 	diags := analyze(t, newTestDriver(t, f), pkg, names...)
 
 	var differences []string
-	for name := range sources {
-		file := filepath.Join(f.root, name)
+	for name := range c.sources {
+		file := filepath.Join(f.root, c.dir, name)
 		var got []Diagnostic
 		for i := range diags {
 			if diags[i].File == file {
@@ -225,7 +265,7 @@ func assertGoplsParity(t *testing.T, sources map[string]string, settings map[str
 		if len(got) == 0 {
 			differences = append(differences, name+": golance reported nothing")
 		}
-		diff, uncompared := parityDiff(got, published[name], goplsAnalyzers)
+		diff, uncompared := parityDiff(got, published[uri.File(file)], goplsAnalyzers)
 		for _, line := range diff {
 			differences = append(differences, name+": "+line)
 		}
@@ -260,10 +300,10 @@ type goplsSession struct {
 }
 
 // startGopls launches gopls under settings and sends the initialize request.
-func startGopls(t *testing.T, root string, sources map[string]string, settings map[string]any) *goplsSession {
+func startGopls(t *testing.T, gopls, root string, sources map[string]string, settings map[string]any) *goplsSession {
 	t.Helper()
 	cache := t.TempDir()
-	cmd := exec.Command("gopls", "serve")
+	cmd := exec.Command(gopls, "serve")
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(),
 		"GOCACHE="+filepath.Join(cache, "gocache"),
@@ -353,24 +393,33 @@ func (g *goplsSession) open() {
 		g.send(&goplsMessage{Method: "textDocument/didOpen", Params: g.encode(map[string]any{
 			"textDocument": map[string]any{
 				"uri": string(uri.File(filepath.Join(g.root, name))), "languageId": "go",
-				"version": 1, "text": content,
+				"version": openedVersion, "text": content,
 			},
 		})})
 	}
 }
 
+const openedVersion = 1
+
 // goplsPublished opens every source in gopls and returns the last
 // diagnostics it published for each file.
-func goplsPublished(t *testing.T, root string, sources map[string]string, settings map[string]any) map[string][]parityDiagnostic {
+func goplsPublished(t *testing.T, gopls, root string, sources map[string]string, settings map[string]any) map[uri.URI][]parityDiagnostic {
 	t.Helper()
-	g := startGopls(t, root, sources, settings)
-	out := make(map[string][]parityDiagnostic)
-	deadline := time.After(2 * time.Minute)
-	quiet := time.NewTimer(time.Minute)
+	g := startGopls(t, gopls, root, sources, settings)
+	opened := make(map[uri.URI]bool, len(sources))
+	for name := range sources {
+		opened[uri.File(filepath.Join(root, name))] = true
+	}
+	out := make(map[uri.URI][]parityDiagnostic, len(opened))
+	deadline := time.NewTimer(2 * time.Minute)
+	defer deadline.Stop()
+	quiet := time.NewTimer(goplsQuiet)
+	quiet.Stop()
+	defer quiet.Stop()
 	for {
 		select {
-		case <-deadline:
-			t.Fatal("gopls did not settle")
+		case <-deadline.C:
+			t.Fatalf("gopls did not settle (%d of %d opened files published diagnostics)", len(out), len(opened))
 		case <-quiet.C:
 			return out
 		case msg, ok := <-g.messages:
@@ -382,14 +431,21 @@ func goplsPublished(t *testing.T, root string, sources map[string]string, settin
 				continue
 			}
 			var p struct {
-				URI         string
+				URI         uri.URI
+				Version     int
 				Diagnostics []parityDiagnostic
 			}
 			if err := json.Unmarshal(msg.Params, &p); err != nil {
 				t.Fatalf("decode diagnostics: %v", err)
 			}
-			out[filepath.Base(p.URI)] = p.Diagnostics
-			if len(p.Diagnostics) > 0 {
+			file := uri.File(p.URI.FsPath())
+			// Ignore disk diagnostics and wait for every didOpen publication,
+			// including an empty diagnostic list.
+			if p.Version != openedVersion || !opened[file] {
+				continue
+			}
+			out[file] = p.Diagnostics
+			if len(out) == len(opened) {
 				quiet.Reset(goplsQuiet)
 			}
 		}
