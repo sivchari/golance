@@ -138,15 +138,16 @@ func (s *Server) addUnsaved(ctx context.Context, units map[uint64]func() *unsave
 		units[store.Hash(unit)] = sync.OnceValue(func() *unsavedUnit { return s.writeUnsaved(ctx, ws, checks[i], mine) })
 	}
 	reading := s.status.stale() != nil
-	var records *index.Records
+	var diffs []*index.DeclDiff
 	if !reading {
-		records = standingRecords(ws, idx, declaring, edited, checks)
+		diffs = declarationDiffs(declaring, edited, checks)
 	}
-	for unit, pkg := range unrecordedImporters(ctx, ws, idx, declaring, files, open, records, reading) {
+	for _, unit := range unrecordedImporters(ctx, ws, idx, declaring, files, open, diffs, reading) {
 		units[store.Hash(unit)] = sync.OnceValue(func() *unsavedUnit {
 			if file, ok := open[unit]; ok {
 				return s.writeUnsaved(ctx, ws, s.checkUnsaved(ctx, ws, idx, unit, file, false), mine)
 			}
+			pkg := ws.snap.Packages[unit]
 			cp, err := ws.engine.CheckDetached(ctx, pkg.Dir, ws.snap.IsExternalTestOfRoot(pkg))
 			if err != nil {
 				s.logUnsaved(ctx, unit, err)
@@ -162,36 +163,41 @@ func (s *Server) addUnsaved(ctx context.Context, units map[uint64]func() *unsave
 
 // unrecordedImporters selects unedited packages whose index records may no
 // longer describe the declarations they use.
-func unrecordedImporters(ctx context.Context, ws *workspace, idx *indexState, declaring []string, files, open map[string]string, records *index.Records, reading bool) map[string]*graph.Package {
-	importers := make(map[string]*graph.Package)
-	for _, path := range declaring {
-		for _, unit := range ws.snap.ClosureUnits(path) {
-			if ctx.Err() != nil {
-				return nil
-			}
-			pkg, ok := ws.snap.Package(unit)
-			if !ok || !pkg.Root && !ws.snap.IsExternalTestOfRoot(pkg) {
-				continue
-			}
-			if _, edited := files[unit]; edited || records != nil && records.Stand(ctx, unit) {
-				continue
-			}
-			// While a save is being indexed, queries wait for the new records
-			// unless a type error already made one incomplete.
-			if _, isOpen := open[unit]; reading && !isOpen {
-				if report, err := idx.db.Report(store.Hash(unit)); err != nil || report == nil {
-					continue
-				}
-			}
-			importers[unit] = pkg
+func unrecordedImporters(ctx context.Context, ws *workspace, idx *indexState, declaring []string, files, open map[string]string, diffs []*index.DeclDiff, reading bool) []string {
+	if ctx.Err() != nil {
+		return nil
+	}
+	scope := ws.snap.ClosureUnits(declaring...)
+	var records *index.Records
+	if len(diffs) != 0 {
+		records = index.NewRecords(ws.snap, idx.db, idx.cas, diffs, scope)
+	}
+	importers := scope[:0]
+	for _, unit := range scope {
+		if ctx.Err() != nil {
+			return nil
 		}
+		pkg, ok := ws.snap.Package(unit)
+		if !ok || !pkg.Root && !ws.snap.IsExternalTestOfRoot(pkg) {
+			continue
+		}
+		if _, edited := files[unit]; edited || records != nil && records.Stand(ctx, unit) {
+			continue
+		}
+		// During a save, queries wait for the new records unless a type
+		// error already made one incomplete.
+		if _, isOpen := open[unit]; reading && !isOpen {
+			if report, err := idx.db.Report(store.Hash(unit)); err != nil || report == nil {
+				continue
+			}
+		}
+		importers = append(importers, unit)
 	}
 	return importers
 }
 
-// standingRecords returns what tells which importers of the packages declaring
-// their records still answer for, nil if any declaration could not be compared.
-func standingRecords(ws *workspace, idx *indexState, declaring, edited []string, checks []unsavedCheck) *index.Records {
+// declarationDiffs returns nil if any changed declaration could not be compared.
+func declarationDiffs(declaring, edited []string, checks []unsavedCheck) []*index.DeclDiff {
 	var diffs []*index.DeclDiff
 	for _, pkgPath := range declaring {
 		i := slices.Index(edited, check.ImportPath(pkgPath))
@@ -200,7 +206,7 @@ func standingRecords(ws *workspace, idx *indexState, declaring, edited []string,
 		}
 		diffs = append(diffs, checks[i].u.diff)
 	}
-	return index.NewRecords(ws.snap, idx.db, idx.cas, diffs)
+	return diffs
 }
 
 // fanOut runs do for each index below n, as many at once as

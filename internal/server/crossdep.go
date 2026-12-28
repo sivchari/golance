@@ -134,11 +134,9 @@ func (ei *engineImporter) changedLocalDeps() map[string]bool {
 		}
 	}
 	changed := make(map[string]bool)
-	for _, pkgPath := range behind {
-		for _, unit := range snap.ClosureUnits(pkgPath) {
-			if local[unit] {
-				changed[unit] = true
-			}
+	for _, unit := range snap.ClosureUnits(behind...) {
+		if local[unit] {
+			changed[unit] = true
 		}
 	}
 	return changed

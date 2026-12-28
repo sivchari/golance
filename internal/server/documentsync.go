@@ -15,7 +15,6 @@ import (
 	bolterrors "go.etcd.io/bbolt/errors"
 	"go.lsp.dev/protocol"
 
-	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/index"
 )
 
@@ -548,7 +547,7 @@ func (s *Server) readSaved(ctx context.Context, ws *workspace, idx *indexState, 
 		changed = pkgPaths
 	}
 	ws.depCache.invalidate(changed)
-	importers = closureDirs(ws, withImporters(ws.snap, changed))
+	importers = closureDirs(ws, ws.snap.ClosureUnits(changed...))
 	ws.rootFallback.Forget(importers)
 	idx.resolver.Invalidate(changed)
 	for _, path := range s.overlay.OpenFiles() {
@@ -569,24 +568,6 @@ func others(pkgPaths []string) string {
 		return ""
 	}
 	return fmt.Sprintf(" and %d more", len(pkgPaths)-1)
-}
-
-// withImporters returns paths and every package importing one of them.
-func withImporters(snap *graph.Snapshot, paths []string) []string {
-	seen := make(map[string]bool, len(paths))
-	var all []string
-	for _, path := range paths {
-		if seen[path] {
-			continue // its importers are in already
-		}
-		for _, p := range snap.ClosureUnits(path) {
-			if !seen[p] {
-				seen[p] = true
-				all = append(all, p)
-			}
-		}
-	}
-	return all
 }
 
 // closureDirs resolves each of pkgPaths (Stats.Changed, see reindex) to its
