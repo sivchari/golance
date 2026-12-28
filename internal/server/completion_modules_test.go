@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"weak"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -115,5 +116,26 @@ func TestRequiredModules_Selection(t *testing.T) {
 	writeFiles(t, work, map[string]string{"vendor/modules.txt": "# example.org/x v1.10.0\n"})
 	if got := s.requiredModules(work); got != nil {
 		t.Errorf("requiredModules of a vendor build = %+v, want none", got)
+	}
+}
+
+// A reloaded import graph lists the sources again at once, so that the next
+// completion does not wait for that.
+func TestRequiredModules_ListedWhenTheGraphIsReloaded(t *testing.T) {
+	s, root := newActionServer(t, map[string]string{
+		"go.mod":     "module example.com/a\n\ngo 1.26\n\nrequire example.com/lib v0.0.0\n\nreplace example.com/lib => ./lib\n",
+		"a.go":       "package a\n",
+		"lib/go.mod": "module example.com/lib\n\ngo 1.26\n",
+		"lib/x/x.go": "package x\n",
+	}, codeActionClient{})
+	if _, ok := s.reloadGraph(graph.Options{Dir: root}, []string{allPackagesPattern}); !ok {
+		t.Fatal("reload failed")
+	}
+
+	lib := &s.completions.std
+	lib.mu.Lock()
+	defer lib.mu.Unlock()
+	if lib.modulesOf != weak.Make(s.workspace().snap) || len(lib.modules) != 1 {
+		t.Errorf("after a reload %d module trees are listed for this graph, want the replacement's", len(lib.modules))
 	}
 }

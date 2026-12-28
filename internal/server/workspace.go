@@ -1025,6 +1025,7 @@ func (s *Server) reloadGraph(opts graph.Options, patterns []string) (switched, o
 		// revalidateIndex, run next by the caller, answers.
 		s.status.ask()
 		switched = s.installSnapshot(opts.Dir, snap)
+		s.warmSources()
 		s.imports.stale()
 		s.imports.prime(s.loads.under(s.context()), s.workspace())
 		return switched, true
