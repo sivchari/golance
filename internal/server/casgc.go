@@ -107,13 +107,14 @@ func collectOtherCASMarks(logf func(format string, args ...any), casPath, ownPat
 		dir, err := db.CASDir()
 		switch {
 		case err == nil && dir == casPath:
-			if skipped, collectErr := db.CollectBlobKeys(marks); collectErr != nil || skipped > 0 {
+			skipped, collectErr := db.CollectBlobKeys(marks)
+			switch {
+			case collectErr != nil:
 				unreadable++
-				if collectErr != nil {
-					logf("golance: cas gc: %s: read unit records: %v", path, collectErr)
-				} else {
-					logf("golance: cas gc: %s: %d undecodable unit record(s); deferring this round", path, skipped)
-				}
+				logf("golance: cas gc: %s: read unit records: %v", path, collectErr)
+			case skipped > 0:
+				unreadable++
+				logf("golance: cas gc: %s: %d undecodable unit record(s); deferring this round", path, skipped)
 			}
 		case err != nil && !errors.Is(err, store.ErrNotFound):
 			unreadable++
