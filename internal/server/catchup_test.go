@@ -74,6 +74,44 @@ func TestHandleReferences_WaitsForTheRepair(t *testing.T) {
 	}
 }
 
+// A query let through once a save has been read is answered with nothing kept
+// from before it, here the implementations asked for before the save.
+func TestHandleImplementation_KeepsNothingFromBeforeTheSaveWasRead(t *testing.T) {
+	s, paths := newIndexedServerOver(t, map[string]string{
+		"go.mod":    "module example.com/kept\n\ngo 1.26\n",
+		"base/b.go": "package base\n\ntype I interface{ M() }\n",
+		"impl/i.go": "package impl\n\ntype T struct{}\n",
+	})
+	impl, base := paths["impl/i.go"], paths["base/b.go"]
+	openFile(t, s, impl)
+	openFile(t, s, base)
+	at := protocol.TextDocumentPositionParams{
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(base)},
+		Position:     positionAfter(t, base, "type ", "I"),
+	}
+	if locs := askImplementation(t, s, at); len(locs) != 0 {
+		t.Fatalf("implementations of I = %v, want none", locs)
+	}
+
+	s.idxMu.Lock() // the save is not read before the request waits
+	saveFile(t, s, impl, "package impl\n\ntype T struct{}\n\nfunc (T) M() {}\n")
+	s.analyzers.mu.Lock() // what reads the save stops where analyzers hear of it
+	defer s.analyzers.mu.Unlock()
+	params := mustMarshal(t, &protocol.ImplementationParams{TextDocumentPositionParams: at})
+	answered := newWaitingStart(t)(t.Context(), "implementation before the save is read", func(ctx context.Context) (any, error) {
+		return s.handleImplementation(ctx, params)
+	})
+	s.idxMu.Unlock()
+
+	got := <-answered
+	if got.err != nil {
+		t.Fatalf("handleImplementation: %v", got.err)
+	}
+	if locs, ok := got.value.(protocol.LocationSlice); !ok || len(locs) != 1 || locs[0].URI.FsPath() != impl {
+		t.Fatalf("handleImplementation = %#v, want T in %s", got.value, impl)
+	}
+}
+
 // A save can move a call in a package that did not change and has no error, so
 // references wait for the save to be read rather than answer from that
 // package's record.

@@ -275,6 +275,10 @@ type dirState struct {
 	edited   bool
 	depSeq   uint64
 	invalGen uint64
+	// unpublished is set by an invalidation and cleared as Options.OnResult
+	// is next called: what it was called with before may not show what the
+	// invalidation was for.
+	unpublished bool
 	// depInvalGen is gen as of the last InvalidateDependency: no check up to
 	// it publishes.
 	depInvalGen uint64
@@ -845,6 +849,7 @@ func (e *Engine) commitPublish(gen uint64, st *dirState, cp *CheckedPackage) {
 	st.pubGen = gen
 	e.mu.Lock()
 	st.early = nil
+	st.unpublished = false
 	e.mu.Unlock()
 	e.opts.OnResult(result)
 }

@@ -9,7 +9,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -98,6 +100,42 @@ func TestEngine_Get_BuildConstraintsExcludeFiles(t *testing.T) {
 	if msgs := errorMessages(cp, ov); len(msgs) != 0 {
 		t.Errorf("diagnostics = %v, want none", msgs)
 	}
+}
+
+// TestEngine_Invalidate_WhilePublishing_PublishesAgain covers an invalidation
+// arriving while the check of the same content is publishing and can still be
+// joined: what it published may predate what the invalidation was for, such
+// as a file's closing.
+func TestEngine_Invalidate_WhilePublishing_PublishesAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var count atomic.Int32
+		var path string
+		e, root := newFixtureEngine(t, constraintFixture, overlay.New(), Options{OnResult: func(r *Result) {
+			// The unit of an excluded file: a recheck of one publishes nothing
+			// ahead of the unit, which would wait here on a mutex and so not
+			// durably.
+			if slices.Contains(r.Files, path) && count.Add(1) == 1 {
+				<-release
+			}
+		}})
+		path = filepath.Join(root, "p", "name_plan9.go")
+
+		go func() {
+			if _, err := e.Get(context.Background(), path); err != nil {
+				t.Errorf("Get: %v", err)
+			}
+		}()
+		synctest.Wait() // publishing
+		e.Invalidate(filepath.Dir(path))
+		synctest.Wait() // the recheck waits for that check
+		close(release)
+		synctest.Wait()
+
+		if got := count.Load(); got != 2 {
+			t.Errorf("published %d times, want 2: once more for the invalidation", got)
+		}
+	})
 }
 
 func TestEngine_Get_ExcludedFileGetsItsOwnUnit(t *testing.T) {
