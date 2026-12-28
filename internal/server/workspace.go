@@ -27,7 +27,6 @@ import (
 	"github.com/sivchari/golance/internal/depindex"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/typecheck"
-	"github.com/sivchari/golance/internal/xref"
 )
 
 // maxDepCacheBytes bounds depCache's decode cache, measured by
@@ -314,16 +313,7 @@ func (s *Server) discardStaleDepCache() {
 	}
 }
 
-// depMetadataSource is a depcheck.MetadataSource whose backing
-// *graph.Snapshot can be swapped in place (see retarget). This is what lets
-// a single, long-lived depcheck.Provider (see ensureDepProvider) keep
-// answering dependency-package metadata lookups correctly across a
-// setWorkspace snapshot swap, without needing a fresh Provider — and so
-// without losing its type-check cache — every time: the Provider is built
-// once against this wrapper, and only the wrapper's target snapshot moves.
-// Safe for concurrent use: retarget and Package can race (a query in flight
-// when a new snapshot lands), backed by an atomic.Pointer rather than a
-// mutex since Package is on Provider's hot path.
+// depMetadataSource lets providers follow graph changes while queries are in flight.
 type depMetadataSource struct {
 	snap atomic.Pointer[graph.Snapshot]
 }
@@ -348,19 +338,8 @@ func (d *depMetadataSource) IsWorkspace(pkgPath string) bool {
 	return snap == nil || depcheck.NewGraphMetadataSource(snap).IsWorkspace(pkgPath)
 }
 
-// depsKey returns a stable digest of snap's non-workspace package set — the
-// standard library and module-cache dependencies depcheck.Provider resolves
-// (see workspace.depProvider's doc; a Root package, by contrast, is always
-// routed to ws.engine instead — see nonWorkspacePackageForFile). Two
-// snapshots produce the same key exactly when reusing a Provider built for
-// one to serve the other cannot answer with stale content: a dependency
-// version bump changes its resolved module-cache directory (Go's module
-// cache paths are version-suffixed and immutable per version), and a GOROOT
-// upgrade — the only way stdlib content itself could change — implies a
-// process restart in practice, so this needs no separate go.mod/go.sum
-// content hash, no filesystem I/O beyond what graph.Load already did, and
-// no separate accounting for go.work's multi-module fan-out: whatever
-// changed about the dependency set, it shows up here.
+// depsKey identifies the non-workspace files and configuration a provider
+// checks. A module version change moves its files to a different directory.
 func depsKey(snap *graph.Snapshot) string {
 	paths := make([]string, 0, len(snap.Packages))
 	for path, pkg := range snap.Packages {
@@ -392,128 +371,48 @@ func depsKey(snap *graph.Snapshot) string {
 	return string(h.Sum(nil))
 }
 
-// ensureDepProvider returns the navigation depcheck.Provider, the export
-// depcheck.Provider, and the depexport.Cache setWorkspace should install
-// into the workspace it is building over snap: the server's current trio,
-// retargeted at snap, if snap's dependency set (depsKey) matches the one
-// they were built for — otherwise a fresh pair of Providers (and a fresh
-// depMetadataSource shared by both) replacing them, with a fresh
-// depexport.Cache built over the export Provider — s.depExportCAS itself is
-// never rebuilt: it is the machine-global, cross-repository persistent
-// store (see internal/depexport's package doc), opened once for this
-// Server's whole lifetime, independent of any one workspace's dependency
-// set.
-//
-// TWO separate Providers, not one shared instance (a prior revision of this
-// method used one): depProviderVal has SetExportSource installed, so its
-// own recursive import resolution (ctxImporter, inside check — walking a
-// checked package's own transitive imports) can decode an already-persisted
-// dependency's export data instead of a full recursive source-check — sound
-// for depProviderVal's own consumers, since none of them (langfeat.
-// DependencyDefinition navigation, and depCacheHolder's own compilation
-// importer fallback) ever re-serializes the *types.Package it returns.
-// depExportProviderVal never gets that call, since depExportsVal's own
-// checkAndPersist DOES re-serialize its result via typecheck.WriteExport
-// (gcexportdata.Write) to persist it.
-//
-// The actual corruption this guards against (confirmed by direct
-// reproduction, independent of SetExportSource either way — see
-// depexport.Cache.checkAndPersist's own doc for the mechanism and
-// internal/depexport's TestCache_UndersizedCapNeverReturnsAnUndecodableBlob)
-// is depcheck.Provider's own LRU eviction: a widely-shared dependency
-// evicted and re-checked from scratch partway through one recursive check
-// can leave the checked *types.Package referencing two non-identical
-// instances for the same import path, a graph gcexportdata.Write accepts
-// without error but gcexportdata.Read of those same bytes cannot reliably
-// decode (observed: gcimporter panics with "internal error ... invalid
-// memory address or nil pointer dereference", recovered into an opaque
-// decode error). checkAndPersist's own round-trip self-check is what
-// actually catches this — converting a would-be-corrupt blob into a clean,
-// contained error instead of ever returning or persisting it — regardless
-// of which Provider produced it. Keeping export production on its own
-// Provider, separate from depProviderVal's decode-fast-path-enabled one, is
-// an additional, narrower safety margin on top of that: it removes decode
-// output — code this package does not otherwise need to reason about for
-// correctness here — from the object graph checkAndPersist ever hands to
-// WriteExport at all. The cost is depExportProviderVal not sharing
-// depProviderVal's own warm cache for a dependency both navigation and
-// export production need — reintroducing some of the LRU thrash
-// depProviderVal's own decode fast path exists to avoid, but only for the
-// export-production path, and strictly better than the corruption it
-// guards against.
-//
-// Reuse is sound whenever the dependency set is unchanged: depProviderVal
-// exists specifically to answer navigation into the standard library and
-// module dependencies, content that does not change just because the user
-// edited a workspace file, so keeping it — and its type-check cache — warm
-// across a setWorkspace call driven by nothing but such an edit costs
-// nothing in correctness. Rebuilding it — correctly, from scratch —
-// whenever depsKey differs is what keeps that safe.
-func (s *Server) ensureDepProvider(snap *graph.Snapshot) (navProvider, exportProvider *depcheck.Provider, exports *depexport.Cache) {
-	// The build fingerprint is part of every export data key, and must
-	// be the one the indexer used (index.Build derives it from its own
-	// snapshot the same way) for its blobs to be found here. depsKey already
-	// covers it, so a configuration change also rebuilds the providers.
-	buildFP := snap.BuildFingerprint()
-	key := depsKey(snap)
-
-	s.depProviderMu.Lock()
-	defer s.depProviderMu.Unlock()
-	if s.depProviderVal == nil || key != s.depProviderKey {
-		s.depProviderSrc = &depMetadataSource{}
-		// Cap sized via depcheck.RecommendedCap, not depcheck.DefaultCap,
-		// for BOTH Providers: depExportProviderVal can need to resolve a
-		// workspace package's ENTIRE dependency closure to compile it (see
-		// depCacheHolder's doc), same as depProviderVal's own worst case.
-		// DefaultCap's small, navigation-sized capacity thrashes badly at
-		// that scale; see depcheck.DefaultCap's own doc for the real,
-		// measured regression this avoids. RecommendedCap itself bounds
-		// worst-case memory to a size independent of workspace size (see
-		// its own doc) rather than to snap's own package count.
-		//
-		// The count fed in is non-root only: a ROOT pkgPath reaches
-		// depExportProviderVal via depexport.Cache.resolve's own
-		// checkAndPersist(persist=false) path only in the rare case neither
-		// decodeRoot nor rootFallback's own small cache could answer (see
-		// rootAwareImporter's doc) — engineImporter's two faster tiers are
-		// what keep that path rare, not this cap, so sizing it any larger
-		// than depProviderVal's own non-root-only worst case would just cost
-		// memory without fixing a real thrashing case in practice.
-		providerCap := depcheck.RecommendedCap(nonRootPackageCount(snap), s.resolvedIndexJobs())
-		s.depProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap, Arch: snap.BuildContext().GOARCH})
-		s.depExportProviderVal = depcheck.NewProvider(s.depProviderSrc, depcheck.Options{Cap: providerCap, Arch: snap.BuildContext().GOARCH})
-		env := snap.LoadOptions().Env
-		s.depExportsVal = depexport.NewCache(s.depExportCAS, s.depProviderSrc, s.depExportProviderVal, depexport.Options{
-			BuildFlagsFingerprint: buildFP,
-			GOROOT:                env["GOROOT"],
-			GOModCache:            env["GOMODCACHE"],
-		})
-		s.depExportsVal.PreferUnsaved(s.unsavedContent)
-		// Lets depProviderVal's own recursive import resolution (ctxImporter,
-		// walking a checked package's own transitive imports) consult
-		// depExportsVal's persistent, machine-global CAS instead of always
-		// re-parsing and re-type-checking a package evicted from its small
-		// LRU mid-closure — see depcheck.Provider.SetExportSource's own doc
-		// for the regression this fixes: a dependency closure larger than
-		// the LRU's cap used to thrash it, turning "check every distinct
-		// package once" into "recheck a widely-shared package once per
-		// importer that reaches it again". depExportProviderVal deliberately
-		// never gets this call — see this method's own doc.
-		s.depProviderVal.SetExportSource(s.depExportsVal)
-		s.depMethodSetsVal = depindex.NewLazy(snap, os.ReadFile)
-		s.depProviderKey = key
-	}
-	s.depProviderSrc.retarget(snap)
-	return s.depProviderVal, s.depExportProviderVal, s.depExportsVal
+// dependencyProviders belongs to one workspace. Its pointers can be shared
+// across graph updates, but a resolver always reads them from the same copy.
+type dependencyProviders struct {
+	depKey            string
+	depSource         *depMetadataSource
+	depProvider       *depcheck.Provider
+	depExportProvider *depcheck.Provider
+	depExports        *depexport.Cache
+	depMethodSets     *depindex.Lazy
 }
 
-// dependencyOptions makes a Resolver over snap answer about dependencies
-// too, from the same per-dependency-set state navigation uses.
-func (s *Server) dependencyOptions(snap *graph.Snapshot) []xref.Option {
-	provider, _, _ := s.ensureDepProvider(snap)
-	s.depProviderMu.Lock()
-	defer s.depProviderMu.Unlock()
-	return []xref.Option{xref.WithDependencies(provider), xref.WithMethodSets(s.depMethodSetsVal)}
+// ensureDepProvider reuses checked dependencies when only workspace files changed.
+func (s *Server) ensureDepProvider(old *workspace, snap *graph.Snapshot) dependencyProviders {
+	key := depsKey(snap)
+	if old != nil && old.depKey == key && old.snap.Dir() == snap.Dir() {
+		old.depSource.retarget(snap)
+		return old.dependencyProviders
+	}
+
+	src := &depMetadataSource{}
+	src.retarget(snap)
+	opts := depcheck.Options{
+		Cap:  depcheck.RecommendedCap(nonRootPackageCount(snap), s.resolvedIndexJobs()),
+		Arch: snap.BuildContext().GOARCH,
+	}
+	// Only navigation may decode cached exports. Re-exporting a mix of decoded
+	// and source-checked types can give one import path two package identities.
+	navigation := depcheck.NewProvider(src, opts)
+	exporter := depcheck.NewProvider(src, opts)
+	env := snap.LoadOptions().Env
+	exports := depexport.NewCache(s.depExportCAS, src, exporter, depexport.Options{
+		BuildFlagsFingerprint: snap.BuildFingerprint(),
+		GOROOT:                env["GOROOT"],
+		GOModCache:            env["GOMODCACHE"],
+	})
+	exports.PreferUnsaved(s.unsavedContent)
+	navigation.SetExportSource(exports)
+	return dependencyProviders{
+		depKey: key, depSource: src, depProvider: navigation,
+		depExportProvider: exporter, depExports: exports,
+		depMethodSets: depindex.NewLazy(snap, os.ReadFile),
+	}
 }
 
 // resolvedIndexJobs returns s.opts.IndexJobs, or NumCPU/2 when it is <= 0
@@ -646,51 +545,10 @@ func sameGoFiles(a, b []string) bool {
 	return true
 }
 
-// setWorkspace builds a workspace bundle over snap and installs it,
-// replacing whatever workspace (if any) was loaded before. If a facts
-// index is already open, its Resolver is rebuilt over the new snapshot too
-// (the *store.DB itself is untouched — only the in-memory import-graph
-// view a Resolver holds needs refreshing).
-//
-// When the outgoing workspace is being reloaded rather than replaced —
-// same root, same dependency set (ensureDepProvider's own reuse decision,
-// see reuse below) — ws.graphSrc, ws.engine, and ws.depCache are reused in
-// place instead of rebuilt, because setWorkspace runs on every graph
-// revalidation, not only at initialize: any go.mod/go.sum/go.work change,
-// and any workspace/didChangeWatchedFiles batch that adds or removes a
-// file in an already-known package directory (see needsGraphReload).
-// Rebuilding engine from scratch on every such call would discard its
-// whole per-unit check cache and cancel every in-flight Get flight running
-// against it, so reuse is what keeps those warm across an ordinary edit.
-//
-// Reuse is sound for ws.engine's own cache without any extra bookkeeping:
-// every cache entry is validated against a live, current on-disk/overlay
-// content hash on every Get (see Engine.runRecheck's contentHash check),
-// so an edit to a workspace package's own files always self-heals on its
-// next check regardless of whether the graph snapshot backing the engine
-// was ever refreshed. The one thing that check alone cannot catch is a
-// workspace package's DEPENDENCY export data going stale in ws.depCache:
-// the dependency importer decodes and caches a *types.Package by import
-// path, with nothing in that path noticing that its own real content
-// changed underneath it (the specific case: a file created or deleted in
-// its directory — the only way needsGraphReload fires without a
-// go.mod/go.sum change, since a content-only edit does not change GoFiles
-// and is already covered by the per-save reindex invalidation instead, see
-// Server.reindex). changedExportSet computes exactly that set of import
-// paths, expanded through the reverse-dependency closure of both the
-// outgoing and incoming snapshot so every importer that could have
-// observed the change is covered too, and depCache.invalidate drops them
-// before the reused engine's next recheck of anything importing them.
-//
-// The reuse condition — pointer identity with ensureDepProvider's own
-// reuse decision (old.depProvider == depProvider) — piggybacks on
-// ensureDepProvider's depsKey check on purpose: any change to the
-// non-workspace (standard library/module-cache) package set already forces
-// ensureDepProvider to rebuild depProvider, and that is exactly the signal
-// that also forces engine/graphSrc/depCache to rebuild from scratch here,
-// since a genuine dependency-set change (a go.mod/go.sum/go.work edit) can
-// invalidate far more than changedExportSet's own GoFiles-diff heuristic
-// accounts for.
+// setWorkspace installs snap and refreshes the resolver of any open index.
+// Reloading the same root and dependencies keeps the engines warm. Each check
+// validates its own files, but changes in imported packages need explicit
+// invalidation through changedExportSet.
 func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	s.setWorkspaceMu.Lock()
 	defer s.setWorkspaceMu.Unlock()
@@ -699,8 +557,8 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	s.platforms.drop()
 	old := s.ws.Load()
 	snap = s.editor.apply(snap)
-	depProvider, depExportProvider, depExports := s.ensureDepProvider(snap)
-	reuse := old != nil && old.root == root && old.depProvider == depProvider
+	providers := s.ensureDepProvider(old, snap)
+	reuse := old != nil && old.root == root && old.depProvider == providers.depProvider
 
 	var (
 		graphSrc     *check.GraphSource
@@ -723,14 +581,14 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		imports = old.imports
 	} else {
 		graphSrc = check.NewGraphSource(snap, s.overlay)
-		depCache = newDepCacheHolder(depExports, depProvider, depExportProvider, func() bool {
+		depCache = newDepCacheHolder(providers.depExports, providers.depProvider, providers.depExportProvider, func() bool {
 			// The wait has no request to end it, and needs none: the open
 			// of an index ends by itself.
 			_, idx, _ := s.view(context.Background(), needOpened)
 			return idx != nil
 		})
 		depCache.gaveUp = func() bool { return s.status.state() == indexNone }
-		depCache.cold = &coldImports{exports: depExports, building: s.answeringCold}
+		depCache.cold = &coldImports{exports: providers.depExports, building: s.answeringCold}
 		// rootExport resolves a ROOT package's already-persisted export data
 		// straight from the facts index (see its own doc): built once here,
 		// bound to graphSrc and to a closure reading s.idx live, so it stays
@@ -810,7 +668,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 
 	newWS := &workspace{
 		root: root, snap: snap, graphSrc: graphSrc, engine: engine, rootFallback: rootFallback,
-		depCache: depCache, depProvider: depProvider, pkgNameIndex: pkgNameIndex,
+		depCache: depCache, dependencyProviders: providers, pkgNameIndex: pkgNameIndex,
 		imports: imports, dependencies: &dependencyCache{},
 	}
 	s.ws.Store(newWS)
@@ -833,7 +691,7 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 		s.recheckOpenFiles(newWS)
 	}
 
-	s.refreshIndexResolver(root, snap, s.idx.Load())
+	s.refreshIndexResolver(newWS, s.idx.Load())
 
 	s.refreshOnWorkspaceReady()
 	s.scheduleModuleDiagnostics()
@@ -842,33 +700,13 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	s.warnNewerGo(root, snap)
 }
 
-// refreshIndexResolver rebuilds cur's Resolver against root/snap and
-// installs the result via a compare-and-swap keyed on cur itself — the
-// *indexState setWorkspace's own s.idx.Load() (its only caller) just read —
-// rather than an unconditional Store, because revalidateIndex's full-rebuild
-// branch (indexer.go) can discard and Close cur's db concurrently, guarded
-// only by s.idxMu, entirely independent of setWorkspaceMu (setWorkspace's
-// own lock, held for this whole call): an unconditional Store here could
-// otherwise install a Resolver wrapping a *store.DB that rebuild has already
-// Close()d, if this read cur before that rebuild's own Store(nil) but this
-// call's Store still lost the race to run after it — transiently
-// resurrecting a closed-db indexState until the rebuild's own later
-// Store(&indexState{...}) overwrites it, during which any query reaching
-// s.idx sees "database not open" instead of either the old or new index.
-//
-// A CAS failure means s.idx already moved on (to nil, mid-rebuild, or to
-// the rebuild's own freshly installed indexState) since cur was read; either
-// way there is nothing stale left here to refresh — the rebuild's own
-// indexState already reflects snap (setWorkspace's caller, revalidateGraph,
-// always runs revalidateIndex right after installing this same snap; see
-// its own doc), so silently doing nothing is correct, not a bug. cur == nil
-// (no facts index open yet) is also a no-op, the same as the pre-CAS
-// unconditional-Store version's own nil guard.
-func (s *Server) refreshIndexResolver(root string, snap *graph.Snapshot, cur *indexState) {
+// refreshIndexResolver updates an open index without reviving a database
+// that a concurrent rebuild already closed and replaced.
+func (s *Server) refreshIndexResolver(ws *workspace, cur *indexState) {
 	if cur == nil {
 		return
 	}
-	fresh := &indexState{db: cur.db, cas: cur.cas, resolver: s.newResolver(cur.db, cur.cas, snap, RelativeIndexPaths(root))}
+	fresh := &indexState{db: cur.db, cas: cur.cas, resolver: s.newResolver(cur.db, cur.cas, ws)}
 	s.idx.CompareAndSwap(cur, fresh)
 }
 

@@ -310,17 +310,9 @@ func (s *Server) switchToPrivateIndex() {
 	s.logMessage("golance: " + msg)
 }
 
-// newResolver builds an xref.Resolver over db/cas/snap, wired with s's own
-// logger (xref.Resolver.SetLogger) so an implementation query that comes
-// back empty leaves a server-side diagnostic trail explaining why (see
-// implementation.go's implDiag) instead of silence indistinguishable from
-// "genuinely no implementers" -- the same silent gap a real monorepo
-// report traced to an interface method signature referencing a module
-// dependency's type. Every indexState construction site (tryWarmOpen,
-// buildIndexLocked, workspace.go's revalidateGraph) goes through this
-// instead of calling xref.New directly, so none of them can forget it.
-func (s *Server) newResolver(db *store.DB, cas *store.CAS, snap *graph.Snapshot, relative bool) *xref.Resolver {
-	r := xref.New(db, cas, snap, relative, s.dependencyOptions(snap)...)
+// newResolver reads the graph and dependency providers from one workspace.
+func (s *Server) newResolver(db *store.DB, cas *store.CAS, ws *workspace) *xref.Resolver {
+	r := xref.New(db, cas, ws.snap, RelativeIndexPaths(ws.root), xref.WithDependencies(ws.depProvider), xref.WithMethodSets(ws.depMethodSets))
 	r.SetLogger(s.logger)
 	return r
 }
@@ -438,7 +430,7 @@ func (s *Server) openWarmIndexState(root string, db *store.DB) (*indexState, boo
 		_ = db.Close()
 		return nil, false
 	}
-	return &indexState{db: db, cas: cas, resolver: s.newResolver(db, cas, ws.snap, RelativeIndexPaths(root))}, true
+	return &indexState{db: db, cas: cas, resolver: s.newResolver(db, cas, ws)}, true
 }
 
 // trySeedFromSibling is tryWarmOpen's cold-start recovery when root has no
@@ -1108,7 +1100,7 @@ func (s *Server) openIndexAfterBuild(ctx context.Context, dbPath string, waitErr
 		_ = db.Close()
 		return false
 	}
-	s.idx.Store(&indexState{db: db, cas: cas, resolver: s.newResolver(db, cas, ws.snap, RelativeIndexPaths(ws.root))})
+	s.idx.Store(&indexState{db: db, cas: cas, resolver: s.newResolver(db, cas, ws)})
 	s.logger.Printf("golance: workspace index is now ready")
 	s.indexDiags.verified.Store(true) // just built from disk
 	// What changed while there was no index to write to. idxMu keeps the
