@@ -22,6 +22,7 @@ import (
 	"go.lsp.dev/uri"
 
 	"github.com/sivchari/golance/internal/check"
+	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/langfeat"
 	"github.com/sivchari/golance/internal/store"
 	"github.com/sivchari/golance/internal/xref"
@@ -185,11 +186,15 @@ func (s *Server) filesContaining(buildContext *build.Context, dir string, open [
 		if !strings.HasSuffix(path, ".go") {
 			continue
 		}
-		if match, err := buildContext.MatchFile(dir, filepath.Base(path)); err == nil && !match {
-			continue
-		}
 		text, _, _, isOpen := s.overlay.Get(uri.File(path))
-		if !isOpen {
+		if isOpen {
+			if !graph.Matches(buildContext, path, func(string) ([]byte, error) { return text, nil }) {
+				continue
+			}
+		} else {
+			if match, err := buildContext.MatchFile(dir, filepath.Base(path)); err == nil && !match {
+				continue
+			}
 			if text, err = diskReadFile(path); err != nil {
 				return nil, err
 			}

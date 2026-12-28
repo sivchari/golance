@@ -91,6 +91,51 @@ func TestHandleReferences_DuringIndexBuild_MatchesTheIndex(t *testing.T) {
 	}
 }
 
+func TestColdReferences_UnsavedBuildConstraint(t *testing.T) {
+	const declaration = "package p\n\nfunc Hello() {}\n"
+	const importer = "package q\n\nimport \"example.com/m/p\"\n\nfunc use() { p.Hello() }\n"
+	s, paths := newAnsweringServerOver(t, map[string]string{
+		goModName:     "module example.com/m\n\ngo 1.26\n",
+		"p/p.go":      declaration,
+		"q/q.go":      "package q\n\nimport _ \"example.com/m/p\"\n",
+		"q/tagged.go": "//go:build golance_test_excluded\n\n" + importer,
+	})
+	s.closedRecheck.delay = time.Hour
+	t.Cleanup(s.stopClosedRecheck)
+	t.Cleanup(s.stopModuleDiagnostics)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if err := s.handleDidOpen(ctx, mustMarshal(t, &protocol.DidOpenTextDocumentParams{
+		TextDocument: protocol.TextDocumentItem{URI: uri.File(paths["q/tagged.go"]), Version: 1, Text: importer},
+	})); err != nil {
+		t.Fatalf("handleDidOpen: %v", err)
+	}
+	path := paths["p/p.go"]
+	params := mustMarshal(t, &protocol.ReferenceParams{
+		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(path)},
+			Position:     identPositionIn(t, path, []byte(declaration), "Hello", 1),
+		},
+		Context: protocol.ReferenceContext{IncludeDeclaration: true},
+	})
+	references := func() protocol.LocationSlice {
+		t.Helper()
+		got, err := overUnsaved((*Server).handleReferences)(s, ctx, params)
+		locs, ok := got.(protocol.LocationSlice)
+		if err != nil || !ok {
+			t.Fatalf("handleReferences = %v, %v", got, err)
+		}
+		return locs
+	}
+	during := references()
+
+	indexWorkspace(t, s)
+	after := references()
+	if len(after) != 2 || after[1].URI != uri.File(paths["q/tagged.go"]) || !slices.Equal(during, after) {
+		t.Errorf("references during the build = %v, with the index %v, want the declaration and its use in q/tagged.go", during, after)
+	}
+}
+
 // What the build has read of a package is not read again, so once it changed on
 // disk an answer would lack the uses of what is new in it.
 func TestColdReferences_LeavesChangesOnDiskToTheIndex(t *testing.T) {
