@@ -71,7 +71,6 @@ func TestHandleImplementation_AfterASaveForgetsWhatNoLongerImplements(t *testing
 			openFile(t, s, paths[tt.file])
 			saveFile(t, s, paths[tt.file], tt.saved)
 			waitFor(t, "the save to be read", func() bool { return len(s.status.paths()) == 0 })
-			s.reindexWG.Wait()
 
 			for _, q := range queries {
 				if q.file == tt.file && !strings.Contains(tt.saved, q.before+q.ident) {
