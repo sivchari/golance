@@ -5,6 +5,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/sivchari/golance/internal/depexport"
 	"github.com/sivchari/golance/internal/store"
 )
 
@@ -124,15 +125,27 @@ func RunCASGC(logf func(format string, args ...any), casPath, ownPath string, ow
 	return stats, true
 }
 
-// runStartupCASGC opportunistically sweeps root's CAS directory in the
-// background: see RunCASGC's own doc for the full mark-and-sweep design.
-// This is a no-op most of the time — store.GCInterval throttles the actual
-// directory walk to once a day per CAS directory — and never blocks request
-// handling or index building; loadWorkspaceAsync backgrounds this call via
-// its own s.rpc.Go, separate from itself, specifically so it cannot delay
-// anything else. A no-op if no index ended up open (tryWarmOpen/buildIndex
-// both failed): there is nothing to build a mark set from.
+// runStartupCASGC opportunistically sweeps the dependency export-data cache
+// and root's CAS directory in the background: see RunCASGC's own doc for the
+// latter's mark-and-sweep design. This is a no-op most of the time —
+// depexport.GCInterval and store.GCInterval throttle the actual directory
+// walks — and never blocks request handling or index building;
+// loadWorkspaceAsync backgrounds this call, separate from itself,
+// specifically so it cannot delay anything else. Without an open index
+// (tryWarmOpen/buildIndex both failed) root's directory is left alone: there
+// is nothing to build a mark set from.
 func (s *Server) runStartupCASGC(root string) {
+	// By age alone: nothing records what refers to a dependency's export data,
+	// which is computed again on a miss. Here rather than in the indexer,
+	// whose exit the index's readiness waits for.
+	if s.depExportCAS != nil {
+		if stats, ran, err := s.depExportCAS.MaybeGCAged(time.Now(), depexport.GCMaxAge, depexport.GCInterval); err != nil {
+			s.logger.Printf("golance: dependency export cache gc: %v", err)
+		} else if ran {
+			s.logger.Printf("golance: dependency export cache gc: swept=%d swept_bytes=%d kept=%d kept_bytes=%d duration=%s",
+				stats.SweptCount, stats.SweptBytes, stats.KeptCount, stats.KeptBytes, stats.Duration)
+		}
+	}
 	idx := s.idx.Load()
 	if idx == nil {
 		return

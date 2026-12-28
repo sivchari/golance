@@ -18,7 +18,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sivchari/golance/internal/depexport"
 	"github.com/sivchari/golance/internal/graph"
 	"github.com/sivchari/golance/internal/index"
 	"github.com/sivchari/golance/internal/rpc"
@@ -438,21 +437,6 @@ func buildIndex(stdout, stderr io.Writer, root, dbPath, casPath, depCASPath stri
 		_, _ = fmt.Fprintf(stderr, format+"\n", args...)
 	}, casPath, dbPath, db, schemaRebuild)
 
-	// Age-only sweep of the machine-global dependency export-data cache
-	// (see depexport.GCInterval/GCMaxAge's own doc for why this is age-only
-	// rather than internal/store's usual per-repo mark-and-sweep): the
-	// indexer is already doing bulk I/O, so this is a fine place to pay the
-	// (heavily throttled — GCInterval is a week) occasional directory walk.
-	// Best effort, exactly like RunCASGC above: a failed or skipped sweep
-	// only costs disk space, never correctness.
-	if depCAS != nil {
-		if stats, ran, err := depCAS.MaybeGCAged(time.Now(), depexport.GCMaxAge, depexport.GCInterval); err != nil {
-			_, _ = fmt.Fprintf(stderr, "golance: indexer: dependency export cache gc: %v\n", err)
-		} else if ran {
-			_, _ = fmt.Fprintf(stderr, "golance: indexer: dependency export cache gc: swept=%d swept_bytes=%d kept=%d kept_bytes=%d duration=%s\n",
-				stats.SweptCount, stats.SweptBytes, stats.KeptCount, stats.KeptBytes, stats.Duration)
-		}
-	}
 	return 0
 }
 
