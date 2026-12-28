@@ -199,9 +199,7 @@ func (s *Server) checkUnsaved(ctx context.Context, ws *workspace, idx *indexStat
 	}
 	// An unrecorded package has no blob, and nothing to rename.
 	pointer, _ := idx.db.GetUnit(ctx, store.Hash(unit))
-	s.unsavedIdx.mu.Lock()
-	u := s.unsavedIdx.built[weak.Make(cp)]
-	s.unsavedIdx.mu.Unlock()
+	u := s.keptUnsaved(cp)
 	if u == nil || u.saved != pointer.BlobKey || edited && !u.compared {
 		u = &unsavedUnit{saved: pointer.BlobKey, compared: edited, renames: make(map[string]string)}
 		// An external test package is checked under a path of its own, and
@@ -214,6 +212,13 @@ func (s *Server) checkUnsaved(ctx context.Context, ws *workspace, idx *indexStat
 		s.keepUnsaved(cp, u)
 	}
 	return unsavedCheck{cp: cp, u: u}
+}
+
+// keptUnsaved returns what cp built, if it is still held.
+func (s *Server) keptUnsaved(cp *check.CheckedPackage) *unsavedUnit {
+	s.unsavedIdx.mu.Lock()
+	defer s.unsavedIdx.mu.Unlock()
+	return s.unsavedIdx.built[weak.Make(cp)]
 }
 
 // keepUnsaved records u as what cp built.

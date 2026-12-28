@@ -176,17 +176,12 @@ func TestReferences_DuringIndexBuild_AgreeWithTheIndex(t *testing.T) {
 	locals := []string{
 		"Elem", "values", "total", "value", "x", "words", "out", "err", "sep", "pair", "pairs", "loop",
 		"i", "w", "add", "s", "found", "Item", "box", "Other", "item", "inner", "outer", "holder", "done",
-		"n", "doubled", "t", "got", "sum",
+		"n", "doubled", "t", "got", "sum", "kind",
 	}
 	for _, name := range locals {
 		if !answered[name] {
 			t.Errorf("references to %s were left to the index", name)
 		}
-	}
-	// The variable of a type switch is declared once per clause, which only
-	// the index puts together.
-	if answered["kind"] {
-		t.Error("references to the variable of a type switch were answered ahead of the index")
 	}
 
 	indexWorkspace(t, s)
