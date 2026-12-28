@@ -162,11 +162,8 @@ func decodePostingLocations(b []byte) ([]PostingLocation, error) {
 }
 
 // appendManifestEntry appends one (targetPkgHash, targetIDHash) pair to
-// list, the fixed-16-byte-per-entry encoding of a srcPkgHash's posting
-// manifest (see applyPostings). Plain append is safe here: list is always
-// applyPostings' own local variable, rebuilt from scratch on every call,
-// never a slice bbolt owns (a Bucket.Get result live inside the same
-// read-write transaction, which append could write into in place).
+// list, the fixed-16-byte-per-entry encoding of a source package's posting
+// manifest. list is owned by the caller.
 func appendManifestEntry(list []byte, k postingGroupKey) []byte {
 	var buf [16]byte
 	binary.LittleEndian.PutUint64(buf[0:8], k.TargetPkgHash)
@@ -191,31 +188,27 @@ func decodeManifest(list []byte) []postingGroupKey {
 	return out
 }
 
-// applyPostings replaces srcPkgHash's entire contribution to the postings
-// index with postings, inside tx: every posting record this same
-// srcPkgHash wrote on a previous call (found via its manifest, decoded and
-// deleted key-by-key — bbolt cannot prefix-scan by a key's SUFFIX, which is
-// where srcPkgHash sits, so the manifest is what makes an exact, targeted
-// delete possible without a full bucket walk) is removed, postings' entries
-// are grouped by target and written fresh, and a new manifest recording
-// exactly those targets is stored — so a package's postings never lag or
-// outlive the facts they mirror (see [DB.PutUnitsBatch]'s doc: this runs in
-// the same transaction as that package's own unit-pointer write).
+// applyPostings updates a source package's postings in the same transaction
+// as its unit pointer. The manifest identifies targets to remove without
+// scanning postings from other sources.
 func applyPostings(tx *bbolt.Tx, srcPkgHash uint64, postings []PostingEntry) error {
 	postB := tx.Bucket(bucketRefPostings)
 	manifestB := tx.Bucket(bucketRefPostingManifest)
-
-	srcKey := hashKey(srcPkgHash)
-	for _, stale := range decodeManifest(manifestB.Get(srcKey)) {
-		if err := postB.Delete(postingKey(stale.TargetPkgHash, stale.TargetIDHash, srcPkgHash)); err != nil {
-			return err
-		}
-	}
 
 	groups := make(map[postingGroupKey][]PostingLocation, len(postings))
 	for _, p := range postings {
 		k := postingGroupKey{TargetPkgHash: p.TargetPkgHash, TargetIDHash: p.TargetIDHash}
 		groups[k] = append(groups[k], PostingLocation{File: p.File, Line: p.Line, Col: p.Col, EndCol: p.EndCol})
+	}
+
+	srcKey := hashKey(srcPkgHash)
+	for _, k := range decodeManifest(manifestB.Get(srcKey)) {
+		if _, keep := groups[k]; keep {
+			continue
+		}
+		if err := postB.Delete(postingKey(k.TargetPkgHash, k.TargetIDHash, srcPkgHash)); err != nil {
+			return err
+		}
 	}
 
 	targets := make([]postingGroupKey, 0, len(groups))
@@ -232,10 +225,17 @@ func applyPostings(tx *bbolt.Tx, srcPkgHash uint64, postings []PostingEntry) err
 
 	manifest := make([]byte, 0, len(targets)*16)
 	for _, k := range targets {
-		if err := postB.Put(postingKey(k.TargetPkgHash, k.TargetIDHash, srcPkgHash), encodePostingLocations(groups[k])); err != nil {
+		manifest = appendManifestEntry(manifest, k)
+		key, data := postingKey(k.TargetPkgHash, k.TargetIDHash, srcPkgHash), encodePostingLocations(groups[k])
+		if bytes.Equal(postB.Get(key), data) {
+			continue
+		}
+		if err := postB.Put(key, data); err != nil {
 			return err
 		}
-		manifest = appendManifestEntry(manifest, k)
+	}
+	if current := manifestB.Get(srcKey); current != nil && bytes.Equal(current, manifest) {
+		return nil
 	}
 	return manifestB.Put(srcKey, manifest)
 }
