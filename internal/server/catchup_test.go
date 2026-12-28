@@ -74,6 +74,43 @@ func TestHandleReferences_WaitsForTheRepair(t *testing.T) {
 	}
 }
 
+// A save can move a call in a package that did not change and has no error, so
+// references wait for the save to be read rather than answer from that
+// package's record.
+func TestHandleReferences_WaitsForTheSaveToBeRead(t *testing.T) {
+	s, paths := newIndexedServerOver(t, map[string]string{
+		"go.mod":     "module example.com/moved\n\ngo 1.26\n",
+		"base/b.go":  "package base\n\ntype A struct{}\n\nfunc (A) M() {}\n\ntype B struct{}\n\nfunc (B) M() {}\n",
+		"mid/mid.go": "package mid\n\nimport \"example.com/moved/base\"\n\nfunc New() base.A { return base.A{} }\n",
+		"use/use.go": "package use\n\nimport \"example.com/moved/mid\"\n\nfunc F() { mid.New().M() }\n",
+	})
+	mid, base := paths["mid/mid.go"], paths["base/b.go"]
+	openFile(t, s, mid)
+	openFile(t, s, base)
+	s.idxMu.Lock() // the save is not read before the request waits
+	saveFile(t, s, mid, "package mid\n\nimport \"example.com/moved/base\"\n\nfunc New() base.B { return base.B{} }\n")
+
+	params := mustMarshal(t, &protocol.ReferenceParams{
+		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(base)},
+			Position:     positionAfter(t, base, "func (B) ", "M"),
+		},
+	})
+	answered := newWaitingStart(t)(t.Context(), "references before the save is read", func(ctx context.Context) (any, error) {
+		return s.handleReferences(ctx, params)
+	})
+	s.idxMu.Unlock()
+
+	got := <-answered
+	if got.err != nil {
+		t.Fatalf("handleReferences: %v", got.err)
+	}
+	locs, ok := got.value.(protocol.LocationSlice)
+	if !ok || len(locs) != 1 || locs[0].URI.FsPath() != paths["use/use.go"] {
+		t.Fatalf("handleReferences = %#v, want one location in %s", got.value, paths["use/use.go"])
+	}
+}
+
 // newWarmServer returns a server over the module in root with its index
 // built and open.
 func newWarmServer(t *testing.T, root string) (*Server, *indexState) {
