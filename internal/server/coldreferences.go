@@ -1,19 +1,18 @@
 package server
 
-// This file answers references while the index is being built, for the
-// declarations whose uses are all found in a handful of packages: a
-// package-level one can only be named by its own package and by those
-// importing it.
+// This file answers references while the index is being built, as the index
+// will: from the facts of the few packages that can name the declaration,
+// which are type-checked for it.
 
 import (
 	"bytes"
+	"cmp"
 	"context"
-	"go/ast"
 	"go/build"
 	"go/types"
+	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +23,7 @@ import (
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/langfeat"
+	"github.com/sivchari/golance/internal/store"
 	"github.com/sivchari/golance/internal/xref"
 )
 
@@ -31,83 +31,58 @@ import (
 // of the index; a name in more of them is left to the index.
 const maxColdReferenceDirs = 16
 
-// coldReferences answers references to a package-level declaration while the
-// index is being built, by type-checking the packages that can name it, and to
-// a local one from the check of its file. ok is false where the index has to
-// answer: for methods and fields, for a name too widely used, for a
-// package-level declaration after a change, and whenever a check might be
+// coldReferences answers references while the index is being built. ok is
+// false where the index has to answer: for methods, for a name too widely
+// used, for what is not local after a change, and whenever a check might be
 // incomplete.
 func (s *Server) coldReferences(ctx context.Context, u uri.URI, pos protocol.Position, includeDecl bool) (locs []xref.Location, ok bool) {
-	ws, cp, obj, ok := s.coldReferenceTarget(ctx, u, pos)
+	ws, obj, ok := s.coldReferenceTarget(ctx, u, pos)
 	if !ok {
 		return nil, false
 	}
-	if isLocal(obj) {
-		return localReferences(cp, obj, includeDecl)
-	}
-	// The build reads the files of a package once, so after a change a check of
-	// an importer may be against what is no longer there.
-	if changed, _ := s.unsaved.changed(); len(changed) > 0 || s.status.stale() != nil {
-		return nil, false
-	}
-	pkgPath, name := obj.Pkg().Path(), obj.Name()
-	if pkg, found := ws.snap.Package(pkgPath); !found || !pkg.Root {
-		return nil, false
-	}
-	files, ok := s.filesNaming(ws, pkgPath, name)
+	path := u.FsPath()
+	files, ok := s.coldReferenceFiles(ws, path, obj)
 	if !ok {
 		return nil, false
 	}
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	var incomplete atomic.Bool
-	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
-	for _, file := range files {
-		slots <- struct{}{}
-		wg.Go(func() {
-			defer func() { <-slots }()
-			cp, err := ws.rootFallback.Get(ctx, file)
-			if err != nil || cp.Partial() {
-				incomplete.Store(true)
-				return
-			}
-			found := usesOf(cp, pkgPath, name, includeDecl)
-			mu.Lock()
-			defer mu.Unlock()
-			locs = append(locs, found...)
-		})
-	}
-	wg.Wait()
-	if incomplete.Load() || len(locs) == 0 {
+	facts, ok := s.coldFacts(ctx, ws, files)
+	if !ok {
 		return nil, false
 	}
-	return sortedLocations(locs), true
+	line, col, ok := s.xrefPosition(path, pos)
+	if !ok {
+		return nil, false
+	}
+	ctx = xref.WithUnsaved(ctx, func() *xref.Unsaved { return facts })
+	locs, err := s.referenceLocations(ctx, xref.NewUnindexed(ws.snap), path, line, col, includeDecl)
+	// The index says why there is none.
+	return locs, err == nil && len(locs) > 0
 }
 
 // coldReferenceTarget returns the declaration at pos of a file of the
-// workspace, and the check it was found in, if references to it are to be
-// answered ahead of the index: a package-level or a local one.
-func (s *Server) coldReferenceTarget(ctx context.Context, u uri.URI, pos protocol.Position) (*workspace, *check.CheckedPackage, types.Object, bool) {
+// workspace, if references to it are to be answered ahead of the index: a
+// package-level one, a local one or a field.
+func (s *Server) coldReferenceTarget(ctx context.Context, u uri.URI, pos protocol.Position) (*workspace, types.Object, bool) {
 	// A request may arrive before the workspace is loaded, and an index about
 	// to be opened from disk answers soon enough.
 	ws := s.waitWorkspace(ctx)
 	if ws == nil || ws.depCache.cold == nil {
-		return nil, nil, nil, false
+		return nil, nil, false
 	}
 	if _, _, err := s.view(ctx, needOpened); err != nil || !s.answeringCold() || (s.set != nil && !s.set.single()) {
-		return nil, nil, nil, false
+		return nil, nil, false
 	}
 	cf := s.identifierInFile(ctx, u, pos)
 	if !cf.ok || s.idx.Load() != nil || cf.cp.Partial() {
-		return nil, nil, nil, false
+		return nil, nil, false
 	}
 	obj, err := langfeat.ObjectAt(cf.cp, cf.path, cf.offset)
-	if err != nil || !isPackageLevel(obj) && !isLocal(obj) {
-		return nil, nil, nil, false
+	if err != nil || !isPackageLevel(obj) && !isLocal(obj) && !isField(obj) {
+		return nil, nil, false
 	}
 	// The index holds only the workspace's own files.
 	in, found := ws.snap.Package(ws.snap.PackageOfDir(filepath.Dir(cf.path)))
-	return ws, cf.cp, obj, found && in.Root
+	return ws, obj, found && in.Root
 }
 
 // isPackageLevel reports whether obj is declared in its package's scope.
@@ -115,12 +90,58 @@ func isPackageLevel(obj types.Object) bool {
 	return obj != nil && obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope()
 }
 
-// filesNaming returns the files mentioning name among those of pkgPath and of
-// the packages importing it, or ok=false if they are spread over more than
+// isField reports whether obj is a struct field.
+func isField(obj types.Object) bool {
+	v, ok := obj.(*types.Var)
+	return ok && v.IsField() && v.Pkg() != nil
+}
+
+// isLocal reports whether obj is declared inside a function or a type's
+// declaration, so that nothing outside its file can name it.
+func isLocal(obj types.Object) bool {
+	switch o := obj.(type) {
+	case *types.Label:
+		return true
+	case *types.Var:
+		if o.IsField() {
+			return false
+		}
+	case *types.Const, *types.TypeName:
+	default:
+		return false
+	}
+	return obj.Pkg() != nil && obj.Parent() != nil && obj.Parent() != obj.Pkg().Scope()
+}
+
+// coldReferenceFiles returns files whose packages hold every reference to obj,
+// which file declares or uses, or ok=false if the index has to answer.
+func (s *Server) coldReferenceFiles(ws *workspace, file string, obj types.Object) (files []string, ok bool) {
+	if isLocal(obj) {
+		return []string{file}, true
+	}
+	// The build reads the files of a package once, so after a change a check of
+	// an importer may be against what is no longer there.
+	if changed, _ := s.unsaved.changed(); len(changed) > 0 || s.status.stale() != nil {
+		return nil, false
+	}
+	pkgPath := obj.Pkg().Path()
+	if pkg, found := ws.snap.Package(pkgPath); !found || !pkg.Root {
+		return nil, false
+	}
+	// A package selects an exported field of any type it gets hold of, so every
+	// package reaching the declaring one can name it.
+	if isField(obj) && obj.Exported() {
+		return s.filesNaming(ws, ws.snap.ClosureUnits(pkgPath), obj.Name())
+	}
+	return s.filesNaming(ws, append([]string{pkgPath}, ws.snap.Importers(pkgPath)...), obj.Name())
+}
+
+// filesNaming returns the files mentioning name among those of the workspace's
+// packages of pkgPaths, or ok=false if they are spread over more than
 // maxColdReferenceDirs directories.
-func (s *Server) filesNaming(ws *workspace, pkgPath, name string) (files []string, ok bool) {
+func (s *Server) filesNaming(ws *workspace, pkgPaths []string, name string) (files []string, ok bool) {
 	dirs := make(map[string]bool)
-	for _, path := range append([]string{pkgPath}, ws.snap.Importers(pkgPath)...) {
+	for _, path := range pkgPaths {
 		// An external test package is no Root, though the workspace's.
 		if pkg, found := ws.snap.Package(path); found && (pkg.Root || ws.snap.IsExternalTestOfRoot(pkg)) {
 			dirs[pkg.Dir] = true
@@ -179,25 +200,47 @@ func (s *Server) filesContaining(buildContext *build.Context, dir string, open [
 	return files, nil
 }
 
-// usesOf returns where cp names the package-level declaration name of pkgPath,
-// and where it declares it if includeDecl.
-func usesOf(cp *check.CheckedPackage, pkgPath, name string, includeDecl bool) []xref.Location {
-	var locs []xref.Location
-	add := func(id *ast.Ident, obj types.Object) {
-		if !isPackageLevel(obj) || obj.Name() != name || obj.Pkg().Path() != pkgPath {
+// coldFacts returns the facts of the packages of files, as the index records
+// them. ok is false if a check of one might be incomplete.
+func (s *Server) coldFacts(ctx context.Context, ws *workspace, files []string) (*xref.Unsaved, bool) {
+	var (
+		mu         sync.Mutex
+		taken      = make(map[*check.CheckedPackage]bool)
+		units      = make(map[uint64]*xref.UnsavedUnit)
+		incomplete atomic.Bool
+	)
+	fanOut(ctx, len(files), func(i int) {
+		cp, err := ws.rootFallback.Get(ctx, files[i])
+		if err != nil || cp.Partial() {
+			incomplete.Store(true)
 			return
 		}
-		if loc, ok := xrefLocation(cp, id); ok {
-			locs = append(locs, loc)
+		mu.Lock()
+		done := taken[cp]
+		taken[cp] = true
+		mu.Unlock()
+		if done {
+			return
 		}
-	}
-	for id, obj := range cp.Info().Uses {
-		add(id, obj)
-	}
-	if includeDecl {
-		for id, obj := range cp.Info().Defs {
-			add(id, obj)
+		unit := s.writeUnsaved(ctx, ws, unsavedCheck{cp: cp, u: cmp.Or(s.keptUnsaved(cp), new(unsavedUnit))}, nil)
+		if unit == noFacts() {
+			incomplete.Store(true)
+			return
 		}
+		mu.Lock()
+		defer mu.Unlock()
+		units[store.Hash(check.ImportPath(cp.PkgPath()))] = unit.facts
+	})
+	if incomplete.Load() || ctx.Err() != nil {
+		return nil, false
 	}
-	return locs
+	// Built ahead of the query rather than as it reads them: any package may
+	// leave the answer to the index.
+	return xref.NewUnsaved(slices.Collect(maps.Keys(units)), func(hashes []uint64) []*xref.UnsavedUnit {
+		facts := make([]*xref.UnsavedUnit, len(hashes))
+		for i, hash := range hashes {
+			facts[i] = units[hash]
+		}
+		return facts
+	}, nil), true
 }

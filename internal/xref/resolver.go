@@ -41,7 +41,7 @@ type Location struct {
 // so unbounded growth across a long session is bounded the same way
 // r.units already bounds the raw facts/export blob cache.
 type Resolver struct {
-	db   *store.DB
+	db   recorded
 	cas  *store.CAS
 	snap *graph.Snapshot
 
@@ -136,6 +136,37 @@ func New(db *store.DB, cas *store.CAS, snap *graph.Snapshot, relative bool, opts
 	}
 	return r
 }
+
+// NewUnindexed returns a Resolver with no index behind it, whose queries find
+// only what [WithUnsaved] gives them, with absolute file paths.
+func NewUnindexed(snap *graph.Snapshot) *Resolver {
+	r := New(nil, nil, snap, false)
+	r.db = noIndex{}
+	return r
+}
+
+// recorded is what a Resolver reads of the index, as *store.DB holds it.
+type recorded interface {
+	GetUnit(ctx context.Context, pkgHash uint64) (store.UnitPointer, error)
+	PostingsFor(ctx context.Context, targetPkgHash, targetIDHash uint64) ([]store.PostingRecord, error)
+	SymbolIDStrings(ctx context.Context, idHash uint64) ([]string, error)
+	LookupMethod(ctx context.Context, name string) ([]store.MethodEntry, error)
+}
+
+// noIndex records nothing.
+type noIndex struct{}
+
+func (noIndex) GetUnit(context.Context, uint64) (store.UnitPointer, error) {
+	return store.UnitPointer{}, store.ErrNotFound
+}
+
+func (noIndex) PostingsFor(context.Context, uint64, uint64) ([]store.PostingRecord, error) {
+	return nil, nil
+}
+
+func (noIndex) SymbolIDStrings(context.Context, uint64) ([]string, error) { return nil, nil }
+
+func (noIndex) LookupMethod(context.Context, string) ([]store.MethodEntry, error) { return nil, nil }
 
 // unitBlob loads and decodes pkgHash's current [store.UnitBlob] via db's
 // UnitPointer and cas, serving a repeat call for the same content from

@@ -110,7 +110,6 @@ func indexRequests(t *testing.T, f *awaitFixture) map[string]serverRequest {
 	prepareShape := requestOf(t, s.handlePrepareTypeHierarchy, &protocol.TypeHierarchyPrepareParams{TextDocumentPositionParams: f.on(t, "Shape", 1)})
 	prepareSquare := requestOf(t, s.handlePrepareTypeHierarchy, &protocol.TypeHierarchyPrepareParams{TextDocumentPositionParams: f.on(t, "Square", 1)})
 	return map[string]serverRequest{
-		"references of a field":  references("Side"),
 		"references of a method": references("Area"),
 		"implementation": requestOf(t, s.handleImplementation, &protocol.ImplementationParams{
 			TextDocumentPositionParams: f.on(t, "Shape", 1),
