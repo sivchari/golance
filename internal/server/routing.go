@@ -95,15 +95,16 @@ func (s *Server) handleRoutedDidOpen(ctx context.Context, params json.RawMessage
 	if err := sess.handleDidOpen(ctx, params); err != nil {
 		return err
 	}
-	// Opening a buffer that matches disk changes nothing for anyone else.
+	// Opening a buffer that matches disk changes nothing for anyone.
 	if _, _, hash, open := s.overlay.Get(uri.File(path)); open && differsFromDisk(path, hash) {
-		s.propagate(sess, path)
+		s.propagate(path)
 	}
 	return nil
 }
 
 // routedDocument returns h run by the session the document is open in,
-// followed by the propagation of the document's content to the others.
+// followed by the propagation of the document's content to those depending on
+// it.
 func (s *Server) routedDocument(h sessionNotification) rpc.NotificationHandler {
 	return func(ctx context.Context, params json.RawMessage) error {
 		path := documentPath(params)
@@ -114,7 +115,7 @@ func (s *Server) routedDocument(h sessionNotification) rpc.NotificationHandler {
 		if err := h(sess, ctx, params); err != nil {
 			return err
 		}
-		s.propagate(sess, path)
+		s.propagate(path)
 		return nil
 	}
 }
@@ -132,9 +133,9 @@ func (s *Server) handleRoutedDidClose(ctx context.Context, params json.RawMessag
 		return err
 	}
 	s.set.close(path)
-	// A buffer that differed from disk was visible to other sessions.
+	// A buffer that differed from disk was visible to those depending on it.
 	if open && differsFromDisk(path, hash) {
-		s.propagate(sess, path)
+		s.propagate(path)
 	}
 	return nil
 }
