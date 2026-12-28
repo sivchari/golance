@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -90,48 +91,108 @@ func TestHandleReferences_DuringIndexBuild_MatchesTheIndex(t *testing.T) {
 	}
 }
 
-// What the build has read of a package is not read again, so once it changed an
-// answer would lack the uses of what is new in it.
-func TestColdReferences_LeavesChangesToTheIndex(t *testing.T) {
+// What the build has read of a package is not read again, so once it changed on
+// disk an answer would lack the uses of what is new in it.
+func TestColdReferences_LeavesChangesOnDiskToTheIndex(t *testing.T) {
 	const (
 		before = "package p\n\nfunc Hello() {}\n"
 		after  = before + "\nfunc Bar() {}\n"
 	)
-	changes := map[string]func(ctx context.Context, t *testing.T, s *Server, path string){
-		"unsaved": func(_ context.Context, t *testing.T, s *Server, path string) {
-			openDoc(t, s, path, after)
-		},
-		"on disk": func(ctx context.Context, t *testing.T, s *Server, path string) {
-			if err := os.WriteFile(path, []byte(after), 0o600); err != nil {
-				t.Fatalf("write %s: %v", path, err)
-			}
-			if err := s.handleDidChangeWatchedFiles(ctx, mustMarshal(t, &protocol.DidChangeWatchedFilesParams{
-				Changes: []protocol.FileEvent{{URI: uri.File(path), Type: protocol.FileChangeTypeChanged}},
-			})); err != nil {
-				t.Fatalf("handleDidChangeWatchedFiles: %v", err)
-			}
-		},
+	s, paths := newAnsweringServerOver(t, map[string]string{
+		goModName: "module example.com/m\n\ngo 1.26\n",
+		"p/p.go":  before,
+		"q/q.go":  "package q\n\nimport \"example.com/m/p\"\n\nfunc use() {\n\tp.Hello()\n\tp.Bar()\n}\n",
+	})
+	path := paths["p/p.go"]
+	references := func(text, name string) ([]xref.Location, bool) {
+		return s.coldReferences(t.Context(), uri.File(path), identPositionIn(t, path, []byte(text), name, 1), true)
 	}
-	for how, change := range changes {
+	// This reads p, as declaring the one and using it from q.
+	if locs, ok := references(before, "Hello"); !ok || len(locs) != 2 {
+		t.Fatalf("references to Hello before the change answered %t: %v, want two", ok, locs)
+	}
+	if err := os.WriteFile(path, []byte(after), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	if err := s.handleDidChangeWatchedFiles(t.Context(), mustMarshal(t, &protocol.DidChangeWatchedFilesParams{
+		Changes: []protocol.FileEvent{{URI: uri.File(path), Type: protocol.FileChangeTypeChanged}},
+	})); err != nil {
+		t.Fatalf("handleDidChangeWatchedFiles: %v", err)
+	}
+	if locs, ok := references(after, "Bar"); ok {
+		t.Errorf("references to Bar = %v, want them left to the index", locs)
+	}
+}
+
+// After an unsaved change to what a package declares, references during the
+// build are those the index gives, though the importer, which is not open, was
+// checked before the change.
+func TestColdReferences_AfterAnUnsavedChange_MatchesTheIndex(t *testing.T) {
+	const (
+		head   = "package p\n\n"
+		before = head + "type T struct{}\n\nfunc Hello() {}\n"
+	)
+	for how, tt := range map[string]struct{ after, name string }{
+		"added declaration": {before + "\nfunc Hi() {}\n", "Hi"},
+		"renamed function":  {head + "type T struct{}\n\nfunc Hi() {}\n", "Hi"},
+		"added parameter":   {head + "type T struct{}\n\nfunc Hello(n int) {}\n", "Hello"},
+		"removed type":      {head + "func Hello() {}\n", "Hello"},
+	} {
 		t.Run(how, func(t *testing.T) {
 			s, paths := newAnsweringServerOver(t, map[string]string{
 				goModName: "module example.com/m\n\ngo 1.26\n",
 				"p/p.go":  before,
-				"q/q.go":  "package q\n\nimport \"example.com/m/p\"\n\nfunc use() {\n\tp.Hello()\n\tp.Bar()\n}\n",
+				"q/q.go":  "package q\n\nimport \"example.com/m/p\"\n\nfunc use(p.T) {\n\tp.Hello()\n\tp.Hi()\n}\n",
 			})
-			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-			defer cancel()
+			// What the change schedules for later must not outlive the test.
+			s.closedRecheck.delay = time.Hour
+			t.Cleanup(s.stopClosedRecheck)
+			t.Cleanup(s.stopModuleDiagnostics)
 			path := paths["p/p.go"]
-			references := func(text, name string) ([]xref.Location, bool) {
-				return s.coldReferences(ctx, uri.File(path), identPositionIn(t, path, []byte(text), name, 1), true)
+			// This reads p and checks q against it.
+			if _, ok := s.coldReferences(t.Context(), uri.File(path), identPositionIn(t, path, []byte(before), "Hello", 1), true); !ok {
+				t.Fatal("references to Hello before the change were left to the index")
 			}
-			// This reads p, as declaring the one and using it from q.
-			if locs, ok := references(before, "Hello"); !ok || len(locs) != 2 {
-				t.Fatalf("references to Hello before the change answered %t: %v, want two", ok, locs)
+			if err := s.handleDidOpen(t.Context(), mustMarshal(t, &protocol.DidOpenTextDocumentParams{
+				TextDocument: protocol.TextDocumentItem{URI: uri.File(path), Version: 1, Text: tt.after},
+			})); err != nil {
+				t.Fatalf("handleDidOpen: %v", err)
 			}
-			change(ctx, t, s, path)
-			if locs, ok := references(after, "Bar"); ok {
-				t.Errorf("references to Bar = %v, want them left to the index", locs)
+			position := identPositionIn(t, path, []byte(tt.after), tt.name, 1)
+			early, ok := s.coldReferences(t.Context(), uri.File(path), position, true)
+			if !ok {
+				t.Fatalf("references to %s were left to the index", tt.name)
+			}
+			during := s.toLSPLocations(t.Context(), early)
+
+			root, snap := s.workspace().root, s.workspace().snap
+			dbPath := indexDBFile(root)
+			if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
+				t.Fatalf("mkdir index dir: %v", err)
+			}
+			cas, err := store.OpenCAS(casDir(root))
+			if err != nil {
+				t.Fatalf("store.OpenCAS: %v", err)
+			}
+			buildTestIndexDB(t, snap, dbPath, cas)
+			if s.openIndexAfterBuild(context.Background(), dbPath, nil, "", 0) {
+				t.Fatal("openIndexAfterBuild locked = true, want false")
+			}
+			t.Cleanup(func() { _ = s.idx.Load().db.Close() })
+
+			// As registered: the index alone holds what is on disk.
+			got, err := overUnsaved((*Server).handleReferences)(s, t.Context(), mustMarshal(t, &protocol.ReferenceParams{
+				TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+					TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(path)},
+					Position:     position,
+				},
+				Context: protocol.ReferenceContext{IncludeDeclaration: true},
+			}))
+			if err != nil {
+				t.Fatalf("handleReferences(%s): %v", tt.name, err)
+			}
+			if after, ok := got.(protocol.LocationSlice); !ok || len(after) != 2 || !slices.Equal(during, after) {
+				t.Errorf("references to %s during the build = %v, with the index %v, want the declaration and its use in q", tt.name, during, got)
 			}
 		})
 	}
