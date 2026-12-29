@@ -127,6 +127,10 @@ func (c *UTF16PositionConverter) Position(offset int) (protocol.Position, bool) 
 	if !found {
 		line--
 	}
+	return c.positionOnLine(line, offset), true
+}
+
+func (c *UTF16PositionConverter) positionOnLine(line, offset int) protocol.Position {
 	if line != c.line || offset < c.pos {
 		c.line, c.pos, c.col = line, c.starts[line], 0
 	}
@@ -135,7 +139,7 @@ func (c *UTF16PositionConverter) Position(offset int) (protocol.Position, bool) 
 		c.pos += size
 		c.col += utf16Units(r)
 	}
-	return protocol.Position{Line: uint32(c.line), Character: c.col}, true //nolint:gosec // a text has far fewer than 2^32 lines
+	return protocol.Position{Line: uint32(c.line), Character: c.col} //nolint:gosec // a text has far fewer than 2^32 lines
 }
 
 // Range converts the offsets [start, end) to an LSP Range.
@@ -149,6 +153,28 @@ func (c *UTF16PositionConverter) Range(start, end int) (protocol.Range, bool) {
 		return protocol.Range{}, false
 	}
 	return protocol.Range{Start: s, End: e}, true
+}
+
+// SourceRange converts a span with 1-based line and byte columns to an LSP
+// range and returns the span's starting byte offset.
+func (c *UTF16PositionConverter) SourceRange(line, col, endCol uint32) (protocol.Range, int, bool) {
+	if c.starts == nil {
+		c.starts = lineStarts(c.text)
+	}
+	n := int(line) - 1
+	if n < 0 || n >= len(c.starts) {
+		return protocol.Range{}, 0, false
+	}
+	start := c.starts[n]
+	end := len(c.text)
+	if n+1 < len(c.starts) {
+		end = c.starts[n+1] - 1
+	}
+	from, to := int(col)-1, int(endCol)-1
+	if from < 0 || to < 0 || from > end-start || to > end-start {
+		return protocol.Range{}, 0, false
+	}
+	return protocol.Range{Start: c.positionOnLine(n, start+from), End: c.positionOnLine(n, start+to)}, start + from, true
 }
 
 func lineStarts(text []byte) []int {

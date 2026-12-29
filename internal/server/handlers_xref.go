@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -22,6 +23,7 @@ import (
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/langfeat"
+	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/rpc"
 	"github.com/sivchari/golance/internal/xref"
 )
@@ -85,25 +87,8 @@ func xrefConcurrencyLimit() int {
 	return 8
 }
 
-// toLSPLocations converts xref Locations to LSP Locations, dropping any that
-// cannot be resolved.
-// Locations are grouped by file and each file's group converted in its own
-// goroutine (bounded by xrefConcurrencyLimit), since a large references
-// result can span thousands of distinct files on a big monorepo; each
-// file's own xrefFileEntry (read once, see its doc) is
-// built and used by exactly one goroutine, so no cache map is ever mutated
-// concurrently. Results are written into a slice pre-sized by locs' own
-// index and reassembled in that same order afterward, so the returned
-// slice matches locs' original order regardless of which file's goroutine
-// finished first.
-//
-// ctx is checked at the start of each file's conversion and every
-// xrefCancelCheckInterval locations within it; a canceled conversion
-// returns nil rather than running to completion, since the caller's
-// existing empty-result handling already covers nil and an LSP client that
-// gives up on a slow request and retries (as golance's own editor client
-// does) would otherwise stack another full conversion on top of the one
-// still running for no benefit.
+// toLSPLocations converts groups of locations for the same file in parallel.
+// The output keeps input order and drops spans that cannot be resolved.
 func (s *Server) toLSPLocations(ctx context.Context, locs []xref.Location) protocol.LocationSlice {
 	byFile := make(map[string][]int, len(locs))
 	for i, loc := range locs {
@@ -111,7 +96,6 @@ func (s *Server) toLSPLocations(ctx context.Context, locs []xref.Location) proto
 	}
 
 	results := make(protocol.LocationSlice, len(locs))
-	resolved := make([]bool, len(locs))
 
 	var wg sync.WaitGroup
 	var canceled atomic.Bool
@@ -120,7 +104,7 @@ func (s *Server) toLSPLocations(ctx context.Context, locs []xref.Location) proto
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			if s.toLSPLocationsForFile(ctx, file, idxs, locs, results, resolved) != nil {
+			if s.toLSPLocationsForFile(ctx, file, idxs, locs, results) != nil {
 				canceled.Store(true)
 			}
 		})
@@ -130,30 +114,20 @@ func (s *Server) toLSPLocations(ctx context.Context, locs []xref.Location) proto
 		return nil
 	}
 
-	out := make(protocol.LocationSlice, 0, len(locs))
-	for i, ok := range resolved {
-		if ok {
-			out = append(out, results[i])
-		}
-	}
-	return out
+	return slices.DeleteFunc(results, func(loc protocol.Location) bool { return loc.URI == "" })
 }
 
-// toLSPLocationsForFile converts file's own locations (locs[i] for i in
-// idxs), writing each successfully-resolved one into results[i]/resolved[i]
-// -- toLSPLocations' own pre-sized, index-addressed output, safe to write
-// from multiple concurrent goroutines since idxs across different files'
-// calls never overlap. Returns ctx's own error the moment it is observed,
-// letting toLSPLocations tell a canceled conversion from a complete one.
-func (s *Server) toLSPLocationsForFile(ctx context.Context, file string, idxs []int, locs []xref.Location, results protocol.LocationSlice, resolved []bool) error {
+// toLSPLocationsForFile reads the file once and writes into its own indices
+// in results, leaving unresolved locations zero.
+func (s *Server) toLSPLocationsForFile(ctx context.Context, file string, idxs []int, locs []xref.Location, results protocol.LocationSlice) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	cache := make(map[string]*xrefFileEntry, 1)
-	e := s.xrefFileEntryFor(file, cache)
-	if e == nil {
+	text, err := s.overlay.ReadFile(file)
+	if err != nil {
 		return nil
 	}
+	conv := overlay.NewUTF16PositionConverter(text)
 	// Once per file: a common symbol has thousands of locations.
 	fileURI := uri.File(file)
 	for n, idx := range idxs {
@@ -163,12 +137,11 @@ func (s *Server) toLSPLocationsForFile(ctx context.Context, file string, idxs []
 			}
 		}
 		loc := locs[idx]
-		rng, ok := e.rangeFor(loc.Line, loc.Col, loc.EndCol)
+		rng, _, ok := conv.SourceRange(loc.Line, loc.Col, loc.EndCol)
 		if !ok {
 			continue
 		}
 		results[idx] = protocol.Location{URI: fileURI, Range: rng}
-		resolved[idx] = true
 	}
 	return nil
 }

@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"go.lsp.dev/protocol"
 
+	"github.com/sivchari/golance/internal/overlay"
 	"github.com/sivchari/golance/internal/xref"
 )
 
@@ -17,10 +19,7 @@ import (
 // must handle the same way byteOffsetForLineCol already does.
 const noTrailingNewlineText = "package main\n\nfunc main() {}"
 
-// equivalenceFixtures are the texts TestOffsetForLineCol_MatchesByteOffsetForLineCol
-// and TestXrefFileEntryRangeFor_MatchesXrefRangeToLSP sweep: plain ASCII,
-// multi-byte (Japanese) and astral (emoji surrogate pair) UTF-8, a file with
-// no trailing newline, and an empty file.
+// equivalenceFixtures cover ASCII, UTF-8, and file boundaries.
 var equivalenceFixtures = map[string]string{
 	"ascii":               asciiText,
 	"japanese":            jpText,
@@ -43,49 +42,25 @@ func sweepBound(t *testing.T, n int) uint32 {
 	return 0
 }
 
-// TestOffsetForLineCol_MatchesByteOffsetForLineCol checks, for every (line,
-// col) pair in and around each fixture's bounds, that offsetForLineCol
-// against a precomputed lineStarts table returns exactly what
-// byteOffsetForLineCol (the oracle: scans text from byte 0) returns.
-func TestOffsetForLineCol_MatchesByteOffsetForLineCol(t *testing.T) {
+func TestSourceRange_MatchesOracle(t *testing.T) {
 	for name, text := range equivalenceFixtures {
 		t.Run(name, func(t *testing.T) {
 			b := []byte(text)
-			lineStarts := buildLineStarts(b)
-			maxLine := sweepBound(t, len(lineStarts))
-			maxCol := sweepBound(t, len(b))
-			for line := uint32(0); line <= maxLine; line++ {
-				for col := uint32(0); col <= maxCol; col++ {
-					want, wantOK := byteOffsetForLineCol(b, line, col)
-					got, ok := offsetForLineCol(lineStarts, len(b), line, col)
-					if ok != wantOK || (ok && got != want) {
-						t.Fatalf("offsetForLineCol(%d,%d) = (%d,%v), want (%d,%v)", line, col, got, ok, want, wantOK)
-					}
-				}
-			}
-		})
-	}
-}
-
-// TestXrefFileEntryRangeFor_MatchesXrefRangeToLSP checks, for every (line,
-// col, endCol) combination in and around each fixture's bounds, that an
-// xrefFileEntry's rangeFor returns
-// exactly what xrefRangeToLSP (the oracle it replaces per-location) returns.
-func TestXrefFileEntryRangeFor_MatchesXrefRangeToLSP(t *testing.T) {
-	for name, text := range equivalenceFixtures {
-		t.Run(name, func(t *testing.T) {
-			b := []byte(text)
-			s := &Server{connection: &connection{overlay: newTestOverlay()}}
-			e := s.xrefFileEntryFor(writeTempFile(t, t.TempDir(), "a.go", text), map[string]*xrefFileEntry{})
-			maxLine := sweepBound(t, len(e.lineStarts))
+			conv := overlay.NewUTF16PositionConverter(b)
+			maxLine := sweepBound(t, strings.Count(text, "\n")+1)
 			maxCol := sweepBound(t, len(b))
 			for line := uint32(0); line <= maxLine; line++ {
 				for col := uint32(0); col <= maxCol; col++ {
 					for endCol := col; endCol <= maxCol; endCol++ {
-						want, wantOK := xrefRangeToLSP(b, line, col, endCol)
-						got, ok := e.rangeFor(line, col, endCol)
-						if ok != wantOK || (ok && got != want) {
-							t.Fatalf("rangeFor(%d,%d,%d) = (%+v,%v), want (%+v,%v)", line, col, endCol, got, ok, want, wantOK)
+						wantRange, wantOK := xrefRangeToLSP(b, line, col, endCol)
+						var wantOffset int
+						if wantOK {
+							wantOffset, _ = byteOffsetForLineCol(b, line, col)
+						}
+						gotRange, gotOffset, ok := conv.SourceRange(line, col, endCol)
+						if ok != wantOK || (ok && (gotRange != wantRange || gotOffset != wantOffset)) {
+							t.Fatalf("SourceRange(%d,%d,%d) = (%+v,%d,%v), want (%+v,%d,%v)",
+								line, col, endCol, gotRange, gotOffset, ok, wantRange, wantOffset, wantOK)
 						}
 					}
 				}

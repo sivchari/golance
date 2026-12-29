@@ -314,49 +314,13 @@ func (s *Server) handleIncomingCalls(ctx context.Context, params json.RawMessage
 	return s.foldIncomingCalls(ctx, s.withInterfaceCallSites(ctx, resolver, path, line, col, locs)), nil
 }
 
-// chSourceFile is foldIncomingCalls' per-file cache entry: text and its
-// parsed AST (current overlay content if open, disk otherwise -- see
-// s.overlay.ReadFile), a line-start table and UTF16PositionConverter built
-// once from it (mirroring xrefFileEntry's identical pair for the plain
-// references path, see position.go) -- all computed once and reused for every
-// reference the file contributes, rather than once per reference the way
-// rangeAndOffset's own predecessor (xrefRangeToLSP + byteOffsetForPosition)
-// otherwise recomputes from byte 0 every time.
+// chSourceFile holds the parsed source and positions used for a file in incoming calls.
 type chSourceFile struct {
-	text       []byte
-	fset       *token.FileSet
-	astFile    *ast.File // nil if file could not be parsed at all
-	pkgPath    string
-	lineStarts []int
-	conv       *overlay.UTF16PositionConverter
-}
-
-// rangeAndOffset converts a facts-index span (line, [col, endCol) 1-based
-// byte columns) on sf's file into an LSP Range plus its start byte offset --
-// sf's own cached counterpart to xrefRangeToLSP followed by
-// byteOffsetForPosition on its Start, the pair foldIncomingCallsForFile used to rescan text from byte 0
-// per location before this cache existed. Mirrors xrefFileEntry.rangeFor's
-// identical mechanism for the plain references path (position.go), also
-// returning the start offset since enclosingCallItem needs it directly
-// rather than re-deriving it from the Range just computed.
-func (sf *chSourceFile) rangeAndOffset(line, col, endCol uint32) (protocol.Range, int, bool) {
-	startOff, ok := offsetForLineCol(sf.lineStarts, len(sf.text), line, col)
-	if !ok {
-		return protocol.Range{}, 0, false
-	}
-	endOff, ok := offsetForLineCol(sf.lineStarts, len(sf.text), line, endCol)
-	if !ok {
-		return protocol.Range{}, 0, false
-	}
-	start, ok := sf.conv.Position(startOff)
-	if !ok {
-		return protocol.Range{}, 0, false
-	}
-	end, ok := sf.conv.Position(endOff)
-	if !ok {
-		return protocol.Range{}, 0, false
-	}
-	return protocol.Range{Start: start, End: end}, startOff, true
+	text    []byte
+	fset    *token.FileSet
+	astFile *ast.File // nil if file could not be parsed at all
+	pkgPath string
+	conv    *overlay.UTF16PositionConverter
 }
 
 // incomingCallsPartial is foldIncomingCalls' per-file result, built by
@@ -446,7 +410,7 @@ func (s *Server) foldIncomingCallsForFile(ctx context.Context, file string, idxs
 	}
 	for _, idx := range idxs {
 		loc := locs[idx]
-		fromRange, offset, ok := sf.rangeAndOffset(loc.Line, loc.Col, loc.EndCol)
+		fromRange, offset, ok := sf.conv.SourceRange(loc.Line, loc.Col, loc.EndCol)
 		if !ok {
 			continue
 		}
@@ -498,12 +462,11 @@ func (s *Server) chSourceFileFor(path string, cache map[string]*chSourceFile) *c
 	}
 	pkgPath, _ := s.pkgPathForFile(path)
 	sf := &chSourceFile{
-		text:       text,
-		fset:       fset,
-		astFile:    astFile,
-		pkgPath:    pkgPath,
-		lineStarts: buildLineStarts(text),
-		conv:       overlay.NewUTF16PositionConverter(text),
+		text:    text,
+		fset:    fset,
+		astFile: astFile,
+		pkgPath: pkgPath,
+		conv:    overlay.NewUTF16PositionConverter(text),
 	}
 	cache[path] = sf
 	return sf
