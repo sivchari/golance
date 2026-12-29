@@ -1,6 +1,7 @@
 package rename
 
 import (
+	"cmp"
 	"go/ast"
 	"go/types"
 	"slices"
@@ -49,13 +50,11 @@ type fileIdents struct {
 type index struct {
 	p     *program
 	files map[string]*fileIdents
-	// externals has an object for every key not declared in source.
-	externals map[objectKey]types.Object
-	pairs     [][]satisfy.Constraint // see satisfied
+	pairs [][]satisfy.Constraint // see satisfied
 }
 
 func newIndex(p *program) *index {
-	x := &index{p: p, files: make(map[string]*fileIdents), externals: make(map[objectKey]types.Object)}
+	x := &index{p: p, files: make(map[string]*fileIdents)}
 	data := make(map[string][]byte)
 	for _, u := range p.units {
 		for _, f := range u.files {
@@ -119,7 +118,6 @@ func (x *index) key(obj types.Object) objectKey {
 	if pkg := obj.Pkg(); pkg != nil {
 		k.pkg = strings.TrimSuffix(pkg.Path(), "_test")
 	}
-	x.externals[k] = obj
 	return k
 }
 
@@ -150,15 +148,15 @@ func memberName(obj types.Object) string {
 }
 
 // refs calls f for every identifier of u named one of names, or for every
-// identifier if names is empty.
-func (x *index) refs(u *unit, names []string, f func(ref)) {
+// identifier if names is empty. If files are given, it visits only those files.
+func (x *index) refs(u *unit, names []string, f func(ref), files ...string) {
 	if u.info == nil || !u.bodies {
 		return
 	}
 	for _, file := range u.asts {
 		tf := x.p.fset.File(file.Package)
 		name := x.p.fset.PositionFor(file.Package, false).Filename
-		if len(names) > 0 && x.lacks(name, names) {
+		if len(files) > 0 && !slices.Contains(files, name) || len(names) > 0 && x.lacks(name, names) {
 			continue
 		}
 		ords := x.ords(name)
@@ -176,10 +174,7 @@ func (x *index) refs(u *unit, names []string, f func(ref)) {
 			}
 			r := ref{unit: u, file: name, ident: id, ord: ords[tf.Offset(id.Pos())]}
 			r.declares = u.info.Defs[id]
-			r.obj = u.info.Uses[id]
-			if r.obj == nil {
-				r.obj = r.declares
-			}
+			r.obj = cmp.Or(u.info.Uses[id], r.declares)
 			switch {
 			case r.obj != nil:
 				r.key = x.key(r.obj)
