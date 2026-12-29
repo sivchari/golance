@@ -12,6 +12,7 @@ import (
 	"go.lsp.dev/uri"
 
 	"github.com/sivchari/golance/internal/check"
+	"github.com/sivchari/golance/internal/index"
 	"github.com/sivchari/golance/internal/xref"
 )
 
@@ -45,31 +46,24 @@ func (s *Server) withInterfaceCallSites(ctx context.Context, resolver *xref.Reso
 // interfaceCallsAt returns interfaceCalls for the method declared by what is
 // at (path, line, col), with the package they are in.
 func (s *Server) interfaceCallsAt(ctx context.Context, resolver *xref.Resolver, path string, line, col int) (*check.CheckedPackage, []*ast.Ident) {
+	sym, err := resolver.SymbolAt(ctx, path, line, col)
+	if err != nil || sym.Kind != index.KindMethod {
+		return nil, nil
+	}
+	_, decl, ok, err := resolver.Declaration(ctx, sym)
+	if err != nil || !ok {
+		return nil, nil
+	}
 	ws := s.waitWorkspace(ctx)
 	if ws == nil {
 		return nil, nil
 	}
-	decls, err := resolver.Definition(ctx, path, line, col)
-	if err != nil || len(decls) != 1 || !s.declaresMethod(decls[0]) {
+	cp, err := s.resolveCheckedPackage(ctx, ws, decl.File)
+	if err != nil {
+		s.logger.Printf("server: interface calls of %s: %v", decl.File, err)
 		return nil, nil
 	}
-	cp, err := s.resolveCheckedPackage(ctx, ws, decls[0].File)
-	if err != nil {
-		s.logger.Printf("server: interface calls of %s: %v", decls[0].File, err)
-		return nil, nil
-	}
-	return cp, interfaceCalls(cp, methodDeclaredAt(cp, decls[0]))
-}
-
-// declaresMethod reports whether loc is on a line declaring a method, which
-// saves type-checking the package of any other symbol.
-func (s *Server) declaresMethod(loc xref.Location) bool {
-	text, err := s.overlay.ReadFile(loc.File)
-	if err != nil {
-		return false
-	}
-	start, ok := byteOffsetForLineCol(text, loc.Line, 1)
-	return ok && strings.HasPrefix(string(text[start:min(start+len("func ("), len(text))]), "func (")
+	return cp, interfaceCalls(cp, methodDeclaredAt(cp, decl))
 }
 
 // methodDeclaredAt returns the method of a concrete, non-generic type that
