@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"io"
 	"maps"
 
 	"golang.org/x/tools/go/gcexportdata"
@@ -18,6 +19,11 @@ func WriteExport(pkg *types.Package, fset *token.FileSet) ([]byte, error) {
 		return nil, fmt.Errorf("typecheck: write export data for %s: %w", pkg.Path(), err)
 	}
 	return buf.Bytes(), nil
+}
+
+// readExportBytes lets gcexportdata allocate its input buffer at the known size.
+func readExportBytes(data []byte, fset *token.FileSet, imports map[string]*types.Package, path string) (*types.Package, error) {
+	return gcexportdata.Read(io.LimitReader(bytes.NewReader(data), int64(len(data))), fset, imports, path)
 }
 
 // DuplicateImportPath reports the first import path reachable from tpkg
@@ -84,7 +90,7 @@ func VerifyExport(data []byte, fset *token.FileSet, pkgPath string, cache *Cache
 	imports := maps.Clone(cache.pkgs)
 	delete(imports, pkgPath)
 	scopes.RLock()
-	_, err := gcexportdata.Read(bytes.NewReader(data), fset, imports, pkgPath)
+	_, err := readExportBytes(data, fset, imports, pkgPath)
 	scopes.RUnlock()
 	if err != nil {
 		return fmt.Errorf("typecheck: verify export data for %s: %w", pkgPath, err)
@@ -127,7 +133,7 @@ func ReadExport(data []byte, fset *token.FileSet, pkgPath string, cache *Cache) 
 		return nil, err
 	}
 	scopes.RLock()
-	pkg, err := gcexportdata.Read(bytes.NewReader(data), fset, cache.pkgs, pkgPath)
+	pkg, err := readExportBytes(data, fset, cache.pkgs, pkgPath)
 	scopes.RUnlock()
 	if err != nil {
 		wrapped := fmt.Errorf("typecheck: decode export data for %s: %w", pkgPath, err)
