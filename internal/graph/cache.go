@@ -557,7 +557,9 @@ func moduleFilesExistedAtSave(cacheFile string) map[string]bool {
 	if err != nil {
 		return nil
 	}
-	var saved diskCache
+	var saved struct {
+		ModuleFiles map[string]bool `json:"moduleFiles"`
+	}
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return nil
 	}
