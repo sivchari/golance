@@ -11,8 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"go/build"
-	"go/parser"
-	"go/token"
 	"go/types"
 	"path/filepath"
 	"slices"
@@ -452,46 +450,4 @@ func (s *Server) excludedReferences(ctx context.Context, path string, pos protoc
 		out = append(out, xref.Location{File: r.File, Line: line, Col: col, EndCol: col + uint32(r.Length)}) //nolint:gosec // an identifier's length
 	}
 	return sortedLocations(out), true
-}
-
-// excludedIncomingCalls folds excludedReferences' answer into the calls of
-// the functions they are in.
-func (s *Server) excludedIncomingCalls(ctx context.Context, path string, pos protocol.Position) ([]protocol.CallHierarchyIncomingCall, bool) {
-	locs, ok := s.excludedReferences(ctx, path, pos, false)
-	if !ok {
-		return nil, false
-	}
-	var out []protocol.CallHierarchyIncomingCall
-	index := make(map[protocol.Location]int)
-	for _, loc := range locs {
-		text, err := s.overlay.ReadFile(loc.File)
-		if err != nil {
-			continue
-		}
-		fset := token.NewFileSet()
-		file, _ := parser.ParseFile(fset, loc.File, text, parser.SkipObjectResolution)
-		if file == nil {
-			continue
-		}
-		at, atOK := byteOffsetForLineCol(text, loc.Line, loc.Col)
-		end, endOK := byteOffsetForLineCol(text, loc.Line, loc.EndCol)
-		rng, ok := offsetRangeToLSP(text, at, end)
-		if !atOK || !endOK || !ok {
-			continue
-		}
-		pkgPath, _ := s.pkgPathForFile(loc.File)
-		item, ok := enclosingCallItem(fset, file, text, loc.File, pkgPath, at)
-		if !ok {
-			continue
-		}
-		key := protocol.Location{URI: item.URI, Range: item.Range}
-		i, seen := index[key]
-		if !seen {
-			i = len(out)
-			index[key] = i
-			out = append(out, protocol.CallHierarchyIncomingCall{From: item})
-		}
-		out[i].FromRanges = append(out[i].FromRanges, rng)
-	}
-	return out, true
 }
