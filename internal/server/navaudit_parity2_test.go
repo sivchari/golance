@@ -250,9 +250,7 @@ func goplsRelatedTypeHierarchy(t *testing.T, g *goplsLSP, item *protocol.TypeHie
 
 // --- textDocument/rename, full end-to-end ---
 
-// copyFixtureTree recursively copies src (a directory) into dst, both
-// already-existing directories, for gopls rename -w to run against a
-// disposable copy instead of the shared fixture.
+// copyFixtureTree copies src into a disposable fixture directory.
 func copyFixtureTree(t *testing.T, src, dst string) {
 	t.Helper()
 	// os.Root confines every path this walks and writes to src/dst
@@ -366,13 +364,7 @@ func golanceRenameEdits(t *testing.T, s *Server, root, file string, pos protocol
 	return byRel
 }
 
-// goplsRenameEditsLSP is goplsRenameEdits' shared-session replacement:
-// unlike the CLI's `gopls rename -w`, textDocument/rename never touches
-// disk, so this applies the returned WorkspaceEdit in-memory to each
-// touched file's original content, keyed by path relative to root, through
-// the same applyTextEdits function golanceRenameEdits above already uses
-// for golance's own result -- the comparison is therefore not sensitive to
-// any tool-specific on-disk write behavior on either side.
+// goplsRenameEditsLSP applies the returned edits in memory, keyed by path relative to root.
 func goplsRenameEditsLSP(t *testing.T, g *goplsLSP, root, file string, pos protocol.Position, newName string) map[string]string {
 	t.Helper()
 	edit := g.rename(t, file, pos, newName)
@@ -407,24 +399,6 @@ func compareRenameResults(t *testing.T, p *navPos, golanceByRel, goplsByRel map[
 			reportMismatchf(t, "Rename", p.label, "content mismatch in %s (showing byte lengths only): golance %d bytes, gopls %d bytes", rel, len(golanceContent), len(goplsContent))
 		}
 	}
-}
-
-func splitNonEmptyLines(s string) []string {
-	var out []string
-	start := 0
-	for i := 0; i <= len(s); i++ {
-		if i == len(s) || s[i] == '\n' {
-			line := s[start:i]
-			if line != "" && line[len(line)-1] == '\r' {
-				line = line[:len(line)-1]
-			}
-			if line != "" {
-				out = append(out, line)
-			}
-			start = i + 1
-		}
-	}
-	return out
 }
 
 func relKeys(m map[string]string) []string {
