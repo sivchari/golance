@@ -104,7 +104,7 @@ func (s *Server) toLSPLocations(ctx context.Context, locs []xref.Location) proto
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			if s.toLSPLocationsForFile(ctx, file, idxs, locs, results) != nil {
+			if !s.toLSPLocationsForFile(ctx, file, idxs, locs, results) {
 				canceled.Store(true)
 			}
 		})
@@ -118,22 +118,22 @@ func (s *Server) toLSPLocations(ctx context.Context, locs []xref.Location) proto
 }
 
 // toLSPLocationsForFile reads the file once and writes into its own indices
-// in results, leaving unresolved locations zero.
-func (s *Server) toLSPLocationsForFile(ctx context.Context, file string, idxs []int, locs []xref.Location, results protocol.LocationSlice) error {
-	if err := ctx.Err(); err != nil {
-		return err
+// in results, leaving unresolved locations zero. It returns false on cancellation.
+func (s *Server) toLSPLocationsForFile(ctx context.Context, file string, idxs []int, locs []xref.Location, results protocol.LocationSlice) bool {
+	if ctx.Err() != nil {
+		return false
 	}
 	text, err := s.overlay.ReadFile(file)
 	if err != nil {
-		return nil
+		return true
 	}
 	conv := overlay.NewUTF16PositionConverter(text)
 	// Once per file: a common symbol has thousands of locations.
 	fileURI := uri.File(file)
 	for n, idx := range idxs {
 		if n%xrefCancelCheckInterval == 0 {
-			if err := ctx.Err(); err != nil {
-				return err
+			if ctx.Err() != nil {
+				return false
 			}
 		}
 		loc := locs[idx]
@@ -143,7 +143,7 @@ func (s *Server) toLSPLocationsForFile(ctx context.Context, file string, idxs []
 		}
 		results[idx] = protocol.Location{URI: fileURI, Range: rng}
 	}
-	return nil
+	return true
 }
 
 // lspLocation converts loc into an LSP Location against its file's content as
