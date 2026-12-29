@@ -106,6 +106,30 @@ func TestCASConcurrentPutSameKeySameContent(t *testing.T) {
 	}
 }
 
+func TestCASPut_RecreatesRemovedShard(t *testing.T) {
+	cas := openTestCAS(t)
+	const first, next = 42, 43 // Both keys use the same shard.
+	if err := cas.Put(first, []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	path := cas.blobPath(first)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Dir(path)); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []byte("new")
+	if err := cas.Put(next, want); err != nil {
+		t.Fatalf("Put() after shard removal: %v", err)
+	}
+	got, ok, err := cas.Get(t.Context(), next)
+	if err != nil || !ok || !bytes.Equal(got, want) {
+		t.Fatalf("Get() = (%q, %t, %v), want (%q, true, nil)", got, ok, err, want)
+	}
+}
+
 // A blob is replaced as a whole, never written over: whoever has it open, and
 // a write cut short, keeps all of the one that was there.
 func TestCASPut_ReplacesABlobAsAWhole(t *testing.T) {
