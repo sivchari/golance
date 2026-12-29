@@ -253,6 +253,10 @@ func identAtOffset(fset *token.FileSet, file *ast.File, offset int) *ast.Ident {
 
 // seedRefs returns how each unit of prog resolves the identifiers at seeds.
 func seedRefs(x *index, seeds []Position, name string) []ref {
+	files := make([]string, 0, len(seeds))
+	for _, seed := range seeds {
+		files = append(files, seed.File)
+	}
 	var out []ref
 	for _, u := range x.p.units {
 		x.refs(u, []string{name}, func(r ref) {
@@ -263,7 +267,7 @@ func seedRefs(x *index, seeds []Position, name string) []ref {
 					break
 				}
 			}
-		})
+		}, files...)
 	}
 	return out
 }
