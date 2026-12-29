@@ -125,8 +125,9 @@ type builder struct {
 // a closure is decoded and held once, not once per check running. It never
 // outlives its builder: only there does a path mean one version of a package.
 type decoded struct {
-	fset  *token.FileSet
-	cache *typecheck.Cache
+	fset     *token.FileSet
+	cache    *typecheck.Cache
+	verifier typecheck.ExportVerifier
 }
 
 func newDecoded() *decoded {
@@ -288,9 +289,7 @@ func (b *builder) build(ctx context.Context, n *node, deps map[string]*task) (bu
 		}
 		return b.faultless(n, imp.decoded, pkg)
 	}
-	blob, err := encode(pkg, imp.decoded.fset, firstErr, func(blob []byte) error {
-		return typecheck.VerifyExport(blob, imp.decoded.fset, n.pkgPath, imp.decoded.cache)
-	})
+	blob, err := encode(pkg, imp.decoded.fset, firstErr, &typecheck.ExportVerifier{})
 	if err != nil {
 		if imp.fault < importFault {
 			c.fail(n.key, err)
@@ -369,9 +368,7 @@ func (c *Cache) write(n *node, set *decoded, pkg *types.Package) ([]byte, error)
 	if n.persist {
 		defer c.setPending(n.key, buildResult{})
 	}
-	blob, err := encode(pkg, set.fset, "", func(blob []byte) error {
-		return typecheck.VerifyExport(blob, set.fset, n.pkgPath, set.cache)
-	})
+	blob, err := encode(pkg, set.fset, "", &set.verifier)
 	if err != nil {
 		return nil, err
 	}

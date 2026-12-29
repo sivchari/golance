@@ -28,10 +28,7 @@ func TestEncode_RefusesSplitDependency(t *testing.T) {
 	consumer.SetImports(imports)
 	consumer.MarkComplete()
 
-	blob, err := encode(consumer, token.NewFileSet(), "", func(blob []byte) error {
-		_, err := typecheck.ReadExport(blob, token.NewFileSet(), consumer.Path(), typecheck.NewCache())
-		return err
-	})
+	blob, err := encode(consumer, token.NewFileSet(), "", &typecheck.ExportVerifier{})
 	if err == nil {
 		t.Errorf("encode() = %d bytes, want an error", len(blob))
 	}

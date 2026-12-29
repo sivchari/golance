@@ -6,7 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"io"
-	"maps"
+	"sync"
 
 	"golang.org/x/tools/go/gcexportdata"
 )
@@ -78,23 +78,37 @@ func DuplicateImportPath(tpkg *types.Package) string {
 	return ""
 }
 
-// VerifyExport reports why data, the export data of pkgPath written from a
-// package checked against cache's packages, does not decode, or nil. pkgPath is
-// not added to cache.
-//
-// Declarations cache already holds are not decoded again, so the cost follows
-// pkgPath's own declarations rather than everything they reference.
-func VerifyExport(data []byte, fset *token.FileSet, pkgPath string, cache *Cache) error {
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	imports := maps.Clone(cache.pkgs)
-	delete(imports, pkgPath)
-	scopes.RLock()
-	_, err := readExportBytes(data, fset, imports, pkgPath)
-	scopes.RUnlock()
-	if err != nil {
-		return fmt.Errorf("typecheck: verify export data for %s: %w", pkgPath, err)
+// ExportVerifier checks that export data decodes. Its packages and positions
+// belong only to the verifier. One verifier can reuse dependencies across
+// export blobs from the same build, where a path identifies one version.
+type ExportVerifier struct {
+	mu         sync.Mutex
+	fset       *token.FileSet
+	imports    map[string]*types.Package
+	inputBytes int
+}
+
+// maxVerificationBytes bounds how much export data can contribute to one
+// verifier's retained types and positions.
+const maxVerificationBytes = 32 << 20
+
+// Verify decodes pkgPath anew. Keep existing package identities together:
+// if pkgPath already has a package in the set, start with a fresh set.
+func (v *ExportVerifier) Verify(data []byte, pkgPath string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.fset == nil || v.imports[pkgPath] != nil || v.inputBytes+len(data) > maxVerificationBytes {
+		v.fset = token.NewFileSet()
+		v.imports = make(map[string]*types.Package)
+		v.inputBytes = 0
 	}
+	_, err := readExportBytes(data, v.fset, v.imports, pkgPath)
+	if err != nil {
+		// A failed decode may leave incomplete declarations behind.
+		v.fset, v.imports = nil, nil
+		return err
+	}
+	v.inputBytes += len(data)
 	return nil
 }
 
