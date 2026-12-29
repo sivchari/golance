@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"go.lsp.dev/protocol"
@@ -49,48 +50,39 @@ func TestExternalTestPackage(t *testing.T) {
 		}
 	})
 
-	t.Run("references", func(t *testing.T) {
-		cases := []struct {
-			name string
-			file string
-			pos  protocol.Position
-		}{
-			{"from declaration", declFile, declPos},
-			{"from external test file", extFile, extPos},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				result, err := s.handleReferences(t.Context(), mustMarshal(t, &protocol.ReferenceParams{
-					TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-						TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(tc.file)},
-						Position:     tc.pos,
-					},
-					Context: protocol.ReferenceContext{IncludeDeclaration: false},
-				}))
-				if err != nil {
-					t.Fatalf("golance handleReferences: %v", err)
-				}
-				golanceLocs := locsFromLSP(mustLocationSlice(t, result))
+	cases := []struct {
+		name string
+		file string
+		pos  protocol.Position
+	}{
+		{"from declaration", declFile, declPos},
+		{"from external test file", extFile, extPos},
+	}
+	for _, tc := range cases {
+		t.Run("references "+tc.name, func(t *testing.T) {
+			result, err := s.handleReferences(t.Context(), mustMarshal(t, &protocol.ReferenceParams{
+				TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+					TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(tc.file)},
+					Position:     tc.pos,
+				},
+				Context: protocol.ReferenceContext{IncludeDeclaration: false},
+			}))
+			if err != nil {
+				t.Fatalf("golance handleReferences: %v", err)
+			}
+			golanceLocs := locsFromLSP(mustLocationSlice(t, result))
 
-				goplsLocs := g.references(t, tc.file, tc.pos)
+			goplsLocs := g.references(t, tc.file, tc.pos)
 
-				if !locsEqualSet(golanceLocs, goplsLocs) {
-					t.Errorf("references mismatch:\n golance = [%s]\n gopls   = [%s]", locsString(golanceLocs), locsString(goplsLocs))
-				}
+			if !locsEqualSet(golanceLocs, goplsLocs) {
+				t.Errorf("references mismatch:\n golance = [%s]\n gopls   = [%s]", locsString(golanceLocs), locsString(goplsLocs))
+			}
 
-				found := false
-				for _, l := range golanceLocs {
-					if l.file == extFile {
-						found = true
-						break
-					}
-				}
-				if !found {
-					t.Errorf("golance references did not include the external test package's own call site %s: %s", extFile, locsString(golanceLocs))
-				}
-			})
-		}
-	})
+			if !slices.ContainsFunc(golanceLocs, func(loc navLoc) bool { return loc.file == extFile }) {
+				t.Errorf("golance references did not include the external test package's own call site %s: %s", extFile, locsString(golanceLocs))
+			}
+		})
+	}
 
 	t.Run("rename compiles", func(t *testing.T) {
 		const newName = "Recompute"
