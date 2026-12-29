@@ -11,7 +11,6 @@
 package typecheck
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,8 +20,6 @@ import (
 	"maps"
 	"slices"
 	"sync"
-
-	"golang.org/x/tools/go/gcexportdata"
 
 	"github.com/sivchari/golance/internal/flight"
 )
@@ -417,7 +414,7 @@ func (imp *Importer) decode(data []byte, path string, size int64) (*types.Packag
 		return pkg, nil
 	}
 	scopes.RLock()
-	pkg, err := gcexportdata.Read(bytes.NewReader(data), imp.fset, imp.cache.pkgs, path)
+	pkg, err := readExportBytes(data, imp.fset, imp.cache.pkgs, path)
 	scopes.RUnlock()
 	if err != nil {
 		return nil, fmt.Errorf("typecheck: decode export data for %s: %w", path, err)

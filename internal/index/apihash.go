@@ -2,9 +2,10 @@ package index
 
 import (
 	"go/types"
+	"hash/fnv"
 	"log"
 
-	"github.com/sivchari/golance/internal/typecheck"
+	"golang.org/x/tools/go/gcexportdata"
 )
 
 // positionFreeHash returns the hash of what export, the export data of tpkg,
@@ -25,13 +26,13 @@ func positionFreeHash(tpkg *types.Package, export []byte) (hash uint64) {
 			hash = 0
 		}
 	}()
-	// With no file set every position is written as none.
-	shape, err := typecheck.WriteExport(tpkg, nil)
-	if err != nil {
+	// Hash the same export format, with every position written as none.
+	h := fnv.New64a()
+	if err := gcexportdata.Write(h, nil, tpkg); err != nil {
 		log.Printf("index: hash export data of %s: %v", tpkg.Path(), err)
 		return 0
 	}
-	return hashExport(shape)
+	return h.Sum64()
 }
 
 // exportHashOf returns the [store.UnitPointer].ExportHash of a package whose
