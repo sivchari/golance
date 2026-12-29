@@ -299,8 +299,8 @@ func (s *Server) handleIncomingCalls(ctx context.Context, params json.RawMessage
 		return nil, s.indexUnavailableError(ctx, "call hierarchy incoming calls")
 	}
 	path := p.Item.URI.FsPath()
-	if calls, ok := s.excludedIncomingCalls(ctx, path, p.Item.SelectionRange.Start); ok {
-		return calls, nil
+	if locs, ok := s.excludedReferences(ctx, path, p.Item.SelectionRange.Start, false); ok {
+		return s.foldIncomingCalls(ctx, locs), nil
 	}
 	line, col, ok := s.xrefPosition(path, p.Item.Range.Start)
 	if !ok {
@@ -456,7 +456,7 @@ func (s *Server) chSourceFileFor(path string, cache map[string]*chSourceFile) *c
 		return nil
 	}
 	fset := token.NewFileSet()
-	astFile, err := parser.ParseFile(fset, path, text, 0)
+	astFile, err := parser.ParseFile(fset, path, text, parser.SkipObjectResolution)
 	if err != nil {
 		s.logger.Printf("server: call hierarchy incoming calls: parse %s: %v (every reference in this file is dropped from the result)", path, err)
 	}
