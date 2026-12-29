@@ -1055,12 +1055,15 @@ func applyMethods(tx *bbolt.Tx, srcPkgHash uint64, methods []MethodSymbolEntry) 
 	}
 
 	var stale [][]byte
-	if old := manifestB.Get(srcKey); len(old) > 0 {
+	old := manifestB.Get(srcKey)
+	if len(old) > 0 {
 		c := methodB.Cursor()
 		for name := range bytes.SplitSeq(old, []byte{0}) {
 			prefix := binary.LittleEndian.AppendUint64(append(bytes.Clone(name), 0), srcPkgHash)
 			for k, _ := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, _ = c.Next() {
-				if !keys[string(k)] {
+				if keys[string(k)] {
+					delete(keys, string(k))
+				} else {
 					stale = append(stale, bytes.Clone(k))
 				}
 			}
@@ -1081,7 +1084,11 @@ func applyMethods(tx *bbolt.Tx, srcPkgHash uint64, methods []MethodSymbolEntry) 
 	if len(names) == 0 {
 		return manifestB.Delete(srcKey)
 	}
-	return manifestB.Put(srcKey, []byte(strings.Join(slices.Sorted(maps.Keys(names)), "\x00")))
+	manifest := []byte(strings.Join(slices.Sorted(maps.Keys(names)), "\x00"))
+	if bytes.Equal(old, manifest) {
+		return nil
+	}
+	return manifestB.Put(srcKey, manifest)
 }
 
 // methodEntrySize is the fixed encoded size of a MethodEntry: five uint64s.

@@ -62,11 +62,13 @@ func TestDBUnitPointerRoundTrip(t *testing.T) {
 
 func TestDBPutUnitAppliesIndexEntries(t *testing.T) {
 	db := openTestDB(t)
+	unchanged := MethodEntry{PkgHash: 1, TypeSymbolIDHash: 100}
+	changed := MethodEntry{PkgHash: 1, TypeSymbolIDHash: 101, Fingerprint: 1}
 	entry := UnitEntry{
 		PkgHash: 1,
 		Pointer: UnitPointer{BlobKey: 7, ContentHash: 9},
 		Index: PackageIndexEntries{
-			Methods: []MethodSymbolEntry{{Name: "String", Entry: MethodEntry{PkgHash: 1, TypeSymbolIDHash: 100}}},
+			Methods: []MethodSymbolEntry{{Name: "String", Entry: unchanged}, {Name: "String", Entry: changed}},
 			SymStrs: []SymStrEntry{{IDHash: 100, SymbolID: "pkg#Foo"}},
 		},
 	}
@@ -75,12 +77,21 @@ func TestDBPutUnitAppliesIndexEntries(t *testing.T) {
 	}
 
 	methods, err := db.LookupMethod(context.Background(), "String")
-	if err != nil || len(methods) != 1 {
-		t.Errorf("LookupMethod(String) = %v, %v, want 1 entry", methods, err)
+	if err != nil || !slices.Equal(methods, []MethodEntry{unchanged, changed}) {
+		t.Errorf("LookupMethod(String) = %v, %v, want %v", methods, err, []MethodEntry{unchanged, changed})
 	}
 	strs, err := db.SymbolIDStrings(context.Background(), 100)
 	if err != nil || len(strs) != 1 || strs[0] != "pkg#Foo" {
 		t.Errorf("SymbolIDStrings(100) = %v, %v, want [pkg#Foo]", strs, err)
+	}
+	changed.Fingerprint++
+	entry.Index.Methods[1].Entry = changed
+	if err := db.PutUnit(&entry); err != nil {
+		t.Fatalf("PutUnit() after changing a method: %v", err)
+	}
+	methods, err = db.LookupMethod(t.Context(), "String")
+	if want := []MethodEntry{unchanged, changed}; err != nil || !slices.Equal(methods, want) {
+		t.Errorf("LookupMethod(String) after update = %v, %v, want %v", methods, err, want)
 	}
 }
 
