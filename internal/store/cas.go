@@ -9,13 +9,15 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 // CAS stores immutable blobs by content key. An index that adopts existing
 // blobs coordinates with cleanup using [CAS.BeginIndexWrite].
 type CAS struct {
-	dir string
+	dir    string
+	shards [256]atomic.Bool // directories already created by this handle
 }
 
 // OpenCAS returns a CAS rooted at dir, creating dir if it does not exist.
@@ -151,20 +153,25 @@ func (c *CAS) Get(ctx context.Context, key uint64) (blob []byte, ok bool, err er
 	return data, true, nil
 }
 
-// Put stores blob under key, unless a blob is already stored there. Because
-// the key is a deterministic function of blob's content (see the package
-// doc), two writers computing the same key always have byte-identical
-// content to write: Put stages the write in a temp file beside the target
-// and renames it into place, so a concurrent writer for the same key either
-// wins or loses the rename race harmlessly — both outcomes leave the exact
-// same bytes at path. No locking is needed or used.
+// Put writes blob to a temporary file beside the destination, then renames
+// it over key. Each reader sees a complete blob even while another writes.
 func (c *CAS) Put(key uint64, blob []byte) error {
 	path := c.blobPath(key)
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return fmt.Errorf("store: create CAS shard %s: %w", dir, err)
+	shard := &c.shards[key>>56]
+	var tmp *os.File
+	var err error
+	if shard.Load() {
+		tmp, err = os.CreateTemp(dir, "tmp-*.blob")
 	}
-	tmp, err := os.CreateTemp(dir, "tmp-*.blob")
+	// A cache cleanup outside this process may have removed the directory.
+	if tmp == nil && (err == nil || errors.Is(err, os.ErrNotExist)) {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return fmt.Errorf("store: create CAS shard %s: %w", dir, err)
+		}
+		shard.Store(true)
+		tmp, err = os.CreateTemp(dir, "tmp-*.blob")
+	}
 	if err != nil {
 		return fmt.Errorf("store: create CAS temp file in %s: %w", dir, err)
 	}
