@@ -1,17 +1,5 @@
 package server
 
-// This file drives the real gopls v0.23.0 binary -- the oracle for the
-// golance-vs-gopls navigation parity audit (see navaudit_parity_test.go and
-// ../../audit-navigation.md) -- two ways: a single, long-lived `gopls
-// serve` session, driven directly over LSP stdio with the go.lsp.dev/protocol
-// types golance itself speaks the protocol with (see sharedGopls's doc for
-// why this suite shares one session across every case and file instead of
-// spawning a fresh `gopls <subcommand>` process per case); and, only where a
-// second, independently-driven fixture needs its own throwaway process
-// (external test package rename, see externaltest_test.go) or a physical
-// on-disk rename to `go build`/`go vet` against, the CLI subcommands this file
-// still exposes (definition, references, rename).
-
 import (
 	"bufio"
 	"context"
@@ -21,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -53,12 +40,7 @@ func goplsCacheEnv(cacheDir string) []string {
 	}
 }
 
-// navLoc is a tool-agnostic, 0-based (line, UTF-16-or-byte character)
-// location, normalized from either golance's protocol.Location results or
-// gopls's own output, so the two can be compared directly. The fixture
-// module (internal/server/testdata/module/navaudit/...) is pure ASCII, so a
-// UTF-16 code unit, a byte, and a rune all coincide -- the simple -1/+1
-// conversions below are exact for it without needing a real UTF-16 index.
+// navLoc holds the zero-based UTF-16 range of an LSP location.
 type navLoc struct {
 	file            string
 	line, col       int
@@ -88,10 +70,6 @@ func locsFromLSP(locs protocol.LocationSlice) []navLoc {
 		out = append(out, locFromLSP(l))
 	}
 	return out
-}
-
-func locFromGoplsSpan(file string, line, col, endLine, endCol int) navLoc {
-	return navLoc{file: file, line: line - 1, col: col - 1, endLine: endLine - 1, endCol: endCol - 1}
 }
 
 func sortLocs(locs []navLoc) {
@@ -132,158 +110,6 @@ func locsString(locs []navLoc) string {
 	sort.Strings(parts)
 	return strings.Join(parts, ", ")
 }
-
-// spanLineRE matches one line of gopls's plain-text span output: a file
-// path, then a 1-based line:col point, or a col-col (same-line) or
-// line:col-line:col (multi-line) range -- the format references still
-// emits (see runGopls's doc for why references keeps a CLI path).
-var spanLineRE = regexp.MustCompile(`^(.+):(\d+):(\d+)-(?:(\d+):)?(\d+)$`)
-
-// parseSpanLines parses every span-shaped line of output (see spanLineRE),
-// silently skipping lines that do not match (e.g. blank lines).
-func parseSpanLines(output string) []navLoc {
-	var out []navLoc
-	for _, line := range strings.Split(output, "\n") {
-		line = strings.TrimSpace(line)
-		m := spanLineRE.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		l, _ := strconv.Atoi(m[2])
-		c, _ := strconv.Atoi(m[3])
-		endLine := l
-		if m[4] != "" {
-			endLine, _ = strconv.Atoi(m[4])
-		}
-		endCol, _ := strconv.Atoi(m[5])
-		out = append(out, locFromGoplsSpan(m[1], l, c, endLine, endCol))
-	}
-	return out
-}
-
-// runGopls runs `gopls references <posArg>` (a fresh process per call,
-// matching how a shell user would drive it) against root, returning its
-// combined output. A non-zero exit is not itself fatal -- "no identifier
-// found" and similar routine misses exit non-zero. cacheDir is the
-// caller's own t.TempDir(). This suite's own navaudit_parity_test.go no
-// longer calls this: it shares one `gopls serve` LSP session instead (see
-// sharedGopls's doc) -- externaltest_test.go, driving a second, unrelated
-// fixture, still does.
-func runGopls(t *testing.T, cacheDir, root, posArg string) (string, error) {
-	t.Helper()
-	// The argv starts from this function's own "references" literal and
-	// only ever grows by the caller's position argument, matching the
-	// one already-audited exec.CommandContext pattern elsewhere in this
-	// codebase (see handlers_codelens.go's execGenerate).
-	args := []string{"references"}
-	args = append(args, posArg)
-	cmd := exec.Command("gopls", args...)
-	cmd.Dir = root
-	cmd.Env = append(os.Environ(), goplsCacheEnv(cacheDir)...)
-	out, err := cmd.CombinedOutput()
-	return string(out), err
-}
-
-// runGoplsDefinitionJSON is runGopls for `definition`, the one subcommand
-// this suite always passes -json to (see parseGoplsJSONSpans's doc for
-// why).
-func runGoplsDefinitionJSON(t *testing.T, cacheDir, root, posArg string) (string, error) {
-	t.Helper()
-	args := []string{"definition", "-json"}
-	args = append(args, posArg)
-	cmd := exec.Command("gopls", args...)
-	cmd.Dir = root
-	cmd.Env = append(os.Environ(), goplsCacheEnv(cacheDir)...)
-	out, err := cmd.CombinedOutput()
-	return string(out), err
-}
-
-// runGoplsRename is runGopls for `rename`, whose argv shape differs from
-// every other subcommand this suite drives: it always passes -w (apply the
-// edit to disk, so its caller can read back the renamed files) and -l
-// (list the files it touched), and takes a second positional argument (the
-// new name) after posArg. Only externaltest_test.go still calls this
-// (navaudit_parity2_test.go's own TestNavAudit_Rename applies its
-// WorkspaceEdit in-memory instead, over the shared LSP session -- see
-// goplsRenameEditsLSP's doc): externaltest_test.go's rename case needs a
-// real on-disk tree to `go build`/`go vet` against, which -w gives it
-// directly.
-func runGoplsRename(t *testing.T, cacheDir, root, posArg, newName string) (string, error) {
-	t.Helper()
-	args := []string{"rename", "-w", "-l"}
-	args = append(args, posArg, newName)
-	cmd := exec.Command("gopls", args...)
-	cmd.Dir = root
-	cmd.Env = append(os.Environ(), goplsCacheEnv(cacheDir)...)
-	out, err := cmd.CombinedOutput()
-	return string(out), err
-}
-
-// goplsPosArg formats file (absolute, inside root) and pos (golance's
-// 0-based LSP position) as gopls's <path>:<line>:<col> CLI argument,
-// relative to root since that is gopls's working directory.
-func goplsPosArg(t *testing.T, root, file string, pos protocol.Position) string {
-	t.Helper()
-	rel, err := filepath.Rel(root, file)
-	if err != nil {
-		t.Fatalf("filepath.Rel(%s, %s): %v", root, file, err)
-	}
-	return fmt.Sprintf("%s:%d:%d", rel, pos.Line+1, pos.Character+1)
-}
-
-// goplsJSONSpan mirrors the "span" object gopls's -json output embeds (see
-// definition -json's {"span":{...},"description":...} shape).
-type goplsJSONSpan struct {
-	URI   string `json:"uri"`
-	Start struct {
-		Line   int `json:"line"`
-		Column int `json:"column"`
-	} `json:"start"`
-	End struct {
-		Line   int `json:"line"`
-		Column int `json:"column"`
-	} `json:"end"`
-}
-
-type goplsJSONResult struct {
-	Span        *goplsJSONSpan `json:"span"`
-	Description string         `json:"description"`
-}
-
-// parseGoplsJSONSpans accepts either a single {"span":...} object
-// (definition -json's shape for one result) or a JSON array of such objects,
-// and returns their locations.
-func parseGoplsJSONSpans(t *testing.T, out string) ([]navLoc, error) {
-	t.Helper()
-	out = strings.TrimSpace(out)
-	if out == "" {
-		return nil, nil
-	}
-	var one goplsJSONResult
-	if err := json.Unmarshal([]byte(out), &one); err == nil && one.Span != nil {
-		return []navLoc{jsonSpanToLoc(*one.Span)}, nil
-	}
-	var many []goplsJSONResult
-	if err := json.Unmarshal([]byte(out), &many); err == nil {
-		locs := make([]navLoc, 0, len(many))
-		for _, r := range many {
-			if r.Span != nil {
-				locs = append(locs, jsonSpanToLoc(*r.Span))
-			}
-		}
-		return locs, nil
-	}
-	return nil, fmt.Errorf("navaudit: could not parse gopls -json output: %s", out)
-}
-
-func jsonSpanToLoc(s goplsJSONSpan) navLoc {
-	file := strings.TrimPrefix(s.URI, "file://")
-	return navLoc{file: file, line: s.Start.Line - 1, col: s.Start.Column - 1, endLine: s.End.Line - 1, endCol: s.End.Column - 1}
-}
-
-// --- LSP-over-stdio driver: this suite's own oracle for every navaudit
-// case (definition, typeDefinition, references, prepareRename, rename,
-// implementation, call hierarchy, type hierarchy). ---
 
 // goplsLSP is a live `gopls serve` subprocess driven directly over LSP.
 type goplsLSP struct {
@@ -385,7 +211,8 @@ func (g *goplsLSP) call(ctx context.Context, method string, params, result any) 
 // instead of t.Fatalf.
 func newGoplsLSP(cacheDir, root string) (*goplsLSP, error) {
 	cmd := exec.Command("gopls", "serve")
-	cmd.Env = append(os.Environ(), goplsCacheEnv(cacheDir)...)
+	// Keep gopls analysis private and reuse Go build artifacts.
+	cmd.Env = append(os.Environ(), "GOPLSCACHE="+filepath.Join(cacheDir, "goplscache"))
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("gopls serve StdinPipe: %w", err)
