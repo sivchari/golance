@@ -434,23 +434,19 @@ func toDiskPackages(pkgs map[string]*Package, root string) map[string]*Package {
 	return out
 }
 
-// fromDiskPackages reverses toDiskPackages, joining every stored path back
-// onto root (absPath) — the transform LoadCacheFor applies right after
-// unmarshaling, so every consumer of the resulting Snapshot keeps seeing
-// real absolute paths exactly as a freshly-Loaded one would, regardless of
-// which worktree originally saved this cache.
+// fromDiskPackages restores absolute paths in the packages just decoded from
+// the cache. Callers hand ownership of the decoded records and slices to this function.
 func fromDiskPackages(pkgs map[string]*Package, root string) map[string]*Package {
-	out := make(map[string]*Package, len(pkgs))
-	for path, pkg := range pkgs {
-		cp := *pkg
-		cp.Dir = absPath(root, pkg.Dir)
-		cp.GoFiles = absFiles(root, pkg.GoFiles)
-		cp.TestGoFiles = absFiles(root, pkg.TestGoFiles)
-		cp.IgnoredFiles = absFiles(root, pkg.IgnoredFiles)
-		cp.Errors = replaceInAll(pkg.Errors, rootInMessage, root)
-		out[path] = &cp
+	for _, pkg := range pkgs {
+		pkg.Dir = absPath(root, pkg.Dir)
+		pkg.GoFiles = absFiles(root, pkg.GoFiles)
+		pkg.TestGoFiles = absFiles(root, pkg.TestGoFiles)
+		pkg.IgnoredFiles = absFiles(root, pkg.IgnoredFiles)
+		for i, msg := range pkg.Errors {
+			pkg.Errors[i] = strings.ReplaceAll(msg, rootInMessage, root)
+		}
 	}
-	return out
+	return pkgs
 }
 
 // rootInMessage stands for the workspace root in a stored error message,
@@ -502,11 +498,13 @@ func relFiles(root string, files []string) []string {
 }
 
 func absFiles(root string, files []string) []string {
-	out := make([]string, len(files))
-	for i, f := range files {
-		out[i] = absPath(root, f)
+	if files == nil {
+		return []string{}
 	}
-	return out
+	for i, f := range files {
+		files[i] = absPath(root, f)
+	}
+	return files
 }
 
 // Stale reports whether the on-disk cache for root should be rebuilt: true
