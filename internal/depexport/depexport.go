@@ -474,12 +474,7 @@ func (c *Cache) resolveFromSource(pkgPath string) (data []byte, f fault, ok bool
 		if err != nil {
 			return exportResult{}, fmt.Errorf("depexport: check %s: %w", pkgPath, err)
 		}
-		blob, err := encode(cp.Types(), c.provider.FileSet(), cp.FirstError(), func(blob []byte) error {
-			// The imports came from the provider, which may have held two
-			// instances of one: decode against none of them.
-			_, err := typecheck.ReadExport(blob, token.NewFileSet(), pkgPath, typecheck.NewCache())
-			return err
-		})
+		blob, err := encode(cp.Types(), c.provider.FileSet(), cp.FirstError(), &typecheck.ExportVerifier{})
 		if err != nil {
 			return exportResult{}, err
 		}
@@ -497,10 +492,9 @@ func (c *Cache) resolveFromSource(pkgPath string) (data []byte, f fault, ok bool
 	return res.blob, res.fault, true, nil
 }
 
-// encode writes pkg's export data, refusing to return a blob that verify, which
-// decodes it again, rejects. firstErr is the check's first reported error ("" if none),
-// folded into a failure so the log says what the check itself saw.
-func encode(pkg *types.Package, fset *token.FileSet, firstErr string, verify func(blob []byte) error) ([]byte, error) {
+// encode writes and verifies pkg's export data. A failure includes the first
+// error reported by the source check, if there was one.
+func encode(pkg *types.Package, fset *token.FileSet, firstErr string, verifier *typecheck.ExportVerifier) ([]byte, error) {
 	if firstErr == "" {
 		firstErr = "(none)"
 	}
@@ -521,7 +515,7 @@ func encode(pkg *types.Package, fset *token.FileSet, firstErr string, verify fun
 	// resulting blob writes without error but panics on decode, so decoding
 	// it again is what catches the corruption, whichever mechanism produced
 	// it.
-	if err := verify(blob); err != nil {
+	if err := verifier.Verify(blob, pkgPath); err != nil {
 		return nil, fmt.Errorf("depexport: export data for %s does not round-trip decode (declaration-only check reported: %s): %w", pkgPath, firstErr, err)
 	}
 	return blob, nil
