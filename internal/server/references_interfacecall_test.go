@@ -30,7 +30,7 @@ import (
 
 type T struct{}
 
-func (T) String() string { return "" }
+func(T) String() string { return "" }
 
 func (T) Read(b []byte) (int, error) { return 0, nil }
 
