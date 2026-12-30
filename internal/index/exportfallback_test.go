@@ -8,31 +8,28 @@ import (
 
 	"github.com/sivchari/golance/internal/depcheck"
 	"github.com/sivchari/golance/internal/depexport"
+	"github.com/sivchari/golance/internal/store"
 	"github.com/sivchari/golance/internal/typecheck"
 )
 
-// TestCASExportSource_WithheldExportIsReportedAsMiss pins the contract
-// casExportSource.ExportData's own doc describes: Put with nil bytes
-// (checkAndStoreOutcome's exact call when writeAndValidateExport withholds
-// pkgPath's export — see checkOnePackage's own doc) must be reported as a
-// miss, never a hit with empty data — otherwise Importer.resolve decodes
-// zero bytes and fails outright instead of falling through to its fallback
-// tier.
 func TestCASExportSource_WithheldExportIsReportedAsMiss(t *testing.T) {
-	ctx := context.Background()
-	db := openTestDB(t)
+	ctx := t.Context()
 	cas := openTestCAS(t)
-	keys := newKeyTable(ctx, db)
+	keys := newKeyTable(ctx, openTestDB(t))
 	exp := newCASExportSource(ctx, cas, keys)
 
-	exp.Put("example.com/withheld", nil)
-
-	blob, ok, err := exp.ExportData("example.com/withheld")
-	if err != nil {
-		t.Fatalf("ExportData: %v", err)
+	const pkgPath, key = "example.com/withheld", 42
+	if err := cas.Put(key, store.EncodeUnitBlob(&store.UnitBlob{Export: []byte("previous export")})); err != nil {
+		t.Fatal(err)
 	}
-	if ok {
-		t.Errorf("ExportData(withheld) = (%d byte(s), ok=true), want ok=false: a withheld export must never look like a resolvable hit", len(blob))
+	keys.set(pkgPath, unitKeyRecord{blobKey: key})
+	if blob, ok, err := exp.ExportData(pkgPath); err != nil || !ok || string(blob) != "previous export" {
+		t.Fatalf("ExportData before withholding = (%q, %t, %v)", blob, ok, err)
+	}
+
+	exp.Put(pkgPath, nil)
+	if blob, ok, err := exp.ExportData(pkgPath); err != nil || ok || len(blob) != 0 {
+		t.Fatalf("ExportData after withholding = (%q, %t, %v), want a miss", blob, ok, err)
 	}
 }
 
