@@ -72,19 +72,7 @@ func extractFacts(fset *token.FileSet, pkgHash uint64, tpkg *types.Package, info
 
 	addDefs(fset, pkgHash, tpkg, info, fileIdx, docs, enc, b, &idx)
 	addRefs(fset, files, info, fileIdx, storedFiles, enc, b, &idx)
-	idx.SymStrs = distinct(idx.SymStrs)
 	return idx
-}
-
-// distinct drops the repeats among entries, in place: every type with a
-// method of one signature records its text.
-func distinct(entries []store.SymStrEntry) []store.SymStrEntry {
-	seen := make(map[store.SymStrEntry]bool, len(entries))
-	return slices.DeleteFunc(entries, func(e store.SymStrEntry) bool {
-		repeated := seen[e]
-		seen[e] = true
-		return repeated
-	})
 }
 
 // defEntry pairs a defining identifier with the object it declares, sorted
@@ -179,11 +167,54 @@ func u32pos(n int) uint32 {
 // The entries follow the order of files, not of info's maps, so that one
 // input always yields the same unit.
 func addRefs(fset *token.FileSet, files []*ast.File, info *types.Info, fileIdx map[string]uint32, storedFiles []string, enc *typecheck.PathEncoder, b *store.Builder, idx *store.PackageIndexEntries) {
-	// Each use adds one of each.
-	n := len(info.Uses) + len(info.Selections)
-	idx.SymStrs, idx.Postings = slices.Grow(idx.SymStrs, n), slices.Grow(idx.Postings, n)
+	// Keep the first string for each entry, in declaration and use order.
+	// Multiple types can record the same method signature.
+	seen := make(map[store.SymStrEntry]bool, len(idx.SymStrs))
+	idx.SymStrs = slices.DeleteFunc(idx.SymStrs, func(entry store.SymStrEntry) bool {
+		repeated := seen[entry]
+		seen[entry] = true
+		return repeated
+	})
+	idx.Postings = slices.Grow(idx.Postings, len(info.Uses)+len(info.Selections))
+
 	add := func(id *ast.Ident, obj types.Object) {
-		addRef(fset, fileIdx, storedFiles, enc, b, idx, fset.Position(id.Pos()), fset.Position(id.End()), obj)
+		if obj == nil || isSkippedObject(obj) {
+			return
+		}
+		pos := fset.Position(id.Pos())
+		fi, ok := fileIdx[pos.Filename]
+		if !ok {
+			return
+		}
+		// The posting goes to the package of the object named, which is not
+		// obj's for a member reached through another package's type.
+		obj = canonicalMember(obj, enc, fset)
+		end := fset.Position(id.End())
+		sid := symbolID(obj, enc, fset)
+		idHash := store.Hash(sid)
+		line, col, endCol := u32pos(pos.Line), u32pos(pos.Column), u32pos(end.Column)
+		toPkgHash := store.Hash(check.ImportPath(obj.Pkg().Path()))
+		b.AddRef(store.RefInput{
+			FileIdx:        fi,
+			Line:           line,
+			Col:            col,
+			EndCol:         endCol,
+			ToSymbolIDHash: idHash,
+			ToPkgHash:      toPkgHash,
+		})
+		entry := store.SymStrEntry{IDHash: idHash, SymbolID: sid}
+		if !seen[entry] {
+			seen[entry] = true
+			idx.SymStrs = append(idx.SymStrs, entry)
+		}
+		idx.Postings = append(idx.Postings, store.PostingEntry{
+			TargetPkgHash: toPkgHash,
+			TargetIDHash:  idHash,
+			File:          storedFiles[fi],
+			Line:          line,
+			Col:           col,
+			EndCol:        endCol,
+		})
 	}
 	for _, f := range files {
 		for node := range ast.Preorder(f) {
@@ -199,40 +230,6 @@ func addRefs(fset *token.FileSet, files []*ast.File, info *types.Info, fileIdx m
 			}
 		}
 	}
-}
-
-func addRef(fset *token.FileSet, fileIdx map[string]uint32, storedFiles []string, enc *typecheck.PathEncoder, b *store.Builder, idx *store.PackageIndexEntries, pos, end token.Position, obj types.Object) {
-	if obj == nil || isSkippedObject(obj) {
-		return
-	}
-	fi, ok := fileIdx[pos.Filename]
-	if !ok {
-		return
-	}
-	// The posting goes to the package of the object named, which is not
-	// obj's for a member reached through another package's type.
-	obj = canonicalMember(obj, enc, fset)
-	sid := symbolID(obj, enc, fset)
-	idHash := store.Hash(sid)
-	line, col, endCol := u32pos(pos.Line), u32pos(pos.Column), u32pos(end.Column)
-	toPkgHash := store.Hash(check.ImportPath(obj.Pkg().Path()))
-	b.AddRef(store.RefInput{
-		FileIdx:        fi,
-		Line:           line,
-		Col:            col,
-		EndCol:         endCol,
-		ToSymbolIDHash: idHash,
-		ToPkgHash:      toPkgHash,
-	})
-	idx.SymStrs = append(idx.SymStrs, store.SymStrEntry{IDHash: idHash, SymbolID: sid})
-	idx.Postings = append(idx.Postings, store.PostingEntry{
-		TargetPkgHash: toPkgHash,
-		TargetIDHash:  idHash,
-		File:          storedFiles[fi],
-		Line:          line,
-		Col:           col,
-		EndCol:        endCol,
-	})
 }
 
 // registerMethodSet records every method in named's pointer method set (a
