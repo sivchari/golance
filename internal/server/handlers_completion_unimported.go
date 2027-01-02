@@ -42,7 +42,12 @@ func (s *Server) appendUnimported(ctx context.Context, cf checkedFileResult, lis
 	var items []langfeat.CompletionItem
 	var incomplete bool
 	if uctx.Selector == "" {
-		readyOnly := list.HasTypedExpression && utf8.RuneCountInString(uctx.Prefix) >= 2 && s.answeringCold()
+		known := list.HasTypedExpression
+		if uctx.ResolvedQualifier != "" && len(list.Items) > 0 {
+			first := list.Items[0]
+			known = first.Kind == langfeat.KindPackage && first.Label == uctx.ResolvedQualifier
+		}
+		readyOnly := known && utf8.RuneCountInString(uctx.Prefix) >= 2 && s.answeringCold()
 		items, incomplete = s.unimportedPackages(ctx, ws, cf, uctx, readyOnly)
 	} else {
 		// The import below waits for an index being opened.

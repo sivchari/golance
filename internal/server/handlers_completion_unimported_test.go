@@ -94,17 +94,30 @@ func TestHandleCompletion_UnimportedPackagePrefix(t *testing.T) {
 }
 
 func TestHandleCompletion_DuringIndexBuild_DefersUnreadModuleTrees(t *testing.T) {
-	const source = "package p\n\nfunc f(err error) error { return err }\n"
+	const source = `package p
+
+import metav1 "example.com/m/metadata"
+
+type Object struct {
+	metav1.TypeMeta
+}
+
+func f(err error) error { return err }
+`
 	s, paths := newAnsweringServerOver(t, map[string]string{
-		goModName: "module example.com/m\n\ngo 1.26\n",
-		"p.go":    source,
+		goModName:              "module example.com/m\n\ngo 1.26\n",
+		"p.go":                 source,
+		"metadata/metadata.go": "package metadata\n\ntype TypeMeta struct{}\n",
 	})
 	ws := s.workspace()
 	stdKey, build, _ := stdSettings(ws)
 	std := newSourceTree(&stdKey, &build)
 	close(std.done)
 	ready := newSourceTree(&treeKey{module: "example.com/erready"}, &build)
-	ready.byName = map[string][]string{"erready": {"example.com/erready"}}
+	ready.byName = map[string][]string{
+		"erready":   {"example.com/erready"},
+		"metaready": {"example.com/erready/meta"},
+	}
 	close(ready.done)
 	pending := newSourceTree(&treeKey{module: "example.com/erpending"}, &build)
 	lib := &s.completions.std
@@ -114,24 +127,30 @@ func TestHandleCompletion_DuringIndexBuild_DefersUnreadModuleTrees(t *testing.T)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	path := paths["p.go"]
-	pos := completionPosition(t, []byte(source), "return er")
-	params := mustMarshal(t, &protocol.CompletionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(path)},
-			Position:     pos,
-		},
-	})
-	answer, err := s.handleCompletion(ctx, params)
-	list, ok := answer.(*protocol.CompletionList)
-	if err != nil || ctx.Err() != nil || !ok || !list.IsIncomplete || len(list.Items) == 0 || list.Items[0].Label != "err" {
-		t.Fatalf("completion during indexing = %#v, %v (context: %v)", answer, err, ctx.Err())
+	request := func(prefix string) (any, error) {
+		return s.handleCompletion(ctx, mustMarshal(t, &protocol.CompletionParams{
+			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(path)},
+				Position:     completionPosition(t, []byte(source), prefix),
+			},
+		}))
 	}
-	itemLabeled(t, list.Items, "erready")
+	for _, tc := range []struct{ prefix, first, ready string }{
+		{"return er", "err", "erready"},
+		{"\tme", "metav1", "metaready"},
+	} {
+		answer, err := request(tc.prefix)
+		list, ok := answer.(*protocol.CompletionList)
+		if err != nil || ctx.Err() != nil || !ok || !list.IsIncomplete || len(list.Items) == 0 || list.Items[0].Label != tc.first {
+			t.Fatalf("completion at %q during indexing = %#v, %v (context: %v)", tc.prefix, answer, err, ctx.Err())
+		}
+		itemLabeled(t, list.Items, tc.ready)
+	}
 
 	pending.byName = map[string][]string{"erpending": {"example.com/erpending"}}
 	close(pending.done)
 	s.status.arrived()
-	answer, err = s.handleCompletion(ctx, params)
+	answer, err := request("return er")
 	items, ok := answer.(protocol.CompletionItemSlice)
 	if err != nil || !ok {
 		t.Fatalf("completion after indexing = %#v, %v", answer, err)
