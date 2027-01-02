@@ -84,11 +84,12 @@ func (s *Server) coldReferences(ctx context.Context, u uri.URI, pos protocol.Pos
 func (s *Server) coldReferenceTarget(ctx context.Context, u uri.URI, pos protocol.Position) (*workspace, types.Object, bool) {
 	// A request may arrive before the workspace is loaded, and an index about
 	// to be opened from disk answers soon enough.
-	ws := s.waitWorkspace(ctx)
-	if ws == nil || ws.depCache.cold == nil {
+	if ws := s.waitWorkspace(ctx); ws == nil || ws.depCache.cold == nil {
 		return nil, nil, false
 	}
-	if _, _, err := s.view(ctx, needOpened); err != nil || !s.answeringCold() || (s.set != nil && !s.set.single()) {
+	// Imports edited before the load can replace the first workspace.
+	ws, _, err := s.view(ctx, needOpened)
+	if err != nil || !s.answeringCold() || (s.set != nil && !s.set.single()) {
 		return nil, nil, false
 	}
 	cf := s.identifierInFile(ctx, u, pos)

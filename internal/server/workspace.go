@@ -551,7 +551,6 @@ func sameGoFiles(a, b []string) bool {
 // invalidation through changedExportSet.
 func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	s.setWorkspaceMu.Lock()
-	defer s.setWorkspaceMu.Unlock()
 
 	// The views are of the graph being replaced.
 	s.platforms.drop()
@@ -680,8 +679,6 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 	// queues a path via markPendingOpen while s.workspace() is nil, so
 	// nothing is pending here again once it is not.
 	s.drainPendingOpens(newWS)
-	// Spawned, as it takes the lock held here.
-	s.spawn(func(context.Context) { s.editorChanged(s.overlay.OpenFiles()...) })
 	if reuse {
 		// Nothing else tells a check of what imports a package that is gone.
 		engine.InvalidateDependency(closureDirs(newWS, changed))
@@ -698,6 +695,11 @@ func (s *Server) setWorkspace(root string, snap *graph.Snapshot) {
 
 	// Last, as it reads files: nothing above may wait for it.
 	s.warnNewerGo(root, snap)
+	s.setWorkspaceMu.Unlock()
+
+	// Imports edited during the load must be visible before queries stop
+	// waiting for the index to open. editorChanged takes setWorkspaceMu.
+	s.editorChanged(s.overlay.OpenFiles()...)
 }
 
 // refreshIndexResolver updates an open index without reviving a database
