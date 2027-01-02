@@ -267,6 +267,7 @@ func TestE2E_WorktreeSharesIndex(t *testing.T) {
 			t.Errorf("worktree A: references on Sum hold a file of worktree B: %+v", l)
 		}
 	}
+	again.stop(t)
 }
 
 // TestE2E_WorktreeSimultaneousStartup verifies that two worktrees of the
