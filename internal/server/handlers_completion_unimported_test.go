@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+	"weak"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -89,6 +91,52 @@ func TestHandleCompletion_UnimportedPackagePrefix(t *testing.T) {
 	if !strings.Contains(got.AdditionalTextEdits[0].NewText, `"example.com/servermod/greet"`) {
 		t.Errorf("AdditionalTextEdits[0].NewText = %q, want it to import example.com/servermod/greet", got.AdditionalTextEdits[0].NewText)
 	}
+}
+
+func TestHandleCompletion_DuringIndexBuild_DefersUnreadModuleTrees(t *testing.T) {
+	const source = "package p\n\nfunc f(err error) error { return err }\n"
+	s, paths := newAnsweringServerOver(t, map[string]string{
+		goModName: "module example.com/m\n\ngo 1.26\n",
+		"p.go":    source,
+	})
+	ws := s.workspace()
+	stdKey, build, _ := stdSettings(ws)
+	std := newSourceTree(&stdKey, &build)
+	close(std.done)
+	ready := newSourceTree(&treeKey{module: "example.com/erready"}, &build)
+	ready.byName = map[string][]string{"erready": {"example.com/erready"}}
+	close(ready.done)
+	pending := newSourceTree(&treeKey{module: "example.com/erpending"}, &build)
+	lib := &s.completions.std
+	lib.mu.Lock()
+	lib.index, lib.modules, lib.modulesOf = std, []*sourceTree{ready, pending}, weak.Make(ws.snap)
+	lib.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	path := paths["p.go"]
+	pos := completionPosition(t, []byte(source), "return er")
+	params := mustMarshal(t, &protocol.CompletionParams{
+		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(path)},
+			Position:     pos,
+		},
+	})
+	answer, err := s.handleCompletion(ctx, params)
+	list, ok := answer.(*protocol.CompletionList)
+	if err != nil || ctx.Err() != nil || !ok || !list.IsIncomplete || len(list.Items) == 0 || list.Items[0].Label != "err" {
+		t.Fatalf("completion during indexing = %#v, %v (context: %v)", answer, err, ctx.Err())
+	}
+	itemLabeled(t, list.Items, "erready")
+
+	pending.byName = map[string][]string{"erpending": {"example.com/erpending"}}
+	close(pending.done)
+	s.status.arrived()
+	answer, err = s.handleCompletion(ctx, params)
+	items, ok := answer.(protocol.CompletionItemSlice)
+	if err != nil || !ok {
+		t.Fatalf("completion after indexing = %#v, %v", answer, err)
+	}
+	itemLabeled(t, items, "erpending")
 }
 
 // TestHandleCompletion_UnimportedMemberSelector covers shape 2: typing

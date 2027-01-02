@@ -128,13 +128,20 @@ func (s *Server) moduleTrees(ws *workspace) []*sourceTree {
 	return trees
 }
 
-// listed waits for trees to be listed and returns those that were before ctx
-// ended, and whether that is all of them.
-func listed(ctx context.Context, trees []*sourceTree) (done []*sourceTree, all bool) {
+// listed returns modules whose listings have finished and whether that is all
+// of them. With readyOnly it returns without waiting for a listing to finish.
+func listed(ctx context.Context, trees []*sourceTree, readyOnly bool) (done []*sourceTree, all bool) {
 	for _, tree := range trees {
-		if awaitStd(ctx, tree.done) {
-			done = append(done, tree)
+		if readyOnly {
+			select {
+			case <-tree.done:
+			default:
+				continue
+			}
+		} else if !awaitStd(ctx, tree.done) {
+			continue
 		}
+		done = append(done, tree)
 	}
 	return done, len(done) == len(trees)
 }
@@ -143,10 +150,16 @@ func listed(ctx context.Context, trees []*sourceTree) (done []*sourceTree, all b
 // the standard library's and those of the required modules. all is false if
 // ctx ended before they were all listed.
 func (s *Server) completionTrees(ctx context.Context, ws *workspace) (trees []*sourceTree, all bool) {
+	return s.completionTreesFor(ctx, ws, false)
+}
+
+// completionTreesFor can omit modules that are still being listed. Standard
+// library candidates are waited for in either case.
+func (s *Server) completionTreesFor(ctx context.Context, ws *workspace, readyModulesOnly bool) (trees []*sourceTree, all bool) {
 	index := s.stdReading(ws)
 	modules := s.moduleTrees(ws)
 	ok := awaitStd(ctx, index.done)
-	modules, all = listed(ctx, modules)
+	modules, all = listed(ctx, modules, readyModulesOnly)
 	if !ok {
 		return modules, false
 	}

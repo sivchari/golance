@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/sivchari/golance/internal/check"
 	"github.com/sivchari/golance/internal/langfeat"
@@ -41,7 +42,8 @@ func (s *Server) appendUnimported(ctx context.Context, cf checkedFileResult, lis
 	var items []langfeat.CompletionItem
 	var incomplete bool
 	if uctx.Selector == "" {
-		items, incomplete = s.unimportedPackages(ctx, ws, cf, uctx)
+		readyOnly := list.HasTypedExpression && utf8.RuneCountInString(uctx.Prefix) >= 2 && s.answeringCold()
+		items, incomplete = s.unimportedPackages(ctx, ws, cf, uctx, readyOnly)
 	} else {
 		// The import below waits for an index being opened.
 		if _, _, err := s.view(ctx, needOpened); err != nil {
@@ -57,8 +59,8 @@ func (s *Server) appendUnimported(ctx context.Context, cf checkedFileResult, lis
 
 // unimportedPackages returns, for a shape-1 lookup, the packages whose name
 // starts with uctx.Prefix and means nothing at the cursor yet.
-func (s *Server) unimportedPackages(ctx context.Context, ws *workspace, cf checkedFileResult, uctx langfeat.UnimportedContext) (items []langfeat.CompletionItem, incomplete bool) {
-	l := s.newUnimportedLookup(ctx, ws, cf)
+func (s *Server) unimportedPackages(ctx context.Context, ws *workspace, cf checkedFileResult, uctx langfeat.UnimportedContext, readyOnly bool) (items []langfeat.CompletionItem, incomplete bool) {
+	l := s.newUnimportedLookup(ctx, ws, cf, readyOnly)
 	l.declared = uctx.Declared
 	candidates, more := l.packagesStartingWith(uctx.Prefix)
 	incomplete = l.unlisted || more
@@ -72,7 +74,7 @@ func (s *Server) unimportedPackages(ctx context.Context, ws *workspace, cf check
 // packages called uctx.Selector, it offers the matching members of every one
 // of the first tier having any, as gopls does.
 func (s *Server) unimportedMembers(ctx context.Context, ws *workspace, cf checkedFileResult, uctx langfeat.UnimportedContext) (items []langfeat.CompletionItem, incomplete bool) {
-	l := s.newUnimportedLookup(ctx, ws, cf)
+	l := s.newUnimportedLookup(ctx, ws, cf, false)
 	choices := l.named(uctx.Selector)
 	incomplete = l.unlisted
 
