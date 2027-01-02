@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
@@ -369,6 +370,7 @@ func TestHandleDefinition_ImportPath_Unresolved(t *testing.T) {
 func TestHandleReferences_PackageName(t *testing.T) {
 	indexed, snap, _ := newTestServer(t)
 	noIndex, _ := newTestServerNoIndex(t)
+	noIndex.status.enter(indexBuilding)
 	file := snap.Packages["example.com/servermod/depuse"].GoFiles[0]
 	src := string(mustReadFile(t, file))
 	decl := positionIn(src, strings.Index(src, `"fmt"`))
@@ -381,10 +383,12 @@ func TestHandleReferences_PackageName(t *testing.T) {
 		want        []protocol.Position
 	}{
 		{"indexed", indexed, false, []protocol.Position{use}},
-		{"no index yet, with the declaration", noIndex, true, []protocol.Position{decl, use}},
+		{"index building, with the declaration", noIndex, true, []protocol.Position{decl, use}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := tt.s.handleReferences(t.Context(), mustMarshal(t, &protocol.ReferenceParams{
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			result, err := tt.s.handleReferences(ctx, mustMarshal(t, &protocol.ReferenceParams{
 				TextDocumentPositionParams: protocol.TextDocumentPositionParams{
 					TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
 					Position:     use,

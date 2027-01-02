@@ -633,6 +633,11 @@ func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (
 	if locs, ok := s.coldReferences(ctx, p.TextDocument.URI, p.Position, p.Context.IncludeDeclaration); ok {
 		return s.toLSPLocations(ctx, locs), nil
 	}
+	if s.answeringCold() {
+		if locs, ok := s.packageNameReferencesFallback(ctx, p.TextDocument.URI, p.Position, p.Context.IncludeDeclaration); ok {
+			return locs, nil
+		}
+	}
 	resolver, ok := s.resolverFor(ctx, needCurrent)
 	if !ok {
 		if locs, ok := s.packageNameReferencesFallback(ctx, p.TextDocument.URI, p.Position, p.Context.IncludeDeclaration); ok {
@@ -674,22 +679,9 @@ func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (
 	return s.withInterfaceCalls(ctx, resolver, path, line, col, s.toLSPLocations(ctx, locs)), nil
 }
 
-// packageNameReferencesFallback answers handleReferences' file-local
-// fallback for a package-QUALIFIER identifier (the "os" in "os.Getenv"):
-// the workspace facts index never records a *types.PkgName as an indexable
-// symbol (it names an import, not a workspace declaration), so
-// resolver.References either errors ("no symbol at this position") or,
-// once the index does answer for some other reason, still cannot have
-// found anything for this position -- either way this tries
-// langfeat.PackageNameReferences against the type-checked file directly,
-// mirroring definitionFallback's identical index-independent path on the
-// definition side (see langfeat.PackageNameDefinition's doc for the same
-// root cause). Scope is deliberately file-local, not workspace-wide: a
-// package qualifier is local to the importing file by construction (see
-// PackageNameReferences' doc), so this already closes the gap a user
-// expects clicking a qualifier without needing the facts index at all. ok
-// is false if offset is not on a *types.PkgName identifier, or nothing
-// resolved.
+// packageNameReferencesFallback finds references to a package qualifier such
+// as fmt in fmt.Println. The import and its uses belong to one file, and
+// the workspace index does not record them.
 func (s *Server) packageNameReferencesFallback(ctx context.Context, u uri.URI, pos protocol.Position, includeDecl bool) (protocol.LocationSlice, bool) {
 	cf := s.identifierInFile(ctx, u, pos)
 	if !cf.ok {
