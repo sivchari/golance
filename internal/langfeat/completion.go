@@ -163,6 +163,9 @@ type UnimportedContext struct {
 	// Declared reports, in shape 1, whether a name already means something
 	// at the cursor: an import added under it would not be what it names.
 	Declared func(name string) bool
+	// ResolvedQualifier is the name under the cursor when both an imported
+	// qualifier and the member it selects already resolve in the check.
+	ResolvedQualifier string
 }
 
 // Unimported reports the UnimportedContext for the cursor at offset in
@@ -202,7 +205,20 @@ func Unimported(cp *check.CheckedPackage, text []byte, file string, offset int) 
 		_, obj := scope.LookupParent(name, ctxPos)
 		return obj != nil
 	}
-	return UnimportedContext{Prefix: prefix, Declared: declared}, true
+	result := UnimportedContext{Prefix: prefix, Declared: declared}
+	if len(path) > 1 {
+		id, _ := path[0].(*ast.Ident)
+		sel, _ := path[1].(*ast.SelectorExpr)
+		if id != nil && sel != nil && sel.X == id {
+			pkg, _ := cp.Info().Uses[id].(*types.PkgName)
+			member := cp.Info().Uses[sel.Sel]
+			// go/types also records uses of inaccessible imported names.
+			if pkg != nil && member != nil && member.Pkg() == pkg.Imported() && member.Exported() && validType(member.Type()) {
+				result.ResolvedQualifier = id.Name
+			}
+		}
+	}
+	return result, true
 }
 
 // UnimportedPackageCandidate names a graph-known package that could satisfy
