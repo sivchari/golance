@@ -1,11 +1,13 @@
 package xref
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
+	"strings"
 
 	"github.com/sivchari/golance/internal/index"
 )
@@ -152,73 +154,35 @@ func (r *Resolver) References(ctx context.Context, file string, line, col int, i
 	if err != nil {
 		return nil, err
 	}
-	out = append(out, refs...)
-
 	enterPhase(ctx, "sortDedup")
-	out = dedupeLocations(out)
-	sortLocations(out)
-	return out, nil
+	return sortedUniqueLocations(append(refs, out...)), nil
 }
 
-// dedupeLocations removes duplicate Locations (comparing every field),
-// preserving the first occurrence's position otherwise. References can
-// merge several independently-sorted location lists (target's own plus one
-// per corresponding method), so a location that -- however unlikely --
-// turns up in more than one of them must still be reported only once.
-func dedupeLocations(locs []Location) []Location {
-	seen := make(map[Location]bool, len(locs))
-	out := locs[:0]
-	for _, l := range locs {
-		if seen[l] {
-			continue
-		}
-		seen[l] = true
-		out = append(out, l)
-	}
-	return out
+// sortedUniqueLocations sorts locs in place and removes identical spans.
+func sortedUniqueLocations(locs []Location) []Location {
+	sortLocations(locs)
+	return slices.Compact(locs)
 }
 
-// locationsForAll collects every location referencing any symbol in wanted,
-// via one [store.DB.PostingsFor] prefix scan per wanted symbol: each scan
-// costs work proportional to that symbol's own result size (how many
-// packages reference it, and how many locations each contributes), not to
-// the number of packages that COULD reference it — the reverse reference
-// index (internal/store's bucketRefPostings) is keyed by (targetPkgHash,
-// targetIDHash, srcPkgHash) precisely so this lookup never has to fall back
-// to scanning every unit in wanted's defining package's reverse-dependency
-// closure the way locationsFor's predecessor did.
-//
-// A single physical reference location can only ever be posted under ONE
-// wanted symbol's key (store.Ref/store.PostingEntry both carry exactly one
-// (ToPkgHash, ToSymbolIDHash) target), so unioning every wanted symbol's own
-// results here can never introduce a duplicate the way merging overlapping
-// closure walks used to risk — no additional internal dedup is needed
-// beyond References' own top-level dedupeLocations, which exists for a
-// different reason (folding in the declaration location).
-//
-// ctx is checked once per wanted symbol (rather than per posting record):
-// wanted is always small (References' own target plus, for a method, its
-// corresponding-method symbols — see References' doc), so this is a
-// lighter-weight cancellation point than the old per-closure-unit check,
-// not a coarser one.
+// locationsForAll collects the unsorted references to wanted from the
+// reverse index. Each lookup reads only packages that recorded a use.
 func (r *Resolver) locationsForAll(ctx context.Context, wanted []resolvedSymbol) ([]Location, error) {
 	var out []Location
 	for _, w := range wanted {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		locs, err := r.postingsFor(ctx, w.PkgHash, w.IDHash)
+		var err error
+		out, err = r.appendPostings(ctx, out, w.PkgHash, w.IDHash)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, locs...)
 	}
 
-	sortLocations(out)
 	return out, nil
 }
 
-// postingsFor returns every location referencing the symbol identified by
+// appendPostings appends every location referencing the symbol identified by
 // (targetPkgHash, targetIDHash), read directly from [store.DB]'s postings
 // index rather than any cached facts blob (see store.DB.PostingsFor's doc):
 // a posting is written in the same bbolt transaction as its source
@@ -229,12 +193,11 @@ func (r *Resolver) locationsForAll(ctx context.Context, wanted []resolvedSymbol)
 // posting record's own encoded size and location count, the direct
 // counterpart of what scanUnitForWanted's predecessor reported per closure
 // unit, just at the new path's actual granularity.
-func (r *Resolver) postingsFor(ctx context.Context, targetPkgHash, targetIDHash uint64) ([]Location, error) {
+func (r *Resolver) appendPostings(ctx context.Context, out []Location, targetPkgHash, targetIDHash uint64) ([]Location, error) {
 	recs, err := r.postingRecords(ctx, targetPkgHash, targetIDHash)
 	if err != nil {
 		return nil, err
 	}
-	var out []Location
 	for _, rec := range recs {
 		for _, loc := range rec.Locations {
 			out = append(out, Location{File: absPath(r.root, loc.File, r.relative), Line: loc.Line, Col: loc.Col, EndCol: loc.EndCol})
@@ -256,14 +219,16 @@ func u32pos(n int) uint32 {
 }
 
 func sortLocations(locs []Location) {
-	sort.Slice(locs, func(i, j int) bool {
-		a, b := locs[i], locs[j]
-		if a.File != b.File {
-			return a.File < b.File
+	slices.SortFunc(locs, func(a, b Location) int {
+		if order := strings.Compare(a.File, b.File); order != 0 {
+			return order
 		}
-		if a.Line != b.Line {
-			return a.Line < b.Line
+		if order := cmp.Compare(a.Line, b.Line); order != 0 {
+			return order
 		}
-		return a.Col < b.Col
+		if order := cmp.Compare(a.Col, b.Col); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.EndCol, b.EndCol)
 	})
 }

@@ -1370,9 +1370,7 @@ func (r *Resolver) locationsOfSymbols(ctx context.Context, syms []resolvedSymbol
 		}
 		out = append(out, loc)
 	}
-	out = dedupeLocations(out)
-	sortLocations(out)
-	return out, nil
+	return sortedUniqueLocations(out), nil
 }
 
 // candidatesByAllMethods returns, for every candidate of kind wantKind that
