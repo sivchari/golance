@@ -26,56 +26,33 @@ func readExportBytes(data []byte, fset *token.FileSet, imports map[string]*types
 	return gcexportdata.Read(io.LimitReader(bytes.NewReader(data), int64(len(data))), fset, imports, path)
 }
 
-// DuplicateImportPath reports the first import path reachable from tpkg
-// through two non-identical *types.Package objects, or "" if none exists.
-// Confirmed root cause of every observed WriteExport/ReadExport round-trip
-// failure in production (five real corpus packages, one shared dependency
-// cluster): gcexportdata's writer indexes referenced packages by object
-// identity, not by path, so it happily serializes two manifest entries
-// sharing one PkgPath when tpkg's own dependency resolution embedded two
-// non-identical instances of it — an identity split somewhere upstream
-// (see typecheck.Cache's own doc for the general class, and
-// internal/depcheck.Provider's closureScope for its declaration-only-check
-// counterpart). gcexportdata's own reader then panics decoding that
-// manifest: golang.org/x/tools/internal/gcimporter.iimportCommon's "found
-// duplicate PkgPaths" self-diagnostic (added for their own issue #63822)
-// calls a hard-coded nil reportf in the public gcexportdata.Read/
-// IImportData entry point, an unconditional nil-pointer dereference the
-// moment it fires — confirmed by decoding real corpus blobs with x/tools'
-// own panic recovery disabled. Callers should check this before calling
-// WriteExport: it turns that opaque "internal error while importing ...:
-// invalid memory address..." into an immediate, precisely-named
-// diagnostic; WriteExport+ReadExport's own round-trip check remains the
-// backstop for every other corruption shape.
-//
-// A breadth-first walk over Imports() (not a single flat scan) is
-// necessary and sufficient: Imports() of a decoded, complete package
-// reports its own full transitive reference set as a flat list (see
-// gcimporter's ureader.go: "Imports() of pkg are all of the transitive
-// packages that were loaded"), so walking one
-// hop from every package already visited reaches every package tpkg's own
-// exported declarations can possibly reference, without needing to walk
-// tpkg's declarations/types directly.
+// DuplicateImportPath reports an import path represented by two different
+// packages in tpkg's dependency graph. Export data uses package identity,
+// so the decoder cannot resolve a manifest with two copies of one path.
 func DuplicateImportPath(tpkg *types.Package) string {
-	// The imports of a package only referred to so far are set by the decode
-	// that completes it.
+	// A subsequent decode can complete a dependency and fill in its imports.
 	scopes.Lock()
 	defer scopes.Unlock()
-	seen := map[string]*types.Package{tpkg.Path(): tpkg}
-	queue := tpkg.Imports()
-	for len(queue) > 0 {
-		pkg := queue[0]
-		queue = queue[1:]
-		if existing, ok := seen[pkg.Path()]; ok {
+
+	seen := make(map[string]*types.Package)
+	var visit func(*types.Package) string
+	visit = func(pkg *types.Package) string {
+		path := pkg.Path()
+		if existing := seen[path]; existing != nil {
 			if existing != pkg {
-				return pkg.Path()
+				return path
 			}
-			continue
+			return ""
 		}
-		seen[pkg.Path()] = pkg
-		queue = append(queue, pkg.Imports()...)
+		seen[path] = pkg
+		for _, imp := range pkg.Imports() {
+			if dup := visit(imp); dup != "" {
+				return dup
+			}
+		}
+		return ""
 	}
-	return ""
+	return visit(tpkg)
 }
 
 // ExportVerifier checks that export data decodes. Its packages and positions
