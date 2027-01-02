@@ -81,6 +81,9 @@ func (r *Resolver) resolveWithDependency(ctx context.Context, file string, line,
 		if cerr := ctx.Err(); cerr != nil {
 			return resolvedSymbol{}, nil, cerr
 		}
+		if _, unindexed := r.db.(noIndex); unindexed {
+			return resolvedSymbol{}, nil, derr
+		}
 		// The workspace's own references to it need no declaration.
 		if r.logger != nil {
 			r.logger.Printf("xref: %s: declaration unavailable: %v", pkgPath, derr)
@@ -140,6 +143,9 @@ func (r *Resolver) dependencySymbol(ctx context.Context, pkgPath string, idHash 
 	cp, err := r.deps.PackageWithBodies(ctx, pkgPath)
 	if err != nil {
 		return nil, err
+	}
+	if _, unindexed := r.db.(noIndex); unindexed && cp.Incomplete() {
+		return nil, fmt.Errorf("xref: incomplete dependency %s", pkgPath)
 	}
 	for _, id := range ids {
 		p, path, ok := splitSymbolID(id)

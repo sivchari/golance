@@ -32,6 +32,10 @@ import (
 // of the index; a name in more of them is left to the index.
 const maxColdReferenceDirs = 16
 
+// maxColdDependencyReferenceDirs bounds the workspace importers checked for a
+// package-level symbol declared outside the workspace.
+const maxColdDependencyReferenceDirs = 24
+
 // coldReferences answers references while the index is being built. ok is
 // false where the index has to answer: for methods, for a name too widely
 // used, for what is not local after a change, and whenever a check might be
@@ -42,7 +46,7 @@ func (s *Server) coldReferences(ctx context.Context, u uri.URI, pos protocol.Pos
 		return nil, false
 	}
 	path := u.FsPath()
-	files, ok := s.coldReferenceFiles(ws, path, obj)
+	files, dependency, ok := s.coldReferenceFiles(ws, path, obj)
 	if !ok {
 		return nil, false
 	}
@@ -55,7 +59,11 @@ func (s *Server) coldReferences(ctx context.Context, u uri.URI, pos protocol.Pos
 		return nil, false
 	}
 	ctx = xref.WithUnsaved(ctx, func() *xref.Unsaved { return facts })
-	locs, err := s.referenceLocations(ctx, xref.NewUnindexed(ws.snap), path, line, col, includeDecl)
+	var opts []xref.Option
+	if dependency {
+		opts = append(opts, xref.WithDependencies(ws.depProvider))
+	}
+	locs, err := s.referenceLocations(ctx, xref.NewUnindexed(ws.snap, opts...), path, line, col, includeDecl)
 	// The index says why there is none.
 	return locs, err == nil && len(locs) > 0
 }
@@ -114,34 +122,44 @@ func isLocal(obj types.Object) bool {
 	return obj.Pkg() != nil && obj.Parent() != nil && obj.Parent() != obj.Pkg().Scope()
 }
 
-// coldReferenceFiles returns files whose packages hold every reference to obj,
-// which file declares or uses, or ok=false if the index has to answer.
-func (s *Server) coldReferenceFiles(ws *workspace, file string, obj types.Object) (files []string, ok bool) {
+// coldReferenceFiles returns the workspace files whose packages can refer to obj.
+// The dependency flag means the declaring package also needs a separate check.
+func (s *Server) coldReferenceFiles(ws *workspace, file string, obj types.Object) (files []string, dependency, ok bool) {
 	if isLocal(obj) {
-		return []string{file}, true
+		return []string{file}, false, true
 	}
 	// The build reads the files of a package once, so after a change on disk a
 	// check of an importer may be against what is no longer there. An unsaved
 	// change drops what was checked before it, see recheckImporters.
 	if s.status.stale() != nil {
-		return nil, false
+		return nil, false, false
 	}
 	pkgPath := obj.Pkg().Path()
-	if pkg, found := ws.snap.Package(pkgPath); !found || !pkg.Root {
-		return nil, false
+	pkg, found := ws.snap.Package(pkgPath)
+	if !found {
+		return nil, false, false
 	}
-	// A package selects an exported field of any type it gets hold of, so every
-	// package reaching the declaring one can name it.
+	if !pkg.Root {
+		if ws.depProvider == nil || ws.snap.IsExternalTestOfRoot(pkg) || !isPackageLevel(obj) || !obj.Exported() {
+			return nil, false, false
+		}
+		files, ok := s.filesNaming(ws, ws.snap.Importers(pkgPath), obj.Name(), maxColdDependencyReferenceDirs)
+		return files, true, ok
+	}
+	var paths []string
+	// Every package reaching the declaring one can select an exported field.
 	if isField(obj) && obj.Exported() {
-		return s.filesNaming(ws, ws.snap.ClosureUnits(pkgPath), obj.Name())
+		paths = ws.snap.ClosureUnits(pkgPath)
+	} else {
+		paths = append([]string{pkgPath}, ws.snap.Importers(pkgPath)...)
 	}
-	return s.filesNaming(ws, append([]string{pkgPath}, ws.snap.Importers(pkgPath)...), obj.Name())
+	files, ok = s.filesNaming(ws, paths, obj.Name(), maxColdReferenceDirs)
+	return files, false, ok
 }
 
 // filesNaming returns the files mentioning name among those of the workspace's
-// packages of pkgPaths, or ok=false if they are spread over more than
-// maxColdReferenceDirs directories.
-func (s *Server) filesNaming(ws *workspace, pkgPaths []string, name string) (files []string, ok bool) {
+// packages of pkgPaths, or ok=false if they exceed maxDirs directories.
+func (s *Server) filesNaming(ws *workspace, pkgPaths []string, name string, maxDirs int) (files []string, ok bool) {
 	dirs := make(map[string]bool)
 	for _, path := range pkgPaths {
 		// An external test package is no Root, though the workspace's.
@@ -162,7 +180,7 @@ func (s *Server) filesNaming(ws *workspace, pkgPaths []string, name string) (fil
 		}
 		files = append(files, found...)
 		matched++
-		if matched > maxColdReferenceDirs {
+		if matched > maxDirs {
 			return nil, false
 		}
 	}
