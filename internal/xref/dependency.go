@@ -285,9 +285,7 @@ func (r *Resolver) dependencyReferences(ctx context.Context, target resolvedSymb
 	if err != nil {
 		return nil, err
 	}
-	out = dedupeLocations(append(out, refs...))
-	sortLocations(out)
-	return out, nil
+	return sortedUniqueLocations(append(refs, out...)), nil
 }
 
 // methodOf returns obj if it is a method.
@@ -473,7 +471,7 @@ func (r *Resolver) dependencyImplementationsOf(ctx context.Context, dep *depende
 		}
 		out = append(out, local...)
 	}
-	return finishImplementations(out), nil
+	return sortedUniqueLocations(out), nil
 }
 
 // TypeParamImplementations searches for types matching param's method-only
@@ -522,14 +520,7 @@ func (r *Resolver) queryImplementations(ctx context.Context, q *methodSetQuery) 
 	if err != nil {
 		return nil, err
 	}
-	return finishImplementations(append(out, found...)), nil
-}
-
-// finishImplementations orders locs, without duplicates.
-func finishImplementations(locs []Location) []Location {
-	locs = dedupeLocations(locs)
-	sortLocations(locs)
-	return locs
+	return sortedUniqueLocations(append(out, found...)), nil
 }
 
 // addDependencyMatches extends locs, the workspace's answer about target, with
@@ -549,7 +540,7 @@ func (r *Resolver) addDependencyMatches(ctx context.Context, target resolvedSymb
 	if len(found) == 0 {
 		return locs, nil
 	}
-	return finishImplementations(append(locs, found...)), nil
+	return sortedUniqueLocations(append(locs, found...)), nil
 }
 
 // factsQuery builds the query about a workspace symbol from the facts index.

@@ -83,7 +83,7 @@ func (r *Resolver) Uses(ctx context.Context, syms []Symbol) ([]Location, error) 
 	if err != nil {
 		return nil, err
 	}
-	return dedupeLocations(locs), nil
+	return sortedUniqueLocations(locs), nil
 }
 
 // Corresponding returns the methods on the other side of an interface
