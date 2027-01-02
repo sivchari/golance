@@ -613,18 +613,7 @@ func spanLocation(start, end token.Position) (xref.Location, bool) {
 	}, true
 }
 
-// handleReferences answers textDocument/references. resolver.References'
-// error is split three ways: context.Canceled/DeadlineExceeded propagates
-// as-is (rpc's dispatchRequest already maps it to a requestCancelled
-// response, and there is nothing useful to fall back to for a request the
-// client itself gave up on); xref.ErrNoSymbolAt -- an ordinary "no symbol
-// at this position" miss -- keeps the pre-existing fallback-then-empty
-// behavior below, since a package-qualifier identifier is exactly such a
-// miss (the facts index never records a *types.PkgName as an indexable
-// symbol, see packageNameReferencesFallback's doc); any other error is a
-// genuine facts-read failure and is logged and surfaced to the client as an
-// InternalError instead of silently answering an empty result, which used
-// to make a real fault indistinguishable from a true "0 references" answer.
+// handleReferences answers textDocument/references, using the index once ready.
 func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (any, error) {
 	var p protocol.ReferenceParams
 	if err := protocol.Unmarshal(params, &p); err != nil {
@@ -645,6 +634,12 @@ func (s *Server) handleReferences(ctx context.Context, params json.RawMessage) (
 		}
 		return nil, s.indexUnavailableError(ctx, "references")
 	}
+	return s.indexedReferences(ctx, resolver, &p)
+}
+
+// indexedReferences looks up references with a ready index. A missing symbol
+// may be a package qualifier. Other lookup errors propagate to the client.
+func (s *Server) indexedReferences(ctx context.Context, resolver *xref.Resolver, p *protocol.ReferenceParams) (any, error) {
 	path := p.TextDocument.URI.FsPath()
 	if locs, ok := s.excludedReferences(ctx, path, p.Position, p.Context.IncludeDeclaration); ok {
 		return s.toLSPLocations(ctx, locs), nil
