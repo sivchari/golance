@@ -38,7 +38,7 @@ const (
 	// It covers the files an editor session keeps open at once.
 	defaultMaxOpen = 32
 	// defaultMaxBytes is the Limits.Bytes used when the field is left zero.
-	defaultMaxBytes = 6 << 20
+	defaultMaxBytes = 8 << 20
 
 	// maxFileCache bounds Engine.fc, the per-file disk-content cache (see
 	// Engine.ReadFile): large enough to hold every file of the biggest
@@ -99,7 +99,7 @@ type Limits struct {
 	Open int
 	// Bytes bounds the source of the packages cached, open or not, which
 	// what a checked package holds grows with, at about 25 times its size.
-	// Those without an open document go first. Defaults to 6 MiB.
+	// Those without an open document go first. Defaults to 8 MiB.
 	Bytes int
 	// EarlyBytes is how much source a unit must hold beside its edited files
 	// for their diagnostics to be published ahead of the whole unit's (see
