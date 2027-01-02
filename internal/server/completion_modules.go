@@ -143,8 +143,10 @@ func listed(ctx context.Context, trees []*sourceTree) (done []*sourceTree, all b
 // the standard library's and those of the required modules. all is false if
 // ctx ended before they were all listed.
 func (s *Server) completionTrees(ctx context.Context, ws *workspace) (trees []*sourceTree, all bool) {
-	index, ok := s.stdIndexOf(ctx, ws)
-	modules, all := listed(ctx, s.moduleTrees(ws))
+	index := s.stdReading(ws)
+	modules := s.moduleTrees(ws)
+	ok := awaitStd(ctx, index.done)
+	modules, all = listed(ctx, modules)
 	if !ok {
 		return modules, false
 	}

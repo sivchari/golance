@@ -151,8 +151,14 @@ func (s *Server) loadWorkspaceAsync(ctx context.Context, root string) {
 	if !s.loadInitialWorkspace(root) {
 		return
 	}
-	s.warmSources()
+	if ws := s.workspace(); ws != nil {
+		s.stdReading(ws)
+	}
 	s.buildIndex(ctx, root)
+	// Walk required modules after indexing, unless completion already asked.
+	if ws := s.workspace(); ws != nil {
+		s.moduleTrees(ws)
+	}
 	s.revalidateIndex(ctx, root)
 
 	s.spawn(func(context.Context) { s.runStartupCASGC() })
