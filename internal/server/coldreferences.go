@@ -9,6 +9,8 @@ import (
 	"cmp"
 	"context"
 	"go/build"
+	"go/scanner"
+	"go/token"
 	"go/types"
 	"maps"
 	"os"
@@ -36,6 +38,13 @@ const maxColdReferenceDirs = 16
 // package-level symbol declared outside the workspace.
 const maxColdDependencyReferenceDirs = 24
 
+// Dependency fields can be selected by transitive importers. Bound both the
+// number of packages and the number of files sent to the checker.
+const (
+	maxColdDependencyFieldDirs  = 80
+	maxColdDependencyFieldFiles = 256
+)
+
 // coldReferences answers references while the index is being built. ok is
 // false where the index has to answer: for methods, for a name too widely
 // used, for what is not local after a change, and whenever a check might be
@@ -50,8 +59,9 @@ func (s *Server) coldReferences(ctx context.Context, u uri.URI, pos protocol.Pos
 	if !ok {
 		return nil, false
 	}
-	facts, ok := s.coldFacts(ctx, ws, files)
-	if !ok {
+	dependencyField := dependency && isField(obj)
+	facts, ok := s.coldFacts(ctx, ws, files, dependencyField)
+	if !ok || dependencyField && s.idx.Load() != nil {
 		return nil, false
 	}
 	line, col, ok := s.xrefPosition(path, pos)
@@ -140,10 +150,18 @@ func (s *Server) coldReferenceFiles(ws *workspace, file string, obj types.Object
 		return nil, false, false
 	}
 	if !pkg.Root {
-		if ws.depProvider == nil || ws.snap.IsExternalTestOfRoot(pkg) || !isPackageLevel(obj) || !obj.Exported() {
+		if ws.depProvider == nil || ws.snap.IsExternalTestOfRoot(pkg) || !obj.Exported() {
 			return nil, false, false
 		}
-		files, ok := s.filesNaming(ws, ws.snap.Importers(pkgPath), obj.Name(), maxColdDependencyReferenceDirs)
+		if isField(obj) {
+			limits := coldReferenceLimits{dirs: maxColdDependencyFieldDirs, files: maxColdDependencyFieldFiles, wholeIdent: true}
+			files, ok := s.filesNaming(ws, ws.snap.ClosureUnits(pkgPath), obj.Name(), limits)
+			return files, true, ok
+		}
+		if !isPackageLevel(obj) {
+			return nil, false, false
+		}
+		files, ok := s.filesNaming(ws, ws.snap.Importers(pkgPath), obj.Name(), coldReferenceLimits{dirs: maxColdDependencyReferenceDirs})
 		return files, true, ok
 	}
 	var paths []string
@@ -153,13 +171,18 @@ func (s *Server) coldReferenceFiles(ws *workspace, file string, obj types.Object
 	} else {
 		paths = append([]string{pkgPath}, ws.snap.Importers(pkgPath)...)
 	}
-	files, ok = s.filesNaming(ws, paths, obj.Name(), maxColdReferenceDirs)
+	files, ok = s.filesNaming(ws, paths, obj.Name(), coldReferenceLimits{dirs: maxColdReferenceDirs})
 	return files, false, ok
 }
 
+type coldReferenceLimits struct {
+	dirs, files int
+	wholeIdent  bool
+}
+
 // filesNaming returns the files mentioning name among those of the workspace's
-// packages of pkgPaths, or ok=false if they exceed maxDirs directories.
-func (s *Server) filesNaming(ws *workspace, pkgPaths []string, name string, maxDirs int) (files []string, ok bool) {
+// packages of pkgPaths, or ok=false if the candidates exceed the limits.
+func (s *Server) filesNaming(ws *workspace, pkgPaths []string, name string, limits coldReferenceLimits) (files []string, ok bool) {
 	dirs := make(map[string]bool)
 	for _, path := range pkgPaths {
 		// An external test package is no Root, though the workspace's.
@@ -171,25 +194,25 @@ func (s *Server) filesNaming(ws *workspace, pkgPaths []string, name string, maxD
 	open := s.openFiles()
 	matched := 0
 	for dir := range dirs {
-		found, err := s.filesContaining(&buildContext, dir, open, []byte(name))
+		found, err := s.filesContaining(&buildContext, dir, open, name, limits.wholeIdent)
 		if err != nil {
 			return nil, false
 		}
 		if len(found) == 0 {
 			continue
 		}
-		files = append(files, found...)
 		matched++
-		if matched > maxDirs {
+		if matched > limits.dirs || limits.files > 0 && len(files)+len(found) > limits.files {
 			return nil, false
 		}
+		files = append(files, found...)
 	}
 	return files, true
 }
 
 // filesContaining returns the Go files of dir that build under buildContext and
 // contain name, as the editor has those among open.
-func (s *Server) filesContaining(buildContext *build.Context, dir string, open []string, name []byte) ([]string, error) {
+func (s *Server) filesContaining(buildContext *build.Context, dir string, open []string, name string, wholeIdent bool) ([]string, error) {
 	candidates := slices.DeleteFunc(slices.Clone(open), func(path string) bool { return filepath.Dir(path) != dir })
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -199,6 +222,7 @@ func (s *Server) filesContaining(buildContext *build.Context, dir string, open [
 		candidates = append(candidates, filepath.Join(dir, e.Name()))
 	}
 	slices.Sort(candidates)
+	needle := []byte(name)
 	var files []string
 	for _, path := range slices.Compact(candidates) {
 		if !strings.HasSuffix(path, ".go") {
@@ -217,26 +241,60 @@ func (s *Server) filesContaining(buildContext *build.Context, dir string, open [
 				return nil, err
 			}
 		}
-		if bytes.Contains(text, name) {
+		if bytes.Contains(text, needle) && (!wholeIdent || containsGoIdentifier(text, name)) {
 			files = append(files, path)
 		}
 	}
 	return files, nil
 }
 
+// containsGoIdentifier reports whether text contains name as an identifier.
+// Keep the candidate if a lexical error could hide a reference.
+func containsGoIdentifier(text []byte, name string) bool {
+	var scan scanner.Scanner
+	file := token.NewFileSet().AddFile("", -1, len(text))
+	scan.Init(file, text, nil, 0)
+	for scan.ErrorCount == 0 {
+		_, tok, lit := scan.Scan()
+		if tok == token.IDENT && lit == name {
+			return true
+		}
+		if tok == token.EOF {
+			break
+		}
+	}
+	return scan.ErrorCount != 0
+}
+
 // coldFacts returns the facts of the packages of files, as the index records
-// them. ok is false if a check of one might be incomplete.
-func (s *Server) coldFacts(ctx context.Context, ws *workspace, files []string) (*xref.Unsaved, bool) {
+// them. For dependency fields, it stops waiting for checks if one fails or the
+// index arrives.
+func (s *Server) coldFacts(ctx context.Context, ws *workspace, files []string, dependencyField bool) (*xref.Unsaved, bool) {
 	var (
 		mu         sync.Mutex
 		taken      = make(map[*check.CheckedPackage]bool)
 		units      = make(map[uint64]*xref.UnsavedUnit)
 		incomplete atomic.Bool
 	)
+	var stop context.CancelFunc
+	if dependencyField {
+		ctx, stop = context.WithCancel(ctx)
+		defer stop()
+	}
+	failed := func() {
+		incomplete.Store(true)
+		if stop != nil {
+			stop()
+		}
+	}
 	fanOut(ctx, len(files), func(i int) {
+		if stop != nil && s.idx.Load() != nil {
+			stop()
+			return
+		}
 		cp, err := ws.rootFallback.Get(ctx, files[i])
 		if err != nil || cp.Partial() {
-			incomplete.Store(true)
+			failed()
 			return
 		}
 		mu.Lock()
@@ -248,7 +306,7 @@ func (s *Server) coldFacts(ctx context.Context, ws *workspace, files []string) (
 		}
 		unit := s.writeUnsaved(ctx, ws, unsavedCheck{cp: cp, u: cmp.Or(s.keptUnsaved(cp), new(unsavedUnit))}, nil)
 		if unit == noFacts() {
-			incomplete.Store(true)
+			failed()
 			return
 		}
 		mu.Lock()
