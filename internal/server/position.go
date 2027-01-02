@@ -20,15 +20,12 @@ import (
 // offset that lands inside a UTF-16 surrogate pair.
 func byteOffsetForPosition(text []byte, pos protocol.Position) (int, bool) {
 	i := 0
-	for line := uint32(0); line < pos.Line; {
-		if i >= len(text) {
+	for range pos.Line {
+		nl := bytes.IndexByte(text[i:], '\n')
+		if nl < 0 {
 			return 0, false
 		}
-		r, size := utf8.DecodeRune(text[i:])
-		i += size
-		if r == '\n' {
-			line++
-		}
+		i += nl + 1
 	}
 	col := uint32(0)
 	for i < len(text) {
