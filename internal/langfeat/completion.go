@@ -99,6 +99,9 @@ type CompletionList struct {
 	// Unimported reports that candidates from packages not yet imported
 	// apply at this position (see Unimported).
 	Unimported bool
+	// HasTypedExpression reports whether a bare expression has a candidate
+	// with a known type. Keyword, snippet and package-only lists do not count.
+	HasTypedExpression bool
 }
 
 // ErrNeedsWholePackage is returned by CompletionWithOptions for a file check

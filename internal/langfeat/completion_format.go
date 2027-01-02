@@ -3,6 +3,7 @@ package langfeat
 import (
 	"bytes"
 	"fmt"
+	"go/ast"
 	"go/types"
 	"strconv"
 	"strings"
@@ -25,6 +26,11 @@ func (c *completer) list() *CompletionList {
 	candidates := c.finish()
 	out.IsIncomplete = c.incomplete
 	out.Items = make([]CompletionItem, 0, len(candidates))
+	expression := c.unimported && !c.exp.wantType
+	if expression && len(c.view.path) > 1 {
+		_, selector := c.view.path[1].(*ast.SelectorExpr)
+		expression = !selector
+	}
 	seen := make(map[string]bool, len(candidates))
 	for i := range candidates {
 		item := c.format(&candidates[i])
@@ -37,6 +43,10 @@ func (c *completer) list() *CompletionList {
 		// choices when the type says the candidate is wanted.
 		item.Preselect = len(out.Items) == 0 && candidates[i].typed
 		out.Items = append(out.Items, item)
+		obj := candidates[i].obj
+		if expression && !out.HasTypedExpression && obj != nil && item.Kind != KindPackage && item.Kind != KindType && validType(obj.Type()) && !MentionsUnknownType(item.Detail) {
+			out.HasTypedExpression = true
+		}
 	}
 	return out
 }

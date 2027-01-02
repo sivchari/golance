@@ -86,10 +86,10 @@ func rankingLookup(ws *workspace, own string, sibling map[string]bool) *unimport
 
 // newUnimportedLookup returns the lookup of one completion request, over
 // the source trees too as far as they have been listed.
-func (s *Server) newUnimportedLookup(ctx context.Context, ws *workspace, cf checkedFileResult) *unimportedLookup {
+func (s *Server) newUnimportedLookup(ctx context.Context, ws *workspace, cf checkedFileResult, readyOnly bool) *unimportedLookup {
 	l := graphLookup(ws, cf.cp)
 	l.s, l.ctx, l.cf = s, ctx, cf
-	trees, all := s.completionTrees(ctx, ws)
+	trees, all := s.completionTreesFor(ctx, ws, readyOnly)
 	l.trees, l.unlisted = trees, !all
 	// Only the file's own imports need no offering: one of another file's is
 	// the likeliest to be wanted here. A file too broken to parse them keeps
