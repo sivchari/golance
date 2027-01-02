@@ -26,7 +26,14 @@ require example.com/dep v0.0.0
 replace example.com/dep => ./dep
 `,
 	"dep/go.mod": "module example.com/dep\n\ngo 1.26\n",
-	"dep/dep.go": "package dep\n\ntype Remote struct{ Far int }\n",
+	"dep/dep.go": `package dep
+
+type Remote struct{ Far int }
+
+func Read(v Remote) int { return v.Far }
+
+func read(v Remote) int { return Read(v) }
+`,
 	"p/p.go": `package p
 
 import "example.com/dep"
@@ -58,7 +65,7 @@ func New() *Object {
 	o := &Object{Title: "new", hidden: 1}
 	o.Promoted = o.hidden
 	o.Nested.Depth = 2
-	o.Far = 3
+	o.Far = dep.Read(o.Remote)
 	Anonymous.Loose = table[0].Row
 	return o
 }
@@ -172,7 +179,7 @@ func TestReferences_DuringIndexBuild_OfFieldsAgreeWithTheIndex(t *testing.T) {
 	}
 	// Base is an embedded field, Inner one of a local struct, and e has type
 	// errors, as the index does too.
-	for _, name := range []string{"Base", "Inner", "Promoted", "Title", "Nested", "Depth", "hidden", "Key", "Value", "Loose", "Twin"} {
+	for _, name := range []string{"Base", "Inner", "Promoted", "Title", "Nested", "Depth", "hidden", "Key", "Value", "Loose", "Twin", "Read"} {
 		if !answered[name] {
 			t.Errorf("references to %s were left to the index", name)
 		}
@@ -207,6 +214,40 @@ func TestReferences_DuringIndexBuild_OfFieldsAgreeWithTheIndex(t *testing.T) {
 	defer s.unsavedIdx.mu.Unlock()
 	if n := len(s.unsavedIdx.built); n != 0 {
 		t.Errorf("%d packages' facts built for the build are kept once the index has read everything", n)
+	}
+}
+
+func TestReferences_DuringIndexBuild_IncompleteDependencyWaitsForIndex(t *testing.T) {
+	const source = "package p\n\nimport \"example.com/dep\"\n\nvar n = dep.Read(dep.Remote{})\n"
+	s, paths := newAnsweringServerOver(t, map[string]string{
+		goModName:    coldFieldsModule[goModName],
+		"dep/go.mod": coldFieldsModule["dep/go.mod"],
+		"dep/dep.go": coldFieldsModule["dep/dep.go"] + "\nfunc broken() { missing() }\n",
+		"p/p.go":     source,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	file := paths["p/p.go"]
+	u := uri.File(file)
+	openDoc(t, s, file, source)
+	pos := identPositionIn(t, file, []byte(source), "Read", 1)
+	if _, _, ok := s.coldReferenceTarget(ctx, u, pos); !ok {
+		t.Fatal("the workspace check did not resolve the imported function")
+	}
+	if got, ok := s.coldReferences(ctx, u, pos, true); ok {
+		t.Fatalf("references to the incomplete dependency were answered ahead of the index: %v", got)
+	}
+
+	indexWorkspace(t, s)
+	got, err := overUnsaved((*Server).handleReferences)(s, ctx, mustMarshal(t, &protocol.ReferenceParams{
+		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: u},
+			Position:     pos,
+		},
+		Context: protocol.ReferenceContext{IncludeDeclaration: true},
+	}))
+	if locs, ok := got.(protocol.LocationSlice); err != nil || !ok || len(locs) != 3 {
+		t.Fatalf("indexed references = %v, %v; want the declaration and two uses", got, err)
 	}
 }
 

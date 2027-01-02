@@ -137,10 +137,10 @@ func New(db *store.DB, cas *store.CAS, snap *graph.Snapshot, relative bool, opts
 	return r
 }
 
-// NewUnindexed returns a Resolver with no index behind it, whose queries find
-// only what [WithUnsaved] gives them, with absolute file paths.
-func NewUnindexed(snap *graph.Snapshot) *Resolver {
-	r := New(nil, nil, snap, false)
+// NewUnindexed returns a Resolver that reads workspace facts from [WithUnsaved]
+// and uses absolute file paths.
+func NewUnindexed(snap *graph.Snapshot, opts ...Option) *Resolver {
+	r := New(nil, nil, snap, false, opts...)
 	r.db = noIndex{}
 	return r
 }
