@@ -435,20 +435,30 @@ func (imp *Importer) decode(data []byte, path string, size int64) (*types.Packag
 // binary knows.
 func CheckPackage(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom, opts ...Option) (pkg *types.Package, info *types.Info, errs []types.Error) {
 	RetryTornImports(func() {
-		pkg, info, errs = checkPackage(newConfig(imp, opts), fset, files, pkgPath)
+		conf := newConfig(imp, opts)
+		info = &types.Info{
+			Defs:       make(map[*ast.Ident]types.Object),
+			Uses:       make(map[*ast.Ident]types.Object),
+			Selections: make(map[*ast.SelectorExpr]*types.Selection),
+			Types:      make(map[ast.Expr]types.TypeAndValue),
+			Scopes:     make(map[ast.Node]*types.Scope),
+			Instances:  make(map[*ast.Ident]types.Instance),
+			Implicits:  make(map[ast.Node]types.Object),
+		}
+		pkg, errs = checkPackage(conf, fset, files, pkgPath, info)
 	})
 	return pkg, info, errs
 }
 
-// CheckDeclarations is CheckPackage for a package needed only by its
-// importers: function bodies are not checked, so neither are their errors.
-func CheckDeclarations(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom, opts ...Option) (pkg *types.Package, info *types.Info, errs []types.Error) {
+// CheckDeclarations checks a package's declarations for its importers.
+// It skips function bodies and does not record per-node type information.
+func CheckDeclarations(fset *token.FileSet, files []*ast.File, pkgPath string, imp types.ImporterFrom, opts ...Option) (pkg *types.Package, errs []types.Error) {
 	RetryTornImports(func() {
 		conf := newConfig(imp, opts)
 		conf.IgnoreFuncBodies = true
-		pkg, info, errs = checkPackage(conf, fset, files, pkgPath)
+		pkg, errs = checkPackage(conf, fset, files, pkgPath, nil)
 	})
-	return pkg, info, errs
+	return pkg, errs
 }
 
 // newConfig returns the configuration CheckPackage checks with.
@@ -460,8 +470,8 @@ func newConfig(imp types.ImporterFrom, opts []Option) *types.Config {
 	return conf
 }
 
-// checkPackage is one attempt of CheckPackage, under conf.
-func checkPackage(conf *types.Config, fset *token.FileSet, files []*ast.File, pkgPath string) (*types.Package, *types.Info, []types.Error) {
+// checkPackage checks files once, collecting type errors.
+func checkPackage(conf *types.Config, fset *token.FileSet, files []*ast.File, pkgPath string, info *types.Info) (*types.Package, []types.Error) {
 	var errs []types.Error
 	conf.Error = func(err error) {
 		var terr types.Error
@@ -469,18 +479,9 @@ func checkPackage(conf *types.Config, fset *token.FileSet, files []*ast.File, pk
 			errs = append(errs, terr)
 		}
 	}
-	info := &types.Info{
-		Defs:       make(map[*ast.Ident]types.Object),
-		Uses:       make(map[*ast.Ident]types.Object),
-		Selections: make(map[*ast.SelectorExpr]*types.Selection),
-		Types:      make(map[ast.Expr]types.TypeAndValue),
-		Scopes:     make(map[ast.Node]*types.Scope),
-		Instances:  make(map[*ast.Ident]types.Instance),
-		Implicits:  make(map[ast.Node]types.Object),
-	}
 	pkg, _ := conf.Check(pkgPath, fset, files, info)
 	if pkg != nil {
 		errs = dropCgoFollowUps(pkg, errs)
 	}
-	return pkg, info, errs
+	return pkg, errs
 }

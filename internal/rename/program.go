@@ -432,11 +432,12 @@ func (p *program) checkUnit(ctx context.Context, u *unit, imports []*unit) {
 	if u.target != nil && p.src.Platform != nil {
 		u.loadErr = imp.retarget(ctx, u)
 	}
-	check := typecheck.CheckPackage
-	if !u.bodies {
-		check = typecheck.CheckDeclarations
+	version, arch := p.goVersion(u.pkg.dir), p.arch(u.target)
+	if u.bodies {
+		u.types, u.info, u.errs = typecheck.CheckPackage(p.fset, u.asts, u.path, imp, version, arch)
+	} else {
+		u.types, u.errs = typecheck.CheckDeclarations(p.fset, u.asts, u.path, imp, version, arch)
 	}
-	u.types, u.info, u.errs = check(p.fset, u.asts, u.path, imp, p.goVersion(u.pkg.dir), p.arch(u.target))
 	p.record(u.types)
 	u.loadErr = cmp.Or(u.loadErr, imp.failed)
 }
@@ -541,7 +542,7 @@ func (i *unitImporter) rebased(path string) (*types.Package, error) {
 		}
 	}
 	i.copies[path] = nil
-	pkg, _, errs := typecheck.CheckDeclarations(i.p.fset, asts, path, i, i.p.goVersion(dir), i.p.arch(target))
+	pkg, errs := typecheck.CheckDeclarations(i.p.fset, asts, path, i, i.p.goVersion(dir), i.p.arch(target))
 	// The snapshot's configuration has its errors reported by the package's
 	// own unit; another one has no unit to.
 	if i.unit != nil && i.failed == nil {
