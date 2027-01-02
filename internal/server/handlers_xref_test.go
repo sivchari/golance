@@ -411,6 +411,63 @@ func TestHandleReferences_PackageName(t *testing.T) {
 	}
 }
 
+func TestHandleImplementation_TypeParameter(t *testing.T) {
+	const source = `package p
+
+type Walker interface{ Walk() }
+type Person struct{}
+func (*Person) Walk() {}
+type Car struct{}
+
+func Move[Named Walker, Inline interface{ Walk() }, Termed interface{ ~string; Walk() }]() {
+	var _ Named
+	var _ Inline
+	var _ Termed
+}
+`
+	s, paths := newIndexedServerOver(t, map[string]string{
+		goModName: "module example.com/m\n\ngo 1.26\n",
+		"p.go":    source,
+	})
+	file := paths["p.go"]
+	var want []protocol.Location
+	for _, name := range []string{"Walker", "Person"} {
+		start := strings.Index(source, "type "+name) + len("type ")
+		want = append(want, protocol.Location{
+			URI: uri.File(file),
+			Range: protocol.Range{
+				Start: positionIn(source, start),
+				End:   positionIn(source, start+len(name)),
+			},
+		})
+	}
+	for _, tt := range []struct {
+		name string
+		want []protocol.Location
+	}{
+		{"Named", want},
+		{"Inline", want},
+		{"Termed", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			start := strings.Index(source, "var _ "+tt.name) + len("var _ ")
+			result, err := s.handleImplementation(t.Context(), mustMarshal(t, &protocol.ImplementationParams{
+				TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+					TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(file)},
+					Position:     positionIn(source, start),
+				},
+			}))
+			if err != nil {
+				t.Fatalf("handleImplementation: %v", err)
+			}
+			got := implementationResultLocations(t, result)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("implementations = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestXrefPosition_OverlayReadErrorIsLogged pins the L7 fix: xrefPosition
 // used to report ok=false identically whether the overlay read genuinely
 // failed (e.g. the file vanished from disk) or pos merely fell outside an

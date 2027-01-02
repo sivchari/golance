@@ -355,13 +355,11 @@ func (q *methodSetQuery) leavesOut(loc Location, pkgPath string) bool {
 	return loc == q.self && (q.method == "" || pkgPath == q.selfPkg)
 }
 
-// checkedQuery returns the query about named's method set as the type check
-// of its package sees it.
-func (r *Resolver) checkedQuery(named *types.Named) methodSetQuery {
-	q := methodSetQuery{iface: types.IsInterface(named)}
-	var typ types.Type = named
+// checkedQuery returns the query about typ's method set.
+func (r *Resolver) checkedQuery(typ types.Type) methodSetQuery {
+	q := methodSetQuery{iface: types.IsInterface(typ)}
 	if !q.iface {
-		typ = types.NewPointer(named)
+		typ = types.NewPointer(typ)
 	}
 	for sel := range types.NewMethodSet(typ).Methods() {
 		fn, ok := sel.Obj().(*types.Func)
@@ -478,11 +476,22 @@ func (r *Resolver) dependencyImplementationsOf(ctx context.Context, dep *depende
 	return finishImplementations(out), nil
 }
 
+// TypeParamImplementations searches for types matching param's method-only
+// constraint. It returns no matches for constraints the method index cannot
+// test, such as constraints with type terms.
+func (r *Resolver) TypeParamImplementations(ctx context.Context, param *types.TypeParam) ([]Location, error) {
+	iface, ok := param.Underlying().(*types.Interface)
+	if !ok || !iface.IsMethodSet() || iface.NumMethods() == 0 {
+		return nil, nil
+	}
+	q := r.checkedQuery(iface)
+	return r.queryImplementations(ctx, &q)
+}
+
 // ErrorImplementations is Implementation for the predeclared error, or, if
 // method is set, for its Error method, neither of which any package
 // declares: every type satisfying the interface, or their Error methods.
 func (r *Resolver) ErrorImplementations(ctx context.Context, method bool) ([]Location, error) {
-	ctx = r.pinExportCache(ctx)
 	iface, ok := types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
 	if !ok {
 		return nil, errors.New("xref: the predeclared error is not an interface")
@@ -499,11 +508,17 @@ func (r *Resolver) ErrorImplementations(ctx context.Context, method bool) ([]Loc
 	if method {
 		q.method = fn.Name()
 	}
-	out, err := r.workspaceMatches(ctx, &q)
+	return r.queryImplementations(ctx, &q)
+}
+
+// queryImplementations answers q from the workspace and dependency indexes.
+func (r *Resolver) queryImplementations(ctx context.Context, q *methodSetQuery) ([]Location, error) {
+	ctx = r.pinExportCache(ctx)
+	out, err := r.workspaceMatches(ctx, q)
 	if err != nil {
 		return nil, err
 	}
-	found, err := r.dependencyMatches(ctx, &q)
+	found, err := r.dependencyMatches(ctx, q)
 	if err != nil {
 		return nil, err
 	}
