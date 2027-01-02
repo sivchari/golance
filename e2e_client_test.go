@@ -88,39 +88,28 @@ var (
 	e2eBuildBin  string
 	errE2EBuild  error
 
-	e2eGocacheOnce sync.Once
-	e2eGocacheDir  string
-	errE2EGocache  error
+	e2eGocacheDir string
 )
 
-// mkdirTempProcessWide creates a temp directory scoped to the whole test
-// process rather than to a single test (see e2eGocache and
-// buildGolanceBinary, both memoized process-wide via sync.Once). It
-// deliberately does not use t.TempDir(), whose cleanup runs as soon as the
-// calling test and its subtests finish — which would remove the directory
-// out from under every later test still reusing the memoized result.
-func mkdirTempProcessWide(pattern string) (string, error) {
-	return os.MkdirTemp("", pattern)
-}
+// createE2EGocache prepares the build cache shared by the clients' Go
+// commands. TestMain removes it after the last test.
+var createE2EGocache = sync.OnceValue(func() error {
+	var err error
+	e2eGocacheDir, err = os.MkdirTemp("", "golance-e2e-gocache")
+	return err
+})
 
-// e2eGocache returns a GOCACHE directory dedicated to this test process,
-// created once and reused by every subtest: golance's own build (via
-// buildGolanceBinary) and every synthetic workspace's `go list -export`
-// calls share it. Isolating GOCACHE this way (rather than pointing at the
-// developer's real one, as e2eEnv otherwise would) keeps two things out of
-// their real build cache: object code for the disposable synthetic
-// packages e2e_repo_test.go generates, and repeated identical-content
-// builds across t.TempDir() runs that would otherwise collide on the same
-// build-cache action IDs run after run.
-func e2eGocache(t *testing.T) string {
-	t.Helper()
-	e2eGocacheOnce.Do(func() {
-		e2eGocacheDir, errE2EGocache = mkdirTempProcessWide("golance-e2e-gocache")
-	})
-	if errE2EGocache != nil {
-		t.Fatalf("create e2e GOCACHE: %v", errE2EGocache)
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if e2eGocacheDir != "" {
+		if err := os.RemoveAll(e2eGocacheDir); err != nil {
+			fmt.Fprintf(os.Stderr, "remove e2e GOCACHE: %v\n", err)
+			if code == 0 {
+				code = 1
+			}
+		}
 	}
-	return e2eGocacheDir
+	os.Exit(code)
 }
 
 // buildGolanceBinary builds ./cmd/golance once per test process. The output
@@ -228,13 +217,9 @@ func runGolance(bin string) *exec.Cmd {
 	return exec.Command(bin)
 }
 
-// e2eEnv isolates the child process. HOME and the XDG directories point at a
-// fake home so golance's own caches stay inside it; GOCACHE points at this test
-// process's dedicated e2eGocache dir (see its doc for why); GOPATH and
-// GOMODCACHE are pinned to their real values because the fake HOME would
-// otherwise reroute their defaults too, and go/packages.Load (which golance
-// shells out to `go list` through) needs the real module cache to stay fast
-// and avoid network access.
+// e2eEnv points the child process at its fake home and the test process's
+// build cache. It preserves GOPATH and GOMODCACHE so synthetic workspaces
+// can reuse modules already on disk.
 func e2eEnv(t *testing.T, fakeHome string) []string {
 	t.Helper()
 	cache := filepath.Join(fakeHome, ".cache")
@@ -243,11 +228,14 @@ func e2eEnv(t *testing.T, fakeHome string) []string {
 	}
 	config := filepath.Join(fakeHome, ".config")
 	disableTelemetry(t, config, filepath.Join(fakeHome, "Library", "Application Support"))
+	if err := createE2EGocache(); err != nil {
+		t.Fatalf("create e2e GOCACHE: %v", err)
+	}
 	overrides := map[string]string{
 		"HOME":            fakeHome,
 		"XDG_CACHE_HOME":  cache,
 		"XDG_CONFIG_HOME": config,
-		"GOCACHE":         e2eGocache(t),
+		"GOCACHE":         e2eGocacheDir,
 	}
 	if v := realGoPath(); v != "" {
 		overrides["GOPATH"] = v
