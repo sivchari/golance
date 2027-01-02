@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -57,59 +58,60 @@ func writeModuleFile(t *testing.T, dir, rel, content string) string {
 	return path
 }
 
-// TestHandleDidOpen_QueuedBeforeWorkspaceReadyThenDrained verifies that a
-// didOpen arriving while s.workspace() is still nil — the async window
-// between handleInitialize returning and its background graph load
-// finishing (see lifecycle.go's own doc) — is queued (markPendingOpen)
-// rather than silently dropped, and that the very next setWorkspace call
-// (loadWorkspaceAsync's own first one, in production) drains it
-// (drainPendingOpens), mirroring TestHandleDidSave_
-// ReindexedOnceIndexBecomesAvailable's proof for a save landing while s.idx
-// is nil.
+// The first references query may see the workspace before the queued opens
+// have drained. It still needs the imports edited while the graph was loading.
 func TestHandleDidOpen_QueuedBeforeWorkspaceReadyThenDrained(t *testing.T) {
-	root, err := filepath.Abs(filepath.Join("testdata", "module"))
-	if err != nil {
-		t.Fatalf("abs testdata root: %v", err)
-	}
-	file := filepath.Join(root, "greet", "greet.go")
-	text, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatalf("read %s: %v", file, err)
-	}
-
-	rpcServer := rpc.NewServer(rpc.WithLogger(newTestLogger(t)))
-	s := New(rpcServer, Options{Logger: newTestLogger(t)})
-
-	if ws := s.workspace(); ws != nil {
-		t.Fatal("workspace already populated before setWorkspace ever ran; test setup is wrong")
-	}
-
-	openParams := mustMarshal(t, &protocol.DidOpenTextDocumentParams{
-		TextDocument: protocol.TextDocumentItem{URI: uri.File(file), Version: 1, Text: string(text)},
-	})
-	if err := s.handleDidOpen(context.Background(), openParams); err != nil {
-		t.Fatalf("handleDidOpen (workspace not ready): %v", err)
-	}
-
-	s.pendingOpensMu.Lock()
-	pending := s.pendingOpens[file]
-	s.pendingOpensMu.Unlock()
-	if !pending {
-		t.Fatal("didOpen while workspace was nil did not record a pending open (markPendingOpen); the save would otherwise be lost")
-	}
-
-	snap, err := graph.Load(graph.Options{Dir: root}, "./...")
-	if err != nil {
-		t.Fatalf("graph.Load: %v", err)
-	}
-	s.setWorkspace(root, snap)
+	t.Setenv("HOME", t.TempDir())
+	root := t.TempDir()
+	writeModuleFile(t, root, "go.mod", "module example.com/m\n\ngo 1.26\n")
+	const decl = "package p\n\nfunc Hello() {}\n"
+	p := writeModuleFile(t, root, "p/p.go", decl)
+	q := writeModuleFile(t, root, "q/q.go", "package q\n")
+	s := New(rpc.NewServer(rpc.WithLogger(newTestLogger(t))), Options{Logger: newTestLogger(t)})
 	stopWorkspaceEngineOnCleanup(t, s)
+	t.Cleanup(s.stopModuleDiagnostics)
+	t.Cleanup(s.status.arrived)
+	openFile(t, s, q)
+	editDoc(t, s, q, 2, "package q\n\nimport alias \"example.com/m/p\"\n\nfunc use() { alias.Hello() }\n")
 
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	pos := identPositionIn(t, p, []byte(decl), "Hello", 1)
 	s.pendingOpensMu.Lock()
-	stillPending := s.pendingOpens[file]
+	resume := sync.OnceFunc(s.pendingOpensMu.Unlock)
+	defer resume()
+	if s.workspace() != nil || !s.pendingOpens[q] {
+		t.Fatal("didOpen before the workspace was ready did not queue the file")
+	}
+	loaded := make(chan bool, 1)
+	go func() { loaded <- s.loadInitialWorkspace(root) }()
+	if s.waitWorkspace(ctx) == nil {
+		t.Fatalf("no workspace: %v", ctx.Err())
+	}
+	done := make(chan []xref.Location, 1)
+	go func() {
+		got, _ := s.coldReferences(ctx, uri.File(p), pos, true)
+		done <- got
+	}()
+	waitFor(t, "references to wait for the index to open", func() bool {
+		s.status.mu.Lock()
+		defer s.status.mu.Unlock()
+		return s.status.changed != nil
+	})
+	resume()
+	if !<-loaded {
+		t.Fatal("initial load failed")
+	}
+	awaitServerPersisting(t, s)
+	s.pendingOpensMu.Lock()
+	stillPending := s.pendingOpens[q]
 	s.pendingOpensMu.Unlock()
 	if stillPending {
-		t.Fatal("pending open for the file was not drained by setWorkspace")
+		t.Fatal("pending open was not drained by setWorkspace")
+	}
+	s.status.enter(indexBuilding)
+	if got := <-done; len(got) != 2 || got[1].File != q {
+		t.Fatalf("references = %v, want the declaration and the call in q", got)
 	}
 }
 
