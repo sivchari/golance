@@ -977,7 +977,7 @@ func (w *workspace) unnamedOutsideGo(name string, fset *token.FileSet, units []*
 		for _, file := range u.asts {
 			for _, decl := range file.Decls {
 				fn, ok := decl.(*ast.FuncDecl)
-				if !ok || fn.Name.Name != name || u.info == nil {
+				if !ok || fn.Name.Name != name {
 					continue
 				}
 				pos := fset.PositionFor(fn.Name.Pos(), false)
