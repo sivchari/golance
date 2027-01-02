@@ -713,12 +713,35 @@ func (s *Server) handleImplementation(ctx context.Context, params json.RawMessag
 	}
 	// What a name denotes is told by its file, so what cannot be implemented
 	// is refused without the index.
-	if err := unimplementable(s.identifierInFile(ctx, p.TextDocument.URI, p.Position)); err != nil {
+	cf := s.identifierInFile(ctx, p.TextDocument.URI, p.Position)
+	var obj types.Object
+	if cf.ok {
+		obj = objectAt(cf.cp, cf.path, cf.offset)
+	}
+	if err := unimplementable(obj); err != nil {
 		return nil, err
 	}
 	resolver, ok := s.resolverFor(ctx, needCurrent)
 	if !ok {
 		return nil, s.indexUnavailableError(ctx, "implementation")
+	}
+	param := implementationTypeParam(obj)
+	if param != nil && cf.cp.Partial() {
+		// Before the index opened, the check may have missed the imported constraint.
+		cf = s.identifierAt(ctx, p.TextDocument.URI, p.Position)
+		param = nil
+		if cf.ok && !cf.cp.Partial() {
+			param = implementationTypeParam(objectAt(cf.cp, cf.path, cf.offset))
+		}
+	}
+	if param != nil {
+		if err := s.awaitIndexes(ctx, needCurrent); err != nil {
+			return nil, err
+		}
+		phaseTimerFrom(ctx).enter("facts.Implementation")
+		return s.sessionImplementations(ctx, func(r *xref.Resolver) ([]xref.Location, error) {
+			return r.TypeParamImplementations(ctx, param)
+		})
 	}
 	path := p.TextDocument.URI.FsPath()
 	line, col, ok := s.xrefPosition(path, p.Position)
@@ -734,6 +757,16 @@ func (s *Server) handleImplementation(ctx context.Context, params json.RawMessag
 	return s.toLSPLocations(ctx, locs), nil
 }
 
+// implementationTypeParam returns the type parameter that obj declares.
+func implementationTypeParam(obj types.Object) *types.TypeParam {
+	name, ok := obj.(*types.TypeName)
+	if !ok {
+		return nil
+	}
+	param, _ := name.Type().(*types.TypeParam)
+	return param
+}
+
 // implementationWithoutSymbol answers handleImplementation when the resolver
 // failed with cause at line and col.
 func (s *Server) implementationWithoutSymbol(ctx context.Context, p *protocol.ImplementationParams, line, col int, cause error) (any, error) {
@@ -742,7 +775,9 @@ func (s *Server) implementationWithoutSymbol(ctx context.Context, p *protocol.Im
 		return nil, cause
 	}
 	if method, ok := universeErrorAt(s.identifierAt(ctx, p.TextDocument.URI, p.Position)); ok {
-		return s.errorImplementations(ctx, method)
+		return s.sessionImplementations(ctx, func(r *xref.Resolver) ([]xref.Location, error) {
+			return r.ErrorImplementations(ctx, method)
+		})
 	}
 	if errors.Is(cause, xref.ErrNoSymbolAt) {
 		return protocol.LocationSlice(nil), nil
@@ -752,14 +787,10 @@ func (s *Server) implementationWithoutSymbol(ctx context.Context, p *protocol.Im
 }
 
 // unimplementable returns the refusal of an implementation query on the
-// identifier at cf if it denotes a variable, a constant or a function, nil
+// object obj if it denotes a variable, a constant or a function, nil
 // otherwise: only a type or a method can have implementations. The
 // predeclared ones are left to the resolver, which finds nothing for them.
-func unimplementable(cf checkedFileResult) error {
-	if !cf.ok {
-		return nil
-	}
-	obj := objectAt(cf.cp, cf.path, cf.offset)
+func unimplementable(obj types.Object) error {
 	if obj == nil || obj.Pkg() == nil {
 		return nil
 	}
@@ -799,16 +830,15 @@ func universeErrorAt(cf checkedFileResult) (method, ok bool) {
 	return false, false
 }
 
-// errorImplementations answers an implementation query on the predeclared
-// error, or on its Error method if method is set, from every session.
-func (s *Server) errorImplementations(ctx context.Context, method bool) (protocol.LocationSlice, error) {
+// sessionImplementations combines implementation matches from every session.
+func (s *Server) sessionImplementations(ctx context.Context, lookup func(*xref.Resolver) ([]xref.Location, error)) (protocol.LocationSlice, error) {
 	var locs []xref.Location
 	for _, session := range s.sessions() {
 		resolver := session.resolver()
 		if resolver == nil {
 			continue
 		}
-		found, err := resolver.ErrorImplementations(ctx, method)
+		found, err := lookup(resolver)
 		if err != nil {
 			return nil, err
 		}
