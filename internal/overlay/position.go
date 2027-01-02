@@ -18,11 +18,11 @@ func applyContentChanges(text []byte, changes []protocol.TextDocumentContentChan
 		case *protocol.TextDocumentContentChangeWholeDocument:
 			text = []byte(c.Text)
 		case *protocol.TextDocumentContentChangePartial:
-			start, ok := byteOffsetForUTF16Position(text, c.Range.Start)
+			start, _, ok := ByteOffsetForUTF16Position(text, c.Range.Start)
 			if !ok {
 				return nil, fmt.Errorf("overlay: invalid range start %+v", c.Range.Start)
 			}
-			end, ok := byteOffsetForUTF16Position(text, c.Range.End)
+			end, _, ok := ByteOffsetForUTF16Position(text, c.Range.End)
 			if !ok || end < start {
 				return nil, fmt.Errorf("overlay: invalid range end %+v", c.Range.End)
 			}
@@ -38,22 +38,19 @@ func applyContentChanges(text []byte, changes []protocol.TextDocumentContentChan
 	return text, nil
 }
 
-// byteOffsetForUTF16Position converts an LSP Position (UTF-16 line/character
-// offsets) to a byte offset into text. It returns false if pos names a line
-// or character position past the end of text or lands inside a UTF-16
-// surrogate pair.
-func byteOffsetForUTF16Position(text []byte, pos protocol.Position) (int, bool) {
+// ByteOffsetForUTF16Position converts an LSP Position to byte offsets for the
+// position and its line start. It returns false if pos is past the end of a
+// line or the document, or lands inside a UTF-16 surrogate pair.
+func ByteOffsetForUTF16Position(text []byte, pos protocol.Position) (offset, lineStart int, ok bool) {
 	i := 0
-	for line := uint32(0); line < pos.Line; {
-		if i >= len(text) {
-			return 0, false
+	for range pos.Line {
+		nl := bytes.IndexByte(text[i:], '\n')
+		if nl < 0 {
+			return 0, 0, false
 		}
-		r, size := utf8.DecodeRune(text[i:])
-		i += size
-		if r == '\n' {
-			line++
-		}
+		i += nl + 1
 	}
+	lineStart = i
 	col := uint32(0)
 	for i < len(text) {
 		r, size := utf8.DecodeRune(text[i:])
@@ -61,23 +58,23 @@ func byteOffsetForUTF16Position(text []byte, pos protocol.Position) (int, bool) 
 			break
 		}
 		if col == pos.Character {
-			return i, true
+			return i, lineStart, true
 		}
 		col += utf16Units(r)
 		if col > pos.Character {
-			return 0, false
+			return 0, 0, false
 		}
 		i += size
 	}
 	if col == pos.Character {
-		return i, true
+		return i, lineStart, true
 	}
-	return 0, false
+	return 0, 0, false
 }
 
 // UTF16PositionForByteOffset converts a byte offset into text to an LSP
 // Position (UTF-16 line/character offsets), the inverse of
-// byteOffsetForUTF16Position. Used to report diagnostics computed from
+// ByteOffsetForUTF16Position. Used to report diagnostics computed from
 // go/token byte offsets in LSP coordinates.
 func UTF16PositionForByteOffset(text []byte, offset int) (protocol.Position, bool) {
 	if offset < 0 || offset > len(text) {

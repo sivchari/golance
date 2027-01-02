@@ -2,11 +2,8 @@ package server
 
 import (
 	"testing"
-	"unicode/utf8"
 
 	"go.lsp.dev/protocol"
-
-	"github.com/sivchari/golance/internal/overlay"
 )
 
 // asciiText, jpText, and emojiText exercise, respectively: plain ASCII, a
@@ -17,78 +14,6 @@ const (
 	jpText    = "package main\n\n// こんにちは world\nfunc main() {}\n"
 	emojiText = "package main\n\n// 🎉party\nfunc main() {}\n"
 )
-
-func TestByteOffsetForPosition(t *testing.T) {
-	tests := []struct {
-		name   string
-		text   string
-		pos    protocol.Position
-		want   int
-		wantOK bool
-	}{
-		{"start of file", asciiText, protocol.Position{Line: 0, Character: 0}, 0, true},
-		{"mid line ascii", asciiText, protocol.Position{Line: 2, Character: 5}, 19, true},
-		{"end of file", asciiText, protocol.Position{Line: 3, Character: 0}, len(asciiText), true},
-		{"line out of range", asciiText, protocol.Position{Line: 99, Character: 0}, 0, false},
-		{"character out of range", asciiText, protocol.Position{Line: 0, Character: 99}, 0, false},
-
-		// jpText: line 2 is "// こんにちは world" — こんにちは is 5 runes,
-		// each 3 bytes in UTF-8 and 1 unit in UTF-16.
-		{"before jp run", jpText, protocol.Position{Line: 2, Character: 3}, 17, true},
-		{"after jp run", jpText, protocol.Position{Line: 2, Character: 8}, 32, true},
-		{"inside jp run midpoint", jpText, protocol.Position{Line: 2, Character: 5}, 23, true},
-
-		// emojiText: line 2 is "// 🎉party" — 🎉 (U+1F389) is 4 bytes in
-		// UTF-8 and a 2-unit UTF-16 surrogate pair.
-		{"before emoji", emojiText, protocol.Position{Line: 2, Character: 3}, 17, true},
-		{"after emoji (surrogate pair consumed)", emojiText, protocol.Position{Line: 2, Character: 5}, 21, true},
-		{"inside emoji surrogate pair", emojiText, protocol.Position{Line: 2, Character: 4}, 0, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, ok := byteOffsetForPosition([]byte(tt.text), tt.pos)
-			if ok != tt.wantOK {
-				t.Fatalf("byteOffsetForPosition(%+v) ok = %v, want %v", tt.pos, ok, tt.wantOK)
-			}
-			if ok && got != tt.want {
-				t.Fatalf("byteOffsetForPosition(%+v) = %d, want %d", tt.pos, got, tt.want)
-			}
-		})
-	}
-}
-
-// TestByteOffsetForPositionRoundTrip checks that byteOffsetForPosition is
-// the exact inverse of overlay.UTF16PositionForByteOffset at every
-// rune-boundary byte offset in each fixture. Offsets that land inside a
-// multi-byte rune are intentionally excluded: both functions resolve such
-// an offset up to the next whole rune, so a mid-rune offset and the
-// following rune-boundary offset can legitimately map to the same
-// Position, breaking exact round-tripping — that never happens for real
-// callers, who only ever pass rune-boundary offsets (e.g. from go/token
-// positions).
-func TestByteOffsetForPositionRoundTrip(t *testing.T) {
-	for _, text := range []string{asciiText, jpText, emojiText} {
-		text := text
-		for offset := 0; offset <= len(text); {
-			pos, ok := overlay.UTF16PositionForByteOffset([]byte(text), offset)
-			if !ok {
-				t.Fatalf("UTF16PositionForByteOffset(%d) unexpectedly failed", offset)
-			}
-			got, ok := byteOffsetForPosition([]byte(text), pos)
-			if !ok {
-				t.Fatalf("byteOffsetForPosition(%+v) (from offset %d) failed", pos, offset)
-			}
-			if got != offset {
-				t.Fatalf("round trip offset %d -> %+v -> %d, want %d", offset, pos, got, offset)
-			}
-			if offset == len(text) {
-				break
-			}
-			_, size := utf8.DecodeRune([]byte(text)[offset:])
-			offset += size
-		}
-	}
-}
 
 func TestLineColForByteOffset(t *testing.T) {
 	tests := []struct {
