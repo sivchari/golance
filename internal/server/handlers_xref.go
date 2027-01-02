@@ -62,12 +62,15 @@ func (s *Server) xrefPosition(path string, pos protocol.Position) (line, col int
 		s.logger.Printf("server: xref position for %s: %v", path, err)
 		return 0, 0, false
 	}
-	offset, ok := byteOffsetForPosition(text, pos)
+	offset, lineStart, ok := overlay.ByteOffsetForUTF16Position(text, pos)
 	if !ok {
 		return 0, 0, false
 	}
-	l, c := lineColForByteOffset(text, ontoWord(text, offset))
-	return int(l), int(c), true
+	col = ontoWord(text[lineStart:], offset-lineStart)
+	if pos.Line == math.MaxUint32 || int64(col) >= math.MaxUint32 {
+		return 0, 0, false
+	}
+	return int(pos.Line) + 1, col + 1, true
 }
 
 // xrefCancelCheckInterval bounds how often toLSPLocations checks ctx.Err()

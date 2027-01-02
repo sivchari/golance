@@ -1,6 +1,7 @@
 package overlay
 
 import (
+	"strings"
 	"testing"
 	"unicode/utf8"
 
@@ -33,7 +34,7 @@ func TestByteOffsetForUTF16Position(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := byteOffsetForUTF16Position([]byte(tt.text), tt.pos)
+			got, _, ok := ByteOffsetForUTF16Position([]byte(tt.text), tt.pos)
 			if ok != tt.ok {
 				t.Fatalf("ok = %v, want %v (got=%d)", ok, tt.ok, got)
 			}
@@ -77,19 +78,22 @@ func TestPositionConversionRoundTrip(t *testing.T) {
 	text := "package main\n\nfunc main() {\n\tprintln(\"héllo, 世界 \U0001F600\")\n}\n"
 	b := []byte(text)
 	// Only rune-boundary offsets are meaningful positions (go/token
-	// positions never split a rune); byteOffsetForUTF16Position already
+	// positions never split a rune); ByteOffsetForUTF16Position already
 	// rejects positions mid surrogate-pair separately.
 	for offset := 0; offset <= len(b); offset += runeSizeAt(b, offset) {
 		pos, ok := UTF16PositionForByteOffset(b, offset)
 		if !ok {
 			t.Fatalf("UTF16PositionForByteOffset(%d): not ok", offset)
 		}
-		back, ok := byteOffsetForUTF16Position(b, pos)
+		back, lineStart, ok := ByteOffsetForUTF16Position(b, pos)
 		if !ok {
 			t.Fatalf("offset %d -> pos %+v -> back: not ok", offset, pos)
 		}
 		if back != offset {
 			t.Fatalf("offset %d -> pos %+v -> back %d, want %d", offset, pos, back, offset)
+		}
+		if want := strings.LastIndexByte(text[:offset], '\n') + 1; lineStart != want {
+			t.Fatalf("offset %d: line start = %d, want %d", offset, lineStart, want)
 		}
 	}
 }

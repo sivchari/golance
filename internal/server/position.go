@@ -3,59 +3,16 @@ package server
 import (
 	"bytes"
 	"math"
-	"unicode/utf8"
 
 	"go.lsp.dev/protocol"
 
 	"github.com/sivchari/golance/internal/overlay"
 )
 
-// byteOffsetForPosition converts an LSP Position (UTF-16 line/character
-// offsets, both 0-based) to a byte offset into text. It is the inverse of
-// overlay.UTF16PositionForByteOffset — this package pairs the two, using
-// overlay's exported function directly for the byte-offset-to-Position
-// direction and this one for the reverse, since overlay's own reverse
-// helper (byteOffsetForUTF16Position) is unexported. ok is false if pos
-// names a line or character position past the end of text, or a character
-// offset that lands inside a UTF-16 surrogate pair.
+// byteOffsetForPosition converts an LSP Position to a byte offset into text.
 func byteOffsetForPosition(text []byte, pos protocol.Position) (int, bool) {
-	i := 0
-	for range pos.Line {
-		nl := bytes.IndexByte(text[i:], '\n')
-		if nl < 0 {
-			return 0, false
-		}
-		i += nl + 1
-	}
-	col := uint32(0)
-	for i < len(text) {
-		r, size := utf8.DecodeRune(text[i:])
-		if r == '\n' {
-			break
-		}
-		if col == pos.Character {
-			return i, true
-		}
-		col += utf16Units(r)
-		if col > pos.Character {
-			return 0, false
-		}
-		i += size
-	}
-	if col == pos.Character {
-		return i, true
-	}
-	return 0, false
-}
-
-// utf16Units returns how many UTF-16 code units r encodes as: 2 for runes
-// outside the Basic Multilingual Plane (which need a surrogate pair), 1
-// otherwise. Mirrors overlay's unexported helper of the same name.
-func utf16Units(r rune) uint32 {
-	if r > 0xffff {
-		return 2
-	}
-	return 1
+	offset, _, ok := overlay.ByteOffsetForUTF16Position(text, pos)
+	return offset, ok
 }
 
 // lineColForByteOffset converts a 0-based byte offset into text to a
