@@ -130,6 +130,7 @@ import "example.com/m/r"
 func Indirect() string {
 	o := r.Get()
 	o.Nested.Depth++
+	o.Far++
 	return o.Title
 }
 `,
@@ -179,16 +180,11 @@ func TestReferences_DuringIndexBuild_OfFieldsAgreeWithTheIndex(t *testing.T) {
 	}
 	// Base is an embedded field, Inner one of a local struct, and e has type
 	// errors, as the index does too.
-	for _, name := range []string{"Base", "Inner", "Promoted", "Title", "Nested", "Depth", "hidden", "Key", "Value", "Loose", "Twin", "Read"} {
+	for _, name := range []string{"Base", "Inner", "Promoted", "Title", "Nested", "Depth", "hidden", "Key", "Value", "Loose", "Twin", "Read", "Far"} {
 		if !answered[name] {
 			t.Errorf("references to %s were left to the index", name)
 		}
 	}
-	// Far is declared in another module.
-	if answered["Far"] {
-		t.Error("references to Far were answered ahead of the index")
-	}
-
 	indexWorkspace(t, s)
 	for _, q := range queries {
 		got, err := overUnsaved((*Server).handleReferences)(s, ctx, mustMarshal(t, &protocol.ReferenceParams{
@@ -214,6 +210,21 @@ func TestReferences_DuringIndexBuild_OfFieldsAgreeWithTheIndex(t *testing.T) {
 	defer s.unsavedIdx.mu.Unlock()
 	if n := len(s.unsavedIdx.built); n != 0 {
 		t.Errorf("%d packages' facts built for the build are kept once the index has read everything", n)
+	}
+}
+
+func TestContainsGoIdentifier(t *testing.T) {
+	for _, tc := range []struct {
+		source string
+		want   bool
+	}{
+		{`var _ = v.Far`, true},
+		{`var _ = Farther + PréFar + "Far" // Far`, false},
+		{`var _ = "unterminated Far`, true},
+	} {
+		if got := containsGoIdentifier([]byte(tc.source), "Far"); got != tc.want {
+			t.Errorf("containsGoIdentifier(%q, Far) = %t, want %t", tc.source, got, tc.want)
+		}
 	}
 }
 
